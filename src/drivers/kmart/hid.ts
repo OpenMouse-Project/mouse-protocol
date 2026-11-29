@@ -408,11 +408,14 @@ export class KmartHidClient {
         const anchorIndex = KMART_M802_BUTTON_NAMES.indexOf(anchor);
         const leftClickCode = kmartM802ButtonActionCode("Left click")!;
         await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(anchorIndex, leftClickCode));
+        this.buttonMappings[anchor] = "Left click";
         this.verifiedLeftClickButtons.add(anchor);
       }
+      // If the write fails mid-flight it may still have landed, so drop any
+      // prior Left-click guarantee on this button until a write succeeds.
+      this.verifiedLeftClickButtons.delete(targetButton);
       await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(buttonIndex, code));
       if (action === "Left click") this.verifiedLeftClickButtons.add(targetButton);
-      else this.verifiedLeftClickButtons.delete(targetButton);
       this.buttonMappings = next;
       return action;
     });
@@ -423,10 +426,20 @@ export class KmartHidClient {
         const name = KMART_M802_BUTTON_NAMES[index]!;
         const label = KMART_M802_DEFAULT_BUTTONS[name];
         const code = kmartM802ButtonActionCode(label)!;
-        await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(index, code));
+        this.verifiedLeftClickButtons.delete(name);
+        try {
+          await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(index, code));
+        } catch (error) {
+          // A failed write may still have landed on hardware; never keep a stale
+          // "Left click" entry that could later fool the left-click safeguard.
+          if (this.buttonMappings[name] === "Left click" && label !== "Left click") {
+            this.buttonMappings[name] = label;
+          }
+          throw error;
+        }
+        this.buttonMappings[name] = label;
+        if (label === "Left click") this.verifiedLeftClickButtons.add(name);
       }
-      this.buttonMappings = { ...KMART_M802_DEFAULT_BUTTONS };
-      this.verifiedLeftClickButtons = new Set<KmartM802ButtonName>(["Left"]);
     });
     this.setM802Macro = (slot: number, events: readonly KmartM802MacroEvent[]) => this.run(async () => {
       const chunks = kmartMacroChunks(slot, events);

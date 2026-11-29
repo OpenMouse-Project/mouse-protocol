@@ -437,3 +437,33 @@ test("Delux M800 Pro suppresses stale DPI and stages after a DPI write fails con
   assert.equal(recovered.dpi, 1600);
   assert.equal(recovered.dpiStages?.[1], 1600);
 });
+
+test("Delux M800 Pro keeps button cache and left-click guard consistent after partial reset failure", async () => {
+  const fake = m800ProDevice();
+  const client = new KmartHidClient(fake.hid);
+  await client.readStatus();
+
+  // Move Left click onto Right, then disable Left.
+  await client.setButtonMapping!("Right", "Left click");
+  await client.setButtonMapping!("Left", "Disabled");
+  assert.equal((await client.readStatus()).buttonMappings?.Left, "Disabled");
+  assert.equal((await client.readStatus()).buttonMappings?.Right, "Left click");
+
+  // Simulate reset restoring Left (0) and Right (1), then failing on Middle (2).
+  const send = fake.hid.sendFeatureReport.bind(fake.hid);
+  (fake.hid as unknown as { sendFeatureReport: typeof send }).sendFeatureReport = async (id, data) => {
+    const bytes = new Uint8Array(data as ArrayBuffer);
+    if (bytes[1] === KMART_COMMAND.buttons && bytes[6] === 2) {
+      throw new Error("radio drop");
+    }
+    return send(id, data);
+  };
+  await assert.rejects(() => client.resetButtonMappings!(), /radio drop/);
+
+  // Cache already reflects restored Left and Right; disabling Left must now be refused.
+  (fake.hid as unknown as { sendFeatureReport: typeof send }).sendFeatureReport = send;
+  const partial = await client.readStatus();
+  assert.equal(partial.buttonMappings?.Left, "Left click");
+  assert.equal(partial.buttonMappings?.Right, "Right click");
+  await assert.rejects(() => client.setButtonMapping!("Left", "Disabled"), /Keep Left click/);
+});
