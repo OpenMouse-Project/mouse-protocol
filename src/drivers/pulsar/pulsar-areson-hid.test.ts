@@ -11,7 +11,12 @@ if (typeof (globalThis as { window?: unknown }).window === "undefined") {
 
 // The X2 Mini's collections as reported in the ticket and the ardor-mouse
 // descriptor: commands on feature report 8, answers on input report 9.
-function aresonDevice(productId = 0xfa7c) {
+// The Fallen Pantera Pro's 25a7:fa7c receiver answering a 0x01 challenge,
+// captured on hardware (CID 0x2A at byte 9, MID 0x02 at byte 10).
+const FALLEN_IDENTIFICATION = [0x01, 0x00, 0x00, 0x00, 0x08, 0x84, 0x70, 0xde, 0x12, 0x2a, 0x02, 0x00, 0x00, 0x00, 0x00, 0x33];
+
+// `identification`: the 0x01 answer, or null for firmware that stays silent.
+function aresonDevice(productId = 0xfa7c, identification: number[] | null = [0x01, ...new Array<number>(15).fill(0)]) {
   const flash = new Uint8Array(0xc0);
   const checked = (address: number, value: number) => flash.set([value, (0x55 - value) & 0xff], address);
   checked(0, 1); // 1 kHz
@@ -47,7 +52,8 @@ function aresonDevice(productId = 0xfa7c) {
     async sendFeatureReport(reportId: number, data: Uint8Array) {
       assert.equal(reportId, 8);
       commands.push(data[0]!);
-      const reply = answer(new Uint8Array(data));
+      if (data[0] === 0x01 && identification === null) return;
+      const reply = data[0] === 0x01 ? new Uint8Array(identification!) : answer(new Uint8Array(data));
       setTimeout(() => listener?.({ reportId: 9, data: new DataView(reply.buffer) } as HIDInputReportEvent), 0);
     },
   };
@@ -72,9 +78,78 @@ test("reads status and writes DPI over feature report 8 with answers on input 9"
   assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000]);
   assert.equal(status.batteryPercent, 64);
   assert.equal(status.liftOffDistance, "Medium");
-  assert.equal(commands.includes(0x01), false);
+  assert.equal(commands[0], 0x01);
+  assert.equal(status.brand, "Pulsar");
 
   assert.equal(await client.setDpi(1600), 1600);
   assert.deepEqual([...flash.slice(12, 16)], [...pulsarVgnEncodeDpi(1600)]);
   assert.equal(client.getDpiOptions().at(-1), 20_000);
+  await assert.rejects(client.setDpi(26_000));
+});
+
+test("stays a Pulsar when the firmware does not answer identification", async () => {
+  const { device } = aresonDevice(0xfa7c, null);
+  const client = new PulsarAresonHidClient(device);
+
+  const status = await client.readStatus();
+  assert.equal(status.brand, "Pulsar");
+  assert.equal(status.name, "Pulsar X2 Mini Wireless");
+  assert.equal(status.dpi, 800);
+  assert.equal(client.getDpiOptions().at(-1), 20_000);
+});
+
+test("identifies the Fallen Pantera Pro by its receiver's CID/MID", async () => {
+  const { device, flash } = aresonDevice(0xfa7c, FALLEN_IDENTIFICATION);
+  Object.defineProperty(device, "productName", { value: "2.4G Wireless Receiver" });
+  const client = new PulsarAresonHidClient(device);
+
+  const status = await client.readStatus();
+  assert.equal(status.brand, "Fallen");
+  assert.equal(status.name, "Fallen Pantera Pro");
+  assert.equal(status.ui?.family, "pulsar");
+  assert.match(status.connectionDetail ?? "", /2\.4 GHz receiver · Areson report 8 · CID 0x2A · MID 0x02/);
+  assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000]);
+
+  const options = client.getDpiOptions();
+  assert.equal(options[0], 100);
+  assert.equal(options.at(-1), 26_000);
+  assert.equal(await client.setDpi(26_000), 26_000);
+  assert.deepEqual([...flash.slice(12, 16)], [...pulsarVgnEncodeDpi(26_000)]);
+});
+
+test("retries identification once when the first answer is lost", async () => {
+  // OpenMouse Bridge starts forwarding input reports only after its async
+  // "listen" request lands, so the reply to the first command can be dropped.
+  const { device, commands } = aresonDevice(0xfa7c, FALLEN_IDENTIFICATION);
+  const send = device.sendFeatureReport.bind(device);
+  let dropped = false;
+  Object.defineProperty(device, "sendFeatureReport", {
+    value: async (reportId: number, data: Uint8Array) => {
+      if (data[0] === 0x01 && !dropped) {
+        dropped = true;
+        commands.push(0x01);
+        return;
+      }
+      await send(reportId, data);
+    },
+  });
+  const client = new PulsarAresonHidClient(device);
+
+  const status = await client.readStatus();
+  assert.equal(status.name, "Fallen Pantera Pro");
+  assert.deepEqual(commands.slice(0, 2), [0x01, 0x01]);
+});
+
+test("identifies the Fallen Pantera Pro over its cable", async () => {
+  // The mouse itself (25a7:fa7b) answering a 0x01 challenge on hardware.
+  const cable = [0x01, 0x00, 0x00, 0x00, 0x08, 0xb9, 0x2e, 0xd3, 0xab, 0x2a, 0x02, 0x00, 0x00, 0x00, 0x00, 0xb2];
+  const { device } = aresonDevice(0xfa7b, cable);
+  Object.defineProperty(device, "productName", { value: "2.4G Dual Mode Mouse" });
+  const client = new PulsarAresonHidClient(device);
+
+  const status = await client.readStatus();
+  assert.equal(status.brand, "Fallen");
+  assert.equal(status.name, "Fallen Pantera Pro");
+  assert.match(status.connectionDetail ?? "", /^USB · Areson report 8 · CID 0x2A · MID 0x02/);
+  assert.equal(client.getDpiOptions().at(-1), 26_000);
 });

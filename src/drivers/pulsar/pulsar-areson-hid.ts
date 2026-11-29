@@ -21,6 +21,22 @@ const RESPONSE_REPORT_ID = 0x09;
 // PAW3370 sensor, 20,000 DPI on Pulsar's spec sheet.
 const DPI_MAX = 20_000;
 
+interface AresonModel {
+  brand: MouseStatus["brand"];
+  name: string;
+  dpiMin: number;
+  dpiMax: number;
+}
+
+// Other OEMs ship this controller on the same generic PIDs, and their
+// receivers answer the 0x01 identification with their own CID/MID. Keys are
+// (cid << 8) | mid. Every Pulsar model in model-names.ts uses CID 0x57.
+const ARESON_MODELS: ReadonlyMap<number, AresonModel> = new Map([
+  // Fallen Pantera Pro (PAW3395, 100–26,000 DPI on Fallen's spec sheet).
+  // Its 25a7:fa7c receiver answered CID 0x2A, MID 0x02 on hardware.
+  [0x2a02, { brand: "Fallen", name: "Fallen Pantera Pro", dpiMin: 100, dpiMax: 26_000 }],
+]);
+
 export class PulsarAresonHidClient extends PulsarHidClient {
   protected override readonly responseReportId = RESPONSE_REPORT_ID;
 
@@ -33,28 +49,47 @@ export class PulsarAresonHidClient extends PulsarHidClient {
       && !AttackSharkHidClient.isSupported(device);
   }
 
-  // Neither open driver sends the 0x01 identification challenge, so this
-  // firmware may not answer it; the product id already says what we need.
+  // Neither open Pulsar driver sends the 0x01 identification challenge, so a
+  // Pulsar may not answer it; the product id already says what Pulsar needs.
+  // It is still asked, because the CID/MID is the only thing that tells
+  // other OEMs' mice on these PIDs apart. No answer keeps CID/MID at 0.
+  // It is the first command after open(), and OpenMouse Bridge starts
+  // forwarding input reports asynchronously when the first listener is
+  // added, so a first answer can be lost; one retry covers that.
   override async readDeviceInfo(): Promise<PulsarDeviceInfo> {
     await this.open();
     const wired = this.device.productId === WIRED_PRODUCT_ID;
-    return { cid: 0, mid: 0, type: wired ? 2 : 0, dongleType: 0xff, connection: wired ? "Wired" : "Wireless", maximumPollingRateHz: 1000 };
+    const identity = await super.readDeviceInfo()
+      .catch(() => super.readDeviceInfo())
+      .catch(() => ({ cid: 0, mid: 0 }));
+    this.deviceInfo = { cid: identity.cid, mid: identity.mid, type: wired ? 2 : 0, dongleType: 0xff, connection: wired ? "Wired" : "Wireless", maximumPollingRateHz: 1000 };
+    return this.deviceInfo;
   }
 
   override async readStatus(): Promise<MouseStatus> {
     const status = await super.readStatus();
+    const model = this.model();
     const productName = this.device.productName || "X2 Wireless";
+    const transport = this.device.productId === WIRED_PRODUCT_ID ? "USB · Areson report 8" : "2.4 GHz receiver · Areson report 8";
     return {
       ...status,
-      name: /pulsar/i.test(productName) ? productName : `Pulsar ${productName}`,
-      connectionDetail: this.device.productId === WIRED_PRODUCT_ID ? "USB · Areson report 8" : "2.4 GHz receiver · Areson report 8",
+      ...(model ? { brand: model.brand } : {}),
+      name: model?.name ?? (/pulsar/i.test(productName) ? productName : `Pulsar ${productName}`),
+      connectionDetail: model ? `${transport} · ${status.connectionDetail}` : transport,
       // Codes 1 and 2 are 1 mm and 2 mm; the 0.7 mm code 3 does not exist here.
       supportedLiftOffDistances: ["Medium", "High"],
     };
   }
 
   override getDpiOptions(): number[] {
-    return pulsarVgnDpiOptions().filter((dpi) => dpi <= DPI_MAX);
+    const model = this.model();
+    const [min, max] = model ? [model.dpiMin, model.dpiMax] : [0, DPI_MAX];
+    return pulsarVgnDpiOptions().filter((dpi) => dpi >= min && dpi <= max);
+  }
+
+  private model(): AresonModel | undefined {
+    const info = this.deviceInfo;
+    return info ? ARESON_MODELS.get((info.cid << 8) | info.mid) : undefined;
   }
 
   protected override isVgnReceiver(): boolean {
