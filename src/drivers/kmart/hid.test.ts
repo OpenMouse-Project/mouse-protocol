@@ -343,12 +343,22 @@ test("Delux M800 Pro button remapping enforces left-click guard, resets defaults
   // Refuses removing Left click from all buttons.
   await assert.rejects(() => client.setButtonMapping!("Left", "Disabled"), /Keep Left click/);
 
-  // Remaps Forward button to Play / Pause (0x80, 0xcd, 0x00) on index 4.
+  // First non-left-click remap anchors Left click on hardware first (index 0 -> 0x10 0x01 0x00),
+  // then remaps Forward (index 4 -> Play / Pause 0x80 0xcd 0x00).
+  const beforeFirstRemap = writes.length;
   assert.equal(await client.setButtonMapping!("Forward", "Play / Pause"), "Play / Pause");
-  assert.ok(writes.some((report) =>
-    report[1] === KMART_COMMAND.buttons && report[5] === 4
-    && report[6] === 4 && report[7] === 0x80 && report[8] === 0xcd && report[9] === 0x00));
+  const firstRemapButtons = writes.slice(beforeFirstRemap).filter((report) => report[1] === KMART_COMMAND.buttons);
+  assert.equal(firstRemapButtons.length, 2);
+  assert.deepEqual([...firstRemapButtons[0]!.slice(5, 10)], [4, 0, 0x10, 0x01, 0x00]);
+  assert.deepEqual([...firstRemapButtons[1]!.slice(5, 10)], [4, 4, 0x80, 0xcd, 0x00]);
   assert.equal((await client.readStatus()).buttonMappings?.Forward, "Play / Pause");
+
+  // Once Left click is hardware-confirmed on Left, subsequent remaps only write the target button.
+  const beforeSecondRemap = writes.length;
+  assert.equal(await client.setButtonMapping!("Back", "Mute"), "Mute");
+  const secondRemapButtons = writes.slice(beforeSecondRemap).filter((report) => report[1] === KMART_COMMAND.buttons);
+  assert.equal(secondRemapButtons.length, 1);
+  assert.deepEqual([...secondRemapButtons[0]!.slice(5, 10)], [4, 3, 0x80, 0xe2, 0x00]);
 
   // Reset restores all 6 factory buttons.
   const beforeReset = writes.length;
@@ -393,4 +403,37 @@ test("Delux M800 Pro refuses writes when asleep or over unverified wired PID", a
   await asleepClient.readStatus();
   await assert.rejects(() => asleepClient.setDebounceTime!(8), /asleep/);
   await assert.rejects(() => asleepClient.setSleepTimeout!(300), /asleep/);
+});
+
+test("Delux M800 Pro suppresses stale DPI and stages after a DPI write fails confirmation", async () => {
+  const fake = m800ProDevice();
+  const client = new KmartHidClient(fake.hid);
+  await client.readStatus();
+  await client.setDpi(1200);
+  assert.equal((await client.readStatus()).dpi, 1200);
+
+  const receive = fake.hid.receiveFeatureReport.bind(fake.hid);
+  let failNext = false;
+  (fake.hid as unknown as { receiveFeatureReport: typeof receive }).receiveFeatureReport = async (id) => {
+    if (failNext) { failNext = false; throw new Error("unplugged"); }
+    return receive(id);
+  };
+  const send = fake.hid.sendFeatureReport.bind(fake.hid);
+  (fake.hid as unknown as { sendFeatureReport: typeof send }).sendFeatureReport = async (id, data) => {
+    await send(id, data);
+    if (new Uint8Array(data as ArrayBuffer)[1] === KMART_COMMAND.dpiStages) failNext = true;
+  };
+
+  await assert.rejects(() => client.setDpi(1600), /unplugged/);
+  const uncertain = await client.readStatus();
+  assert.equal(uncertain.dpi, 0, "stale DPI must not be reported after failed confirmation");
+  assert.equal(uncertain.dpiStages, undefined, "stale stage table must not be reported after failed confirmation");
+  assert.match(uncertain.ui?.statusNote ?? "", /could not be confirmed/);
+
+  // A subsequent confirmed write restores known stages.
+  (fake.hid as unknown as { sendFeatureReport: typeof send }).sendFeatureReport = send;
+  await client.setDpi(1600);
+  const recovered = await client.readStatus();
+  assert.equal(recovered.dpi, 1600);
+  assert.equal(recovered.dpiStages?.[1], 1600);
 });

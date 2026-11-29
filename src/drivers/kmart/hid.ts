@@ -53,6 +53,8 @@ export class KmartHidClient {
   private stages: number[] = [...DEFAULT_STAGES];
   /** The mouse cannot report its DPI table; only stages this session wrote are known. */
   private stagesWritten = false;
+  /** True after a DPI write failed confirmation, so neither old nor new stages can be trusted. */
+  private stagesUncertain = false;
   private detectedBrand: "Kmart" | "Delux" = "Kmart";
   private isM802 = false;
   private sensor = KMART_SENSOR_PMW3325;
@@ -62,6 +64,8 @@ export class KmartHidClient {
   private lastSleepTimeout: number | null = null;
   private dpiColors: string[] = [...KMART_M802_DEFAULT_DPI_COLORS];
   private buttonMappings: Record<KmartM802ButtonName, string> = { ...KMART_M802_DEFAULT_BUTTONS };
+  /** Buttons confirmed to hold "Left click" on hardware during this session. */
+  private verifiedLeftClickButtons = new Set<KmartM802ButtonName>();
   private lightingState: { mode: KmartLightingMode; color: string; brightness: number; speed: number } = {
     mode: "Static",
     color: "#ff0000",
@@ -218,16 +222,18 @@ export class KmartHidClient {
         ? "The mouse is asleep. Move it to change settings."
         : !dpiValues
           ? "This sensor has no verified DPI table, so only polling rate, LOD, debounce, and sleep can be changed."
-          : this.stagesWritten
-            ? "The M800 Pro cannot report its stored DPI, polling rate, LOD, debounce, or sleep back; values shown follow what OpenMouse last wrote."
-            : `The M800 Pro cannot report its stored settings back. The first DPI edit writes ${enabled} stages seeded from ${defaultStages.join(", ")} DPI.`;
+          : this.stagesUncertain
+            ? "A previous DPI-stage write could not be confirmed, so the current DPI stages are unknown until you set them again."
+            : this.stagesWritten
+              ? "The M800 Pro cannot report its stored DPI, polling rate, LOD, debounce, or sleep back; values shown follow what OpenMouse last wrote."
+              : `The M800 Pro cannot report its stored settings back. The first DPI edit writes ${enabled} stages seeded from ${defaultStages.join(", ")} DPI.`;
     return {
       brand: "Delux",
       name: "Delux M800 Pro",
       batteryPercent: status.batteryPercent,
       batteryState: status.chargeState === 1 ? "Charging" : status.chargeState === 2 ? "Full" : "Discharging",
-      dpi: this.stages[stage]!,
-      dpiStages: this.stages.slice(0, enabled),
+      dpi: this.stagesUncertain ? 0 : this.stages[stage]!,
+      ...(this.stagesUncertain ? {} : { dpiStages: this.stages.slice(0, enabled) }),
       activeDpiStage: stage,
       dpiStageColors: this.dpiColors.slice(0, enabled),
       pollingRateHz: status.pollingRateHz ?? this.lastPollingRateHz ?? M802_DEFAULT_POLLING_HZ,
@@ -384,15 +390,29 @@ export class KmartHidClient {
     this.setButtonMapping = (button: string, action: string) => this.run(async () => {
       const buttonIndex = KMART_M802_BUTTON_NAMES.indexOf(button as KmartM802ButtonName);
       if (buttonIndex < 0) throw new Error(`Unknown Delux M800 Pro button "${button}".`);
+      const targetButton = button as KmartM802ButtonName;
       const code = kmartM802ButtonActionCode(action);
       if (!code) throw new Error(`Unsupported Delux M800 Pro button action "${action}".`);
-      const next = { ...this.buttonMappings, [button as KmartM802ButtonName]: action };
+      const next = { ...this.buttonMappings, [targetButton]: action };
       if (!Object.values(next).includes("Left click")) {
         throw new Error("Keep Left click on at least one button, or the mouse cannot click.");
       }
       this.requireVerifiedPath();
       await this.requireLinked();
+      // The mouse cannot report its stored button map; before writing a non-left-click
+      // action on a fresh session, anchor a verified Left click on hardware first so
+      // disabling a previously swapped button can never leave the mouse unable to click.
+      const hasOtherVerifiedLeftClick = [...this.verifiedLeftClickButtons].some((name) => name !== targetButton);
+      if (action !== "Left click" && !hasOtherVerifiedLeftClick) {
+        const anchor = KMART_M802_BUTTON_NAMES.find((name) => name !== targetButton && next[name] === "Left click")!;
+        const anchorIndex = KMART_M802_BUTTON_NAMES.indexOf(anchor);
+        const leftClickCode = kmartM802ButtonActionCode("Left click")!;
+        await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(anchorIndex, leftClickCode));
+        this.verifiedLeftClickButtons.add(anchor);
+      }
       await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(buttonIndex, code));
+      if (action === "Left click") this.verifiedLeftClickButtons.add(targetButton);
+      else this.verifiedLeftClickButtons.delete(targetButton);
       this.buttonMappings = next;
       return action;
     });
@@ -406,6 +426,7 @@ export class KmartHidClient {
         await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(index, code));
       }
       this.buttonMappings = { ...KMART_M802_DEFAULT_BUTTONS };
+      this.verifiedLeftClickButtons = new Set<KmartM802ButtonName>(["Left"]);
     });
     this.setM802Macro = (slot: number, events: readonly KmartM802MacroEvent[]) => this.run(async () => {
       const chunks = kmartMacroChunks(slot, events);
@@ -448,6 +469,7 @@ export class KmartHidClient {
     // Until the layout reads back, the mouse may hold either table, so
     // neither is shown as current if this write fails part-way.
     this.stagesWritten = false;
+    this.stagesUncertain = true;
     await this.write(KMART_COMMAND.dpiStages, kmartDpiStagesData(stages, activeStage, enabled, sensor));
     // DPI values cannot be read back, so this only catches a garbled or
     // rejected stage layout; the DPI shown afterwards is what was sent.
@@ -457,6 +479,7 @@ export class KmartHidClient {
     }
     this.stages = stages;
     this.stagesWritten = true;
+    this.stagesUncertain = false;
   }
 
   /** Writes were verified through the receiver only; the cable stays read-only until tested. */
