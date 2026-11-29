@@ -44,6 +44,7 @@ import {
   asusSetDpiRequest,
   asusSetLiftOffRequest,
   asusSetLightingRequest,
+  asusSetLightingSyncRequest,
   asusSetPollingRateRequest,
   asusSetProfileRequest,
   type AsusBattery,
@@ -95,6 +96,12 @@ function wait(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
+/** Delay before re-sending a command the firmware answered with `FF AA`. */
+const ASUS_WAKE_RETRY_MS = 40;
+
+/** `FF AA`: the mouse is asleep, out of range, or refused the request. */
+class AsusSleepError extends Error {}
+
 function hexByte(value: number): string {
   return value.toString(16).padStart(2, "0");
 }
@@ -122,6 +129,10 @@ export class AsusHidClient {
   private mouseProductId: number | null = null;
 
   private booster = false;
+
+  /** False keeps the LEDs on the onboard effect; true hands them to Aura Sync.
+   *  Firmware has no read-back, so this is session state only. */
+  private lightingSync = false;
 
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -197,47 +208,58 @@ export class AsusHidClient {
   private async exchange(request: Uint8Array, matchLength = 3, reportId = this.mouseReportId): Promise<Uint8Array> {
     return this.run(async () => {
       await this.open();
+      try {
+        return await this.exchangeOnce(request, matchLength, reportId);
+      } catch (error) {
+        if (!(error instanceof AsusSleepError)) throw error;
+        // The first command after an idle spell is often applied by the firmware but
+        // answered with FF AA while the mouse wakes up. One retry absorbs that; a
+        // second FF AA is a real refusal.
+        await wait(ASUS_WAKE_RETRY_MS);
+        return this.exchangeOnce(request, matchLength, reportId);
+      }
+    });
+  }
 
-      const payload = this.payload(request, reportId);
+  private exchangeOnce(request: Uint8Array, matchLength: number, reportId: number): Promise<Uint8Array> {
+    const payload = this.payload(request, reportId);
 
-      return new Promise<Uint8Array>((resolve, reject) => {
-        const cleanup = (): void => {
-          clearTimeout(timer);
-          this.device.removeEventListener("inputreport", listener);
-        };
+    return new Promise<Uint8Array>((resolve, reject) => {
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        this.device.removeEventListener("inputreport", listener);
+      };
 
-        const listener = (event: HIDInputReportEvent): void => {
-          if (event.reportId !== reportId) return;
+      const listener = (event: HIDInputReportEvent): void => {
+        if (event.reportId !== reportId) return;
 
-          const data = copyDataView(event.data);
-          if (data.length < payload.byteLength) return;
+        const data = copyDataView(event.data);
+        if (data.length < payload.byteLength) return;
 
-          // `FF AA` is the firmware's reply while asleep, out of range, or refusing a request.
-          if (data[0] === 0xff && data[1] === 0xaa) {
-            cleanup();
-            reject(new Error(`${this.label} is asleep or refused the request.`));
-            return;
-          }
-
-          for (let i = 0; i < matchLength; i++) {
-            if (data[i] !== request[i]) return;
-          }
-
+        if (data[0] === 0xff && data[1] === 0xaa) {
           cleanup();
-          resolve(data.subarray(0, payload.byteLength));
-        };
+          reject(new AsusSleepError(`${this.label} is asleep or refused the request.`));
+          return;
+        }
 
-        const timer = setTimeout(() => {
-          this.device.removeEventListener("inputreport", listener);
-          reject(new Error(`${this.label} did not answer the HID request.`));
-        }, RESPONSE_TIMEOUT_MS);
+        for (let i = 0; i < matchLength; i++) {
+          if (data[i] !== request[i]) return;
+        }
 
-        this.device.addEventListener("inputreport", listener);
+        cleanup();
+        resolve(data.subarray(0, payload.byteLength));
+      };
 
-        this.device.sendReport(reportId, payload).catch((error: unknown) => {
-          cleanup();
-          reject(error);
-        });
+      const timer = setTimeout(() => {
+        this.device.removeEventListener("inputreport", listener);
+        reject(new Error(`${this.label} did not answer the HID request.`));
+      }, RESPONSE_TIMEOUT_MS);
+
+      this.device.addEventListener("inputreport", listener);
+
+      this.device.sendReport(reportId, payload).catch((error: unknown) => {
+        cleanup();
+        reject(error);
       });
     });
   }
@@ -361,6 +383,7 @@ export class AsusHidClient {
       speed: null,
       brightness: Math.max(0, Math.min(100, Math.round((raw.brightness * 100) / brightnessMax))),
       brightnessLevels: BRIGHTNESS_LEVELS,
+      sync: this.model.lightingSync ? this.lightingSync : undefined,
     };
   }
 
@@ -481,6 +504,17 @@ export class AsusHidClient {
     return confirmed;
   }
 
+  /** Hands the LEDs to Aura Sync / Windows Dynamic Lighting (true) or back to the onboard effect (false). */
+  async setLightingSync(enabled: boolean): Promise<boolean> {
+    if (!this.model.lightingSync) {
+      throw new Error(`${this.model.name} has no lighting sync control.`);
+    }
+
+    await this.exchange(asusSetLightingSyncRequest(enabled));
+    this.lightingSync = enabled;
+    return enabled;
+  }
+
   async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
     const { model } = this;
     const zone = model.zones.indexOf(lighting.zone);
@@ -512,6 +546,12 @@ export class AsusHidClient {
       speed = 0x64;
     }
 
+    // Only firmware with the sync control understands 51 42; older models
+    // would see it as an unknown command.
+    if (model.lightingSync) {
+      // With sync on the effect is still stored, but Aura Sync drives the LEDs.
+      await this.exchange(asusSetLightingSyncRequest(this.lightingSync));
+    }
     await this.exchange(asusSetLightingRequest(model, zone, rawMode, brightness, red, green, blue, speed));
     await this.save();
 

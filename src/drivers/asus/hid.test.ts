@@ -245,6 +245,8 @@ class FakeAsusMouse {
   readonly model: AsusMouseModel;
   readonly sent: Uint8Array[] = [];
   asleep = false;
+  /** Answer the next N requests with FF AA, then behave normally. */
+  sleepReplies = 0;
   /** Wire DPI values; `(value + 1) * step`. */
   readonly dpi: number[];
   readonly colors: number[][];
@@ -303,7 +305,8 @@ class FakeAsusMouse {
 
   reply(p: Uint8Array): Uint8Array {
     const r = new Uint8Array(ASUS_REPORT_SIZE);
-    if (this.asleep) {
+    if (this.asleep || this.sleepReplies > 0) {
+      this.sleepReplies = Math.max(0, this.sleepReplies - 1);
       r.set([0xff, 0xaa]);
       return r;
     }
@@ -569,9 +572,74 @@ test("sends TUF Reactive as 0x03 on a 0-4 brightness scale", async () => {
   assert.equal(result.brightness, 50);
 });
 
+test("takes lighting control back before writing an effect", async () => {
+  const { fake, client } = connect(0x1b63);
+  const { lighting } = await client.readStatus();
+
+  await client.setLighting({ ...lighting!, mode: "Static", color: "#ff0000", brightness: 100 });
+
+  const sync = fake.sent.findIndex((frame) => frame[0] === 0x51 && frame[1] === 0x42);
+  const write = fake.sent.findIndex((frame) => frame[0] === 0x51 && frame[1] === 0x28);
+  assert.ok(sync >= 0, "expected a 51 42 control frame");
+  assert.ok(sync < write, "control must come before the lighting write");
+  assert.deepEqual([...fake.sent[sync].subarray(0, 5)], [0x51, 0x42, 0x00, 0x00, 0x00]);
+});
+
+test("Harpe Ace Mini exposes Gear Link's Battery mode", async () => {
+  const { fake, client } = connect(0x1b63);
+  const { lighting } = await client.readStatus();
+
+  assert.ok(lighting!.modes.includes("Battery"));
+  await client.setLighting({ ...lighting!, mode: "Battery", color: null, brightness: 100 });
+
+  assert.deepEqual(sentWith(fake, 0x51, 0x28)[0].slice(0, 6), [0x51, 0x28, 0x01, 0x00, 0x06, 0x64]);
+});
+
+test("hands lighting sync to the OS and back", async () => {
+  const { fake, client } = connect(0x1b63);
+  const { lighting } = await client.readStatus();
+
+  assert.equal(lighting!.sync, false);
+  assert.equal(await client.setLightingSync(true), true);
+  assert.equal((await client.readStatus()).lighting!.sync, true);
+  assert.deepEqual(sentWith(fake, 0x51, 0x42).at(-1)!.slice(0, 5), [0x51, 0x42, 0x00, 0x00, 0x01]);
+
+  assert.equal(await client.setLightingSync(false), false);
+  assert.equal((await client.readStatus()).lighting!.sync, false);
+});
+
+test("models without a sync control reject setLightingSync", async () => {
+  const { client } = connect(0x1a94);
+
+  await assert.rejects(client.setLightingSync(false), /no lighting sync/);
+});
+
+test("older models never send the sync control frame", async () => {
+  const { fake, client } = connect(0x1a94);
+  const { lighting } = await client.readStatus();
+
+  await client.setLighting({ ...lighting!, mode: "Static", color: "#00ff00", brightness: 50 });
+
+  assert.equal(sentWith(fake, 0x51, 0x42).length, 0);
+});
+
+test("the Omni-paired Mini is registered with lighting sync", () => {
+  assert.equal(ASUS_MICE.get(0x1b65)!.lightingSync, true);
+  assert.equal(ASUS_MICE.get(0x1b63)!.lightingSync, true);
+});
+
 test("fails fast when the mouse answers FF AA", async () => {
   const { fake, client } = connect(0x1a94);
   fake.asleep = true;
 
   await assert.rejects(client.readStatus(), /asleep/);
+});
+
+test("retries once when the first reply is FF AA", async () => {
+  const { fake, client } = connect(0x1a94);
+  fake.sleepReplies = 1;
+
+  const status = await client.readStatus();
+
+  assert.equal(status.brand, "ASUS");
 });

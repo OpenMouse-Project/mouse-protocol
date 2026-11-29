@@ -135,10 +135,14 @@ export interface MouseLighting {
   hardwareZoneId?: number;
   /** Lets the UI group individually painted cells into one physical surface. */
   group?: string;
+  /** True when Aura Sync / Windows Dynamic Lighting owns the LEDs; undefined when unsupported.
+   *  This is the app's selected owner, not a firmware read-back. */
+  sync?: boolean;
 }
 
 export type MouseLightingMode =
   | "Off"
+  | "Battery"
   | "Static"
   | "Cycling"
   | "Wave"

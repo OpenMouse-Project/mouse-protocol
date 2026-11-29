@@ -322,6 +322,15 @@ export function asusSetLightingRequest(
   return request(0x51, 0x28, zoneId(model, zone), 0x00, mode, brightness, red, green, blue, 0x00, 0x00, speed);
 }
 
+/**
+ * `51 42` hands the LEDs to the onboard effect (0) or back to Aura Sync /
+ * Windows Dynamic Lighting (1). Gear Link sends the 0 form before `51 28`;
+ * without it the firmware stores the effect but the system keeps the LEDs.
+ */
+export function asusSetLightingSyncRequest(enabled: boolean): Uint8Array {
+  return request(0x51, 0x42, 0x00, 0x00, enabled ? 0x01 : 0x00);
+}
+
 export function asusSaveRequest(): Uint8Array {
   return request(0x50, 0x03);
 }
