@@ -13,6 +13,7 @@ import {
   ASUS_VENDOR_ID,
   asusDecodeDpiXY,
   asusDecodeLighting,
+  asusDecodePowerInfo,
   asusDecodeProfile,
   asusDecodeSettings,
   asusOmniDecodeFirmware,
@@ -34,6 +35,7 @@ import {
   asusSetLiftOffRequest,
   asusSetLightingRequest,
   asusSetPollingRateRequest,
+  asusSetPowerConfigRequest,
   asusSetProfileRequest,
   type AsusMouseModel,
 } from "../../asus/index.ts";
@@ -275,6 +277,12 @@ class FakeAsusMouse {
   readonly zones: number[][];
   liftOff = 0;
   battery = 80;
+  /** Power-page block in the `12 07` reply. */
+  sleepCode = 2;
+  warningPercent = 10;
+  batteryVoltageMv = 4100;
+  batteryType = 0;
+  fullChargeEffect = true;
   booster = false;
 
   private listeners = new Set<(event: HIDInputReportEvent) => void>();
@@ -351,6 +359,17 @@ class FakeAsusMouse {
       r[7] = this.liftOff;
     } else if (command === 0x1207) {
       r[4] = this.battery;
+      r[5] = this.sleepCode;
+      r[6] = this.warningPercent;
+      r.set([this.batteryVoltageMv & 0xff, this.batteryVoltageMv >> 8], 7);
+      r[9] = 0;
+      r[10] = this.batteryType;
+      r[11] = this.fullChargeEffect ? 1 : 0;
+    } else if (command === 0x5137) {
+      this.sleepCode = p[4];
+      this.warningPercent = p[6];
+      this.batteryType = p[7];
+      this.fullChargeEffect = p[8] === 1;
     } else if (command === 0x5131) {
       if (p[2] < stages) {
         this.dpi[p[2]] = p[4] | (p[5] << 8);
@@ -664,6 +683,77 @@ test("older models never send the sync control frame", async () => {
 test("the Omni-paired Mini is registered with lighting sync", () => {
   assert.equal(ASUS_MICE.get(0x1b65)!.lightingSync, true);
   assert.equal(ASUS_MICE.get(0x1b63)!.lightingSync, true);
+});
+
+test("decodes the power page block from 12 07", () => {
+  const reply = packet("12 07 00 00 64 04 1e 04 10 01 01 00");
+  assert.deepEqual(asusDecodePowerInfo(reply), {
+    percent: 100,
+    charging: true,
+    voltageMv: 0x1004,
+    sleepMinutes: 10,
+    lowBatteryWarning: 30,
+    batteryType: 1,
+    fullChargeEffect: false,
+  });
+
+  reply[5] = 0xff;
+  assert.equal(asusDecodePowerInfo(reply).sleepMinutes, null);
+  reply[5] = 9;
+  assert.throws(() => asusDecodePowerInfo(reply), /Unknown ASUS sleep mode/);
+});
+
+test("builds the captured power configuration request", () => {
+  expectPrefix(
+    asusSetPowerConfigRequest({ sleepMinutes: 3, lowBatteryWarning: 20, batteryType: 0, fullChargeEffect: true }),
+    [0x51, 0x37, 0x00, 0x00, 0x02, 0x00, 0x14, 0x00, 0x01],
+  );
+  expectPrefix(
+    asusSetPowerConfigRequest({ sleepMinutes: null, lowBatteryWarning: 0, batteryType: 1, fullChargeEffect: false }),
+    [0x51, 0x37, 0x00, 0x00, 0xff, 0x00, 0x00, 0x01, 0x00],
+  );
+  assert.throws(
+    () => asusSetPowerConfigRequest({ sleepMinutes: 4, lowBatteryWarning: 10, batteryType: 0, fullChargeEffect: true }),
+    /sleep time/,
+  );
+  assert.throws(
+    () => asusSetPowerConfigRequest({ sleepMinutes: 3, lowBatteryWarning: 15, batteryType: 0, fullChargeEffect: true }),
+    /battery warning/,
+  );
+});
+
+test("writes, saves and reads the power configuration back", async () => {
+  const { fake, client } = connect(0x1b63);
+
+  const confirmed = await client.setPowerConfig({ sleepMinutes: 5, lowBatteryWarning: 30, fullChargeEffect: false });
+  assert.equal(confirmed.sleepMinutes, 5);
+  assert.equal(confirmed.lowBatteryWarning, 30);
+  assert.equal(confirmed.fullChargeEffect, false);
+  assert.equal(confirmed.batteryType, 0);
+
+  assert.deepEqual(sentWith(fake, 0x51, 0x37)[0].slice(0, 9), [0x51, 0x37, 0x00, 0x00, 0x03, 0x00, 0x1e, 0x00, 0x00]);
+  const writeIndex = fake.sent.findIndex((p) => p[0] === 0x51 && p[1] === 0x37);
+  const saveIndex = fake.sent.findIndex((p) => p[0] === 0x50 && p[1] === 0x03);
+  assert.ok(saveIndex > writeIndex, "expected a save after the power write");
+});
+
+test("the power page reports its current settings in the status", async () => {
+  const { client } = connect(0x1b63);
+  const status = await client.readStatus();
+
+  assert.equal(status.batteryPercent, 80);
+  assert.equal(status.batteryVoltageMv, 4100);
+  assert.equal(status.sleepTimeout, 180);
+  assert.equal(status.lowBatteryWarning, 10);
+  assert.equal(status.fullChargeEffect, true);
+  assert.deepEqual(status.ui?.powerSettings?.sleepMinutes, [1, 2, 3, 5, 10]);
+  assert.deepEqual(status.ui?.powerSettings?.lowBatteryWarnings, [0, 10, 20, 30, 40, 50]);
+});
+
+test("models without the power page reject setPowerConfig", async () => {
+  const { client } = connect(0x1a94);
+
+  await assert.rejects(client.setPowerConfig({ fullChargeEffect: false }), /no power settings/);
 });
 
 test("fails fast when the mouse answers FF AA", async () => {

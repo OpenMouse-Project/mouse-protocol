@@ -59,6 +59,15 @@ export interface MouseUiHints {
   /** Group the device's battery, DPI-indicator, and sleep controls on Overview. */
   powerOverview?: boolean;
   /**
+   * Gear Link-style power page controls: the battery warning levels and the
+   * sleep idle times (minutes) this firmware accepts. The presence of this
+   * object is what makes the power card render.
+   */
+  powerSettings?: {
+    sleepMinutes: readonly number[];
+    lowBatteryWarnings: readonly number[];
+  };
+  /**
    * Extra sentence appended to the connected status line, for drivers whose
    * connection is deliberately limited (e.g. why settings are unavailable).
    */
@@ -538,6 +547,8 @@ export interface MouseStatus {
   angleTuning?: number | null;
   wheelAcceleration?: boolean | null;
   lowBatteryWarning?: number | null;
+  /** Keep the LEDs lit once the battery finishes charging. */
+  fullChargeEffect?: boolean | null;
   remoteLedMode1?: number | null;
   remoteLedMode2?: number | null;
   dpiLedMode?: number | null;

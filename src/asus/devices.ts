@@ -55,6 +55,8 @@ export interface AsusMouseModel {
   debounce: boolean;
   liftOff: boolean;
   battery: boolean;
+  /** Firmware exposes Gear Link's power page (`51 37`): sleep, warning, charge effect. */
+  powerConfig?: boolean;
   /** Firmware exposes the -20..20 degree angle tuning field. */
   angleTuning?: boolean;
   /** Zone names in wire order. */
@@ -125,6 +127,7 @@ const HARPE_ACE_MINI = {
   maxDpi: 42_000,
   lightingModes: HARPE_ACE_MINI_MODES,
   lightingSync: true,
+  powerConfig: true,
   angleTuning: true,
 } as const;
 

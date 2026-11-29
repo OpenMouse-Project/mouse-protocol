@@ -73,6 +73,36 @@ export interface AsusBattery {
   charging: boolean;
 }
 
+/** Wire idle-time codes from Gear Link's power page, in minutes. */
+export const ASUS_SLEEP_MINUTES = [1, 2, 3, 5, 10] as const;
+
+/** `0xff` is Gear Link's "never". */
+const ASUS_SLEEP_NEVER = 0xff;
+
+/** Battery-warning lighting levels the power page offers; 0 turns it off. */
+export const ASUS_LOW_BATTERY_WARNINGS = [0, 10, 20, 30, 40, 50] as const;
+
+export interface AsusPowerInfo {
+  percent: number;
+  charging: boolean;
+  /** Pack voltage in millivolts. */
+  voltageMv: number;
+  /** Idle minutes before sleep; null when the mouse never sleeps. */
+  sleepMinutes: number | null;
+  lowBatteryWarning: number;
+  /** 0 for dry cells, 1 for rechargeable. Written back unchanged. */
+  batteryType: number;
+  /** Keep the LEDs on once charging completes. */
+  fullChargeEffect: boolean;
+}
+
+export interface AsusPowerConfig {
+  sleepMinutes: number | null;
+  lowBatteryWarning: number;
+  batteryType: number;
+  fullChargeEffect: boolean;
+}
+
 export type AsusRgb = readonly [number, number, number];
 
 /** Rate, debounce and angle snapping follow the DPI stages in the settings block. */
@@ -228,6 +258,32 @@ export function asusDecodeBattery(data: Uint8Array): AsusBattery {
   };
 }
 
+/**
+ * `12 07` also carries the power page's settings: idle time in byte 5, the
+ * warning level in byte 6, pack voltage in 7-8, and the charge effect in 11.
+ */
+export function asusDecodePowerInfo(data: Uint8Array): AsusPowerInfo {
+  requirePrefix(data, [0x12, 0x07], "ASUS power", 12);
+
+  const sleepCode = data[5];
+  const sleepMinutes = sleepCode === ASUS_SLEEP_NEVER
+    ? null
+    : ASUS_SLEEP_MINUTES[sleepCode];
+  if (sleepMinutes === undefined) {
+    throw new Error(`Unknown ASUS sleep mode ${sleepCode}.`);
+  }
+
+  return {
+    percent: data[4],
+    charging: data[9] === 1,
+    voltageMv: readUint16LE(data, 7),
+    sleepMinutes,
+    lowBatteryWarning: data[6],
+    batteryType: data[10],
+    fullChargeEffect: data[11] === 1,
+  };
+}
+
 /* ---------------------------------
  * READ REQUESTS
  * --------------------------------- */
@@ -258,6 +314,11 @@ export function asusReadLightingRequest(model: AsusMouseModel, zone: number): Ui
 
 export function asusReadBatteryRequest(): Uint8Array {
   return request(0x12, 0x07);
+}
+
+/** Same reply as the battery read; the power page decodes the extra fields. */
+export function asusReadPowerInfoRequest(): Uint8Array {
+  return asusReadBatteryRequest();
 }
 
 /* ---------------------------------
@@ -354,6 +415,41 @@ export function asusSetLightingRequest(
  */
 export function asusSetLightingSyncRequest(enabled: boolean): Uint8Array {
   return request(0x51, 0x42, 0x00, 0x00, enabled ? 0x01 : 0x00);
+}
+
+/**
+ * Gear Link's power page writes the whole configuration each time:
+ * `51 37 00 00 <sleep> 00 <warning> <batteryType> <chargeEffect>`.
+ */
+export function asusSetPowerConfigRequest(config: AsusPowerConfig): Uint8Array {
+  const sleepCode = config.sleepMinutes === null
+    ? ASUS_SLEEP_NEVER
+    : (ASUS_SLEEP_MINUTES as readonly number[]).indexOf(config.sleepMinutes);
+  if (sleepCode === -1) {
+    throw new Error(
+      `ASUS sleep time must be ${ASUS_SLEEP_MINUTES.join(", ")} minutes or null (never).`,
+    );
+  }
+
+  if (!(ASUS_LOW_BATTERY_WARNINGS as readonly number[]).includes(config.lowBatteryWarning)) {
+    throw new Error(`ASUS battery warning must be one of: ${ASUS_LOW_BATTERY_WARNINGS.join(", ")}%.`);
+  }
+
+  if (config.batteryType !== 0 && config.batteryType !== 1) {
+    throw new Error("ASUS battery type must be 0 (dry cells) or 1 (rechargeable).");
+  }
+
+  return request(
+    0x51,
+    0x37,
+    0x00,
+    0x00,
+    sleepCode,
+    0x00,
+    config.lowBatteryWarning,
+    config.batteryType,
+    config.fullChargeEffect ? 0x01 : 0x00,
+  );
 }
 
 export function asusSaveRequest(): Uint8Array {

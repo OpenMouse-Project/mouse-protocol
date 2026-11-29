@@ -2,6 +2,7 @@ import type { AsusOmniDevice, AsusOmniInfo, MouseLighting, MouseLightingMode, Mo
 
 import {
   ASUS_DEBOUNCE_MS,
+  ASUS_LOW_BATTERY_WARNINGS,
   ASUS_MICE,
   ASUS_OMNI_KEYBOARDS,
   ASUS_OMNI_PRODUCT_ID,
@@ -11,6 +12,7 @@ import {
   ASUS_POLLING_RATES,
   ASUS_REPORT_ID,
   ASUS_REPORT_SIZE,
+  ASUS_SLEEP_MINUTES,
   ASUS_USAGE,
   ASUS_USAGE_PAGE,
   ASUS_VENDOR_ID,
@@ -24,13 +26,14 @@ import {
   asusOmniRebootRequest,
   asusOmniUnpairRequest,
   asusDecodeBattery,
+  asusDecodePowerInfo,
   asusDecodeDpiColors,
   asusDecodeDpiXY,
   asusDecodeLighting,
   asusDecodeLiftOffDistance,
   asusDecodeProfile,
   asusDecodeSettings,
-  asusReadBatteryRequest,
+  asusReadPowerInfoRequest,
   asusReadDpiColorsRequest,
   asusReadDpiXYRequest,
   asusReadLiftOffRequest,
@@ -47,12 +50,14 @@ import {
   asusSetLightingRequest,
   asusSetLightingSyncRequest,
   asusSetPollingRateRequest,
+  asusSetPowerConfigRequest,
   asusSetProfileRequest,
-  type AsusBattery,
   type AsusLightingEffect,
   type AsusLiftOffDistance,
   type AsusMouseModel,
   type AsusOmniSlot,
+  type AsusPowerConfig,
+  type AsusPowerInfo,
   type AsusProfile,
   type AsusRawLightingZone,
   type AsusRgb,
@@ -348,8 +353,16 @@ export class AsusHidClient {
     return asusDecodeLiftOffDistance(await this.exchange(asusReadLiftOffRequest(), 2));
   }
 
-  private async readBattery(): Promise<AsusBattery> {
-    return asusDecodeBattery(await this.exchange(asusReadBatteryRequest(), 2));
+  private async readBattery(): Promise<{ percent: number; charging: boolean; power: AsusPowerInfo | null }> {
+    const reply = await this.exchange(asusReadPowerInfoRequest(), 2);
+    return {
+      ...asusDecodeBattery(reply),
+      power: this.model.powerConfig ? asusDecodePowerInfo(reply) : null,
+    };
+  }
+
+  private async readPowerInfo(): Promise<AsusPowerInfo> {
+    return asusDecodePowerInfo(await this.exchange(asusReadPowerInfoRequest(), 2));
   }
 
   private async readLighting(): Promise<MouseLighting[]> {
@@ -521,6 +534,38 @@ export class AsusHidClient {
     return confirmed;
   }
 
+  /**
+   * Writes Gear Link's power page. The firmware keeps one configuration block,
+   * so any field left out of `change` keeps the value the mouse reports now.
+   */
+  async setPowerConfig(change: Partial<AsusPowerConfig>): Promise<AsusPowerInfo> {
+    if (!this.model.powerConfig) {
+      throw new Error(`The ${this.model.name} has no power settings.`);
+    }
+
+    const current = await this.readPowerInfo();
+    const config: AsusPowerConfig = {
+      sleepMinutes: change.sleepMinutes === undefined ? current.sleepMinutes : change.sleepMinutes,
+      lowBatteryWarning: change.lowBatteryWarning ?? current.lowBatteryWarning,
+      batteryType: change.batteryType ?? current.batteryType,
+      fullChargeEffect: change.fullChargeEffect ?? current.fullChargeEffect,
+    };
+
+    await this.exchange(asusSetPowerConfigRequest(config));
+    await this.save();
+
+    const confirmed = await this.readPowerInfo();
+    if (
+      confirmed.sleepMinutes !== config.sleepMinutes ||
+      confirmed.lowBatteryWarning !== config.lowBatteryWarning ||
+      confirmed.fullChargeEffect !== config.fullChargeEffect
+    ) {
+      throw new Error(`${this.model.name} did not retain the power settings.`);
+    }
+
+    return confirmed;
+  }
+
   /** Hands the LEDs to Aura Sync / Windows Dynamic Lighting (true) or back to the onboard effect (false). */
   async setLightingSync(enabled: boolean): Promise<boolean> {
     if (!this.model.lightingSync) {
@@ -612,9 +657,11 @@ export class AsusHidClient {
     const liftOffDistance = model.liftOff ? await this.readLiftOffDistance() : null;
     const lightingZones = await this.readLighting();
     const battery = model.battery ? await this.readBattery() : null;
+    const power = battery?.power ?? null;
 
     // The battery read answers 0% while the mouse is asleep.
     const batteryPercent = battery && battery.percent > 0 ? battery.percent : null;
+    const sleepTimeout = power ? (power.sleepMinutes === null ? 0 : power.sleepMinutes * 60) : null;
 
     return {
       brand: "ASUS",
@@ -630,6 +677,12 @@ export class AsusHidClient {
         hideSleepCard: true,
         hideMotionSync: true,
         hideRippleControl: true,
+        powerSettings: model.powerConfig
+          ? {
+            sleepMinutes: ASUS_SLEEP_MINUTES,
+            lowBatteryWarnings: ASUS_LOW_BATTERY_WARNINGS,
+          }
+          : undefined,
         angleTuningRange: model.angleTuning ? { min: -20, max: 20 } : undefined,
         angleTuningOnPerformance: model.angleTuning ? true : undefined,
         hideAdvancedAngleTuning: model.angleTuning ? true : undefined,
@@ -647,7 +700,11 @@ export class AsusHidClient {
       },
 
       batteryPercent,
+      batteryVoltageMv: power?.voltageMv ?? null,
       batteryState: battery?.charging ? "Charging" : batteryPercent !== null ? "Discharging" : "Unknown",
+      sleepTimeout,
+      lowBatteryWarning: power?.lowBatteryWarning ?? null,
+      fullChargeEffect: power?.fullChargeEffect ?? null,
 
       dpi: settings.dpiStages[profile.activeDpiStage],
       dpiStages: settings.dpiStages,
