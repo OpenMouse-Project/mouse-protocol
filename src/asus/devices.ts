@@ -55,6 +55,8 @@ export interface AsusMouseModel {
   debounce: boolean;
   liftOff: boolean;
   battery: boolean;
+  /** Firmware exposes the -20..20 degree angle tuning field. */
+  angleTuning?: boolean;
   /** Zone names in wire order. */
   zones: readonly string[];
   /** Wire byte for each effect the model offers, in display order. */
@@ -123,6 +125,7 @@ const HARPE_ACE_MINI = {
   maxDpi: 42_000,
   lightingModes: HARPE_ACE_MINI_MODES,
   lightingSync: true,
+  angleTuning: true,
 } as const;
 
 const TUF_M5 = {

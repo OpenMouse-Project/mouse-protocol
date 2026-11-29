@@ -50,6 +50,8 @@ export interface AsusSettings {
   pollingRateHz: number;
   debounceMs: number | null;
   angleSnapping: boolean;
+  /** Degrees, -20..20; null when the model has no angle tuning field. */
+  angleTuning?: number | null;
 }
 
 export interface AsusProfile {
@@ -77,6 +79,8 @@ export type AsusRgb = readonly [number, number, number];
 const FIELD_RATE = 0;
 const FIELD_DEBOUNCE = 1;
 const FIELD_SNAPPING = 2;
+/** Signed int16 degrees, captured from Gear Link's performance page. */
+const FIELD_ANGLE = 3;
 
 /** Wire zone ids by position. A model lists only the zones it has, so its index is not the id. */
 const ZONE_IDS: readonly string[] = ["Logo", "Scroll wheel", "Underglow"];
@@ -109,6 +113,11 @@ function readUint16LE(data: Uint8Array, offset: number): number {
   return data[offset] | (data[offset + 1] << 8);
 }
 
+function readInt16LE(data: Uint8Array, offset: number): number {
+  const raw = readUint16LE(data, offset);
+  return raw & 0x8000 ? raw - 0x10000 : raw;
+}
+
 function decodeDpi(model: AsusMouseModel, value: number): number {
   return (value + 1) * model.dpiStep;
 }
@@ -131,7 +140,13 @@ function requireStage(model: AsusMouseModel, stage: number): void {
 
 export function asusDecodeSettings(model: AsusMouseModel, data: Uint8Array, booster = false): AsusSettings {
   const rateOffset = settingOffset(model, FIELD_RATE);
-  requirePrefix(data, [0x12, 0x04, 0x00], "ASUS settings", settingOffset(model, FIELD_SNAPPING) + 1);
+  const angleOffset = settingOffset(model, FIELD_ANGLE);
+  requirePrefix(
+    data,
+    [0x12, 0x04, 0x00],
+    "ASUS settings",
+    model.angleTuning ? angleOffset + 2 : settingOffset(model, FIELD_SNAPPING) + 1,
+  );
 
   // Newer firmware keeps a polling-booster value in the high nibble. G-Helper reads it only when the booster is on.
   const boosterRaw = booster ? data[rateOffset] >> 4 : 0;
@@ -148,6 +163,7 @@ export function asusDecodeSettings(model: AsusMouseModel, data: Uint8Array, boos
     pollingRateHz,
     debounceMs: debounceRaw >= 0x02 && debounceRaw <= 0x07 ? debounceRaw * 4 + 4 : null,
     angleSnapping: data[settingOffset(model, FIELD_SNAPPING)] === 0x01,
+    ...(model.angleTuning ? { angleTuning: readInt16LE(data, angleOffset) } : {}),
   };
 }
 
@@ -285,6 +301,15 @@ export function asusSetProfileRequest(model: AsusMouseModel, profile: number): U
 
 export function asusSetAngleSnappingRequest(model: AsusMouseModel, enabled: boolean): Uint8Array {
   return request(0x51, 0x31, settingField(model, FIELD_SNAPPING), 0x00, enabled ? 0x01 : 0x00);
+}
+
+/** Gear Link writes signed int16 degrees (-20..20) and saves with 50 03. */
+export function asusSetAngleTuningRequest(degrees: number): Uint8Array {
+  if (!Number.isInteger(degrees) || degrees < -20 || degrees > 20) {
+    throw new Error("ASUS angle tuning must be an integer from -20 to 20 degrees.");
+  }
+  const raw = degrees < 0 ? degrees + 0x10000 : degrees;
+  return request(0x51, 0x31, 0x0b, 0x00, raw & 0xff, raw >> 8);
 }
 
 export function asusSetDebounceRequest(model: AsusMouseModel, milliseconds: number): Uint8Array {

@@ -28,6 +28,7 @@ import {
   asusSaveRequest,
   asusSetActiveDpiStageRequest,
   asusSetAngleSnappingRequest,
+  asusSetAngleTuningRequest,
   asusSetDebounceRequest,
   asusSetDpiRequest,
   asusSetLiftOffRequest,
@@ -192,6 +193,21 @@ test("decodes the booster polling value only when the booster is on", () => {
   assert.equal(asusDecodeSettings(HARPE_ACE, packet("12 04 00 00  0 0 0 0 0 0 0 0  63 00")).pollingRateHz, 1000);
 });
 
+test("decodes the Mini angle tuning from the settings block", () => {
+  const mini = ASUS_MICE.get(0x1b63)!;
+  const negative = packet("12 04 00 00 ff ff ff ff ff ff ff ff 03 00 02 00 00 00 ec ff");
+  const positive = packet("12 04 00 00 ff ff ff ff ff ff ff ff 03 00 02 00 00 00 14 00");
+
+  assert.equal(asusDecodeSettings(mini, negative).angleTuning, -20);
+  assert.equal(asusDecodeSettings(mini, positive).angleTuning, 20);
+});
+
+test("builds the captured angle tuning requests", () => {
+  assert.deepEqual([...asusSetAngleTuningRequest(-20).subarray(0, 6)], [0x51, 0x31, 0x0b, 0x00, 0xec, 0xff]);
+  assert.deepEqual([...asusSetAngleTuningRequest(20).subarray(0, 6)], [0x51, 0x31, 0x0b, 0x00, 0x14, 0x00]);
+  assert.throws(() => asusSetAngleTuningRequest(21), /-20 to 20/);
+});
+
 test("decodes the receiver pair list and firmware", () => {
   const omni = (hex: string): Uint8Array => packet(hex).subarray(0, ASUS_OMNI_REPORT_SIZE);
 
@@ -252,6 +268,8 @@ class FakeAsusMouse {
   readonly colors: number[][];
   /** Rate index, debounce, angle snapping. */
   readonly fields = [3, 7, 0];
+  /** Signed degrees in the settings block. */
+  angle = 0;
   profile = 0;
   stage = 1;
   readonly zones: number[][];
@@ -319,6 +337,7 @@ class FakeAsusMouse {
       // An X/Y model's plain block is left blank so only the X/Y read can supply DPI.
       if (!this.model.dpiXY) this.dpi.forEach((v, i) => r.set([v & 0xff, v >> 8], 4 + i * 2));
       this.fields.forEach((v, n) => { r[4 + stages * 2 + n * 2] = v; });
+      if (this.model.angleTuning) r.set([this.angle & 0xff, (this.angle >> 8) & 0xff], 4 + stages * 2 + 6);
     } else if (command === 0x1204 && p[2] === 0x02) {
       this.dpi.forEach((v, i) => r.set([v & 0xff, v >> 8, v & 0xff, v >> 8], 4 + i * 4));
     } else if (command === 0x1204 && p[2] === 0x03) {
@@ -336,6 +355,8 @@ class FakeAsusMouse {
       if (p[2] < stages) {
         this.dpi[p[2]] = p[4] | (p[5] << 8);
         if (this.model.dpiColors) this.colors[p[2]] = [p[6], p[7], p[8]];
+      } else if (p[2] === 0x0b) {
+        this.angle = ((p[4] | (p[5] << 8)) << 16) >> 16;
       } else if (p[2] === 0x09) {
         this.stage = p[4];
       } else {
@@ -612,6 +633,23 @@ test("models without a sync control reject setLightingSync", async () => {
   const { client } = connect(0x1a94);
 
   await assert.rejects(client.setLightingSync(false), /no lighting sync/);
+});
+
+test("writes, saves and reads angle tuning", async () => {
+  const { fake, client } = connect(0x1b63);
+
+  assert.equal(await client.setAngleTuning(-20), -20);
+  assert.deepEqual(sentWith(fake, 0x51, 0x31, 0x0b)[0].slice(0, 6), [0x51, 0x31, 0x0b, 0x00, 0xec, 0xff]);
+
+  const writeIndex = fake.sent.findIndex((p) => p[0] === 0x51 && p[1] === 0x31 && p[2] === 0x0b);
+  const saveIndex = fake.sent.findIndex((p) => p[0] === 0x50 && p[1] === 0x03);
+  assert.ok(saveIndex > writeIndex, "expected a save after the angle write");
+});
+
+test("models without angle tuning reject setAngleTuning", async () => {
+  const { client } = connect(0x1a94);
+
+  await assert.rejects(client.setAngleTuning(0), /no angle tuning/);
 });
 
 test("older models never send the sync control frame", async () => {

@@ -40,6 +40,7 @@ import {
   asusSaveRequest,
   asusSetActiveDpiStageRequest,
   asusSetAngleSnappingRequest,
+  asusSetAngleTuningRequest,
   asusSetDebounceRequest,
   asusSetDpiRequest,
   asusSetLiftOffRequest,
@@ -461,6 +462,22 @@ export class AsusHidClient {
     return enabled;
   }
 
+  async setAngleTuning(degrees: number): Promise<number> {
+    if (!this.model.angleTuning) {
+      throw new Error(`The ${this.model.name} has no angle tuning setting.`);
+    }
+
+    await this.exchange(asusSetAngleTuningRequest(degrees));
+    await this.save();
+
+    const confirmed = (await this.readSettings()).angleTuning;
+    if (confirmed !== degrees) {
+      throw new Error(`${this.model.name} did not retain the angle tuning setting.`);
+    }
+
+    return confirmed;
+  }
+
   async setDebounceTime(milliseconds: number): Promise<number> {
     if (!this.model.debounce) {
       throw new Error(`The ${this.model.name} has no debounce setting.`);
@@ -613,6 +630,9 @@ export class AsusHidClient {
         hideSleepCard: true,
         hideMotionSync: true,
         hideRippleControl: true,
+        angleTuningRange: model.angleTuning ? { min: -20, max: 20 } : undefined,
+        angleTuningOnPerformance: model.angleTuning ? true : undefined,
+        hideAdvancedAngleTuning: model.angleTuning ? true : undefined,
         dpiStageEditor: {
           maxStages: model.dpiStages,
           countEditable: false,
@@ -644,6 +664,7 @@ export class AsusHidClient {
 
       debounceMs: model.debounce ? settings.debounceMs : null,
       angleSnapping: settings.angleSnapping,
+      angleTuning: model.angleTuning ? settings.angleTuning : null,
 
       liftOffDistance,
       supportedLiftOffDistances: model.liftOff ? ["Low", "High"] : [],

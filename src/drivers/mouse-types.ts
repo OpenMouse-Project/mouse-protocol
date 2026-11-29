@@ -39,6 +39,12 @@ export interface MouseUiHints {
   hideSignalCard?: boolean;
   /** Hide auto-sleep when this protocol generation does not expose it. */
   hideSleepCard?: boolean;
+  /** Allowed angle tuning range in degrees; defaults to -30..30 in the UI. */
+  angleTuningRange?: { min: number; max: number };
+  /** Render angle tuning on the performance tab instead of the advanced card. */
+  angleTuningOnPerformance?: boolean;
+  /** Hide the advanced angle tuning row when it moved to performance. */
+  hideAdvancedAngleTuning?: boolean;
   /**
    * Render the advanced settings section for a driver outside the brands that
    * open it by default. The section is the only place the signal, debounce,
