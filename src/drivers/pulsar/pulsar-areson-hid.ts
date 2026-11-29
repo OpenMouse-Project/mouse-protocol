@@ -124,6 +124,14 @@ export class PulsarAresonHidClient extends PulsarHidClient {
     if (effect === undefined) throw new Error(`Unsupported Fallen lighting mode: ${String(lighting.mode)}.`);
     return await this.withDeviceControl(async () => {
       const current = fallenDecodeRgb(await this.readFlash(FALLEN_RGB_ADDRESS, FALLEN_RGB_RECORD_LENGTH));
+      // Omitted fields fall back to the stored record, so only trust it when
+      // its checksum holds. A request naming every field Steady or the chosen
+      // effect uses can still rewrite (and so repair) a corrupt record.
+      const complete = lighting.color != null && lighting.brightness != null
+        && (lighting.speed != null || effect === FALLEN_RGB_EFFECT.steady);
+      if (!current.checksumValid && !complete) {
+        throw new Error("The stored lighting record is corrupt; set colour, speed and brightness together to rewrite it.");
+      }
       const encoded = fallenEncodeRgb({
         effect,
         color: lighting.color ? hexToRgb(lighting.color) : current.color,

@@ -182,6 +182,22 @@ test("exposes the Fallen Pantera Pro's RGB zone and writes it", async () => {
   await assert.rejects(client.setLighting({ ...breathing, mode: "Spectrum" }));
 });
 
+test("only rewrites a corrupt Fallen lighting record from a complete request", async () => {
+  const { device, flash } = aresonDevice(0xfa7c, FALLEN_IDENTIFICATION);
+  const client = new PulsarAresonHidClient(device);
+  await client.readStatus();
+  flash[0xa6] ^= 0xff; // break the stored record's checksum
+  const corrupt = [...flash.slice(0xa0, 0xa7)];
+  const base = { zone: "Mouse", modes: [], color2: null, colorModes: [], dualColorModes: [], reactiveModes: [], speeds: [] };
+
+  await assert.rejects(client.setLighting({ ...base, mode: "Breathing single", color: "#00ff00", speed: 6, brightness: null }), /corrupt/);
+  assert.deepEqual([...flash.slice(0xa0, 0xa7)], corrupt);
+
+  const repaired = await client.setLighting({ ...base, mode: "Breathing single", color: "#00ff00", speed: 6, brightness: 60 });
+  assert.deepEqual([...flash.slice(0xa0, 0xa7)], [0x01, 0x00, 0xff, 0x00, 0x96, 0x96, 0x29]);
+  assert.equal(repaired.mode, "Breathing single");
+});
+
 test("leaves lighting alone on a Pulsar X2", async () => {
   const { device } = aresonDevice();
   const client = new PulsarAresonHidClient(device);
