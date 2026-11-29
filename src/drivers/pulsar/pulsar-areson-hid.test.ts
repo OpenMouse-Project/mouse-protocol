@@ -23,6 +23,8 @@ function aresonDevice(productId = 0xfa7c, identification: number[] | null = [0x0
   checked(4, 0); // stage 1 active
   checked(10, 1); // 1 mm
   flash.set(pulsarVgnEncodeDpi(800), 12);
+  // The Pantera Pro's factory lighting: Streaming, #ff00ff, speed 3, brightness 252.
+  flash.set([0x00, 0xff, 0x00, 0xff, 0x03, 0xfc, 0x58], 0xa0);
   let listener: ((event: HIDInputReportEvent) => void) | null = null;
   const commands: number[] = [];
   const answer = (request: Uint8Array): Uint8Array => {
@@ -152,4 +154,38 @@ test("identifies the Fallen Pantera Pro over its cable", async () => {
   assert.equal(status.name, "Fallen Pantera Pro");
   assert.match(status.connectionDetail ?? "", /^USB · Areson report 8 · CID 0x2A · MID 0x02/);
   assert.equal(client.getDpiOptions().at(-1), 26_000);
+});
+
+test("exposes the Fallen Pantera Pro's RGB zone and writes it", async () => {
+  const { device, flash } = aresonDevice(0xfa7c, FALLEN_IDENTIFICATION);
+  const client = new PulsarAresonHidClient(device);
+
+  const lighting = (await client.readStatus()).lighting!;
+  assert.equal(lighting.zone, "Mouse");
+  assert.deepEqual(lighting.modes, ["Static", "Breathing single", "Wave", "Neon", "Single color flow", "Breathing random", "Off"]);
+  assert.equal(lighting.mode, "Wave");
+  assert.equal(lighting.color, "#ff00ff");
+  assert.equal(lighting.speed, 8);
+  assert.equal(lighting.brightness, 100);
+
+  // Same bytes Fallen's software wrote for Steady green at brightness 6.
+  const steady = await client.setLighting({ ...lighting, mode: "Static", color: "#00ff00", brightness: 60 });
+  assert.deepEqual([...flash.slice(0xa0, 0xa7)], [0x02, 0x00, 0xff, 0x00, 0xff, 0x96, 0xbf]);
+  assert.equal(steady.mode, "Static");
+
+  // Switching mode keeps the slider levels, not the raw bytes.
+  const breathing = await client.setLighting({ ...steady, mode: "Breathing single", speed: 6 });
+  assert.deepEqual([...flash.slice(0xa0, 0xa7)], [0x01, 0x00, 0xff, 0x00, 0x96, 0x96, 0x29]);
+  assert.equal(breathing.speed, 6);
+  assert.equal(breathing.brightness, 60);
+
+  await assert.rejects(client.setLighting({ ...breathing, mode: "Spectrum" }));
+});
+
+test("leaves lighting alone on a Pulsar X2", async () => {
+  const { device } = aresonDevice();
+  const client = new PulsarAresonHidClient(device);
+  const status = await client.readStatus();
+  assert.equal(status.lighting, undefined);
+  await assert.rejects(client.setLighting({ zone: "Mouse", modes: [], mode: "Static", color: "#ffffff", color2: null, colorModes: [], dualColorModes: [], reactiveModes: [], speeds: [], speed: null }));
 });

@@ -335,7 +335,7 @@ export class PulsarHidClient {
     if (this.device.opened) await this.device.close();
   }
 
-  private async withDeviceControl<T>(operation: () => Promise<T>): Promise<T> {
+  protected async withDeviceControl<T>(operation: () => Promise<T>): Promise<T> {
     await this.setDeviceOnline(true);
     try {
       return await operation();
@@ -359,7 +359,7 @@ export class PulsarHidClient {
     if (enabled && response[5] !== 1) throw new Error("The Pulsar mouse is offline. Move it or click a button, then retry.");
   }
 
-  private async readFlash(address: number, length: number): Promise<Uint8Array> {
+  protected async readFlash(address: number, length: number): Promise<Uint8Array> {
     const result = new Uint8Array(length);
     for (let offset = 0; offset < length; offset += 10) {
       const count = Math.min(10, length - offset);
@@ -406,7 +406,7 @@ export class PulsarHidClient {
     return (await this.setVerifiedByte(address, enabled ? 1 : 0, label)) === 1;
   }
 
-  private async writeFlash(address: number, data: Uint8Array): Promise<void> {
+  protected async writeFlash(address: number, data: Uint8Array): Promise<void> {
     for (let offset = 0; offset < data.length; offset += 10) {
       const chunk = data.slice(offset, offset + 10);
       const packet = this.createPacket(COMMAND.writeFlashData);

@@ -151,7 +151,8 @@ export type MouseLightingMode =
   | "Cycling Flash"
   | "YOYO Ball"
   | "Single Flash"
-  | "Breathing Loop";
+  | "Breathing Loop"
+  | "Single color flow";
 
 export interface AtkStoredButton {
   id: "left" | "right" | "middle" | "back" | "forward" | "bottom";
