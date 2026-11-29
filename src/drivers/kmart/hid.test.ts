@@ -1,17 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { KmartHidClient } from "./hid.ts";
-import { KMART_COMMAND, KMART_REPORT_ID } from "@openmouse/protocol/kmart";
+import { deviceBrand } from "../registry.ts";
+import {
+  KMART_COMMAND, KMART_PAW3370_DPI_VALUES, KMART_REPORT_ID, KMART_SENSOR_PAW3370,
+  kmartButtonMappingData, kmartDebounceData, kmartDecodeStatus, kmartDpiColorsData, kmartDpiStagesData,
+  kmartLiftOffData, kmartLightingData, kmartMacroButtonAction, kmartMacroChunks, kmartPaw3370DpiCode,
+  kmartSleepData,
+} from "@openmouse/protocol/kmart";
 
 function device(options: {
   asleep?: boolean; ignoreWrites?: boolean; sensor?: number; productId?: number; stageByte?: number;
   staleReplies?: number; interval?: number; onSend?: () => Promise<void>;
+  modelTag?: [number, number, number, number, number]; chargeState?: number; battery?: number;
 } = {}) {
   let interval = options.interval ?? 8;
   let stageByte = options.stageByte ?? 0x36;
   let stale = options.staleReplies ?? 0;
   let pending: Uint8Array | null = null;
   const writes: Uint8Array[] = [];
+  const tag = options.modelTag ?? [0x4d, 0x33, 0x36, 0x31, 0x32];
   const hid = {
     vendorId: 0x248a,
     productId: options.productId ?? 0x5b2f,
@@ -29,7 +37,7 @@ function device(options: {
       writes.push(pending);
       await options.onSend?.();
       if (pending[4] === 1 && !options.ignoreWrites) {
-        if (pending[1] === KMART_COMMAND.pollingInterval) interval = pending[6]!;
+        if (pending[1] === KMART_COMMAND.pollingInterval && options.interval !== 0xff) interval = pending[6]!;
         if (pending[1] === KMART_COMMAND.dpiStages) stageByte = pending[6]!;
       }
     },
@@ -38,12 +46,25 @@ function device(options: {
       assert.ok(pending);
       // WebHID on some platforms prefixes the report ID; exercise that path.
       const reply = new Uint8Array(33);
-      reply.set([0x0c, 0x01, 0x20, options.asleep ? 2 : 0, stale-- > 0 ? (pending[3]! + 1) & 0xff : pending[3]!, 0x01, 0x10, 0x00, 0x4d, 0x33, 0x36, 0x31, 0x32,
-        0x01, 0x11, options.sensor ?? 0x25, stageByte, interval, 0x58, 0x00, 0xff, options.asleep ? 0 : 1]);
+      reply.set([0x0c, 0x01, 0x20, options.asleep ? 2 : 0, stale-- > 0 ? (pending[3]! + 1) & 0xff : pending[3]!, 0x01, 0x10, 0x00,
+        ...tag, 0x01, 0x11, options.sensor ?? 0x25, stageByte, interval,
+        options.battery ?? 0x58, options.chargeState ?? 0x00, 0xff, options.asleep ? 0 : 1]);
       return new DataView(reply.buffer);
     },
   } as unknown as HIDDevice;
   return { hid, writes };
+}
+
+function m800ProDevice(options: Parameters<typeof device>[0] = {}) {
+  return device({
+    modelTag: [0x4d, 0x38, 0x30, 0x32, 0x25], // "M802" + 0x25 captured on Delux M800 Pro
+    sensor: KMART_SENSOR_PAW3370,
+    stageByte: 0x25,
+    interval: 0xff,
+    battery: 0x64,
+    chargeState: 0x01,
+    ...options,
+  });
 }
 
 test("Kmart recognizes only the vendor feature collection", () => {
@@ -174,4 +195,202 @@ test("Kmart close waits for an in-flight operation", async () => {
   await read;
   await closed;
   assert.equal(hid.opened, false);
+});
+
+test("Delux M800 Pro (M802) status decodes live hardware capture and exposes Delux identity", async () => {
+  // Real 33-byte capture from Delux M800 Pro over 2.4 GHz receiver (248a:5b2f).
+  const captured = new Uint8Array([
+    0x0c, 0x01, 0x20, 0x00, 0x01, 0x01, 0x10, 0x00, 0x4d, 0x38, 0x30, 0x32, 0x25, 0x01, 0x00, 0x70,
+    0x25, 0xff, 0x64, 0x01, 0xff, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const decoded = kmartDecodeStatus(captured);
+  assert.equal(decoded.modelTag, "M802");
+  assert.equal(decoded.firmwareTag, "M802");
+  assert.equal(decoded.sensor, KMART_SENSOR_PAW3370);
+  assert.equal(decoded.activeStage, 1);
+  assert.equal(decoded.enabledStageCount, 5);
+  assert.equal(decoded.pollingRateHz, null);
+  assert.equal(decoded.batteryPercent, 100);
+  assert.equal(decoded.chargeState, 1);
+  assert.equal(decoded.linked, true);
+
+  const client = new KmartHidClient(m800ProDevice().hid);
+  const status = await client.readStatus();
+  assert.equal(status.brand, "Delux");
+  assert.equal(status.name, "Delux M800 Pro");
+  assert.equal(deviceBrand(client), "Delux");
+  assert.deepEqual(status.firmware, ["M802"]);
+  assert.equal(status.batteryPercent, 100);
+  assert.equal(status.batteryState, "Charging");
+  assert.equal(status.dpi, 800);
+  assert.equal(status.pollingRateHz, 1000);
+  assert.equal(status.liftOffDistance, "High");
+  assert.equal(status.debounceMs, 12);
+  assert.equal(status.sleepTimeout, 360);
+  assert.equal(status.activeDpiStage, 1);
+  assert.deepEqual(status.dpiStages, [400, 800, 1600, 3200, 6400]);
+  assert.deepEqual(status.supportedLiftOffDistances, ["Low", "High"]);
+  assert.equal(status.ui?.family, "delux-m800-pro");
+  assert.equal(status.ui?.valuesVerified, false);
+  assert.equal(status.ui?.settingsReady, true);
+  assert.equal(typeof client.setLiftOffDistance, "function");
+  assert.equal(typeof client.setDebounceTime, "function");
+  assert.equal(typeof client.setSleepTimeout, "function");
+  assert.equal(typeof client.setDpiStageValue, "function");
+  assert.equal(typeof client.setDpiStageColor, "function");
+  assert.equal(typeof client.setLighting, "function");
+  assert.equal(status.lighting?.zone, "Mouse");
+  assert.equal(status.lighting?.writeOnly, true);
+  assert.equal(status.dpiStageColors?.length, 5);
+  assert.equal(client.getDpiOptions().length, KMART_PAW3370_DPI_VALUES.length);
+
+  // Kmart M3612 must never gain M802-only methods.
+  const kmartClient = new KmartHidClient(device().hid);
+  await kmartClient.readStatus();
+  assert.equal(deviceBrand(kmartClient), "Kmart");
+  assert.equal(kmartClient.setLiftOffDistance, undefined);
+  assert.equal(kmartClient.setDebounceTime, undefined);
+  assert.equal(kmartClient.setSleepTimeout, undefined);
+  assert.equal(kmartClient.setLighting, undefined);
+  assert.equal(kmartClient.setDpiStageColor, undefined);
+});
+
+test("Delux M800 Pro PAW3370 DPI codec encodes 50-10000 step 50 and 10100-19000 step 100", () => {
+  assert.equal(kmartPaw3370DpiCode(50), 0);
+  assert.equal(kmartPaw3370DpiCode(400), 7);
+  assert.equal(kmartPaw3370DpiCode(800), 15);
+  assert.equal(kmartPaw3370DpiCode(10_000), 199);
+  assert.equal(kmartPaw3370DpiCode(10_100), 200);
+  assert.equal(kmartPaw3370DpiCode(19_000), 289);
+  assert.throws(() => kmartPaw3370DpiCode(25), RangeError);
+  assert.throws(() => kmartPaw3370DpiCode(10_050), RangeError);
+  assert.throws(() => kmartPaw3370DpiCode(19_100), RangeError);
+
+  const data = kmartDpiStagesData([400, 800, 1600, 3200, 6400], 1, 5, KMART_SENSOR_PAW3370);
+  assert.deepEqual(data.slice(0, 12), [0x25, 0x1f, 7, 0, 15, 0, 31, 0, 63, 0, 127, 0]);
+  assert.deepEqual(kmartLiftOffData("Low"), [1]);
+  assert.deepEqual(kmartLiftOffData("High"), [2]);
+  assert.deepEqual(kmartDebounceData(12), [12]);
+  assert.throws(() => kmartDebounceData(5), RangeError);
+  assert.throws(() => kmartDebounceData(32), RangeError);
+  assert.deepEqual(kmartSleepData(300), [5, 0]);
+  assert.throws(() => kmartSleepData(120), RangeError);
+  assert.throws(() => kmartSleepData(660), RangeError);
+
+  assert.deepEqual(kmartDpiColorsData(["#ff0000", "#00ff00"]).slice(0, 9), [255, 0, 0, 0, 255, 0, 255, 255, 255]);
+  assert.deepEqual(kmartLightingData({ mode: "Off", brightness: 100, speed: 2 }), [0, 0x42]);
+  assert.deepEqual(kmartLightingData({ mode: "Static", color: "#112233", brightness: 75, speed: 1 }), [3, 0x31, 0x11, 0x22, 0x33]);
+  assert.deepEqual(kmartLightingData({ mode: "Breathing single", color: "#00ff80", brightness: 50, speed: 3 }), [2, 0x23, 1, 0x00, 0xff, 0x80]);
+  assert.deepEqual(kmartLightingData({ mode: "Cycling", brightness: 100, speed: 2 }), [1, 0x42, 0]);
+  assert.deepEqual(kmartLightingData({ mode: "Wave", brightness: 25, speed: 1 }), [9, 0x11]);
+});
+
+test("Delux M800 Pro writes DPI stages, polling rate, LOD, debounce, and sleep", async () => {
+  const { hid, writes } = m800ProDevice();
+  const client = new KmartHidClient(hid);
+  await client.readStatus();
+
+  assert.equal(await client.setPollingRate(500), 500);
+  assert.ok(writes.some((report) => report[1] === KMART_COMMAND.pollingInterval && report[6] === 2));
+  assert.equal((await client.readStatus()).pollingRateHz, 500);
+
+  assert.equal(await client.setDpiStageValue!(1, 1250), 1250);
+  const dpiWrite = writes.find((report) => report[1] === KMART_COMMAND.dpiStages)!;
+  assert.deepEqual([...dpiWrite.slice(4, 16)], [1, 18, 0x25, 0x1f, 7, 0, 24, 0, 31, 0, 63, 0]);
+  assert.equal((await client.readStatus()).dpi, 1250);
+
+  assert.equal(await client.setActiveDpiStage!(2), 2);
+  assert.equal((await client.readStatus()).activeDpiStage, 2);
+
+  assert.equal(await client.setDpiStageCount!(4), 4);
+  assert.equal((await client.readStatus()).dpiStages?.length, 4);
+
+  assert.equal(await client.setLiftOffDistance!("Low"), "Low");
+  assert.ok(writes.some((report) => report[1] === KMART_COMMAND.liftOff && report[5] === 1 && report[6] === 1));
+
+  assert.equal(await client.setDebounceTime!(8), 8);
+  assert.ok(writes.some((report) => report[1] === KMART_COMMAND.debounce && report[5] === 1 && report[6] === 8));
+
+  assert.equal(await client.setSleepTimeout!(360), 360);
+  assert.ok(writes.some((report) => report[1] === KMART_COMMAND.power && report[5] === 2 && report[6] === 6 && report[7] === 0));
+
+  assert.equal(await client.setDpiStageColor!(1, "#00FF80"), "#00ff80");
+  assert.ok(writes.some((report) => report[1] === KMART_COMMAND.dpiColors && report[5] === 24 && report[9] === 0x00 && report[10] === 0xff && report[11] === 0x80));
+
+  const lit = await client.setLighting!({ mode: "Static", color: "#123456", brightness: 75, speed: 2 });
+  assert.equal(lit.mode, "Static");
+  assert.equal(lit.color, "#123456");
+  assert.ok(writes.some((report) => report[1] === KMART_COMMAND.lighting && report[5] === 5 && report[6] === 3 && report[7] === 0x32 && report[8] === 0x12 && report[9] === 0x34 && report[10] === 0x56));
+
+  const after = await client.readStatus();
+  assert.equal(after.liftOffDistance, "Low");
+  assert.equal(after.debounceMs, 8);
+  assert.equal(after.sleepTimeout, 360);
+  assert.equal(after.dpiStageColors?.[1], "#00ff80");
+  assert.equal(after.lighting?.mode, "Static");
+  assert.equal(after.lighting?.color, "#123456");
+  assert.equal(after.lighting?.brightness, 75);
+});
+
+test("Delux M800 Pro button remapping enforces left-click guard, resets defaults, and encodes macros", async () => {
+  const { hid, writes } = m800ProDevice();
+  const client = new KmartHidClient(hid);
+  const initial = await client.readStatus();
+  assert.equal(initial.buttonMappings?.Left, "Left click");
+  assert.equal(initial.buttonMappings?.DPI, "DPI cycle");
+  assert.ok((initial.buttonOptions?.length ?? 0) >= 20);
+
+  // Refuses removing Left click from all buttons.
+  await assert.rejects(() => client.setButtonMapping!("Left", "Disabled"), /Keep Left click/);
+
+  // Remaps Forward button to Play / Pause (0x80, 0xcd, 0x00) on index 4.
+  assert.equal(await client.setButtonMapping!("Forward", "Play / Pause"), "Play / Pause");
+  assert.ok(writes.some((report) =>
+    report[1] === KMART_COMMAND.buttons && report[5] === 4
+    && report[6] === 4 && report[7] === 0x80 && report[8] === 0xcd && report[9] === 0x00));
+  assert.equal((await client.readStatus()).buttonMappings?.Forward, "Play / Pause");
+
+  // Reset restores all 6 factory buttons.
+  const beforeReset = writes.length;
+  await client.resetButtonMappings!();
+  const resetWrites = writes.slice(beforeReset).filter((report) => report[1] === KMART_COMMAND.buttons);
+  assert.equal(resetWrites.length, 6);
+  assert.equal((await client.readStatus()).buttonMappings?.Forward, "Forward");
+
+  // Codec: button & macro chunks (10 events = 30 bytes -> 2 chunks: 0x02 and 0x12).
+  assert.deepEqual(kmartButtonMappingData(0, [0x10, 0x01, 0x00]), [0, 0x10, 0x01, 0x00]);
+  assert.deepEqual(kmartMacroButtonAction(3, 2), [0x90, 0x23, 2]);
+  const events = Array.from({ length: 10 }, (_, i) => ({
+    kind: 3 as const,
+    release: i % 2 === 1,
+    delayMs: 25,
+    code: 0x04,
+  }));
+  const chunks = kmartMacroChunks(2, events);
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0]!.chunk, 0x02);
+  assert.equal(chunks[0]!.data.length, 26);
+  assert.equal(chunks[0]!.data[0], 2);
+  assert.equal(chunks[1]!.chunk, 0x12);
+  assert.equal(chunks[1]!.data.length, 6);
+  await client.setM802Macro!(2, events);
+  assert.ok(writes.some((report) => report[1] === KMART_COMMAND.macro && report[4] === 0x02 && report[5] === 26));
+  assert.ok(writes.some((report) => report[1] === KMART_COMMAND.macro && report[4] === 0x12 && report[5] === 6));
+});
+
+test("Delux M800 Pro refuses writes when asleep or over unverified wired PID", async () => {
+  const wired = m800ProDevice({ productId: 0x5b2e });
+  const wiredClient = new KmartHidClient(wired.hid);
+  const wiredStatus = await wiredClient.readStatus();
+  assert.equal(wiredStatus.brand, "Delux");
+  assert.equal(wiredStatus.connectionType, "Wired");
+  assert.equal(wiredStatus.ui?.settingsReady, false);
+  await assert.rejects(() => wiredClient.setPollingRate(1000), /not verified yet/);
+  await assert.rejects(() => wiredClient.setLiftOffDistance!("Low"), /not verified yet/);
+
+  const asleep = m800ProDevice({ asleep: true });
+  const asleepClient = new KmartHidClient(asleep.hid);
+  await asleepClient.readStatus();
+  await assert.rejects(() => asleepClient.setDebounceTime!(8), /asleep/);
+  await assert.rejects(() => asleepClient.setSleepTimeout!(300), /asleep/);
 });

@@ -1,8 +1,15 @@
-import type { MouseStatus } from "../mouse-types.ts";
+import type { MouseLighting, MouseStatus } from "../mouse-types.ts";
 import {
-  KMART_COMMAND, KMART_DPI_STAGE_COUNT, KMART_PMW3325_DPI_VALUES, KMART_POLLING_RATES, KMART_PRODUCT_IDS,
-  KMART_RECEIVER_PRODUCT_ID, KMART_REPORT_ID, KMART_WIRED_PRODUCT_ID, KMART_SENSOR_PMW3325, KMART_USAGE, KMART_USAGE_PAGE,
-  KMART_VENDOR_ID, kmartDecodeStatus, kmartDpiStagesData, kmartPayload, kmartPollingInterval, kmartRequest,
+  KMART_COMMAND, KMART_DPI_STAGE_COUNT, KMART_M802_BUTTON_ACTIONS, KMART_M802_BUTTON_NAMES,
+  KMART_M802_DEBOUNCE_OPTIONS, KMART_M802_DEFAULT_BUTTONS, KMART_M802_DEFAULT_DPI_COLORS,
+  KMART_M802_LIFT_OFF_LEVELS, KMART_M802_LIGHTING_BRIGHTNESS_LEVELS, KMART_M802_LIGHTING_MODES,
+  KMART_M802_LIGHTING_SPEEDS, KMART_M802_SLEEP_OPTIONS, KMART_MODEL_DELUX_M800_PRO, KMART_PMW3325_DPI_VALUES,
+  KMART_POLLING_RATES, KMART_PRODUCT_IDS, KMART_RECEIVER_PRODUCT_ID, KMART_REPORT_ID,
+  KMART_SENSOR_PMW3325, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID, KMART_WIRED_PRODUCT_ID,
+  kmartButtonMappingData, kmartDebounceData, kmartDecodeStatus, kmartDpiColorsData, kmartDpiStagesData,
+  kmartDpiValuesForSensor, kmartLiftOffData, kmartLightingData, kmartM802ButtonActionCode, kmartMacroChunks,
+  kmartParseHexColor, kmartPayload, kmartPollingInterval, kmartRequest, kmartSleepData,
+  type KmartLiftOffLevel, type KmartLightingMode, type KmartM802ButtonName, type KmartM802MacroEvent,
   type KmartStatus,
 } from "@openmouse/protocol/kmart";
 
@@ -13,6 +20,12 @@ const WRITE_PAUSE_MS = 60;
 const STATUS_ATTEMPTS = 3;
 /** The mouse keeps no readable copy of its DPI ladder, so the driver remembers the last one it wrote. */
 const DEFAULT_STAGES = [400, 800, 1600, 2400, 3200, 6400];
+/** Factory defaults for Delux M800 Pro (M802), shown with `valuesVerified: false` until written. */
+const M802_DEFAULT_STAGES = [400, 800, 1600, 3200, 6400, 12800];
+const M802_DEFAULT_POLLING_HZ = 1000;
+const M802_DEFAULT_LIFT_OFF: KmartLiftOffLevel = "High";
+const M802_DEFAULT_DEBOUNCE_MS = 12;
+const M802_DEFAULT_SLEEP_SECONDS = 360;
 
 function hasControlCollection(collections: readonly HIDCollectionInfo[]): boolean {
   return collections.some((collection) =>
@@ -23,7 +36,16 @@ function hasControlCollection(collections: readonly HIDCollectionInfo[]): boolea
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Feature-report client for the Kmart 43499755 wireless gaming mouse. */
+/**
+ * Feature-report client for XCTECH 0x248a:0x5b2e/0x5b2f gaming mice:
+ * - Kmart 43499755 (model tag "M361*", sensor 0x25 PMW3325)
+ * - Delux M800 Pro (model tag "M802", sensor 0x70 PAW3370/M802)
+ *
+ * Both models share the USB IDs, receiver product string, and 32-byte
+ * report-0x0c framing, so the client reads the status reply's model tag first
+ * and exposes M802-only controls (DPI stage editor, LOD, debounce, sleep) only
+ * after confirming an M802 device.
+ */
 export class KmartHidClient {
   readonly device: HIDDevice;
   private queue: Promise<unknown> = Promise.resolve();
@@ -31,6 +53,41 @@ export class KmartHidClient {
   private stages: number[] = [...DEFAULT_STAGES];
   /** The mouse cannot report its DPI table; only stages this session wrote are known. */
   private stagesWritten = false;
+  private detectedBrand: "Kmart" | "Delux" = "Kmart";
+  private isM802 = false;
+  private sensor = KMART_SENSOR_PMW3325;
+  private lastPollingRateHz: number | null = null;
+  private lastLiftOffDistance: KmartLiftOffLevel | null = null;
+  private lastDebounceMs: number | null = null;
+  private lastSleepTimeout: number | null = null;
+  private dpiColors: string[] = [...KMART_M802_DEFAULT_DPI_COLORS];
+  private buttonMappings: Record<KmartM802ButtonName, string> = { ...KMART_M802_DEFAULT_BUTTONS };
+  private lightingState: { mode: KmartLightingMode; color: string; brightness: number; speed: number } = {
+    mode: "Static",
+    color: "#ff0000",
+    brightness: 100,
+    speed: 2,
+  };
+
+  /** M802-only controls attached once `M802` is confirmed on the wire. */
+  getDebounceOptions?: () => readonly number[];
+  getSleepOptions?: () => number[];
+  getButtonOptions?: () => string[];
+  getButtonMappings?: () => Record<string, string>;
+  getDefaultButtonMappings?: () => Record<string, string>;
+  setDpiStageValue?: (stage: number, dpi: number) => Promise<number>;
+  setActiveDpiStage?: (stage: number) => Promise<number>;
+  setDpiStageCount?: (count: number) => Promise<number>;
+  setDpiStageColor?: (stage: number, color: string) => Promise<string>;
+  setLiftOffDistance?: (level: KmartLiftOffLevel) => Promise<KmartLiftOffLevel>;
+  setDebounceTime?: (ms: number) => Promise<number>;
+  setSleepTimeout?: (seconds: number) => Promise<number>;
+  setButtonMapping?: (button: string, action: string) => Promise<string>;
+  resetButtonMappings?: () => Promise<void>;
+  setM802Macro?: (slot: number, events: readonly KmartM802MacroEvent[]) => Promise<void>;
+  setLighting?: (
+    lighting: Pick<MouseLighting, "mode"> & Partial<Pick<MouseLighting, "zone" | "color" | "brightness" | "speed">>,
+  ) => Promise<MouseLighting>;
 
   constructor(device: HIDDevice) { this.device = device; }
 
@@ -41,9 +98,13 @@ export class KmartHidClient {
       && (device.collections.length === 0 || hasControlCollection(device.collections));
   }
 
+  deviceBrand(): "Kmart" | "Delux" { return this.detectedBrand; }
+
   get pollIntervalMs(): number { return 30_000; }
 
-  getDpiOptions(): number[] { return [...KMART_PMW3325_DPI_VALUES]; }
+  getDpiOptions(): number[] {
+    return [...(kmartDpiValuesForSensor(this.sensor) ?? KMART_PMW3325_DPI_VALUES)];
+  }
 
   getSupportedPollingRates(): number[] { return [...KMART_POLLING_RATES]; }
 
@@ -60,11 +121,17 @@ export class KmartHidClient {
   async readStatus(): Promise<MouseStatus> {
     return this.run(async () => {
       const status = await this.queryStatus();
-      // MouseStatus has no unknown polling rate, so fail rather than invent 125 Hz.
-      if (status.pollingRateHz === null) throw new Error("Kmart reported an unrecognised polling interval.");
+      this.applyModelIdentity(status);
       const receiver = this.device.productId === KMART_RECEIVER_PRODUCT_ID;
-      const stage = Math.min(status.activeStage, this.stages.length - 1);
       const asleep = receiver && !status.linked;
+
+      if (this.isM802) {
+        return this.buildM802Status(status, receiver, asleep);
+      }
+
+      // MouseStatus has no unknown polling rate on Kmart, so fail rather than invent 125 Hz.
+      if (status.pollingRateHz === null) throw new Error("Kmart reported an unrecognised polling interval.");
+      const stage = Math.min(status.activeStage, this.stages.length - 1);
       const note = !receiver
         ? "Changes over the USB cable are not verified yet; connect through the 2.4 GHz receiver to change settings."
         : asleep
@@ -103,31 +170,21 @@ export class KmartHidClient {
 
   /** Sets the active stage's DPI, keeping the other stages the driver last wrote. */
   async setDpi(dpi: number): Promise<number> {
-    if (!KMART_PMW3325_DPI_VALUES.includes(dpi)) throw new RangeError(`DPI ${dpi} is not supported by this mouse.`);
     return this.run(async () => {
       this.requireVerifiedPath();
       const status = await this.requireLinked();
-      if (status.sensor !== KMART_SENSOR_PMW3325) {
-        throw new Error(`Kmart sensor 0x${status.sensor.toString(16)} has no verified DPI table.`);
+      this.applyModelIdentity(status);
+      const dpiValues = kmartDpiValuesForSensor(status.sensor);
+      if (!dpiValues) {
+        throw new Error(`${this.detectedBrand} sensor 0x${status.sensor.toString(16)} has no verified DPI table.`);
       }
+      if (!dpiValues.includes(dpi)) throw new RangeError(`DPI ${dpi} is not supported by this mouse.`);
       // Keep the device's own enabled-stage count instead of forcing all six on.
-      const enabled = status.enabledStageCount >= 1 && status.enabledStageCount <= KMART_DPI_STAGE_COUNT
-        ? status.enabledStageCount : KMART_DPI_STAGE_COUNT;
+      const enabled = this.clampedStageCount(status);
       const stage = Math.min(status.activeStage, enabled - 1);
       const stages = [...this.stages];
       stages[stage] = dpi;
-      // Until the layout reads back, the mouse may hold either table, so
-      // neither is shown as current if this write fails part-way.
-      this.stagesWritten = false;
-      await this.write(KMART_COMMAND.dpiStages, kmartDpiStagesData(stages, stage, enabled));
-      // DPI values cannot be read back, so this only catches a garbled or
-      // rejected stage layout; the DPI shown afterwards is what was sent.
-      const confirmed = await this.queryStatus();
-      if (confirmed.activeStage !== stage || confirmed.enabledStageCount !== enabled) {
-        throw new Error("Kmart DPI-stage write did not persist.");
-      }
-      this.stages = stages;
-      this.stagesWritten = true;
+      await this.writeDpiTable(stages, stage, enabled, status.sensor);
       return dpi;
     });
   }
@@ -136,12 +193,270 @@ export class KmartHidClient {
     const interval = kmartPollingInterval(rate);
     return this.run(async () => {
       this.requireVerifiedPath();
-      await this.requireLinked();
+      const before = await this.requireLinked();
+      this.applyModelIdentity(before);
       await this.write(KMART_COMMAND.pollingInterval, [interval]);
-      const confirmed = (await this.queryStatus()).pollingRateHz;
-      if (confirmed !== rate) throw new Error("Kmart polling-rate write did not persist.");
+      const confirmed = await this.queryStatus();
+      if (this.isM802) {
+        if (!confirmed.linked) throw new Error("Delux M800 Pro disconnected while setting polling rate.");
+        this.lastPollingRateHz = rate;
+        return rate;
+      }
+      if (confirmed.pollingRateHz !== rate) throw new Error("Kmart polling-rate write did not persist.");
       return rate;
     });
+  }
+
+  private buildM802Status(status: KmartStatus, receiver: boolean, asleep: boolean): MouseStatus {
+    const enabled = this.clampedStageCount(status);
+    const stage = Math.min(status.activeStage, enabled - 1);
+    const dpiValues = kmartDpiValuesForSensor(status.sensor);
+    const defaultStages = M802_DEFAULT_STAGES.slice(0, enabled);
+    const note = !receiver
+      ? "Changes over the USB cable are not verified yet; connect through the 2.4 GHz receiver to change settings."
+      : asleep
+        ? "The mouse is asleep. Move it to change settings."
+        : !dpiValues
+          ? "This sensor has no verified DPI table, so only polling rate, LOD, debounce, and sleep can be changed."
+          : this.stagesWritten
+            ? "The M800 Pro cannot report its stored DPI, polling rate, LOD, debounce, or sleep back; values shown follow what OpenMouse last wrote."
+            : `The M800 Pro cannot report its stored settings back. The first DPI edit writes ${enabled} stages seeded from ${defaultStages.join(", ")} DPI.`;
+    return {
+      brand: "Delux",
+      name: "Delux M800 Pro",
+      batteryPercent: status.batteryPercent,
+      batteryState: status.chargeState === 1 ? "Charging" : status.chargeState === 2 ? "Full" : "Discharging",
+      dpi: this.stages[stage]!,
+      dpiStages: this.stages.slice(0, enabled),
+      activeDpiStage: stage,
+      dpiStageColors: this.dpiColors.slice(0, enabled),
+      pollingRateHz: status.pollingRateHz ?? this.lastPollingRateHz ?? M802_DEFAULT_POLLING_HZ,
+      supportedPollingRates: this.getSupportedPollingRates(),
+      activeProfile: null,
+      connectionType: receiver ? "Wireless" : "Wired",
+      connectionDetail: receiver ? (status.linked ? "2.4 GHz receiver" : "2.4 GHz receiver (mouse asleep)") : "USB",
+      liftOffDistance: this.lastLiftOffDistance ?? M802_DEFAULT_LIFT_OFF,
+      supportedLiftOffDistances: [...KMART_M802_LIFT_OFF_LEVELS],
+      debounceMs: this.lastDebounceMs ?? M802_DEFAULT_DEBOUNCE_MS,
+      sleepTimeout: this.lastSleepTimeout ?? M802_DEFAULT_SLEEP_SECONDS,
+      buttonMappings: { ...this.buttonMappings },
+      buttonOptions: KMART_M802_BUTTON_ACTIONS.map((entry) => entry.label),
+      defaultButtonMappings: { ...KMART_M802_DEFAULT_BUTTONS },
+      lighting: this.buildM802Lighting(),
+      firmware: [status.firmwareTag],
+      ui: {
+        family: "delux-m800-pro",
+        valuesVerified: false,
+        hideUnsupportedPollingRates: true,
+        hideProcessingCard: true,
+        hideSignalCard: true,
+        hideAdvancedLighting: true,
+        showAdvancedSection: true,
+        defaultDisplayName: "Delux M800 Pro",
+        settingsReady: receiver && !asleep,
+        pollingNote: "The M800 Pro cannot report its current polling rate; the value shown is the last one written by OpenMouse.",
+        ...(dpiValues ? {
+          dpiStageEditor: {
+            maxStages: KMART_DPI_STAGE_COUNT,
+            countEditable: true,
+            minDpi: dpiValues[0]!,
+            maxDpi: dpiValues[dpiValues.length - 1]!,
+            stepDpi: 50,
+          },
+        } : {}),
+        ...(note ? { statusNote: note } : {}),
+      },
+    };
+  }
+
+  private applyModelIdentity(status: KmartStatus): void {
+    this.sensor = status.sensor;
+    if (status.modelTag === KMART_MODEL_DELUX_M800_PRO && !this.isM802) {
+      this.isM802 = true;
+      this.detectedBrand = "Delux";
+      if (!this.stagesWritten) {
+        this.stages = [...M802_DEFAULT_STAGES];
+      }
+      this.attachM802Controls();
+    }
+  }
+
+  private attachM802Controls(): void {
+    this.getDebounceOptions = () => KMART_M802_DEBOUNCE_OPTIONS;
+    this.getSleepOptions = () => [...KMART_M802_SLEEP_OPTIONS];
+    this.getButtonOptions = () => KMART_M802_BUTTON_ACTIONS.map((entry) => entry.label);
+    this.getButtonMappings = () => ({ ...this.buttonMappings });
+    this.getDefaultButtonMappings = () => ({ ...KMART_M802_DEFAULT_BUTTONS });
+    this.setDpiStageValue = (stage: number, dpi: number) => this.run(async () => {
+      if (!Number.isInteger(stage) || stage < 0 || stage >= KMART_DPI_STAGE_COUNT) {
+        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
+      }
+      this.requireVerifiedPath();
+      const status = await this.requireLinked();
+      const dpiValues = kmartDpiValuesForSensor(status.sensor);
+      if (!dpiValues) throw new Error(`Delux sensor 0x${status.sensor.toString(16)} has no verified DPI table.`);
+      if (!dpiValues.includes(dpi)) throw new RangeError(`DPI ${dpi} is not supported by this mouse.`);
+      const enabled = Math.max(this.clampedStageCount(status), stage + 1);
+      const active = Math.min(status.activeStage, enabled - 1);
+      const stages = [...this.stages];
+      stages[stage] = dpi;
+      await this.writeDpiTable(stages, active, enabled, status.sensor);
+      return dpi;
+    });
+    this.setActiveDpiStage = (stage: number) => this.run(async () => {
+      if (!Number.isInteger(stage) || stage < 0 || stage >= KMART_DPI_STAGE_COUNT) {
+        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
+      }
+      this.requireVerifiedPath();
+      const status = await this.requireLinked();
+      const enabled = this.clampedStageCount(status);
+      if (stage >= enabled) throw new RangeError(`DPI stage ${stage + 1} is not enabled.`);
+      await this.writeDpiTable([...this.stages], stage, enabled, status.sensor);
+      return stage;
+    });
+    this.setDpiStageCount = (count: number) => this.run(async () => {
+      if (!Number.isInteger(count) || count < 1 || count > KMART_DPI_STAGE_COUNT) {
+        throw new RangeError(`Delux M800 Pro supports 1–${KMART_DPI_STAGE_COUNT} DPI stages.`);
+      }
+      this.requireVerifiedPath();
+      const status = await this.requireLinked();
+      const active = Math.min(status.activeStage, count - 1);
+      await this.writeDpiTable([...this.stages], active, count, status.sensor);
+      return count;
+    });
+    this.setLiftOffDistance = (level: KmartLiftOffLevel) => this.run(async () => {
+      const data = kmartLiftOffData(level);
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      await this.write(KMART_COMMAND.liftOff, data);
+      this.lastLiftOffDistance = level;
+      return level;
+    });
+    this.setDebounceTime = (ms: number) => this.run(async () => {
+      const data = kmartDebounceData(ms);
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      await this.write(KMART_COMMAND.debounce, data);
+      this.lastDebounceMs = ms;
+      return ms;
+    });
+    this.setSleepTimeout = (seconds: number) => this.run(async () => {
+      const data = kmartSleepData(seconds);
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      await this.write(KMART_COMMAND.power, data);
+      this.lastSleepTimeout = seconds;
+      return seconds;
+    });
+    this.setDpiStageColor = (stage: number, color: string) => this.run(async () => {
+      if (!Number.isInteger(stage) || stage < 0 || stage >= KMART_DPI_STAGE_COUNT) {
+        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
+      }
+      kmartParseHexColor(color);
+      const normalized = color.trim().startsWith("#") ? color.trim().toLowerCase() : `#${color.trim().toLowerCase()}`;
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      const next = [...this.dpiColors];
+      next[stage] = normalized;
+      await this.write(KMART_COMMAND.dpiColors, kmartDpiColorsData(next));
+      this.dpiColors = next;
+      return normalized;
+    });
+    this.setLighting = (lighting) => this.run(async () => {
+      if (lighting.zone && lighting.zone !== "Mouse") {
+        throw new Error(`Unknown Delux M800 Pro lighting zone "${lighting.zone}".`);
+      }
+      if (!lighting.mode || !(KMART_M802_LIGHTING_MODES as readonly string[]).includes(lighting.mode)) {
+        throw new RangeError(`Unsupported Delux M800 Pro lighting mode "${String(lighting.mode)}".`);
+      }
+      const mode = lighting.mode as KmartLightingMode;
+      const color = lighting.color ?? this.lightingState.color;
+      const brightness = lighting.brightness ?? this.lightingState.brightness;
+      const speed = lighting.speed ?? this.lightingState.speed;
+      const data = kmartLightingData({ mode, color, brightness, speed });
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      await this.write(KMART_COMMAND.lighting, data);
+      const normalizedColor = color.trim().startsWith("#") ? color.trim().toLowerCase() : `#${color.trim().toLowerCase()}`;
+      this.lightingState = { mode, color: normalizedColor, brightness, speed };
+      return this.buildM802Lighting();
+    });
+    this.setButtonMapping = (button: string, action: string) => this.run(async () => {
+      const buttonIndex = KMART_M802_BUTTON_NAMES.indexOf(button as KmartM802ButtonName);
+      if (buttonIndex < 0) throw new Error(`Unknown Delux M800 Pro button "${button}".`);
+      const code = kmartM802ButtonActionCode(action);
+      if (!code) throw new Error(`Unsupported Delux M800 Pro button action "${action}".`);
+      const next = { ...this.buttonMappings, [button as KmartM802ButtonName]: action };
+      if (!Object.values(next).includes("Left click")) {
+        throw new Error("Keep Left click on at least one button, or the mouse cannot click.");
+      }
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(buttonIndex, code));
+      this.buttonMappings = next;
+      return action;
+    });
+    this.resetButtonMappings = () => this.run(async () => {
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      for (let index = 0; index < KMART_M802_BUTTON_NAMES.length; index += 1) {
+        const name = KMART_M802_BUTTON_NAMES[index]!;
+        const label = KMART_M802_DEFAULT_BUTTONS[name];
+        const code = kmartM802ButtonActionCode(label)!;
+        await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(index, code));
+      }
+      this.buttonMappings = { ...KMART_M802_DEFAULT_BUTTONS };
+    });
+    this.setM802Macro = (slot: number, events: readonly KmartM802MacroEvent[]) => this.run(async () => {
+      const chunks = kmartMacroChunks(slot, events);
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      for (const { chunk, data } of chunks) {
+        await this.write(KMART_COMMAND.macro, data, chunk);
+      }
+    });
+  }
+
+  private buildM802Lighting(): MouseLighting {
+    return {
+      zone: "Mouse",
+      modes: [...KMART_M802_LIGHTING_MODES],
+      mode: this.lightingState.mode,
+      color: this.lightingState.color,
+      color2: null,
+      colorModes: ["Static", "Breathing single"],
+      dualColorModes: [],
+      reactiveModes: ["Breathing single", "Cycling", "Neon", "Wave"],
+      speeds: [...KMART_M802_LIGHTING_SPEEDS],
+      speed: this.lightingState.speed,
+      brightness: this.lightingState.brightness,
+      brightnessLevels: [...KMART_M802_LIGHTING_BRIGHTNESS_LEVELS],
+      writeOnly: true,
+    };
+  }
+
+  private clampedStageCount(status: KmartStatus): number {
+    return status.enabledStageCount >= 1 && status.enabledStageCount <= KMART_DPI_STAGE_COUNT
+      ? status.enabledStageCount
+      : (this.isM802 ? 5 : KMART_DPI_STAGE_COUNT);
+  }
+
+  private async writeDpiTable(stages: number[], activeStage: number, enabled: number, sensor: number): Promise<void> {
+    if (!kmartDpiValuesForSensor(sensor)) {
+      throw new Error(`${this.detectedBrand} sensor 0x${sensor.toString(16)} has no verified DPI table.`);
+    }
+    // Until the layout reads back, the mouse may hold either table, so
+    // neither is shown as current if this write fails part-way.
+    this.stagesWritten = false;
+    await this.write(KMART_COMMAND.dpiStages, kmartDpiStagesData(stages, activeStage, enabled, sensor));
+    // DPI values cannot be read back, so this only catches a garbled or
+    // rejected stage layout; the DPI shown afterwards is what was sent.
+    const confirmed = await this.queryStatus();
+    if (confirmed.activeStage !== activeStage || confirmed.enabledStageCount !== enabled) {
+      throw new Error(`${this.detectedBrand} DPI-stage write did not persist.`);
+    }
+    this.stages = stages;
+    this.stagesWritten = true;
   }
 
   /** Writes were verified through the receiver only; the cable stays read-only until tested. */
@@ -171,9 +486,9 @@ export class KmartHidClient {
     throw new Error("Kmart status reply did not match the request.");
   }
 
-  private async write(command: number, data: number[]): Promise<void> {
+  private async write(command: number, data: number[], chunk = 0x01): Promise<void> {
     await this.open();
-    await this.device.sendFeatureReport(KMART_REPORT_ID, kmartRequest(command, this.nextSequence(), data, true));
+    await this.device.sendFeatureReport(KMART_REPORT_ID, kmartRequest(command, this.nextSequence(), data, true, chunk));
     await sleep(WRITE_PAUSE_MS);
   }
 
