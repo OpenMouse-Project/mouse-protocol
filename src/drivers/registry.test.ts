@@ -54,7 +54,8 @@ test("Holtek Venus discovery is disjoint from Redragon and picker targets config
 });
 
 test("a Lamzu Maya on its cable routes to the Atlantis client, not the Pulsar fallback", () => {
-  // MI_01's collections as Chrome reports them on 3554:f50f (docs/lamzu-maya-testing.md).
+  // The Atlantis collection shape Chrome reported on 3554:f50f (docs/lamzu-atlantis-testing.md),
+  // which node-hid also enumerated on this Maya (docs/lamzu-maya-testing.md).
   const device = {
     vendorId: 0x3554,
     productId: 0xf50f,

@@ -221,11 +221,11 @@ test("a full status read comes back from real flash bytes", async () => {
  * (captures/lamzu-maya/wired-read.json): every 0x08 reply's payload, laid
  * back at the address it was read from.
  */
-function fakeMaya(): FakeAtlantis {
+function fakeMaya(file = "wired-read.json"): FakeAtlantis {
   const capture = JSON.parse(readFileSync(
-    new URL("../../../captures/lamzu-maya/wired-read.json", import.meta.url), "utf8",
-  )) as { device: { product: string }; exchanges: Array<{ label: string; reply: string }> };
-  const device = new FakeAtlantis();
+    new URL(`../../../captures/lamzu-maya/${file}`, import.meta.url), "utf8",
+  )) as { device: { productId: string; product: string }; exchanges: Array<{ label: string; reply: string }> };
+  const device = new FakeAtlantis(Number(capture.device.productId));
   device.productName = capture.device.product;
   for (const { label, reply } of capture.exchanges) {
     const at = /^flash read @(\d+)$/.exec(label);
@@ -264,6 +264,17 @@ test("a cable rate change on a Maya replaces the receiver's byte", async () => {
   await client.readStatus();
   assert.equal(await client.setPollingRate(500), 500);
   assert.equal(device.flash[FLASH.reportRate], 0x02);
+  await client.close();
+});
+
+test("the same flash read through the Maya's 4K receiver decodes 0x20 as 4,000 Hz", async () => {
+  const device = fakeMaya("receiver-4k-read.json");
+  const client = clientFor(device);
+  const status = await client.readStatus();
+  assert.equal(device.productId, 0xf510);
+  assert.equal(device.flash[FLASH.reportRate], 0x20);
+  assert.equal(status.pollingRateHz, 4000);
+  assert.deepEqual(status.dpiStages, [1600]);
   await client.close();
 });
 

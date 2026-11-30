@@ -1,7 +1,7 @@
 # Lamzu Maya (0x3554) - capture notes
 
 Hardware report from an original **Lamzu Maya** (not the Maya X), firmware `1.24`, Windows 10, 2026-12-01.
-The mouse ships with a 4K receiver.
+This unit is used with a 4K receiver.
 Serial numbers are empty on this unit; nothing was redacted.
 
 The Maya belongs to the Atlantis generation.
@@ -13,10 +13,10 @@ The Maya X is different hardware: vendor id `0x373e`, products `0x001c`/`0x001d`
 | Connection | VID:PID | Product string | Manufacturer | Release | Verified |
 | --- | --- | --- | --- | --- | --- |
 | Cable | `3554:f50f` | `LAMZU MAYA` | `compx` | `0x0124` | On hardware |
-| 4K receiver | `3554:f510` | see below | | | see below |
+| 4K receiver | `3554:f510` | `LAMZU 4K Receiver` | `Compx` | `0x0128` | On hardware |
 
 The product string is what separates the Maya from the rest of the family.
-An Atlantis Mini on the same product id reported `LAMZU Atlantis Pro`, and Lamzu's configurator (driver 1.4.0.4) opened this mouse straight onto a page titled "Maya" without asking for a model.
+An Atlantis Mini on the same product id reported `LAMZU Atlantis Pro`, and Lamzu's Windows configurator (`mouse drive beta.exe`, file version 1.0.0.4) opened this mouse straight onto a page titled "Maya" without asking for a model.
 `lamzuAtlantisModelFromProductName` matches only the exact string `LAMZU MAYA`, and only on a cable product id.
 
 The HID layout is identical to the Atlantis Mini's:
@@ -84,6 +84,35 @@ All steps passed, and every field was restored.
 A read-back proves the flash stored the value.
 It does not by itself prove the sensor changed behaviour.
 That still needs an end-to-end check in OpenMouse.
+
+## 4K receiver
+
+The receiver enumerates with the same seven collections as the cable, plus one more vendor collection, `0xff06`/`0x0002`, which this driver does not use.
+Windows reports the product string `LAMZU 4K Receiver` both from HID (`HidD_GetProductString`, via node-hid) and from the USB descriptor (`BusReportedDeviceDesc`).
+Chrome's `navigator.hid.getDevices()` reported the same `productName`, `LAMZU 4K Receiver`, for `f510`; on the cable it reported `LAMZU MAYA`.
+That is the same string the Atlantis notes record for that family's receiver, so the receiver is still named `Lamzu Atlantis`.
+
+The read capture is in [`captures/lamzu-maya/receiver-4k-read.json`](../captures/lamzu-maya/receiver-4k-read.json).
+Every flash byte from 0 to 199 matched the cable read, because it is the same mouse's flash.
+The firmware command answered `01 24` (the mouse, not the receiver), and the battery read `64 00 10 5d`: 100%, not charging, 4,189 mV.
+The rate byte `0x20` decodes through the receiver's CompX table to 4,000 Hz.
+
+The round trips are in [`captures/lamzu-maya/receiver-4k-roundtrip.json`](../captures/lamzu-maya/receiver-4k-roundtrip.json).
+Lift-off, debounce, motion sync, DPI stage 0 and the stage count were each written, read back and restored through the receiver, and all passed.
+The script skipped the polling-rate step on purpose, because the Atlantis notes record that a rate write can make this receiver re-enumerate; the rate was instead changed through OpenMouse (below).
+
+## OpenMouse in Chrome
+
+Run by the owner on the dev build with this branch's package, 2026-12-01:
+
+| Connection | Name shown | DPI | Polling | Battery | Profile | Firmware |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cable | Lamzu Maya | 1600 | 1000 Hz | 95%, charging | 1 | Mouse v1.24 |
+| 4K receiver | Lamzu Atlantis | 1600 | 4000 Hz | 100%, discharging | 1 | Mouse v1.24 |
+
+On the receiver, the owner then changed the polling rate in OpenMouse from 4,000 to 2,000 Hz and back to 4,000 Hz.
+The receiver did not drop off or re-enumerate, and each new rate showed afterwards without an error.
+This differs from the Atlantis notes' F510 run, where a rate write reconnected the receiver; the cause of that reconnect is still unknown.
 
 ## Not exercised
 
