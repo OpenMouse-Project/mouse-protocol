@@ -120,34 +120,28 @@ test("decodes connect status, battery, EEPROM read replies, and hardware notific
   const batResp = new Uint8Array(17);
   batResp[0] = REDRAGON_M719_PRO_RESPONSE_REPORT_ID;
   batResp[1] = REDRAGON_M719_PRO_COMMAND.getBattery;
-  batResp[5] = 0x02;
-  batResp[6] = 85;
+  // The level is always 0..10 in 10% steps, whatever the length byte says.
+  for (const paramLen of [0x00, 0x01, 0x02]) {
+    batResp[5] = paramLen;
+    batResp[6] = 7;
+    batResp[7] = 0;
+    assert.deepEqual(redragonM719ProDecodeBattery(batResp), {
+      percent: 70,
+      charging: false,
+      rawLevel: 7,
+    });
+  }
+  batResp[6] = 10;
   batResp[7] = 1;
   assert.deepEqual(redragonM719ProDecodeBattery(batResp), {
-    percent: 85,
+    percent: 100,
     charging: true,
-    rawLevel: 85,
+    rawLevel: 10,
   });
 
-  // Direct percentage <= 10 stays direct percentage (e.g. 5 -> 5%)
-  batResp[5] = 0x02;
-  batResp[6] = 5;
-  batResp[7] = 0;
-  assert.deepEqual(redragonM719ProDecodeBattery(batResp), {
-    percent: 5,
-    charging: false,
-    rawLevel: 5,
-  });
-
-  // 0..10 ten-percent scale battery reply (paramLen === 0x01 or scale byte === 0x0a)
-  batResp[5] = 0x01;
-  batResp[6] = 7;
-  batResp[7] = 0;
-  assert.deepEqual(redragonM719ProDecodeBattery(batResp), {
-    percent: 70,
-    charging: false,
-    rawLevel: 7,
-  });
+  // The vendor tools drop levels above 10; so does the decoder.
+  batResp[6] = 85;
+  assert.equal(redragonM719ProDecodeBattery(batResp), null);
 
   // EEPROM read reply validates declared length at payload[4]
   const readReply = new Uint8Array(16);
@@ -489,7 +483,7 @@ class FakeM719Pro {
       resp[5] = this.online ? 0x01 : 0x00;
     } else if (cmd === REDRAGON_M719_PRO_COMMAND.getBattery) {
       resp[4] = 0x02;
-      resp[5] = this.batteryPercent;
+      resp[5] = Math.round(this.batteryPercent / 10);
       resp[6] = this.batteryCharging ? 0x01 : 0x00;
     } else if (cmd === REDRAGON_M719_PRO_COMMAND.readEeprom) {
       resp.set(this.eeprom.subarray(addr, addr + len), 5);
