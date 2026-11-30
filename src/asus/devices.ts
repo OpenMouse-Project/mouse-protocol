@@ -59,6 +59,8 @@ export interface AsusMouseModel {
   powerConfig?: boolean;
   /** Firmware exposes the -20..20 degree angle tuning field. */
   angleTuning?: boolean;
+  /** Firmware exposes Gear Link's manual surface calibration (`51 35 01 00 ff`). */
+  surfaceCalibration?: boolean;
   /** Zone names in wire order. */
   zones: readonly string[];
   /** Wire byte for each effect the model offers, in display order. */
@@ -129,6 +131,7 @@ const HARPE_ACE_MINI = {
   lightingSync: true,
   powerConfig: true,
   angleTuning: true,
+  surfaceCalibration: true,
 } as const;
 
 const TUF_M5 = {

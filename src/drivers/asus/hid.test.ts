@@ -37,6 +37,7 @@ import {
   asusSetPollingRateRequest,
   asusSetPowerConfigRequest,
   asusSetProfileRequest,
+  asusStartSurfaceCalibrationRequest,
   type AsusMouseModel,
 } from "../../asus/index.ts";
 import { AsusHidClient } from "./hid.ts";
@@ -93,6 +94,7 @@ test("builds the Gladius II requests confirmed on hardware", () => {
     [asusSetDebounceRequest(GLADIUS_II, 32), [0x51, 0x31, 0x03, 0x00, 0x07]],
     [asusSetLiftOffRequest("Low"), [0x51, 0x35, 0xff, 0x00, 0xff, 0x00]],
     [asusSetLiftOffRequest("High"), [0x51, 0x35, 0xff, 0x00, 0xff, 0x01]],
+    [asusStartSurfaceCalibrationRequest(), [0x51, 0x35, 0x01, 0x00, 0xff]],
     [asusSetLightingRequest(GLADIUS_II, 0, 0x00, 4, 0xff, 0x00, 0x00), [0x51, 0x28, 0x00, 0x00, 0x00, 0x04, 0xff]],
     [
       asusSetLightingRequest(GLADIUS_II, 2, 0x01, 3, 0x12, 0x34, 0x56, 0x64),
@@ -276,6 +278,14 @@ class FakeAsusMouse {
   stage = 1;
   readonly zones: number[][];
   liftOff = 0;
+  /** Answer the next N calibration starts with the firmware's failed sample byte. */
+  calibrationFailures = 0;
+  /** Delay the next N calibration-start replies, in timer-shim milliseconds. */
+  readonly calibrationReplyDelays: number[] = [];
+  /** Leave the next N calibration starts unanswered so the driver times out. */
+  calibrationSilences = 0;
+  /** Stop answering once a successful calibration sample has been sent. */
+  sleepAfterCalibration = false;
   battery = 80;
   /** Power-page block in the `12 07` reply. */
   sleepCode = 2;
@@ -313,12 +323,20 @@ class FakeAsusMouse {
   async sendReport(_reportId: number, data: BufferSource): Promise<void> {
     const request = new Uint8Array(data as ArrayBuffer);
     this.sent.push(request);
+    const isCalibrationStart = request[0] === 0x51 && request[1] === 0x35 && request[2] === 0x01;
+    if (isCalibrationStart && this.calibrationSilences > 0) {
+      this.calibrationSilences -= 1;
+      return;
+    }
     const reply = this.reply(request);
-    queueMicrotask(() => {
+    const dispatch = (): void => {
       for (const listener of this.listeners) {
         listener({ reportId: 0, data: new DataView(reply.buffer) } as HIDInputReportEvent);
       }
-    });
+    };
+    const delay = isCalibrationStart ? this.calibrationReplyDelays.shift() ?? 0 : 0;
+    if (delay > 0) setTimeout(dispatch, delay);
+    else queueMicrotask(dispatch);
   }
 
   private zoneId(index: number): number {
@@ -388,7 +406,18 @@ class FakeAsusMouse {
     } else if (command === 0x5002) {
       this.profile = p[2];
     } else if (command === 0x5135) {
-      this.liftOff = p[5];
+      if (p[2] === 0x01) {
+        r.set(p.subarray(0, 5));
+        if (this.calibrationFailures > 0) {
+          this.calibrationFailures -= 1;
+          r.set([0x00, 0xfa], 5);
+        } else {
+          r.set([0x00, 0x01, 0xb0, 0x00, 0x04], 5);
+          if (this.sleepAfterCalibration) this.asleep = true;
+        }
+      } else {
+        this.liftOff = p[5];
+      }
     }
 
     return r;
@@ -652,6 +681,85 @@ test("models without a sync control reject setLightingSync", async () => {
   const { client } = connect(0x1a94);
 
   await assert.rejects(client.setLightingSync(false), /no lighting sync/);
+});
+
+test("runs manual surface calibration and saves it", async () => {
+  const { fake, client } = connect(0x1b63);
+  const reply = await client.calibrateSurface();
+  assert.deepEqual(
+    [...reply.subarray(0, 10)],
+    [0x51, 0x35, 0x01, 0x00, 0xff, 0x00, 0x01, 0xb0, 0x00, 0x04],
+  );
+  assert.deepEqual([...fake.sent.at(-1)!.subarray(0, 2)], [0x50, 0x03]);
+  // Gear Link writes Low lift-off before the sample.
+  assert.equal(sentWith(fake, 0x51, 0x35, 0xff, 0x00, 0xff, 0x00).length, 1);
+});
+
+test("retries a failed surface sample and never saves it", async () => {
+  const { fake, client } = connect(0x1b63);
+  fake.calibrationFailures = 1;
+
+  const reply = await client.calibrateSurface();
+
+  assert.deepEqual(
+    [...reply.subarray(0, 10)],
+    [0x51, 0x35, 0x01, 0x00, 0xff, 0x00, 0x01, 0xb0, 0x00, 0x04],
+  );
+  assert.equal(sentWith(fake, 0x51, 0x35, 0x01).length, 2);
+  // One save for the Low lift-off, one for the successful sample.
+  assert.equal(sentWith(fake, 0x50, 0x03).length, 2);
+});
+
+test("rejects surface calibration after two failed samples without saving", async () => {
+  const { fake, client } = connect(0x1b63);
+  fake.calibrationFailures = 2;
+
+  await assert.rejects(client.calibrateSurface(), /did not complete surface calibration/);
+  assert.equal(sentWith(fake, 0x51, 0x35, 0x01).length, 2);
+  // Only the Low lift-off save, never the failed sample.
+  assert.equal(sentWith(fake, 0x50, 0x03).length, 1);
+});
+
+test("drops a timed-out attempt's late reply before retrying calibration", async () => {
+  const { fake, client } = connect(0x1b63);
+  // The first attempt answers with the failed sample byte, but only after its
+  // timeout; the retry must not read that late frame as its own sample.
+  fake.calibrationFailures = 1;
+  fake.calibrationReplyDelays.push(1);
+
+  const reply = await client.calibrateSurface();
+
+  assert.deepEqual(
+    [...reply.subarray(0, 7)],
+    [0x51, 0x35, 0x01, 0x00, 0xff, 0x00, 0x01],
+  );
+  assert.equal(sentWith(fake, 0x51, 0x35, 0x01).length, 2);
+  // Low lift-off plus the saved sample, never the late failed frame.
+  assert.equal(sentWith(fake, 0x50, 0x03).length, 2);
+});
+
+test("times out a silent calibration and never saves the sample", async () => {
+  const { fake, client } = connect(0x1b63);
+  fake.calibrationSilences = 2;
+
+  await assert.rejects(client.calibrateSurface(), /did not answer the HID request/);
+  assert.equal(sentWith(fake, 0x51, 0x35, 0x01).length, 2);
+  // Only the Low lift-off save.
+  assert.equal(sentWith(fake, 0x50, 0x03).length, 1);
+});
+
+test("reports a failed save after a good sample as a save failure", async () => {
+  const { fake, client } = connect(0x1b63);
+  fake.sleepAfterCalibration = true;
+
+  await assert.rejects(client.calibrateSurface(), /sampled the surface but could not save/);
+  assert.equal(sentWith(fake, 0x51, 0x35, 0x01).length, 1);
+});
+
+test("models without surface calibration reject calibrateSurface", async () => {
+  const { client } = connect(0x1a92);
+
+  await assert.rejects(client.calibrateSurface(), /no surface calibration/);
 });
 
 test("writes, saves and reads angle tuning", async () => {

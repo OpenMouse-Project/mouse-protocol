@@ -386,6 +386,15 @@ export function asusSetLiftOffRequest(value: AsusLiftOffDistance): Uint8Array {
   return request(0x51, 0x35, 0xff, 0x00, 0xff, value === "High" ? 1 : 0);
 }
 
+/**
+ * Starts Gear Link's manual surface calibration. The firmware samples movement
+ * and only answers `51 35 01 00 ff` once it has enough, so the caller must use a
+ * much longer response window than a normal settings read.
+ */
+export function asusStartSurfaceCalibrationRequest(): Uint8Array {
+  return request(0x51, 0x35, 0x01, 0x00, 0xff);
+}
+
 export function asusSetLightingRequest(
   model: AsusMouseModel,
   zone: number,

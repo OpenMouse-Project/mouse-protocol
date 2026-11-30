@@ -21,6 +21,8 @@ export interface MouseUiHints {
   valuesVerified?: boolean;
   /** Hide the Low LOD option. */
   hideLodLow?: boolean;
+  /** Firmware exposes Gear Link's manual surface calibration; the UI moves LOD into that card. */
+  surfaceCalibration?: boolean;
   /** Disable LOD controls while gamingSurfaceMode is "Off". */
   lodRequiresSurface?: boolean;
   /** Hide poll rates not listed in supportedPollingRates. */

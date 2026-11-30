@@ -47,6 +47,7 @@ import {
   asusSetDebounceRequest,
   asusSetDpiRequest,
   asusSetLiftOffRequest,
+  asusStartSurfaceCalibrationRequest,
   asusSetLightingRequest,
   asusSetLightingSyncRequest,
   asusSetPollingRateRequest,
@@ -67,6 +68,16 @@ import {
 const RESPONSE_TIMEOUT_MS = 1000;
 
 const UNPAIR_TIMEOUT_MS = 10_000;
+
+/** Manual surface calibration only answers after the firmware has sampled enough movement. */
+const SURFACE_CALIBRATION_TIMEOUT_MS = 30_000;
+
+/**
+ * After a calibration attempt times out, wait this long for a late reply to
+ * arrive while nothing else is listening. Without it, a reply to the timed-out
+ * attempt can be picked up as the retry's sample and misread as a failure.
+ */
+const SURFACE_CALIBRATION_DRAIN_MS = 200;
 
 const UNPAIR_POLL_MS = 500;
 
@@ -107,6 +118,9 @@ const ASUS_WAKE_RETRY_MS = 40;
 
 /** `FF AA`: the mouse is asleep, out of range, or refused the request. */
 class AsusSleepError extends Error {}
+
+/** No reply arrived before the command's timeout. */
+class AsusTimeoutError extends Error {}
 
 function hexByte(value: number): string {
   return value.toString(16).padStart(2, "0");
@@ -211,23 +225,23 @@ export class AsusHidClient {
   }
 
   /** Sends `request` and resolves with the first reply echoing its first `matchLength` bytes. */
-  private async exchange(request: Uint8Array, matchLength = 3, reportId = this.mouseReportId): Promise<Uint8Array> {
+  private async exchange(request: Uint8Array, matchLength = 3, reportId = this.mouseReportId, timeoutMs = RESPONSE_TIMEOUT_MS): Promise<Uint8Array> {
     return this.run(async () => {
       await this.open();
       try {
-        return await this.exchangeOnce(request, matchLength, reportId);
+        return await this.exchangeOnce(request, matchLength, reportId, timeoutMs);
       } catch (error) {
         if (!(error instanceof AsusSleepError)) throw error;
         // The first command after an idle spell is often applied by the firmware but
         // answered with FF AA while the mouse wakes up. One retry absorbs that; a
         // second FF AA is a real refusal.
         await wait(ASUS_WAKE_RETRY_MS);
-        return this.exchangeOnce(request, matchLength, reportId);
+        return this.exchangeOnce(request, matchLength, reportId, timeoutMs);
       }
     });
   }
 
-  private exchangeOnce(request: Uint8Array, matchLength: number, reportId: number): Promise<Uint8Array> {
+  private exchangeOnce(request: Uint8Array, matchLength: number, reportId: number, timeoutMs: number): Promise<Uint8Array> {
     const payload = this.payload(request, reportId);
 
     return new Promise<Uint8Array>((resolve, reject) => {
@@ -258,8 +272,8 @@ export class AsusHidClient {
 
       const timer = setTimeout(() => {
         this.device.removeEventListener("inputreport", listener);
-        reject(new Error(`${this.label} did not answer the HID request.`));
-      }, RESPONSE_TIMEOUT_MS);
+        reject(new AsusTimeoutError(`${this.label} did not answer the HID request.`));
+      }, timeoutMs);
 
       this.device.addEventListener("inputreport", listener);
 
@@ -512,6 +526,87 @@ export class AsusHidClient {
     return normalized;
   }
 
+  /** Resolves once no reply has arrived on `reportId` for `quietMs`. */
+  private async drainInput(quietMs: number, reportId: number): Promise<void> {
+    await this.run(async () => {
+      await this.open();
+      await new Promise<void>((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (): void => {
+          if (timer !== undefined) clearTimeout(timer);
+          this.device.removeEventListener("inputreport", listener);
+          resolve();
+        };
+        const arm = (): void => {
+          if (timer !== undefined) clearTimeout(timer);
+          timer = setTimeout(finish, quietMs);
+        };
+        const listener = (event: HIDInputReportEvent): void => {
+          if (event.reportId === reportId) arm();
+        };
+        this.device.addEventListener("inputreport", listener);
+        arm();
+      });
+    });
+  }
+
+  /**
+   * Gear Link's manual surface calibration. The firmware samples the surface
+   * while the user moves the mouse and only replies once it has enough data;
+   * `save()` then commits the result. At offset 6 (the seventh byte) the reply
+   * is `01` on a usable sample and `fa` when the firmware did not collect
+   * enough movement. Gear
+   * Link retries that once and never saves the failed sample, so this does the
+   * same instead of persisting a run the firmware rejected.
+   */
+  async calibrateSurface(): Promise<Uint8Array> {
+    if (!this.model.surfaceCalibration) {
+      throw new Error(`The ${this.model.name} has no surface calibration.`);
+    }
+
+    // Gear Link writes Low lift-off before every manual run, so start from the
+    // same sensor state instead of whatever LOD the user had selected.
+    if (this.model.liftOff) await this.setLiftOffDistance("Low");
+
+    // A timed-out attempt can still answer later; drain the channel before the
+    // retry so that frame is dropped instead of being read as the new sample.
+    let timedOut = false;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (timedOut) await this.drainInput(SURFACE_CALIBRATION_DRAIN_MS, this.mouseReportId);
+      timedOut = false;
+
+      let response: Uint8Array;
+      try {
+        response = await this.exchange(
+          asusStartSurfaceCalibrationRequest(),
+          5,
+          this.mouseReportId,
+          SURFACE_CALIBRATION_TIMEOUT_MS,
+        );
+      } catch (error) {
+        if (error instanceof AsusTimeoutError && attempt === 0) {
+          timedOut = true;
+          continue;
+        }
+        throw error;
+      }
+
+      if (response[6] === 0x01) {
+        try {
+          await this.save();
+        } catch {
+          // The sample is good but the firmware never confirmed the save, so
+          // do not report this as a sampling failure.
+          throw new Error(`${this.model.name} sampled the surface but could not save the calibration.`);
+        }
+        return response;
+      }
+    }
+
+    throw new Error(`${this.model.name} did not complete surface calibration. Keep moving the mouse and try again.`);
+  }
+
   async setLiftOffDistance(value: "Low" | "Medium" | "High"): Promise<AsusLiftOffDistance> {
     const { name } = this.model;
 
@@ -677,6 +772,7 @@ export class AsusHidClient {
         hideSleepCard: true,
         hideMotionSync: true,
         hideRippleControl: true,
+        surfaceCalibration: model.surfaceCalibration ? true : undefined,
         powerSettings: model.powerConfig
           ? {
             sleepMinutes: ASUS_SLEEP_MINUTES,
