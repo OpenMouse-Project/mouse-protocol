@@ -1,9 +1,12 @@
 import type { AsusOmniDevice, AsusOmniInfo, MouseLighting, MouseLightingMode, MouseStatus } from "../mouse-types.js";
 
 import {
+  ASUS_BUTTON_RESET_ORDER,
+  ASUS_BUTTONS,
   ASUS_DEBOUNCE_MS,
   ASUS_LOW_BATTERY_WARNINGS,
   ASUS_MICE,
+  ASUS_MOUSE_ACTIONS,
   ASUS_OMNI_KEYBOARDS,
   ASUS_OMNI_PRODUCT_ID,
   ASUS_OMNI_REPORT_ID,
@@ -44,6 +47,7 @@ import {
   asusSetActiveDpiStageRequest,
   asusSetAngleSnappingRequest,
   asusSetAngleTuningRequest,
+  asusSetButtonMappingRequest,
   asusSetDebounceRequest,
   asusSetDpiRequest,
   asusSetLiftOffRequest,
@@ -53,6 +57,8 @@ import {
   asusSetPollingRateRequest,
   asusSetPowerConfigRequest,
   asusSetProfileRequest,
+  type AsusButtonAction,
+  type AsusButtonName,
   type AsusLightingEffect,
   type AsusLiftOffDistance,
   type AsusMouseModel,
@@ -672,6 +678,40 @@ export class AsusHidClient {
     return enabled;
   }
 
+  /**
+   * Writes one button assignment and saves it with `50 03`, matching Gear Link.
+   * The mouse echoes `51 21` and the mapping is write-only, so this confirms the
+   * write was accepted but never reads the assignment back.
+   */
+  async setButtonBinding(button: AsusButtonName, action: AsusButtonAction): Promise<AsusButtonAction> {
+    if (!this.model.buttonMapping) {
+      throw new Error(`The ${this.model.name} has no button assignments.`);
+    }
+
+    if (button === "left") {
+      throw new Error(`The ${this.model.name} keeps left click fixed.`);
+    }
+
+    await this.exchange(asusSetButtonMappingRequest(button, action), 6);
+    await this.save();
+    return action;
+  }
+
+  /**
+   * Restores every button to its own factory action. Armoury Crate writes all
+   * seven, including the locked left click, then saves once.
+   */
+  async resetButtonBindings(): Promise<void> {
+    if (!this.model.buttonMapping) {
+      throw new Error(`The ${this.model.name} has no button assignments.`);
+    }
+
+    for (const button of ASUS_BUTTON_RESET_ORDER) {
+      await this.exchange(asusSetButtonMappingRequest(button, { type: "default" }), 6);
+    }
+    await this.save();
+  }
+
   async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
     const { model } = this;
     const zone = model.zones.indexOf(lighting.zone);
@@ -824,6 +864,12 @@ export class AsusHidClient {
 
       lighting: lightingZones[0],
       lightingZones,
+
+      // Gear Link's remap page. The mapping is write-only, so only the button
+      // and action vocabulary ships in the status; the app keeps the last write.
+      asusButtons: model.buttonMapping
+        ? { buttons: ASUS_BUTTONS, fixedButtons: ["left"], mouseActions: ASUS_MOUSE_ACTIONS }
+        : null,
 
       firmware: omni ? [`Receiver ${omni.firmware}`] : [],
       asusOmni: omni,

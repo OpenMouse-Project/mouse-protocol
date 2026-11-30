@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   ASUS_MICE,
+  ASUS_BUTTONS,
   ASUS_OMNI_PRODUCT_ID,
   ASUS_OMNI_REPORT_ID,
   ASUS_OMNI_REPORT_SIZE,
@@ -30,6 +31,7 @@ import {
   asusSetActiveDpiStageRequest,
   asusSetAngleSnappingRequest,
   asusSetAngleTuningRequest,
+  asusSetButtonMappingRequest,
   asusSetDebounceRequest,
   asusSetDpiRequest,
   asusSetLiftOffRequest,
@@ -116,6 +118,27 @@ test("rejects values outside a model's range", () => {
   assert.throws(() => asusSetDebounceRequest(GLADIUS_II, 10), /debounce must be one of/);
   assert.throws(() => asusSetLightingRequest(GLADIUS_II, 3, 0, 4, 255, 0, 0), /RGB zone must be 0-2/);
   assert.throws(() => asusSetLightingRequest(GLADIUS_II, 0, 0, 5, 255, 0, 0), /brightness must be 0-4/);
+});
+
+test("builds the captured Harpe Ace Mini button frames", () => {
+  const cases: Array<[Uint8Array, number[]]> = [
+    [asusSetButtonMappingRequest("right", { type: "mouse", action: "doubleClick" }), [0x51, 0x21, 0x00, 0x00, 0xf1, 0x01, 0xe3, 0x01]],
+    [asusSetButtonMappingRequest("back", { type: "disabled" }), [0x51, 0x21, 0x00, 0x00, 0xe4, 0x01, 0xff, 0x01]],
+    [asusSetButtonMappingRequest("forward", { type: "keyboard", usage: 0x04 }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0x04, 0x00]],
+    [asusSetButtonMappingRequest("forward", { type: "mouse", action: "dpiSwitch" }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0xe6, 0x01]],
+    [asusSetButtonMappingRequest("forward", { type: "mouse", action: "sniper" }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0xe7, 0x01]],
+    [asusSetButtonMappingRequest("right", { type: "default" }), [0x51, 0x21, 0x00, 0x00, 0xf1, 0x01, 0xf1, 0x01]],
+    [asusSetButtonMappingRequest("wheelDown", { type: "default" }), [0x51, 0x21, 0x00, 0x00, 0xe9, 0x01, 0xe9, 0x01]],
+  ];
+
+  for (const [actual, expected] of cases) {
+    expectPrefix(actual, expected);
+  }
+
+  assert.throws(
+    () => asusSetButtonMappingRequest("right", { type: "keyboard", usage: 0x01f0 }),
+    /HID usage/,
+  );
 });
 
 /* ---------------------------------------------------------
@@ -294,6 +317,12 @@ class FakeAsusMouse {
   batteryType = 0;
   fullChargeEffect = true;
   booster = false;
+  /** Last action written per wire button id. */
+  readonly buttonBindings = new Map<number, number>();
+  /** Leave the next N `51 21` writes unanswered so the driver times out. */
+  buttonSilences = 0;
+  /** Echo a different button id than the one written, as a mismatched acknowledgement. */
+  buttonEchoMismatch = false;
 
   private listeners = new Set<(event: HIDInputReportEvent) => void>();
 
@@ -326,6 +355,11 @@ class FakeAsusMouse {
     const isCalibrationStart = request[0] === 0x51 && request[1] === 0x35 && request[2] === 0x01;
     if (isCalibrationStart && this.calibrationSilences > 0) {
       this.calibrationSilences -= 1;
+      return;
+    }
+    const isButtonWrite = request[0] === 0x51 && request[1] === 0x21;
+    if (isButtonWrite && this.buttonSilences > 0) {
+      this.buttonSilences -= 1;
       return;
     }
     const reply = this.reply(request);
@@ -401,6 +435,11 @@ class FakeAsusMouse {
       }
     } else if (command === 0x5128) {
       this.zones[this.zoneIndex(p[2])] = [...p.subarray(4, 9)];
+    } else if (command === 0x5121) {
+      const button = p[4] | (p[5] << 8);
+      this.buttonBindings.set(button, p[6] | (p[7] << 8));
+      r.set(p.subarray(0, 8));
+      if (this.buttonEchoMismatch) r.set([0xff, 0x01], 4);
     } else if (command === 0x7d20) {
       r[4] = this.booster ? 0x01 : 0x00;
     } else if (command === 0x5002) {
@@ -878,4 +917,84 @@ test("retries once when the first reply is FF AA", async () => {
   const status = await client.readStatus();
 
   assert.equal(status.brand, "ASUS");
+});
+
+test("writes a button assignment and saves it", async () => {
+  const { fake, client } = connect(0x1b63);
+
+  const action = await client.setButtonBinding("forward", { type: "keyboard", usage: 0x04 });
+
+  assert.deepEqual(action, { type: "keyboard", usage: 0x04 });
+  const writes = sentWith(fake, 0x51, 0x21);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].slice(0, 8), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0x04, 0x00]);
+  assert.equal(fake.buttonBindings.get(0x01e5), 0x0004);
+  const save = sentWith(fake, 0x50, 0x03);
+  assert.equal(save.length, 1);
+  assert.deepEqual(save[0].slice(0, 2), [0x50, 0x03]);
+});
+
+test("keeps left click fixed and refuses models without assignments", async () => {
+  const mini = connect(0x1b63).client;
+  await assert.rejects(
+    mini.setButtonBinding("left", { type: "mouse", action: "right" }),
+    /keeps left click fixed/,
+  );
+
+  const gladius = connect(0x1845).client;
+  await assert.rejects(
+    gladius.setButtonBinding("right", { type: "disabled" }),
+    /no button assignments/,
+  );
+  await assert.rejects(gladius.resetButtonBindings(), /no button assignments/);
+});
+
+test("times out when the mouse never echoes a button write", async () => {
+  const { fake, client } = connect(0x1b63);
+  fake.buttonSilences = 1;
+
+  await assert.rejects(
+    client.setButtonBinding("right", { type: "disabled" }),
+    /did not answer the HID request/,
+  );
+  assert.equal(sentWith(fake, 0x50, 0x03).length, 0);
+});
+
+test("rejects an acknowledgement that names a different button", async () => {
+  const { fake, client } = connect(0x1b63);
+  fake.buttonEchoMismatch = true;
+
+  await assert.rejects(
+    client.setButtonBinding("right", { type: "disabled" }),
+    /did not answer the HID request/,
+  );
+  assert.equal(sentWith(fake, 0x50, 0x03).length, 0);
+});
+
+test("reset writes all seven buttons then saves once", async () => {
+  const { fake, client } = connect(0x1b63);
+
+  await client.resetButtonBindings();
+
+  const writes = sentWith(fake, 0x51, 0x21);
+  assert.deepEqual(
+    writes.map((p) => p[4] | (p[5] << 8)),
+    [0x01f1, 0x01e4, 0x01e5, 0x01f0, 0x01e8, 0x01f2, 0x01e9],
+  );
+  for (const write of writes) {
+    assert.equal(write[6] | (write[7] << 8), write[4] | (write[5] << 8));
+  }
+  const saves = sentWith(fake, 0x50, 0x03);
+  assert.equal(saves.length, 1);
+  assert.deepEqual(fake.sent.at(-1)?.slice(0, 2), new Uint8Array([0x50, 0x03]));
+});
+
+test("reports the remap vocabulary only on models that accept it", async () => {
+  const mini = await connect(0x1b63).client.readStatus();
+  assert.deepEqual(mini.asusButtons?.buttons, ASUS_BUTTONS);
+  assert.deepEqual(mini.asusButtons?.fixedButtons, ["left"]);
+  assert.ok(mini.asusButtons?.mouseActions.includes("sniper"));
+
+  const gladius = await connect(0x1845).client.readStatus();
+  assert.equal(gladius.asusButtons, null);
 });

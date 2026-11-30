@@ -6,6 +6,9 @@
 import type { AtkDeviceFeatures } from "./atk/device-catalog.generated.js";
 import type { LeobogGm3Macro } from "../leobog/index.js";
 import type { Rival650ButtonMappings } from "../steelseries/rival650.js";
+import type { AsusButtonName, AsusMouseAction } from "../asus/index.js";
+
+export type { AsusButtonAction, AsusButtonName, AsusMouseAction } from "../asus/index.js";
 
 export interface MouseUiHints {
   /** This connection is carried by a receiver with its own configurable controls. */
@@ -331,6 +334,17 @@ export interface MouseStatus {
   atkReceiver?: AtkReceiverInfo;
   /** ROG Omni receiver firmware and paired devices. */
   asusOmni?: AsusOmniInfo;
+  /**
+   * Gear Link's button remap page, present only on firmware that accepts
+   * `51 21` writes. The mapping itself is write-only: this lists the buttons
+   * and actions the app may write, and the app keeps whatever it last wrote.
+   */
+  asusButtons?: {
+    buttons: readonly AsusButtonName[];
+    /** Buttons shown but never editable (left click). A reset still writes them. */
+    fixedButtons: readonly AsusButtonName[];
+    mouseActions: readonly AsusMouseAction[];
+  } | null;
   /**
    * F1 Ultimate sensor sampling-rate mode: 0 Basic, 1 Shard, 2 Shard MAX.
    * Null until read; drivers without the 0x00b5 row leave it undefined.

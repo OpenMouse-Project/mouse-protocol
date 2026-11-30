@@ -105,6 +105,137 @@ export interface AsusPowerConfig {
 
 export type AsusRgb = readonly [number, number, number];
 
+/** Physical buttons Gear Link's remap page offers. `left` is locked in the UI but is written by a reset. */
+export type AsusButtonName = "left" | "right" | "wheel" | "back" | "forward" | "wheelUp" | "wheelDown";
+
+/** Mouse functions a button can be reassigned to. */
+export type AsusMouseAction =
+  | "left"
+  | "right"
+  | "wheel"
+  | "back"
+  | "forward"
+  | "dpiSwitch"
+  | "sniper"
+  | "wheelUp"
+  | "wheelDown"
+  | "doubleClick";
+
+export type AsusButtonAction =
+  /** The button's own factory function (wire value equals its button id). */
+  | { type: "default" }
+  | { type: "mouse"; action: AsusMouseAction }
+  /** One US-layout HID keyboard usage (A = 0x04), sent as 0x00xx. */
+  | { type: "keyboard"; usage: number }
+  /** Sends nothing; Gear Link's "Disabled". */
+  | { type: "disabled" };
+
+/** Display order used by the remap card, matching Gear Link's per-button rows. */
+export const ASUS_BUTTONS: readonly AsusButtonName[] = [
+  "left",
+  "right",
+  "wheel",
+  "back",
+  "forward",
+  "wheelUp",
+  "wheelDown",
+];
+
+/** Armoury Crate's reset order: right, back, forward, left, wheel up, wheel click, wheel down. */
+export const ASUS_BUTTON_RESET_ORDER: readonly AsusButtonName[] = [
+  "right",
+  "back",
+  "forward",
+  "left",
+  "wheelUp",
+  "wheel",
+  "wheelDown",
+];
+
+/** Mouse actions in Gear Link's picker order. */
+export const ASUS_MOUSE_ACTIONS: readonly AsusMouseAction[] = [
+  "left",
+  "right",
+  "wheel",
+  "back",
+  "forward",
+  "dpiSwitch",
+  "sniper",
+  "wheelUp",
+  "wheelDown",
+  "doubleClick",
+];
+
+/** Wire button ids, captured from Gear Link and Armoury Crate. */
+const ASUS_BUTTON_CODES: Readonly<Record<AsusButtonName, number>> = {
+  left: 0x01f0,
+  right: 0x01f1,
+  wheel: 0x01f2,
+  back: 0x01e4,
+  forward: 0x01e5,
+  wheelUp: 0x01e8,
+  wheelDown: 0x01e9,
+};
+
+const ASUS_MOUSE_ACTION_CODES: Readonly<Record<AsusMouseAction, number>> = {
+  left: 0x01f0,
+  right: 0x01f1,
+  wheel: 0x01f2,
+  back: 0x01e4,
+  forward: 0x01e5,
+  dpiSwitch: 0x01e6,
+  sniper: 0x01e7,
+  wheelUp: 0x01e8,
+  wheelDown: 0x01e9,
+  doubleClick: 0x01e3,
+};
+
+/** Gear Link's "Disabled". */
+const ASUS_DISABLED_ACTION = 0x01ff;
+
+export function asusButtonCode(button: AsusButtonName): number {
+  return ASUS_BUTTON_CODES[button];
+}
+
+/**
+ * `51 21 00 00 <button LE16> <action LE16>` — one button per frame, followed by
+ * `50 03` from the caller. The mouse echoes the frame, which the driver uses as
+ * its write acknowledgement; a keyboard action is the bare HID usage in the low
+ * byte (`0x00xx`), and "default" writes the button's own id.
+ */
+export function asusSetButtonMappingRequest(button: AsusButtonName, action: AsusButtonAction): Uint8Array {
+  let code: number;
+  switch (action.type) {
+    case "default":
+      code = ASUS_BUTTON_CODES[button];
+      break;
+    case "mouse":
+      code = ASUS_MOUSE_ACTION_CODES[action.action];
+      break;
+    case "keyboard":
+      if (!Number.isInteger(action.usage) || action.usage < 0x04 || action.usage > 0xff) {
+        throw new Error("ASUS keyboard actions need a single HID usage from 0x04 to 0xff.");
+      }
+      code = action.usage;
+      break;
+    case "disabled":
+      code = ASUS_DISABLED_ACTION;
+      break;
+  }
+
+  const buttonCode = ASUS_BUTTON_CODES[button];
+  return request(
+    0x51,
+    0x21,
+    0x00,
+    0x00,
+    buttonCode & 0xff,
+    buttonCode >> 8,
+    code & 0xff,
+    code >> 8,
+  );
+}
+
 /** Rate, debounce and angle snapping follow the DPI stages in the settings block. */
 const FIELD_RATE = 0;
 const FIELD_DEBOUNCE = 1;
