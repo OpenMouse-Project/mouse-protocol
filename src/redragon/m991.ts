@@ -8,7 +8,8 @@
  * differs only in model data: `Sensor=0x3370`, `PID=0xFA08`, `PID2=0xFA07`,
  * stages 1000/2000/4000/8000/19000, and a ninth button (`K9_1`, slot 9).
  * Framing, checksums, commands and the EEPROM layout are the M719RGB-PRO's
- * (`./m719-pro.js`); only the DPI code and the button list change.
+ * (`./m719-pro.js`); only the DPI code and the button list change. A read-only
+ * hidraw dump of a receiver unit matches that layout (docs/redragon-m991-testing.md).
  *
  * PAW3370 stage code, from the table OemDrv.exe builds for sensor 0x3370
  * (`0x439dbf`) and its inverse (`0x43a032`):

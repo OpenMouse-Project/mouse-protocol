@@ -707,6 +707,12 @@ test("encodes M991 PAW3370 stages as the vendor table does: 50-DPI codes to 1000
   assert.equal(redragonM991NearestDpi(10060), 10100);
   assert.equal(redragonM991NearestDpi(30), 100);
   assert.throws(() => redragonM991EncodeDpiStage(19100), RangeError);
+
+  // Replies read from an M991 receiver (captures/redragon-m991/memory-dump.hex).
+  assert.equal(redragonM991DecodeDpiStage([0x17, 0x17, 0x00, 0x27]), 1200);
+  const battery = Uint8Array.from([0x04, 0x00, 0x00, 0x00, 0x02, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3f]);
+  assert.equal(redragonM719ProVerifyPacketChecksum(battery, REDRAGON_M719_PRO_RESPONSE_REPORT_ID), true);
+  assert.equal(redragonM719ProDecodeBattery(battery)?.percent, 70);
 });
 
 test("registry and request filters pick the M991 receiver and cable as a CompX Redragon client", () => {
