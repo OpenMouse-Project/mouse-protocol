@@ -1,0 +1,92 @@
+# Lamzu Maya (0x3554) - capture notes
+
+Hardware report from an original **Lamzu Maya** (not the Maya X), firmware `1.24`, Windows 10, 2026-12-01.
+The mouse ships with a 4K receiver.
+Serial numbers are empty on this unit; nothing was redacted.
+
+The Maya belongs to the Atlantis generation.
+It speaks the CompX report-8 protocol documented in [lamzu-atlantis-testing.md](lamzu-atlantis-testing.md), on the same ids, so it uses `LamzuAtlantisHidClient` and needs no driver of its own.
+The Maya X is different hardware: vendor id `0x373e`, products `0x001c`/`0x001d`/`0x001e`, served by the `lamzu` driver.
+
+## Identity
+
+| Connection | VID:PID | Product string | Manufacturer | Release | Verified |
+| --- | --- | --- | --- | --- | --- |
+| Cable | `3554:f50f` | `LAMZU MAYA` | `compx` | `0x0124` | On hardware |
+| 4K receiver | `3554:f510` | see below | | | see below |
+
+The product string is what separates the Maya from the rest of the family.
+An Atlantis Mini on the same product id reported `LAMZU Atlantis Pro`, and Lamzu's configurator (driver 1.4.0.4) opened this mouse straight onto a page titled "Maya" without asking for a model.
+`lamzuAtlantisModelFromProductName` matches only the exact string `LAMZU MAYA`, and only on a cable product id.
+
+The HID layout is identical to the Atlantis Mini's:
+
+| Interface | Usage page | Usage | Role |
+| --- | --- | --- | --- |
+| MI_00 | 0x0001 | 0x0006 | Keyboard |
+| MI_01 Col01 | 0xff05 | 0x0000 | Vendor |
+| MI_01 Col02 | 0xff03 | 0x0000 | Vendor |
+| MI_01 Col03 | 0x000c | 0x0001 | Consumer control |
+| MI_01 Col04 | 0x0001 | 0x0080 | System control |
+| **MI_01 Col05** | **0xff02** | **0x0002** | **Config channel, report 8** |
+| MI_01 Col06 | 0xff04 | 0x0002 | Vendor, feature report 6 |
+| MI_02 | 0x0001 | 0x0002 | Mouse |
+
+## Read capture
+
+Raw request and reply bodies are in [`captures/lamzu-maya/wired-read.json`](../captures/lamzu-maya/wired-read.json).
+Only documented read commands were sent: `0x12` firmware, `0x04` battery, `0x0e` active profile, and `0x08` flash reads of addresses 0-199.
+Every reply carried a valid packet checksum, and every field below carried a valid field seal.
+
+| Field | Address | Bytes | Decoded | Lamzu configurator |
+| --- | --- | --- | --- | --- |
+| Firmware | cmd `0x12` | `01 24` | v1.24 | - |
+| Battery | cmd `0x04` | `64 01 10 65` | 100%, charging, 4,197 mV | 100%, charging icon |
+| Profile | cmd `0x0e` | `00` | Profile 1 | Profile 1 |
+| Polling rate | 0 | `20 35` | see below | 1000 Hz |
+| DPI stage count | 2 | `01 54` | 1 | 1 stage |
+| Active stage | 4 | `00 55` | 0 | stage 1 |
+| Lift-off | 10 | `01 54` | 1 mm | 1mm |
+| Stage 0 | 12 | `1f 1f 00 17` | 1,600 DPI | 1600 |
+| Stage 0 colour | 44 | `00 ff 00 56` | green | green |
+| Button 6 | 96+ | - | not decoded here | DPI Loop |
+| Debounce | 169 | `04 51` | 4 ms | 4ms |
+| Motion sync | 171 | `01 54` | on | on |
+| Sleep | 173 | `06 4f` | 60 s | - |
+| Angle snapping | 175 | `00 55` | off | off |
+| Ripple control | 177 | `00 55` | off | off |
+| Peak performance | 181 | `00 55` | off | off |
+
+### Polling rate on the cable
+
+The flash held `0x20` while the configurator showed 1000 Hz on the cable.
+`0x20` is the 4K receiver's byte for 4,000 Hz (see the F510 table in the Atlantis notes), and this mouse is normally used on that receiver.
+The flash keeps whichever rate the last transport wrote, and the cable runs at its own ceiling.
+The wired table alone decodes `0x20` as 2,000 Hz, a rate the cable does not offer, so the client now caps a decoded rate at the cable's highest supported rate.
+This matches the vendor UI.
+It does not establish the measured USB event rate.
+
+## Write round trips
+
+Raw exchanges are in [`captures/lamzu-maya/wired-roundtrip.json`](../captures/lamzu-maya/wired-roundtrip.json).
+Each step wrote one sealed field with command `0x07`, read it back with `0x08`, then restored the value read before the step and read that back too.
+All steps passed, and every field was restored.
+
+| Field | Address | Original | Written and read back | Restored |
+| --- | --- | --- | --- | --- |
+| Polling rate | 0 | `20` | `02` (500 Hz), `08` (125 Hz) | `20` |
+| Lift-off | 10 | `01` | `02` (2 mm) | `01` |
+| Debounce | 169 | `04` | `06` (6 ms) | `04` |
+| Motion sync | 171 | `01` | `00` | `01` |
+| DPI stage 0 | 12 | `1f 1f 00` | `0f 0f 00` (800 DPI) | `1f 1f 00` |
+| Stage count | 2 | `01` | `02` | `01` |
+
+A read-back proves the flash stored the value.
+It does not by itself prove the sensor changed behaviour.
+That still needs an end-to-end check in OpenMouse.
+
+## Not exercised
+
+- Button remapping, macros, profile switching and RGB on the Maya.
+- Factory reset, pairing and firmware update: never sent.
+- Command ids outside the Atlantis table: never sent, because this firmware family's write path includes a factory reset.

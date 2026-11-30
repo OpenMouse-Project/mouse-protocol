@@ -34,6 +34,7 @@ import {
   lamzuAtlantisEncodeRequest,
   lamzuAtlantisFieldIsIntact,
   lamzuAtlantisLiftOffScale,
+  lamzuAtlantisModelFromProductName,
   lamzuAtlantisNearestLiftOffStop,
   lamzuAtlantisProduct,
   lamzuAtlantisSealField,
@@ -299,7 +300,22 @@ export class LamzuAtlantisHidClient {
 
   displayName(): string {
     const known = this.product();
-    return known ? `${known.brand ?? "Lamzu"} ${known.model}` : this.device.productName || "Lamzu";
+    if (!known) return this.device.productName || "Lamzu";
+    // The family shares product ids, but a Maya's cable names it.
+    const model = known.wireless ? undefined : lamzuAtlantisModelFromProductName(this.device.productName);
+    return `${known.brand ?? "Lamzu"} ${model ?? known.model}`;
+  }
+
+  /**
+   * The rate byte holds whatever the last transport wrote, and a cable runs at
+   * most its own top rate. A Maya whose 4K receiver had stored 0x20 (4,000 Hz)
+   * read 1,000 Hz in Lamzu's configurator on the cable, where the wired table
+   * alone would report 2,000 Hz, a rate the cable cannot run.
+   */
+  private decodePollingRate(raw: number): number | null {
+    const rate = lamzuAtlantisDecodePollingRate(raw, this.rateFamily());
+    if (rate === null || this.isWireless()) return rate;
+    return Math.min(rate, Math.max(...this.getSupportedPollingRates()));
   }
 
   deviceBrand(): MouseStatus["brand"] {
@@ -440,7 +456,7 @@ export class LamzuAtlantisHidClient {
         dpiStages: stages,
         dpiStageColors: colors,
         activeDpiStage: stageIndex,
-        pollingRateHz: lamzuAtlantisDecodePollingRate(pollingRaw, this.rateFamily()) ?? this.getSupportedPollingRates()[0] ?? 1000,
+        pollingRateHz: this.decodePollingRate(pollingRaw) ?? this.getSupportedPollingRates()[0] ?? 1000,
         supportedPollingRates: this.getSupportedPollingRates(),
         // The profile byte is 0-based on the wire and 1-based in Lamzu's UI.
         activeProfile: activeProfile === null ? null : activeProfile + 1,
@@ -485,7 +501,7 @@ export class LamzuAtlantisHidClient {
       batteryPercent: battery.percent,
       batteryVoltageMv: battery.millivolts,
       batteryState: battery.charging ? "Charging" : "Discharging",
-      pollingRateHz: lamzuAtlantisDecodePollingRate(pollingRaw, this.rateFamily()) ?? previous.pollingRateHz,
+      pollingRateHz: this.decodePollingRate(pollingRaw) ?? previous.pollingRateHz,
       ...(dpi === undefined ? {} : {
         activeDpiStage: stageIndex,
         dpi,

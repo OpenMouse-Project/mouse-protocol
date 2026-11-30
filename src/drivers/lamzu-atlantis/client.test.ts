@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -32,7 +33,7 @@ const PACKET = 16;
 class FakeAtlantis extends EventTarget {
   readonly vendorId = LAMZU_ATLANTIS_VENDOR_ID;
   readonly productId: number;
-  readonly productName = "LAMZU Atlantis Pro";
+  productName = "LAMZU Atlantis Pro";
   readonly collections = [{
     usagePage: LAMZU_ATLANTIS_USAGE_PAGE,
     usage: LAMZU_ATLANTIS_USAGE,
@@ -213,6 +214,73 @@ test("a full status read comes back from real flash bytes", async () => {
   assert.equal(status.activeProfile, 1);
   assert.deepEqual(status.firmware, ["Mouse v1.24"]);
   await client.close();
+});
+
+/**
+ * A fake loaded with the flash image a real Maya returned on its cable
+ * (captures/lamzu-maya/wired-read.json): every 0x08 reply's payload, laid
+ * back at the address it was read from.
+ */
+function fakeMaya(): FakeAtlantis {
+  const capture = JSON.parse(readFileSync(
+    new URL("../../../captures/lamzu-maya/wired-read.json", import.meta.url), "utf8",
+  )) as { device: { product: string }; exchanges: Array<{ label: string; reply: string }> };
+  const device = new FakeAtlantis();
+  device.productName = capture.device.product;
+  for (const { label, reply } of capture.exchanges) {
+    const at = /^flash read @(\d+)$/.exec(label);
+    if (!at) continue;
+    const bytes = reply.split(" ").map((byte) => parseInt(byte, 16));
+    device.flash.set(bytes.slice(5, 15), Number(at[1]));
+  }
+  return device;
+}
+
+test("a Maya on its cable is named by its product string and reads its captured flash", async () => {
+  const device = fakeMaya();
+  const client = clientFor(device);
+  const status = await client.readStatus();
+  // Each value below is what Lamzu's configurator showed for the same mouse.
+  assert.equal(status.name, "Lamzu Maya");
+  assert.deepEqual(status.dpiStages, [1600]);
+  assert.deepEqual(status.dpiStageColors, ["#00ff00"]);
+  assert.equal(status.activeDpiStage, 0);
+  assert.equal(status.liftOffDistance, "Low");
+  assert.equal(status.debounceMs, 4);
+  assert.equal(status.motionSync, true);
+  assert.equal(status.angleSnapping, false);
+  assert.equal(status.rippleControl, false);
+  assert.equal(status.sleepTimeout, 60);
+  // The flash holds 0x20, the 4K receiver's 4,000 Hz; the cable runs 1,000.
+  assert.equal(device.flash[FLASH.reportRate], 0x20);
+  assert.equal(status.pollingRateHz, 1000);
+  assert.ok(status.supportedPollingRates?.includes(status.pollingRateHz));
+  await client.close();
+});
+
+test("a cable rate change on a Maya replaces the receiver's byte", async () => {
+  const device = fakeMaya();
+  const client = clientFor(device);
+  await client.readStatus();
+  assert.equal(await client.setPollingRate(500), 500);
+  assert.equal(device.flash[FLASH.reportRate], 0x02);
+  await client.close();
+});
+
+test("only the Maya's own cable string renames the shared-id family", async () => {
+  for (const [productName, name] of [
+    ["LAMZU MAYA", "Lamzu Maya"],
+    ["LAMZU Atlantis Pro", "Lamzu Atlantis"],
+    ["LAMZU MAYA X", "Lamzu Atlantis"],
+    ["", "Lamzu Atlantis"],
+  ] as const) {
+    const device = new FakeAtlantis();
+    device.productName = productName;
+    assert.equal(clientFor(device).displayName(), name, productName);
+  }
+  const receiver = new FakeAtlantis(0xf510);
+  receiver.productName = "LAMZU MAYA";
+  assert.equal(clientFor(receiver).displayName(), "Lamzu Atlantis", "a receiver never names its mouse");
 });
 
 test("a reply whose DataView has a non-zero offset is still decoded", async () => {

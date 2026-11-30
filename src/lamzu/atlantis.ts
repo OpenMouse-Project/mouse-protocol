@@ -210,12 +210,12 @@ const RATES_4K = [125, 250, 500, 1000, 2000, 4000] as const;
 
 /**
  * Six models share these ids — Atlantis OG V2, Atlantis Mini, Atlantis Mini
- * Pro, Thorn, Maya and Paro of this generation — and nothing on the wire
- * separates them: same product id, same USB product string ("LAMZU Atlantis
- * Pro" on the cable, "LAMZU 4K Receiver" on the dongle), same firmware
- * version. Lamzu's own Windows configurator has the same problem and solves it
- * by making the user pick the model from a list, so this catalog names the
- * family rather than pretending to identify one model.
+ * Pro, Thorn, Maya and Paro of this generation — with the same product id and
+ * firmware version. An Atlantis Mini reported "LAMZU Atlantis Pro" on its
+ * cable, and Lamzu's configurator makes the user pick that model from a list,
+ * so this catalog names the family. The Maya's cable is the exception: it
+ * reports "LAMZU MAYA", which `lamzuAtlantisModelFromProductName` resolves.
+ * A receiver ("LAMZU 4K Receiver") never says which mouse is paired to it.
  *
  * 0xf50f (the mouse on its cable) is confirmed on hardware. The 1K receiver
  * still has only vendor-table evidence. F510 has partial wireless read/write
@@ -560,6 +560,19 @@ export function lamzuAtlantisDecodeBattery(payload: Uint8Array): LamzuAtlantisBa
 export function lamzuAtlantisDecodeFirmware(label: string, payload: Uint8Array): string | null {
   if (payload.length < 2) return null;
   return `${label} v${payload[0] ?? 0}.${(payload[1] ?? 0).toString(16).padStart(2, "0")}`;
+}
+
+/**
+ * The model a cable product string names, for the strings seen on hardware.
+ *
+ * A Maya on its cable (0x3554:0xf50f, firmware 1.24) enumerates as
+ * "LAMZU MAYA", and Lamzu's configurator names it Maya without asking. An
+ * Atlantis Mini reported "LAMZU Atlantis Pro", so that string names no single
+ * model and resolves to nothing, as does every receiver: a dongle's string
+ * says nothing about the mouse paired to it.
+ */
+export function lamzuAtlantisModelFromProductName(productName: string | undefined): string | undefined {
+  return productName?.trim().toUpperCase() === "LAMZU MAYA" ? "Maya" : undefined;
 }
 
 export function lamzuAtlantisProduct(vendorId: number, productId: number): LamzuAtlantisProduct | undefined {
