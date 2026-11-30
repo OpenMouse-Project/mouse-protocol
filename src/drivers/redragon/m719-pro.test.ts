@@ -49,8 +49,16 @@ import {
   redragonM719ProVerifyDataChecksum,
   redragonM719ProVerifyHandshakeReply,
   redragonM719ProVerifyPacketChecksum,
+  REDRAGON_M991_BUTTONS,
+  REDRAGON_M991_DPI_OPTIONS,
+  REDRAGON_M991_WIRED_PRODUCT_ID,
+  REDRAGON_M991_WIRELESS_PRODUCT_ID,
+  redragonM991DecodeDpiStage,
+  redragonM991EncodeDpiStage,
+  redragonM991NearestDpi,
 } from "@openmouse/protocol/redragon";
 import { createSupportedClient, deviceBrand } from "../registry.ts";
+import { REDRAGON_M719_PRO_HID_FILTERS } from "../vendors.ts";
 import { RedragonM719ProHidClient } from "./m719-pro-hid.ts";
 
 test("computes packet and EEPROM data checksums (0x55 - sum)", () => {
@@ -687,4 +695,63 @@ test("reports offline receiver gracefully when wireless mouse is asleep", async 
     () => client.setPollingRate(500),
     /off or asleep/,
   );
+});
+
+test("encodes M991 PAW3370 stages as the vendor table does: 50-DPI codes to 10000, 100-DPI codes with hiByte above", () => {
+  assert.deepEqual([...redragonM991EncodeDpiStage(100)], [0x01, 0x01, 0x00, 0x53]);
+  assert.deepEqual([...redragonM991EncodeDpiStage(1000)], [0x13, 0x13, 0x00, 0x2f]);
+  assert.deepEqual([...redragonM991EncodeDpiStage(10000)], [0xc7, 0xc7, 0x00, 0xc7]);
+  assert.deepEqual([...redragonM991EncodeDpiStage(10100)], [0x64, 0x64, 0x01, 0x8c]);
+  assert.deepEqual([...redragonM991EncodeDpiStage(19000)], [0xbd, 0xbd, 0x01, 0xda]);
+  for (const dpi of REDRAGON_M991_DPI_OPTIONS) {
+    const record = redragonM991EncodeDpiStage(dpi);
+    assert.equal(redragonM719ProVerifyDataChecksum(record), true);
+    assert.equal(redragonM991DecodeDpiStage(record), dpi);
+  }
+  assert.equal(REDRAGON_M991_DPI_OPTIONS.length, 289);
+  assert.equal(redragonM991NearestDpi(10040), 10000);
+  assert.equal(redragonM991NearestDpi(10060), 10100);
+  assert.equal(redragonM991NearestDpi(30), 100);
+  assert.throws(() => redragonM991EncodeDpiStage(19100), RangeError);
+});
+
+test("registry and request filters pick the M991 receiver and cable as a CompX Redragon client", () => {
+  for (const productId of [REDRAGON_M991_WIRELESS_PRODUCT_ID, REDRAGON_M991_WIRED_PRODUCT_ID]) {
+    const device = new FakeM719Pro(productId) as unknown as HIDDevice;
+    const client = createSupportedClient(device);
+    assert.ok(client instanceof RedragonM719ProHidClient);
+    assert.equal(deviceBrand(client), "Redragon");
+    assert.equal(client.displayName(), "Redragon M991");
+    assert.equal(client.isWireless(), productId === REDRAGON_M991_WIRELESS_PRODUCT_ID);
+    assert.ok(REDRAGON_M719_PRO_HID_FILTERS.some((filter) => filter.productId === productId));
+  }
+});
+
+test("M991 reads and writes PAW3370 stages and maps its ninth button", async () => {
+  const fake = new FakeM719Pro(REDRAGON_M991_WIRELESS_PRODUCT_ID);
+  [1000, 2000, 4000, 8000, 19000].forEach((dpi, i) => {
+    fake.eeprom.set(redragonM991EncodeDpiStage(dpi), REDRAGON_M719_PRO_EEPROM.dpiStages + i * 4);
+  });
+  fake.eeprom.set(redragonM719ProEncodeButtonAction("Polling rate switch").slotBytes, REDRAGON_M719_PRO_EEPROM.buttonMatrix + 9 * 4);
+  const client = new RedragonM719ProHidClient(fake as unknown as HIDDevice);
+
+  const status = await client.readStatus();
+  assert.equal(status.name, "Redragon M991");
+  assert.deepEqual(status.dpiStages, [1000, 2000, 4000, 8000, 19000]);
+  assert.equal(status.ui?.dpiStageEditor?.maxDpi, 19000);
+  assert.equal(status.buttonMappings?.["Polling rate (9)"], "Polling rate switch");
+  assert.equal(Object.keys(status.buttonMappings ?? {}).length, REDRAGON_M991_BUTTONS.length);
+
+  assert.equal(await client.setDpiStageValue(4, 16000), 16000);
+  assert.deepEqual(
+    [...fake.eeprom.subarray(REDRAGON_M719_PRO_EEPROM.dpiStages + 16, REDRAGON_M719_PRO_EEPROM.dpiStages + 20)],
+    [...redragonM991EncodeDpiStage(16000)],
+  );
+  assert.equal(await client.setDpiStageValue(0, 450), 450);
+  await assert.rejects(() => client.setDpiStageValue(0, 20000), /Redragon M991 DPI must be between 100 and 19000/);
+
+  await client.setButtonMapping("Polling rate (9)", "DPI cycle");
+  const refreshed = await client.readStatus();
+  assert.equal(refreshed.dpiStages?.[4], 16000);
+  assert.equal(refreshed.buttonMappings?.["Polling rate (9)"], "DPI cycle");
 });
