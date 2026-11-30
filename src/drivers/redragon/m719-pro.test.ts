@@ -754,4 +754,15 @@ test("M991 reads and writes PAW3370 stages and maps its ninth button", async () 
   const refreshed = await client.readStatus();
   assert.equal(refreshed.dpiStages?.[4], 16000);
   assert.equal(refreshed.buttonMappings?.["Polling rate (9)"], "DPI cycle");
+
+  // Button 7 bound to macro 11, as read from the owner's unit: shown, editable, unbindable.
+  fake.eeprom.set([0x06, 0x0a, 0xff, 0x46], REDRAGON_M719_PRO_EEPROM.buttonMatrix + 10 * 4);
+  const withMacro = await client.readStatus();
+  assert.equal(withMacro.buttonMappings?.["DPI up (7)"], "Macro 11");
+  assert.deepEqual(withMacro.fixedButtons, []);
+  await client.setButtonMapping("DPI up (7)", "DPI up");
+  assert.deepEqual(
+    [...fake.eeprom.subarray(REDRAGON_M719_PRO_EEPROM.buttonMatrix + 40, REDRAGON_M719_PRO_EEPROM.buttonMatrix + 44)],
+    [0x02, 0x02, 0x00, 0x51],
+  );
 });

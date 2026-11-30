@@ -1111,7 +1111,8 @@ export class RedragonM719ProHidClient {
       }
       const action = redragonM719ProDecodeButtonAction(slotBytes, comboBytes);
       buttonMappings[button.label] = action;
-      if (!REDRAGON_M719_PRO_BUTTON_ACTIONS.includes(action)) {
+      // A macro button stays editable: overwriting its slot only unbinds the macro, the macro block is untouched.
+      if (!REDRAGON_M719_PRO_BUTTON_ACTIONS.includes(action) && slotBytes[0] !== 0x06) {
         fixedButtons.push(button.label);
       }
     }
