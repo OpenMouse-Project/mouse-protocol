@@ -127,6 +127,14 @@ test("builds the captured Harpe Ace Mini button frames", () => {
     [asusSetButtonMappingRequest("forward", { type: "keyboard", usage: 0x04 }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0x04, 0x00]],
     [asusSetButtonMappingRequest("forward", { type: "mouse", action: "dpiSwitch" }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0xe6, 0x01]],
     [asusSetButtonMappingRequest("forward", { type: "mouse", action: "sniper" }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0xe7, 0x01]],
+    // Media keys from the Gear Link capture: 0x00f0-0x00f6 in the low byte.
+    [asusSetButtonMappingRequest("forward", { type: "multimedia", action: "volumeUp" }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0xf6, 0x00]],
+    [asusSetButtonMappingRequest("forward", { type: "multimedia", action: "volumeDown" }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0xf5, 0x00]],
+    [asusSetButtonMappingRequest("back", { type: "multimedia", action: "mute" }), [0x51, 0x21, 0x00, 0x00, 0xe4, 0x01, 0xf4, 0x00]],
+    [asusSetButtonMappingRequest("back", { type: "multimedia", action: "playPause" }), [0x51, 0x21, 0x00, 0x00, 0xe4, 0x01, 0xf0, 0x00]],
+    [asusSetButtonMappingRequest("wheelUp", { type: "multimedia", action: "previous" }), [0x51, 0x21, 0x00, 0x00, 0xe8, 0x01, 0xf2, 0x00]],
+    [asusSetButtonMappingRequest("wheelDown", { type: "multimedia", action: "next" }), [0x51, 0x21, 0x00, 0x00, 0xe9, 0x01, 0xf3, 0x00]],
+    [asusSetButtonMappingRequest("forward", { type: "multimedia", action: "stop" }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0xf1, 0x00]],
     [asusSetButtonMappingRequest("right", { type: "default" }), [0x51, 0x21, 0x00, 0x00, 0xf1, 0x01, 0xf1, 0x01]],
     [asusSetButtonMappingRequest("wheelDown", { type: "default" }), [0x51, 0x21, 0x00, 0x00, 0xe9, 0x01, 0xe9, 0x01]],
   ];
@@ -474,6 +482,13 @@ function sentWith(fake: FakeAsusMouse, ...prefix: number[]): number[][] {
     .map((p) => [...p.subarray(0, 9)]);
 }
 
+/** Same as `sentWith`, but keeps the full request so long frames can be asserted. */
+function sentFrames(fake: FakeAsusMouse, ...prefix: number[]): number[][] {
+  return fake.sent
+    .filter((p) => prefix.every((byte, i) => p[i] === byte))
+    .map((p) => [...p]);
+}
+
 function collection(usagePage: number, reportId: number) {
   return {
     usagePage,
@@ -636,6 +651,48 @@ test("reads a Harpe Ace receiver's DPI from the X/Y block, plus battery", async 
   assert.deepEqual(status.lightingZones?.map((zone) => [zone.zone, zone.brightness]), [["Scroll wheel", 100]]);
   assert.equal(status.ui?.dpiStageEditor?.maxStages, 4);
   assert.match(status.ui?.statusNote ?? "", /not been tested/);
+});
+
+test("turns the Harpe Ace Mini lighting off with Gear Link's 0xF0 mode", async () => {
+  const { fake, client } = connect(0x1b63);
+  const status = await client.readStatus();
+  const lighting = status.lightingZones?.[0] ?? status.lighting;
+  assert.ok(lighting);
+  assert.ok(lighting.modes.includes("Off"));
+
+  const result = await client.setLighting({ ...lighting, mode: "Off", color: "#ff00ff", brightness: 100 });
+
+  assert.equal(result.mode, "Off");
+  assert.equal(result.brightness, 0);
+  assert.equal(result.color, "#000000");
+  assert.deepEqual(sentFrames(fake, 0x51, 0x28).map((frame) => frame.slice(0, 12)), [
+    [0x51, 0x28, 0x01, 0x00, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+  ]);
+  assert.equal(sentWith(fake, 0x51, 0x42).length, 1);
+  assert.equal(sentWith(fake, 0x50, 0x03).length, 1);
+});
+
+test("refuses the lighting off mode on models that do not offer it", async () => {
+  const { client } = connect(0x1a92);
+  const status = await client.readStatus();
+  const lighting = status.lightingZones?.[0] ?? status.lighting;
+  assert.ok(lighting);
+  assert.ok(!lighting.modes.includes("Off"));
+
+  await assert.rejects(
+    client.setLighting({ ...lighting, mode: "Off" }),
+    /Unsupported .* lighting mode: Off/,
+  );
+});
+
+test("rejects unknown multimedia actions instead of writing a zero code", async () => {
+  const { fake, client } = connect(0x1b63);
+
+  await assert.rejects(
+    client.setButtonBinding("forward", { type: "multimedia", action: "rewind" as never }),
+    /Unsupported ASUS multimedia action: rewind/,
+  );
+  assert.equal(sentWith(fake, 0x51, 0x21).length, 0);
 });
 
 test("reads every Gladius II zone from one lighting reply", async () => {
@@ -994,6 +1051,7 @@ test("reports the remap vocabulary only on models that accept it", async () => {
   assert.deepEqual(mini.asusButtons?.buttons, ASUS_BUTTONS);
   assert.deepEqual(mini.asusButtons?.fixedButtons, ["left"]);
   assert.ok(mini.asusButtons?.mouseActions.includes("sniper"));
+  assert.ok(mini.asusButtons?.multimediaActions.includes("volumeUp"));
 
   const gladius = await connect(0x1845).client.readStatus();
   assert.equal(gladius.asusButtons, null);

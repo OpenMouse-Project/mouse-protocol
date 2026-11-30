@@ -7,6 +7,7 @@ import {
   ASUS_LOW_BATTERY_WARNINGS,
   ASUS_MICE,
   ASUS_MOUSE_ACTIONS,
+  ASUS_MULTIMEDIA_ACTIONS,
   ASUS_OMNI_KEYBOARDS,
   ASUS_OMNI_PRODUCT_ID,
   ASUS_OMNI_REPORT_ID,
@@ -731,10 +732,16 @@ export class AsusHidClient {
 
     let [red, green, blue] = parseHexColor(lighting.color);
 
-    const brightness = Math.max(
+    let brightness = Math.max(
       0,
       Math.min(model.brightnessMax, Math.round(((lighting.brightness ?? 100) * model.brightnessMax) / 100)),
     );
+
+    // Gear Link's lighting master switch stores mode 0xF0 with no brightness or colour.
+    if (lighting.mode === "Off") {
+      brightness = 0;
+      [red, green, blue] = [0, 0, 0];
+    }
 
     // Gladius II Spectrum takes fixed red bytes plus its own speed code (0x64 is medium).
     let speed = 0;
@@ -868,7 +875,12 @@ export class AsusHidClient {
       // Gear Link's remap page. The mapping is write-only, so only the button
       // and action vocabulary ships in the status; the app keeps the last write.
       asusButtons: model.buttonMapping
-        ? { buttons: ASUS_BUTTONS, fixedButtons: ["left"], mouseActions: ASUS_MOUSE_ACTIONS }
+        ? {
+          buttons: ASUS_BUTTONS,
+          fixedButtons: ["left"],
+          mouseActions: ASUS_MOUSE_ACTIONS,
+          multimediaActions: ASUS_MULTIMEDIA_ACTIONS,
+        }
         : null,
 
       firmware: omni ? [`Receiver ${omni.firmware}`] : [],

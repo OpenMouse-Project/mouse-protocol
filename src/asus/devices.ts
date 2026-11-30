@@ -36,7 +36,7 @@
  */
 
 /** Effect names, spelled as the shared `MouseLightingMode` values. */
-export type AsusLightingEffect = "Static" | "Breathing single" | "Cycling" | "Spectrum" | "Reactive" | "Wave" | "Battery";
+export type AsusLightingEffect = "Static" | "Breathing single" | "Cycling" | "Spectrum" | "Reactive" | "Wave" | "Battery" | "Off";
 
 export interface AsusMouseModel {
   name: string;
@@ -101,10 +101,11 @@ const MODERN_MODES = {
 } as const;
 
 // Gear Link also offers a battery-level effect on the Harpe Ace Mini; captured
-// on hardware as wire mode 0x06.
+// on hardware as wire mode 0x06. Its lighting master switch writes 0xF0.
 const HARPE_ACE_MINI_MODES = {
   ...MODERN_MODES,
   Battery: 0x06,
+  Off: 0xf0,
 } as const;
 
 const HARPE_ACE_AIM_LAB = {

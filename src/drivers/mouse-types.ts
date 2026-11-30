@@ -6,9 +6,9 @@
 import type { AtkDeviceFeatures } from "./atk/device-catalog.generated.js";
 import type { LeobogGm3Macro } from "../leobog/index.js";
 import type { Rival650ButtonMappings } from "../steelseries/rival650.js";
-import type { AsusButtonName, AsusMouseAction } from "../asus/index.js";
+import type { AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
 
-export type { AsusButtonAction, AsusButtonName, AsusMouseAction } from "../asus/index.js";
+export type { AsusButtonAction, AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
 
 export interface MouseUiHints {
   /** This connection is carried by a receiver with its own configurable controls. */
@@ -344,6 +344,7 @@ export interface MouseStatus {
     /** Buttons shown but never editable (left click). A reset still writes them. */
     fixedButtons: readonly AsusButtonName[];
     mouseActions: readonly AsusMouseAction[];
+    multimediaActions: readonly AsusMultimediaAction[];
   } | null;
   /**
    * F1 Ultimate sensor sampling-rate mode: 0 Basic, 1 Shard, 2 Shard MAX.

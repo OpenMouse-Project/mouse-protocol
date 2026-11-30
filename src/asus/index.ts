@@ -121,12 +121,24 @@ export type AsusMouseAction =
   | "wheelDown"
   | "doubleClick";
 
+/** Media keys Gear Link lists under "Multimedia". */
+export type AsusMultimediaAction =
+  | "volumeUp"
+  | "volumeDown"
+  | "mute"
+  | "playPause"
+  | "previous"
+  | "next"
+  | "stop";
+
 export type AsusButtonAction =
   /** The button's own factory function (wire value equals its button id). */
   | { type: "default" }
   | { type: "mouse"; action: AsusMouseAction }
   /** One US-layout HID keyboard usage (A = 0x04), sent as 0x00xx. */
   | { type: "keyboard"; usage: number }
+  /** A media key, encoded as 0x00f0-0x00f6. */
+  | { type: "multimedia"; action: AsusMultimediaAction }
   /** Sends nothing; Gear Link's "Disabled". */
   | { type: "disabled" };
 
@@ -166,6 +178,17 @@ export const ASUS_MOUSE_ACTIONS: readonly AsusMouseAction[] = [
   "doubleClick",
 ];
 
+/** Multimedia actions in Gear Link's picker order. */
+export const ASUS_MULTIMEDIA_ACTIONS: readonly AsusMultimediaAction[] = [
+  "volumeUp",
+  "volumeDown",
+  "mute",
+  "playPause",
+  "previous",
+  "next",
+  "stop",
+];
+
 /** Wire button ids, captured from Gear Link and Armoury Crate. */
 const ASUS_BUTTON_CODES: Readonly<Record<AsusButtonName, number>> = {
   left: 0x01f0,
@@ -190,6 +213,17 @@ const ASUS_MOUSE_ACTION_CODES: Readonly<Record<AsusMouseAction, number>> = {
   doubleClick: 0x01e3,
 };
 
+/** Captured from Gear Link writing media keys to the Harpe Ace Mini's forward button. */
+const ASUS_MULTIMEDIA_ACTION_CODES: Readonly<Record<AsusMultimediaAction, number>> = {
+  volumeUp: 0x00f6,
+  volumeDown: 0x00f5,
+  mute: 0x00f4,
+  playPause: 0x00f0,
+  previous: 0x00f2,
+  next: 0x00f3,
+  stop: 0x00f1,
+};
+
 /** Gear Link's "Disabled". */
 const ASUS_DISABLED_ACTION = 0x01ff;
 
@@ -201,7 +235,8 @@ export function asusButtonCode(button: AsusButtonName): number {
  * `51 21 00 00 <button LE16> <action LE16>` — one button per frame, followed by
  * `50 03` from the caller. The mouse echoes the frame, which the driver uses as
  * its write acknowledgement; a keyboard action is the bare HID usage in the low
- * byte (`0x00xx`), and "default" writes the button's own id.
+ * byte (`0x00xx`), a multimedia action is its `0x00f0`-`0x00f6` code, and
+ * "default" writes the button's own id.
  */
 export function asusSetButtonMappingRequest(button: AsusButtonName, action: AsusButtonAction): Uint8Array {
   let code: number;
@@ -218,6 +253,14 @@ export function asusSetButtonMappingRequest(button: AsusButtonName, action: Asus
       }
       code = action.usage;
       break;
+    case "multimedia": {
+      const media: number | undefined = ASUS_MULTIMEDIA_ACTION_CODES[action.action];
+      if (media === undefined) {
+        throw new Error(`Unsupported ASUS multimedia action: ${action.action}`);
+      }
+      code = media;
+      break;
+    }
     case "disabled":
       code = ASUS_DISABLED_ACTION;
       break;
