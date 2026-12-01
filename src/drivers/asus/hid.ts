@@ -676,6 +676,7 @@ export class AsusHidClient {
 
     await this.exchange(asusSetLightingSyncRequest(enabled));
     this.lightingSync = enabled;
+    await this.save();
     return enabled;
   }
 
