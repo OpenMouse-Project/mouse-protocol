@@ -15,10 +15,10 @@ import { SCYROX_3950_LIFT_OFF_STOP_CODES } from "../scyrox/index.js";
  * layout, the MID and device-type tables and the per-sensor limits used here.
  *
  * Verified on hardware: a Z1 PRO (MID 1, firmware v1.09) on receiver 0xf524
- * — full read, and polling, DPI stage, debounce, motion sync, angle
- * snapping, ripple and lift-off writes read back (docs/zaopin-testing.md).
- * 0xf526 (wired), 0xf527 (8K receiver) and the PAW3950 models are untested
- * and stay `verified: false`. Left out on purpose: sleep (Zaopin keeps it at flash 0xBB
+ * and on its cable (0xf526) — full read, and polling, DPI stage, debounce,
+ * motion sync, angle snapping, ripple and lift-off writes read back
+ * (docs/zaopin-testing.md). 0xf527 (8K receiver) and the PAW3950 models are
+ * untested and stay `verified: false`. Left out on purpose: sleep (Zaopin keeps it at flash 0xBB
  * in seconds, not the Atlantis 0xAD in 10 s units), flash 0xB9 (an LP/HP/
  * Corded sensor-mode enum, not the boolean hyper mode), flash 0xB5/0xB7 (a
  * peak-performance timeout on Zaopin, semantics unverified), and the Z11
@@ -124,8 +124,8 @@ const SHARED = {
 } as const satisfies Omit<ZaopinProduct, "wireless">;
 
 export const ZAOPIN_PRODUCTS: ReadonlyMap<number, ZaopinProduct> = new Map([
-  [0xf526, { ...SHARED, wireless: false }],
-  // Verified with a Z1 PRO, see docs/zaopin-testing.md.
+  // Both verified with a Z1 PRO, see docs/zaopin-testing.md.
+  [0xf526, { ...SHARED, wireless: false, verified: true }],
   [0xf524, { ...SHARED, wireless: true, verified: true }],
   // The 8K dongle (CH32V305), per hrtz.
   [0xf527, { ...SHARED, wireless: true }],

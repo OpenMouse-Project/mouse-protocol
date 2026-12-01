@@ -2,13 +2,15 @@
 
 `ZaopinHidClient` (`src/drivers/zaopin/hid.ts`) is the Lamzu Atlantis
 report-8 client with Zaopin's catalog (`src/zaopin/index.ts`) and a command
-`0x01` handshake that names the model by MID. Only the receiver `0xf524` is
-`verified: true`; the other ids are untested.
+`0x01` handshake that names the model by MID. The receiver `0xf524` and the
+wired `0xf526` are `verified: true`; the 8K receiver `0xf527` is untested.
 
 ## Hardware
 
-- Mouse: Zaopin Z1 PRO (PAW3395) on its receiver.
-- Handshake: CID 7, MID 1, type 0 (wireless 1K).
+- Mouse: Zaopin Z1 PRO (PAW3395) on its receiver, and on its cable with the
+  receiver unplugged.
+- Handshake: CID 7, MID 1, type 0 (wireless 1K) on the receiver; type 2
+  (wired 1K) on the cable.
 - Host: macOS 15 (Darwin 24.6, Apple Silicon), Node 22, the built
   `ZaopinHidClient` from `dist/` driven through a node-hid to `HIDDevice`
   adapter.
@@ -21,7 +23,7 @@ report-8 client with Zaopin's catalog (`src/zaopin/index.ts`) and a command
 | PID | Transport | Status |
 | --- | --- | --- |
 | `0x3554:0xf524` | Receiver, "2.4G Wireless Receiver", manufacturer "Compx", bcdDevice `0x0111` | Verified (below) |
-| `0x3554:0xf526` | Wired | Not tested |
+| `0x3554:0xf526` | Wired, "2.4G Dual Mode Mouse", bcdDevice `0x0109` | Verified (below) |
 | `0x3554:0xf527` | 8K receiver (CH32V305, per hrtz) | Not tested |
 
 ## Firmware
@@ -42,8 +44,27 @@ report-8 client with Zaopin's catalog (`src/zaopin/index.ts`) and a command
   motion sync off, angle snapping off, ripple off, lift-off Medium (2 mm).
 - A full flash dump of `0x000`-`0x2ff` after the run was byte-identical to
   the backup taken before it.
+- Stage values 12,800, 12,850 and 26,000 (the last two use the stage
+  field's high bits) were written to stage 3, read back correctly and
+  restored, and still read back correctly after 20 s idle (past the 10 s
+  sleep) and a wake (4 rounds). The raw bytes at flash `0x14`: 12,850 is `00 00 44 11`, 26,000
+  is `07 07 88 bf`, 12,800 is `ff ff 00 57`.
 - The test file `src/drivers/zaopin/hid.test.ts` replays this mouse's raw
   handshake, firmware, battery, profile and flash replies.
+
+## What was verified on 0xf526
+
+- Registry: only the Zaopin driver claims the wired mouse.
+- Full `readStatus`: name "Zaopin Z1 PRO", firmware "Mouse v1.09", connection
+  wired, battery 95% / 4,197 mV charging, 1000 Hz with rates 125-1000,
+  stages 800/1600/12800 with active stage index 2, lift-off Low, debounce
+  4 ms, motion sync, angle snapping and ripple on, profile 1 of 4, max DPI
+  26,000.
+- The same eight writes as on the receiver all passed, each read back and
+  restored.
+- A flash dump of `0x000`-`0x2ff` was byte-identical before and after the
+  run, and identical to the dump taken over the receiver.
+- Command `0x17` answered status 1 (unsupported) on the cable too.
 
 ## Observed behaviour
 
@@ -60,7 +81,7 @@ report-8 client with Zaopin's catalog (`src/zaopin/index.ts`) and a command
 
 ## Not tested
 
-- Wired `0xf526`, the `0xf527` 8K receiver, PAW3950 models (MIDs 4-6).
+- The `0xf527` 8K receiver, PAW3950 models (MIDs 4-6).
 - DPI stage count and colour writes, profile switching, factory reset.
 
 ## Evidence
@@ -73,6 +94,10 @@ report-8 client with Zaopin's catalog (`src/zaopin/index.ts`) and a command
   type 5 (wireless 8K).
 - The Z1 PRO captures above (handshake
   `08 01 00 00 00 08 a3 ee fa 53 07 01 00 00 00 00 5e`).
+- The same Z1 PRO's handshake on its cable:
+  `08 01 00 00 00 08 a3 ee fa 53 07 01 02 00 00 00 5c`, which is CID 7, MID 1,
+  type 2 (wired 1K); battery reply
+  `08 04 00 00 00 02 5f 01 10 65 ...`.
 
 ## Unknowns and not implemented
 

@@ -184,6 +184,30 @@ test("the user's Z1 PRO on its receiver reads back from captured bytes", async (
   await client.close();
 });
 
+test("the user's Z1 PRO on its cable identifies from the captured handshake", async () => {
+  const device = new FakeZaopin(0xf526);
+  device.canned = new Map([[0x01, hex("08 01 00 00 00 08 a3 ee fa 53 07 01 02 00 00 00 5c")]]);
+  const client = clientFor(device);
+  const status = await client.readStatus();
+  assert.equal(status.name, "Zaopin Z1 PRO");
+  assert.equal(client.maxDpi(), 26000);
+  assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000], "type 2 is wired 1K");
+  await client.close();
+});
+
+test("high stage values use the field's high bits, as written on hardware", async () => {
+  const device = new FakeZaopin(0xf524);
+  device.canned = new Map([[0x01, Z1_PRO_REPLIES.get(0x01)!]]);
+  for (const [address, bytes] of Z1_PRO_FLASH) device.flash.set(hex(bytes), address);
+  const client = clientFor(device);
+  await client.readStatus();
+  for (const [dpi, bytes] of [[12850, "00 00 44 11"], [26000, "07 07 88 bf"], [12800, "ff ff 00 57"]] as const) {
+    assert.equal(await client.setDpiStageValue(2, dpi), dpi);
+    assert.deepEqual(device.flash.subarray(0x14, 0x18), hex(bytes), `stage 3 at flash 0x14 for ${dpi}`);
+  }
+  await client.close();
+});
+
 test("a Z1 PRO on its cable gets 26,000 DPI, Lamzu's lift-off stops and 1K", async () => {
   const device = new FakeZaopin(0xf526);
   device.handshake = [ZAOPIN_CID, 1, 2];
@@ -259,7 +283,7 @@ test("only Zaopin's own ids are claimed, and Pulsar leaves them alone", () => {
     assert.equal(deviceBrand(client), "Zaopin");
   }
   for (const productId of ZAOPIN_PRODUCT_IDS) {
-    assert.equal(zaopinProduct(ZAOPIN_VENDOR_ID, productId)!.verified, productId === 0xf524, "only the tested receiver");
+    assert.equal(zaopinProduct(ZAOPIN_VENDOR_ID, productId)!.verified, productId !== 0xf527, "only the tested ids");
   }
   assert.equal(ZaopinHidClient.isSupported(device(0xf50f)), false, "a Lamzu Atlantis id");
   assert.equal(
