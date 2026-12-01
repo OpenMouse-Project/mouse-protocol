@@ -104,8 +104,24 @@ export class ScyroxHidClient extends LamzuAtlantisHidClient {
   }
 
   override displayName(): string {
+    // Some OEM variants use the same CompX firmware and product ids. Keep the
+    // shared protocol client, but preserve the product identity exposed by HID.
+    if (/\bRS3\s*Ultra\b/i.test(this.device.productName ?? "")) {
+      return "Attack Shark RS3 Ultra";
+    }
+    if (/\bATTACK\s+SHARK\s+Mouse\b/i.test(this.device.productName ?? "")) {
+      // The receiver's descriptor is generic and 0xf517 is shared. Do not
+      // claim a specific Attack Shark model from that name alone.
+      return "Attack Shark Mouse";
+    }
     const model = this.identifiedModel();
     return model ? `Scyrox ${model}` : super.displayName();
+  }
+
+  override deviceBrand(): "Scyrox" | "Attack Shark" {
+    return /\bRS3\s*Ultra\b|\bATTACK\s+SHARK\s+Mouse\b/i.test(this.device.productName ?? "")
+      ? "Attack Shark"
+      : "Scyrox";
   }
 
   static override isSupported(device: HIDDevice): boolean {
