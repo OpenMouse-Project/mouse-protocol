@@ -17,6 +17,8 @@ import {
   asusDecodePowerInfo,
   asusDecodeProfile,
   asusDecodeSettings,
+  asusFactoryResetRequest,
+  asusRestorePresetSurfaceRequest,
   asusOmniDecodeFirmware,
   asusOmniDecodePairedDevices,
   asusOmniFirmwareRequest,
@@ -103,6 +105,8 @@ test("builds the Gladius II requests confirmed on hardware", () => {
       [0x51, 0x28, 0x02, 0x00, 0x01, 0x03, 0x12, 0x34, 0x56, 0x00, 0x00, 0x64],
     ],
     [asusSaveRequest(), [0x50, 0x03]],
+    [asusFactoryResetRequest(), [0x50, 0x04]],
+    [asusRestorePresetSurfaceRequest(), [0x51, 0x36, 0x00, 0x00, 0x01]],
   ];
 
   for (const [actual, expected] of cases) {
@@ -1032,7 +1036,6 @@ test("reset writes all seven buttons then saves once", async () => {
   const { fake, client } = connect(0x1b63);
 
   await client.resetButtonBindings();
-
   const writes = sentWith(fake, 0x51, 0x21);
   assert.deepEqual(
     writes.map((p) => p[4] | (p[5] << 8)),
@@ -1044,6 +1047,24 @@ test("reset writes all seven buttons then saves once", async () => {
   const saves = sentWith(fake, 0x50, 0x03);
   assert.equal(saves.length, 1);
   assert.deepEqual(fake.sent.at(-1)?.slice(0, 2), new Uint8Array([0x50, 0x03]));
+});
+
+test("factory reset sends 50 04, restores the preset surface, then saves twice", async () => {
+  const { fake, client } = connect(0x1b63);
+
+  await client.factoryReset();
+
+  assert.deepEqual(
+    fake.sent.map((frame) => [...frame.slice(0, 5)]),
+    [
+      [0x50, 0x04, 0, 0, 0],
+      [0x51, 0x36, 0x00, 0x00, 0x01],
+      [0x50, 0x03, 0, 0, 0],
+      [0x50, 0x03, 0, 0, 0],
+    ],
+  );
+
+  await assert.rejects(connect(0x1845).client.factoryReset(), /no factory reset command/);
 });
 
 test("reports the remap vocabulary only on models that accept it", async () => {

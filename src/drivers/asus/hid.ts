@@ -37,6 +37,7 @@ import {
   asusDecodeLiftOffDistance,
   asusDecodeProfile,
   asusDecodeSettings,
+  asusFactoryResetRequest,
   asusReadPowerInfoRequest,
   asusReadDpiColorsRequest,
   asusReadDpiXYRequest,
@@ -58,6 +59,7 @@ import {
   asusSetPollingRateRequest,
   asusSetPowerConfigRequest,
   asusSetProfileRequest,
+  asusRestorePresetSurfaceRequest,
   type AsusButtonAction,
   type AsusButtonName,
   type AsusLightingEffect,
@@ -303,6 +305,14 @@ export class AsusHidClient {
     });
   }
 
+  /** For mouse commands Gear Link sends without waiting for an acknowledgement. */
+  private async sendToMouse(request: Uint8Array): Promise<void> {
+    await this.run(async () => {
+      await this.open();
+      await this.device.sendReport(this.mouseReportId, this.payload(request, this.mouseReportId));
+    });
+  }
+
   /** Reads the pair list and switches to whichever supported mouse it names. */
   async readOmniReceiver(): Promise<AsusOmniInfo> {
     const firmware = asusOmniDecodeFirmware(await this.exchange(asusOmniFirmwareRequest(), 2, ASUS_OMNI_REPORT_ID));
@@ -362,7 +372,7 @@ export class AsusHidClient {
     return settings;
   }
 
-  private async readDpiColors(): Promise<AsusRgb[]> {
+  async readDpiColors(): Promise<AsusRgb[]> {
     return asusDecodeDpiColors(this.model, await this.exchange(asusReadDpiColorsRequest()));
   }
 
@@ -427,16 +437,16 @@ export class AsusHidClient {
     return this.setDpiStageValue(profile.activeDpiStage, dpi);
   }
 
-  async setDpiStageValue(stage: number, dpi: number): Promise<number> {
+  async setDpiStageValue(stage: number, dpi: number, color?: AsusRgb): Promise<number> {
     const { name } = this.model;
 
     if (!this.getDpiOptions().includes(dpi)) {
       throw new Error(`${dpi} DPI is not supported by the ${name}.`);
     }
 
-    const color = this.model.dpiColors ? (await this.readDpiColors())[stage] : undefined;
+    const rgb = color ?? (this.model.dpiColors ? (await this.readDpiColors())[stage] : undefined);
 
-    await this.exchange(asusSetDpiRequest(this.model, stage, dpi, color));
+    await this.exchange(asusSetDpiRequest(this.model, stage, dpi, rgb));
     await this.save();
 
     const stored = (await this.readSettings()).dpiStages[stage];
@@ -712,6 +722,26 @@ export class AsusHidClient {
       await this.exchange(asusSetButtonMappingRequest(button, { type: "default" }), 6);
     }
     await this.save();
+  }
+
+  /**
+   * Gear Link's "reset all profiles": `50 04` + `51 36 00 00 01` + two `50 03`.
+   * Neither write carries a per-profile acknowledgement in the capture, so
+   * both are sent without waiting and the save confirms the commit.
+   */
+  async factoryReset(): Promise<void> {
+    if (!this.model.factoryReset) {
+      throw new Error(`The ${this.model.name} has no factory reset command.`);
+    }
+
+    await this.sendToMouse(asusFactoryResetRequest());
+    await this.sendToMouse(asusRestorePresetSurfaceRequest());
+    await this.save();
+    // The capture shows a second save ~47 ms later; keep it so the sequence
+    // matches Gear Link frame-for-frame.
+    await this.save();
+    // 50 04 restores the onboard effects, so Aura Sync is no longer in charge.
+    this.lightingSync = false;
   }
 
   async setLighting(lighting: MouseLighting): Promise<MouseLighting> {

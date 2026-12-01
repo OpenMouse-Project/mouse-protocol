@@ -63,6 +63,8 @@ export interface AsusMouseModel {
   surfaceCalibration?: boolean;
   /** Firmware accepts Gear Link's per-button remap writes (`51 21`); the mapping is write-only. */
   buttonMapping?: boolean;
+  /** Firmware accepts Gear Link's "reset every profile" command (`50 04` + `51 36`). */
+  factoryReset?: boolean;
   /** Zone names in wire order. */
   zones: readonly string[];
   /** Wire byte for each effect the model offers, in display order. */
@@ -136,6 +138,8 @@ const HARPE_ACE_MINI = {
   angleTuning: true,
   surfaceCalibration: true,
   buttonMapping: true,
+  // Captured from Gear Link's "reset all profiles": 50 04 + 51 36 00 00 01 + 50 03.
+  factoryReset: true,
 } as const;
 
 const TUF_M5 = {

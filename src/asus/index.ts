@@ -638,3 +638,17 @@ export function asusSetPowerConfigRequest(config: AsusPowerConfig): Uint8Array {
 export function asusSaveRequest(): Uint8Array {
   return request(0x50, 0x03);
 }
+
+/**
+ * Gear Link's "reset all profiles" starts with `50 04`, switches the surface
+ * back to its preset with `51 36 00 00 01`, then saves. The firmware keeps no
+ * per-profile confirmation for either write, so callers commit with `50 03`.
+ */
+export function asusFactoryResetRequest(): Uint8Array {
+  return request(0x50, 0x04);
+}
+
+/** Restores the preset surface after a factory reset; sends no per-profile data. */
+export function asusRestorePresetSurfaceRequest(): Uint8Array {
+  return request(0x51, 0x36, 0x00, 0x00, 0x01);
+}
