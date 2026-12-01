@@ -13,6 +13,7 @@ import {
   ASUS_USAGE_PAGE,
   ASUS_VENDOR_ID,
   asusDecodeDpiXY,
+  asusDecodeFirmware,
   asusDecodeLighting,
   asusDecodePowerInfo,
   asusDecodeProfile,
@@ -50,6 +51,7 @@ const GLADIUS_II = ASUS_MICE.get(0x1845)!;
 const TUF_M3 = ASUS_MICE.get(0x1910)!;
 const STRIX_IMPACT_III = ASUS_MICE.get(0x1a88)!;
 const HARPE_ACE = ASUS_MICE.get(0x1a92)!;
+const HARPE_ACE_MINI = ASUS_MICE.get(0x1b63)!;
 
 function packet(hex: string): Uint8Array {
   const data = new Uint8Array(ASUS_REPORT_SIZE);
@@ -78,6 +80,24 @@ test("decodes verified Gladius II profile capture", () => {
   const result = asusDecodeProfile(GLADIUS_II, packet("12 00 00 00  30 31 39 35  03 06  00  01  0E 00"));
 
   assert.deepEqual(result, { onboardProfile: 1, activeDpiStage: 0 });
+});
+
+test("decodes the Harpe Ace Mini mouse firmware from the profile capture", () => {
+  // 12 12 02 also returns the serial; 12 00 carries the version at bytes 14..16.
+  const result = asusDecodeProfile(
+    HARPE_ACE_MINI,
+    packet("12 00 00 00  08 00  07 00  05 07  00 03  FF FF  15 00 01"),
+  );
+
+  assert.equal(result.onboardProfile, 1);
+  assert.equal(result.activeDpiStage, 2);
+  assert.equal(result.firmware, "1.00.15");
+});
+
+test("ignores profile replies without a BCD firmware field", () => {
+  assert.equal(asusDecodeFirmware(packet("12 00 00 00  30 31 39 35  03 06  00  01  0E 00")), null);
+  assert.equal(asusDecodeFirmware(packet("12 00 00 00  08 00  07 00  05 07  00 03  FF FF  00 00 00")), null);
+  assert.equal(asusDecodeFirmware(packet("12 00 00 00  08 00  07 00  05 07  00 03  FF FF  FF 00 01")), null);
 });
 
 test("builds the Gladius II requests confirmed on hardware", () => {
@@ -131,6 +151,8 @@ test("builds the captured Harpe Ace Mini button frames", () => {
     [asusSetButtonMappingRequest("forward", { type: "keyboard", usage: 0x04 }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0x04, 0x00]],
     [asusSetButtonMappingRequest("forward", { type: "mouse", action: "dpiSwitch" }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0xe6, 0x01]],
     [asusSetButtonMappingRequest("forward", { type: "mouse", action: "sniper" }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0xe7, 0x01]],
+    [asusSetButtonMappingRequest("dpiSwitch", { type: "mouse", action: "dpiSwitch" }), [0x51, 0x21, 0x00, 0x00, 0xe6, 0x01, 0xe6, 0x01]],
+    [asusSetButtonMappingRequest("dpiSwitch", { type: "disabled" }), [0x51, 0x21, 0x00, 0x00, 0xe6, 0x01, 0xff, 0x01]],
     // Media keys from the Gear Link capture: 0x00f0-0x00f6 in the low byte.
     [asusSetButtonMappingRequest("forward", { type: "multimedia", action: "volumeUp" }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0xf6, 0x00]],
     [asusSetButtonMappingRequest("forward", { type: "multimedia", action: "volumeDown" }), [0x51, 0x21, 0x00, 0x00, 0xe5, 0x01, 0xf5, 0x00]],
@@ -1032,14 +1054,14 @@ test("rejects an acknowledgement that names a different button", async () => {
   assert.equal(sentWith(fake, 0x50, 0x03).length, 0);
 });
 
-test("reset writes all seven buttons then saves once", async () => {
+test("reset writes the official seven buttons plus the DPI switch, then saves once", async () => {
   const { fake, client } = connect(0x1b63);
 
   await client.resetButtonBindings();
   const writes = sentWith(fake, 0x51, 0x21);
   assert.deepEqual(
     writes.map((p) => p[4] | (p[5] << 8)),
-    [0x01f1, 0x01e4, 0x01e5, 0x01f0, 0x01e8, 0x01f2, 0x01e9],
+    [0x01f1, 0x01e4, 0x01e5, 0x01f0, 0x01e8, 0x01f2, 0x01e9, 0x01e6],
   );
   for (const write of writes) {
     assert.equal(write[6] | (write[7] << 8), write[4] | (write[5] << 8));

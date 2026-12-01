@@ -914,7 +914,12 @@ export class AsusHidClient {
         }
         : null,
 
-      firmware: omni ? [`Receiver ${omni.firmware}`] : [],
+      // Mouse and receiver are separate entities: the card compares each one
+      // against its own manifest entry instead of blaming the receiver.
+      firmware: [
+        profile.firmware ? `Mouse ${profile.firmware}` : null,
+        omni ? `Receiver ${omni.firmware}` : null,
+      ].filter((entry): entry is string => entry !== null),
       asusOmni: omni,
     };
   }

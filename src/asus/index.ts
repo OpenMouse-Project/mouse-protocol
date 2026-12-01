@@ -57,6 +57,8 @@ export interface AsusSettings {
 export interface AsusProfile {
   onboardProfile: number;
   activeDpiStage: number;
+  /** `major.minor.patch`, e.g. `1.00.15`; absent when the reply has no version field. */
+  firmware?: string;
 }
 
 export interface AsusRawLightingZone {
@@ -106,7 +108,7 @@ export interface AsusPowerConfig {
 export type AsusRgb = readonly [number, number, number];
 
 /** Physical buttons Gear Link's remap page offers. `left` is locked in the UI but is written by a reset. */
-export type AsusButtonName = "left" | "right" | "wheel" | "back" | "forward" | "wheelUp" | "wheelDown";
+export type AsusButtonName = "left" | "right" | "wheel" | "back" | "forward" | "wheelUp" | "wheelDown" | "dpiSwitch";
 
 /** Mouse functions a button can be reassigned to. */
 export type AsusMouseAction =
@@ -151,9 +153,12 @@ export const ASUS_BUTTONS: readonly AsusButtonName[] = [
   "forward",
   "wheelUp",
   "wheelDown",
+  "dpiSwitch",
 ];
 
-/** Armoury Crate's reset order: right, back, forward, left, wheel up, wheel click, wheel down. */
+/** Armoury Crate's reset order: right, back, forward, left, wheel up, wheel click, wheel down.
+ * The bottom DPI switch is not in that captured sequence; OpenMouse appends it so the
+ * global reset also clears the extension mapping, then saves once. */
 export const ASUS_BUTTON_RESET_ORDER: readonly AsusButtonName[] = [
   "right",
   "back",
@@ -162,6 +167,7 @@ export const ASUS_BUTTON_RESET_ORDER: readonly AsusButtonName[] = [
   "wheelUp",
   "wheel",
   "wheelDown",
+  "dpiSwitch",
 ];
 
 /** Mouse actions in Gear Link's picker order. */
@@ -198,6 +204,7 @@ const ASUS_BUTTON_CODES: Readonly<Record<AsusButtonName, number>> = {
   forward: 0x01e5,
   wheelUp: 0x01e8,
   wheelDown: 0x01e9,
+  dpiSwitch: 0x01e6,
 };
 
 const ASUS_MOUSE_ACTION_CODES: Readonly<Record<AsusMouseAction, number>> = {
@@ -387,6 +394,23 @@ export function asusDecodeDpiColors(model: AsusMouseModel, data: Uint8Array): As
   });
 }
 
+/**
+ * Mouse firmware sits at `12 00` reply bytes 14..16 as BCD patch, minor, major:
+ * `15 00 01` is 1.00.15, matching what Gear Link prints. Shorter replies or
+ * non-BCD padding (0xFF / zeros) mean the model does not expose a version here.
+ */
+export function asusDecodeFirmware(data: Uint8Array): string | null {
+  if (data.length < 17) return null;
+  if (data[0] !== 0x12 || data[1] !== 0x00 || data[2] !== 0x00) return null;
+
+  const validBcd = (value: number): boolean => (value >> 4) <= 9 && (value & 0x0f) <= 9;
+  if (!validBcd(data[14]) || !validBcd(data[15]) || !validBcd(data[16])) return null;
+  if (data[14] === 0 && data[15] === 0 && data[16] === 0) return null;
+
+  // Print the BCD bytes as hex so 0x15 stays "15", not decimal 15 -> "f".
+  return `${data[16].toString(16)}.${data[15].toString(16).padStart(2, "0")}.${data[14].toString(16).padStart(2, "0")}`;
+}
+
 export function asusDecodeProfile(model: AsusMouseModel, data: Uint8Array): AsusProfile {
   requirePrefix(data, [0x12, 0x00, 0x00], "ASUS profile", 12);
 
@@ -395,9 +419,13 @@ export function asusDecodeProfile(model: AsusMouseModel, data: Uint8Array): Asus
     throw new Error(`Invalid ${model.name} DPI stage ${stageRaw}.`);
   }
 
+  // Only models with a verified layout expose a version here; other ASUS
+  // models may use these bytes for something else.
+  const firmware = model.firmwareVersion ? asusDecodeFirmware(data) : null;
   return {
     onboardProfile: data[10] + 1,
     activeDpiStage: stageRaw - 1,
+    ...(firmware ? { firmware } : {}),
   };
 }
 
