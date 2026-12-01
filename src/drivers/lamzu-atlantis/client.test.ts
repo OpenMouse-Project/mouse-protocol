@@ -312,6 +312,34 @@ test("a receiver keeps the family name when the handshake is refused, foreign or
   }
 });
 
+class QuickRetryClient extends LamzuAtlantisHidClient {
+  protected override midRetryMs = 0;
+}
+
+test("a receiver whose mouse slept through the handshake is named by a later live read", async () => {
+  const device = new FakeAtlantis(0xf510);
+  device.handshakeSilent = true;
+  const client = new QuickRetryClient(device as unknown as HIDDevice);
+  assert.equal((await client.readStatus()).name, "Lamzu Atlantis");
+  device.handshakeSilent = false;
+  device.handshakeCid = LAMZU_ATLANTIS_CID;
+  device.handshakeMid = 4;
+  assert.equal((await client.readStatus(true)).name, "Lamzu Maya");
+  await client.close();
+});
+
+test("a reopened receiver asks again, so a newly paired mouse is named", async () => {
+  const device = new FakeAtlantis(0xf510);
+  device.handshakeCid = LAMZU_ATLANTIS_CID;
+  device.handshakeMid = 4;
+  const client = clientFor(device);
+  assert.equal((await client.readStatus()).name, "Lamzu Maya");
+  await client.close();
+  device.handshakeMid = 2;
+  assert.equal((await client.readStatus()).name, "Lamzu Atlantis Mini");
+  await client.close();
+});
+
 test("a cable is never sent the handshake", async () => {
   const device = fakeMaya();
   const client = clientFor(device);

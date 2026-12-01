@@ -111,6 +111,8 @@ export class LamzuAtlantisHidClient {
   private handshakeModel: string | undefined;
   private midSettled = false;
   private nextMidQueryAt = 0;
+  /** Exposed so a test can retry without waiting. */
+  protected midRetryMs = IDENTIFY_RETRY_MS;
 
   constructor(device: HIDDevice, productOverride: LamzuAtlantisProduct | null = null) {
     this.device = device;
@@ -284,6 +286,10 @@ export class LamzuAtlantisHidClient {
   private async closeOnce(): Promise<void> {
     this.closed = true;
     this.lastStatus = null;
+    // A reopened receiver may be paired to another mouse by then.
+    this.midSettled = false;
+    this.handshakeModel = undefined;
+    this.nextMidQueryAt = 0;
     this.pending = null;
     const abort = this.abortPending;
     this.abortPending = null;
@@ -365,7 +371,12 @@ export class LamzuAtlantisHidClient {
   async readStatus(live = false): Promise<MouseStatus> {
     await this.open();
     return await this.transaction(async () => {
-      if (live && this.lastStatus) return await this.readLiveStatus(this.lastStatus);
+      if (live && this.lastStatus) {
+        // A mouse asleep at connect missed the handshake; live polling is the
+        // only read that follows, so it retries once the delay has passed.
+        await this.identifyModel();
+        return await this.readLiveStatus(this.lastStatus);
+      }
 
       await this.identify();
       const battery = lamzuAtlantisDecodeBattery(await this.request(COMMAND.batteryLevel));
@@ -510,6 +521,7 @@ export class LamzuAtlantisHidClient {
     const dpi = stages[stageIndex];
     return this.lastStatus = {
       ...previous,
+      name: this.displayName(),
       batteryPercent: battery.percent,
       batteryVoltageMv: battery.millivolts,
       batteryState: battery.charging ? "Charging" : "Discharging",
@@ -1033,6 +1045,11 @@ export class LamzuAtlantisHidClient {
    * a product id. The default has nothing to ask.
    */
   protected async identify(): Promise<void> {
+    await this.identifyModel();
+  }
+
+  /** Unqueued: the caller already holds the transaction lock. */
+  private async identifyModel(): Promise<void> {
     // Subclasses with their own catalog (Scyrox, Noir) are not Lamzu models,
     // and a cable already names itself through its product string.
     if (this.productOverride || this.midSettled || Date.now() < this.nextMidQueryAt) return;
@@ -1048,7 +1065,7 @@ export class LamzuAtlantisHidClient {
       if (identity?.cid === LAMZU_ATLANTIS_CID) this.handshakeModel = LAMZU_ATLANTIS_MODELS_BY_MID.get(identity.mid);
     } catch {
       // A mouse asleep behind its receiver does not answer; ask on a later read.
-      this.nextMidQueryAt = Date.now() + IDENTIFY_RETRY_MS;
+      this.nextMidQueryAt = Date.now() + this.midRetryMs;
     }
   }
 
