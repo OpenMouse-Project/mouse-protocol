@@ -1,5 +1,5 @@
 import type { MouseStatus } from "../mouse-types.ts";
-import { PULSAR_MODEL_NAMES } from "./model-names.ts";
+import { PULSAR_MODEL_NAMES, pulsarNordicModelName } from "./model-names.ts";
 import {
   PULSAR_COMMAND as COMMAND,
   PULSAR_CONFIG_PACKET_LENGTH as CONFIG_PACKET_LENGTH,
@@ -158,7 +158,9 @@ export class PulsarHidClient {
       const modelName = this.device.vendorId === PULSAR_VENDOR_ID
         ? PULSAR_MODEL_NAMES.get((info.cid << 8) | info.mid)
           ?? (this.device.productId === 0x5406 ? "Pulsar CrazyLight 8K Dongle" : null)
-        : null;
+        : this.isVgnReceiver()
+          ? pulsarNordicModelName(info.cid, info.mid)
+          : null;
 
       return {
         brand: "Pulsar",
@@ -175,11 +177,16 @@ export class PulsarHidClient {
         signalStrength: rssi && rssi[1] === 0 ? Math.min(rssi[5] ?? 0, 4) : null,
         debounceMs: flash[FLASH.debounceTime] ?? null,
         motionSync: flash[FLASH.motionSync] === 1,
-        sleepTimeout: flash[FLASH.sleepTime] ?? null,
+        // 0xAD is the sleep timer on the Sonix flash map this client was
+        // written for, but on the Nordic family (shared 0x3554 receivers) it
+        // reads 06 in every profile; 0xB7 is the timer there, confirmed by
+        // watching Fusion move it (packerlschupfer/pulsar-mouse-linux).
+        sleepTimeout: flash[this.isVgnReceiver() ? FLASH.performanceTime : FLASH.sleepTime] ?? null,
         angleSnapping: flash[FLASH.angleSnapping] === 1,
         rippleControl: flash[FLASH.rippleControl] === 1,
         performanceMode: flash[FLASH.performanceState] === 1,
-        liftOffDistance: lodValue === 3 ? "Low" : lodValue === 1 ? "Medium" : lodValue === 2 ? "High" : null,
+        supportedLiftOffDistances: this.isVgnReceiver() ? ["Medium", "High"] : undefined,
+        liftOffDistance: this.decodeLiftOffDistance(lodValue),
         buttonMappings: teevolutionDecodeButtonMappings(flash),
         buttonOptions: TEEVOLUTION_SHARED_BUTTON_OPTIONS,
         firmware: [
@@ -212,6 +219,22 @@ export class PulsarHidClient {
     return this.isVgnReceiver() ? pulsarVgnDecodeDpi(data) : pulsarDecodeDpi(data);
   }
 
+  /**
+   * The Nordic family stores lift-off as 1 and 2 (millimetres); the Sonix map
+   * adds a third "Low" stop at 3. The app's shared card offers these two
+   * labels for a 1/2 mm mouse, as Finalmouse's driver does.
+   */
+  private decodeLiftOffDistance(value: number | undefined): MouseStatus["liftOffDistance"] {
+    if (this.isVgnReceiver()) return value === 1 ? "Medium" : value === 2 ? "High" : null;
+    return value === 3 ? "Low" : value === 1 ? "Medium" : value === 2 ? "High" : null;
+  }
+
+  private encodeLiftOffDistance(level: NonNullable<MouseStatus["liftOffDistance"]>): number {
+    if (!this.isVgnReceiver()) return ({ Low: 3, Medium: 1, High: 2 } as const)[level];
+    if (level === "Low") throw new Error("This Pulsar receiver supports 1 mm and 2 mm lift-off.");
+    return level === "Medium" ? 1 : 2;
+  }
+
   async setPollingRate(pollingRateHz: number): Promise<number> {
     const info = this.deviceInfo ?? await this.readDeviceInfo();
     if (pollingRateHz > info.maximumPollingRateHz) {
@@ -239,11 +262,11 @@ export class PulsarHidClient {
   }
 
   async setLiftOffDistance(liftOffDistance: NonNullable<MouseStatus["liftOffDistance"]>): Promise<NonNullable<MouseStatus["liftOffDistance"]>> {
-    const encoded = ({ Low: 3, Medium: 1, High: 2 } as const)[liftOffDistance];
+    const encoded = this.encodeLiftOffDistance(liftOffDistance);
     return await this.withDeviceControl(async () => {
       await this.writeCheckedByte(FLASH.liftOffDistance, encoded);
       const confirmedValue = (await this.readFlash(FLASH.liftOffDistance, 2))[0];
-      const confirmed = confirmedValue === 3 ? "Low" : confirmedValue === 1 ? "Medium" : confirmedValue === 2 ? "High" : null;
+      const confirmed = this.decodeLiftOffDistance(confirmedValue);
       if (confirmed !== liftOffDistance) throw new Error(`The mouse kept ${confirmed ?? "an unknown LOD"} instead of ${liftOffDistance}.`);
       return confirmed;
     });
@@ -298,6 +321,12 @@ export class PulsarHidClient {
       throw new Error("Unsupported Pulsar sleep timeout.");
     }
     return await this.withDeviceControl(async () => {
+      if (this.isVgnReceiver()) {
+        await this.writeCheckedByte(FLASH.performanceTime, timeout);
+        const confirmed = (await this.readFlash(FLASH.performanceTime, 2))[0];
+        if (confirmed !== timeout) throw new Error("The mouse did not confirm the requested sleep timeout.");
+        return confirmed;
+      }
       await this.writeCheckedByte(FLASH.sleepTime, timeout);
       await this.writeCheckedByte(FLASH.performanceTime, timeout);
       const sleepConfirmed = (await this.readFlash(FLASH.sleepTime, 2))[0];
