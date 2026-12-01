@@ -219,9 +219,11 @@ const RATES_4K = [125, 250, 500, 1000, 2000, 4000] as const;
  * to it; the mouse's MID in the handshake does (`LAMZU_ATLANTIS_MODELS_BY_MID`).
  *
  * 0xf50f (the mouse on its cable) is confirmed on hardware. The 1K receiver
- * still has only vendor-table evidence. F510 has partial wireless read/write
- * evidence and a corrected polling-rate family (docs/lamzu-atlantis-testing.md),
- * but its OpenMouse hardware-test round-trip failed, so it stays unverified.
+ * still has only vendor-table evidence. F510 is verified with a Maya behind
+ * it: reads, flash write round trips, and 4,000 -> 2,000 -> 4,000 Hz changes
+ * through OpenMouse (docs/lamzu-maya-testing.md). An earlier Atlantis OG V2
+ * run on F510 failed a round trip when its receiver reconnected after a rate
+ * write (docs/lamzu-atlantis-testing.md); that cause is still unknown.
  *
  * 0xf517 was in that table too, but hardware showed it enumerating as a
  * "Scyrox Turbo 8k dongle" that speaks this same protocol; it moved to
@@ -230,7 +232,7 @@ const RATES_4K = [125, 250, 500, 1000, 2000, 4000] as const;
 export const LAMZU_ATLANTIS_PRODUCTS: ReadonlyMap<number, LamzuAtlantisProduct> = new Map([
   [0xf50f, { model: "Atlantis", wireless: false, pollingRates: RATES_WIRED, rateFamily: "wired", verified: true }],
   [0xf50d, { model: "Atlantis", wireless: true, pollingRates: RATES_WIRED, rateFamily: "wired", verified: false }],
-  [0xf510, { model: "Atlantis", wireless: true, pollingRates: RATES_4K, rateFamily: "pulsar", verified: false }],
+  [0xf510, { model: "Atlantis", wireless: true, pollingRates: RATES_4K, rateFamily: "pulsar", verified: true }],
 ]);
 
 /**

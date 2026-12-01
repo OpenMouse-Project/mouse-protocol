@@ -227,7 +227,8 @@ Hardware tests with the corrected driver, OpenMouse BETA v2.0.1348, on
   2000 Hz also reconnects the receiver; its ACK and post-reconnect read were
   captured. The original 2000 Hz setting was restored and confirmed.
 
-F510 remains `verified: false`. This correction does not add reconnect handling.
+This correction does not add reconnect handling.
+F510 was later marked `verified: true` on the strength of a Maya run on the same receiver id, which passed reads, writes and rate changes without a reconnect; see [lamzu-maya-testing.md](lamzu-maya-testing.md).
 The USB reconnect's firmware-level cause has not been established.
 
 ## What was verified on the original wired hardware
