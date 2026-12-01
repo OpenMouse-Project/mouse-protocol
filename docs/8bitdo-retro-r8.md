@@ -1,7 +1,8 @@
 # 8BitDo Retro R8 Mouse (2dc8:5206 receiver)
 
-Read-only driver for the Retro R8 through its 2.4 GHz receiver. Verified on a
-Retro R8 N Edition on Linux. Battery is not available on this connection (see
+Driver for the Retro R8 through its 2.4 GHz receiver: reads its settings and
+firmware versions, and writes the polling rate, DPI stages and lift-off.
+Verified on a Retro R8 N Edition on Linux. Battery is not available on this connection (see
 below); over Bluetooth the mouse reports it through the standard Battery
 Service.
 
@@ -66,11 +67,38 @@ without the payload it expects.
 | `0x0D` polling | `[rate count] [active index, 0-based] 00 00 [6 × Hz u16 LE]` | `05 01` over 250/500/1000/2000/4000 → 500 Hz |
 | `0x26` lift-off | `[level]` | `01` (the tool offers 1 and 2) |
 | `0x25` edition | byte 3 | `01` N Edition; the tool also knows 0 Xbox, 3 C64, 7 Forest, 8 GoW |
+| Mouse `01 04 04` / receiver `06 02 03` | firmware version: major in payload byte 8, minor in byte 14 | mouse `0b`/`03` → 11.03, receiver `0a`/`0e` → 10.14 |
+
+The versions match the newest entries of 8BitDo's firmware catalog (mouse
+11.03, receiver 10.14), and the vendor tool computes them the same way.
 
 Also answered but not used by the driver: `0x27` left-handed mode, `0x23`
-wheel direction, `0x24` wheel speed (all `0` on the test mouse), receiver
-`06 02 03` and mouse `01 04 04` (versions; the date-like fields have not been
-confirmed).
+wheel direction, `0x24` wheel speed (all `0` on the test mouse).
+
+## Verified writes
+
+Op `04`, payload after `01 06 <cmd> 04`; the mouse confirms with
+`01 06 <cmd> 14`. Layouts are the vendor tool's (`WriteLod`, `WriteDpiIndex`,
+`WriteDpi`, `WriteRate`). The tool sends no separate save command, and none
+was needed: the values were read back from the mouse.
+
+| Command | Payload |
+|---|---|
+| `0x26` lift-off | `[level]`, 1 or 2 |
+| `0x12` active stage | `06 [slot] [that slot's dpi u16 LE]` |
+| `0x28` DPI table, per axis | `[axis] [enabled mask] [6 × dpi u16 LE]`; the tool writes X then Y |
+| `0x0D` polling | `[rate count] [active index] 00 00 00 00 [6 × Hz u16 LE]` (rates two bytes later than in the read) |
+
+DPI is 50–26,000 in steps of 50, the vendor tool's limits for this mouse.
+
+On hardware, each write was made, read back and restored: polling 500 → 1000
+Hz, lift-off 1 → 2, active stage 2 → 1 (three rounds), and an inactive stage
+6400 → 6350 DPI; the mouse ended in exactly its starting state. Once, the read
+right after a stage change went unanswered, so the driver retries its
+verification reads. `readStatus` retries the settings it reports for the same
+reason: the panel reads the status right after each write. With that, the
+OpenMouse hardware test's write round-trip passes (DPI, polling 1000 → 2000 →
+1000 Hz, lift-off).
 
 ### Other mouse ids
 
@@ -86,9 +114,11 @@ for the mouse's own reply past the acknowledgement:
 
 ## Not verified, not implemented
 
-- **Writes.** The vendor tool writes DPI (`0x28`, `0x12`), polling (`0x0D`),
-  lift-off, buttons, macros and the profile with op `04`. None of them has
+- **Other writes.** The vendor tool also writes buttons, macros, the
+  profile, wheel settings and left-handed mode with op `04`. None of them has
   been sent to hardware for this driver.
+- **Stage count and mask.** The driver keeps the enabled mask and edits
+  values only; turning stages on or off has not been tried.
 - **Lift-off levels.** Mapped to `Low` (1) and `High` (2) after the order of
   the tool's two options; the distances are not documented.
 

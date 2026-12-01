@@ -5,13 +5,19 @@ import {
   EIGHTBITDO_RECEIVER_QUERY,
   EIGHTBITDO_REPORT_SIZE,
   eightBitDoDecodeReply,
+  eightBitDoEncodeActiveDpiWrite,
+  eightBitDoEncodeDpiTableWrite,
+  eightBitDoEncodeLiftOffWrite,
+  eightBitDoEncodePollingWrite,
   eightBitDoEnabledStages,
   eightBitDoEncodeMouseRead,
+  eightBitDoEncodeMouseVersionRead,
   eightBitDoEncodeReceiverRead,
   eightBitDoIsForwarded,
   eightBitDoParseActiveDpi,
   eightBitDoParseDpiTable,
   eightBitDoParseEdition,
+  eightBitDoParseFirmwareVersion,
   eightBitDoParseLiftOff,
   eightBitDoParseLink,
   eightBitDoParsePolling,
@@ -36,6 +42,8 @@ const REPLY = {
   polling: "01 06 0d 11 05 01 00 00 fa 00 f4 01 e8 03 d0 07 a0 0f",
   liftOff: "01 06 26 11 01",
   edition: "01 06 25 11 00 00 00 01",
+  mouseVersion: "01 04 04 11 50 00 10 03 01 50 01 00 0b 25 12 30 10 50 03",
+  receiverVersion: "26 02 03 11 50 00 10 03 02 50 01 00 0a 25 02 27 17 20 0e 01",
   // The receiver's immediate acknowledgement; the mouse's reply follows it.
   forwarded: "21 06 12 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 14",
 };
@@ -84,7 +92,13 @@ test("parses the DPI stage table and its enabled mask", () => {
 
 test("parses polling as an index into the mouse's own rate list", () => {
   const polling = eightBitDoParsePolling(reply(eightBitDoEncodeMouseRead(EIGHTBITDO_CMD.pollingRate), REPLY.polling)!);
-  assert.deepEqual(polling, { rates: [250, 500, 1000, 2000, 4000], activeIndex: 1, rateHz: 500 });
+  assert.deepEqual(polling, {
+    rates: [250, 500, 1000, 2000, 4000],
+    slots: [250, 500, 1000, 2000, 4000, 0],
+    count: 5,
+    activeIndex: 1,
+    rateHz: 500,
+  });
   assert.equal(eightBitDoParsePolling(new Uint8Array([5, 7, 0, 0, 0xfa, 0])), null);
 });
 
@@ -93,4 +107,51 @@ test("parses lift-off and edition", () => {
   assert.equal(eightBitDoParseLiftOff(new Uint8Array([3])), null);
   assert.equal(eightBitDoParseEdition(reply(eightBitDoEncodeMouseRead(EIGHTBITDO_CMD.edition), REPLY.edition)!), "N Edition");
   assert.equal(eightBitDoParseEdition(new Uint8Array([0, 0, 0, 0x42])), null);
+});
+
+test("parses firmware versions the way 8BitDo's catalog writes them", () => {
+  // The catalog lists the newest mouse firmware as 11.03 and receiver firmware as 10.14.
+  const mouse = eightBitDoEncodeMouseVersionRead();
+  const receiver = eightBitDoEncodeReceiverRead(EIGHTBITDO_RECEIVER_QUERY.version);
+  assert.equal(hex(mouse, 4), "01 04 04 01");
+  assert.equal(hex(receiver, 4), "06 02 03 01");
+  assert.equal(eightBitDoParseFirmwareVersion(reply(mouse, REPLY.mouseVersion)!), "11.03");
+  assert.equal(eightBitDoParseFirmwareVersion(reply(receiver, REPLY.receiverVersion)!), "10.14");
+  assert.equal(eightBitDoParseFirmwareVersion(new Uint8Array(15)), null);
+  assert.equal(eightBitDoParseFirmwareVersion(new Uint8Array(8)), null);
+});
+
+test("encodes the vendor tool's write frames", () => {
+  assert.equal(hex(eightBitDoEncodeLiftOffWrite(2), 5), "01 06 26 04 02");
+  // Stage 2 (slot 1) at 1200 DPI.
+  assert.equal(hex(eightBitDoEncodeActiveDpiWrite(1, 1200), 8), "01 06 12 04 06 01 b0 04");
+  assert.equal(
+    hex(eightBitDoEncodeDpiTableWrite({ axis: 1, enabledMask: 0x3f, stages: [800, 1200, 1600, 2400, 3200, 6400] }), 18),
+    "01 06 28 04 01 3f 20 03 b0 04 40 06 60 09 80 0c 00 19",
+  );
+  // 1000 Hz: the rate list is written back two bytes later than it is read.
+  const polling = eightBitDoParsePolling(bytes("05 01 00 00 fa 00 f4 01 e8 03 d0 07 a0 0f"))!;
+  assert.equal(
+    hex(eightBitDoEncodePollingWrite(polling, 2), 22),
+    "01 06 0d 04 05 02 00 00 00 00 fa 00 f4 01 e8 03 d0 07 a0 0f 00 00",
+  );
+});
+
+test("rejects writes the mouse cannot take", () => {
+  assert.throws(() => eightBitDoEncodeLiftOffWrite(3 as 1), RangeError);
+  assert.throws(() => eightBitDoEncodeActiveDpiWrite(6, 800), RangeError);
+  assert.throws(() => eightBitDoEncodeActiveDpiWrite(0, 825), RangeError);
+  assert.throws(() => eightBitDoEncodeActiveDpiWrite(0, 26050), RangeError);
+  assert.throws(() => eightBitDoEncodeDpiTableWrite({ axis: 0, enabledMask: 0x3f, stages: [800, 0, 1600, 2400, 3200, 6400] }), RangeError);
+  // A disabled stage may hold 0.
+  assert.doesNotThrow(() => eightBitDoEncodeDpiTableWrite({ axis: 0, enabledMask: 0x3d, stages: [800, 0, 1600, 2400, 3200, 6400] }));
+  const polling = eightBitDoParsePolling(bytes("05 01 00 00 fa 00 f4 01 e8 03 d0 07 a0 0f"))!;
+  assert.throws(() => eightBitDoEncodePollingWrite(polling, 5), RangeError);
+});
+
+test("accepts a write reply only with the write bit", () => {
+  const write = eightBitDoEncodeLiftOffWrite(1);
+  assert.notEqual(eightBitDoDecodeReply(bytes("01 06 26 14"), write), null);
+  // The read reply to the same command does not confirm a write.
+  assert.equal(eightBitDoDecodeReply(bytes("01 06 26 11 01"), write), null);
 });

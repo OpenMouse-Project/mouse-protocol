@@ -22,10 +22,12 @@
  * - receiver: `06 <class> <id> 01` reads; the reply is `26 <class> <id> 11
  *   <payload>`.
  *
- * Only reads are encoded. The R8 drops off the receiver on some mouse command
- * ids that the vendor tool never sends (0x1E and 0x20), and the receiver's
- * `06 04 …` / `06 07 …` frames are its flash-erase and reset commands, so
- * nothing outside the reads below should be sent.
+ * Writes use op `04` (`01 06 <cmd> 04 <payload>`), the vendor tool's layouts
+ * for lift-off, the active DPI stage, the DPI table and the polling rate; the
+ * reply sets bit `0x04` in byte 3. Only those reads and writes are encoded. The
+ * R8 drops off the receiver on some mouse command ids the vendor tool never
+ * sends (0x1E and 0x20), and the receiver's `06 04 …` / `06 07 …` frames are
+ * its flash-erase and reset commands, so nothing else should be sent.
  */
 
 export const EIGHTBITDO_VENDOR_ID = 0x2dc8;
@@ -53,8 +55,7 @@ const MOUSE_PREFIX = [0x01, 0x06] as const;
 const RECEIVER_PREFIX = 0x06;
 const RECEIVER_REPLY_PREFIX = 0x26;
 const OP_READ = 0x01;
-/** Bit set in byte 3 of a reply the device accepted. */
-const REPLY_OK = 0x10;
+const OP_WRITE = 0x04;
 /** Byte 0 of the receiver's "forwarded to the mouse" acknowledgement. */
 const FORWARDED = 0x21;
 
@@ -75,6 +76,8 @@ export const EIGHTBITDO_CMD = {
 export const EIGHTBITDO_RECEIVER_QUERY = {
   /** Payload byte 0 is 1 while the mouse is linked to the receiver. */
   link: [0x03, 0x0a],
+  /** The receiver's own firmware version; see `eightBitDoParseFirmwareVersion`. */
+  version: [0x02, 0x03],
 } as const;
 
 export type EightBitDoMouseCommand = (typeof EIGHTBITDO_CMD)[keyof typeof EIGHTBITDO_CMD];
@@ -89,6 +92,16 @@ export function eightBitDoEncodeMouseRead(command: EightBitDoMouseCommand, args:
   const report = new Uint8Array(EIGHTBITDO_REPORT_SIZE);
   report.set([...MOUSE_PREFIX, command, OP_READ]);
   args.forEach((value, i) => { report[4 + i] = value & 0xff; });
+  return report;
+}
+
+/**
+ * 64-byte report that reads the mouse's firmware version: `01 04 04 01`, a
+ * different class from the settings reads. The reply is `01 04 04 11 …`.
+ */
+export function eightBitDoEncodeMouseVersionRead(): Uint8Array<ArrayBuffer> {
+  const report = new Uint8Array(EIGHTBITDO_REPORT_SIZE);
+  report.set([0x01, 0x04, 0x04, OP_READ]);
   return report;
 }
 
@@ -108,7 +121,9 @@ export function eightBitDoDecodeReply(reply: Uint8Array, request: Uint8Array): U
   if (reply[0] === FORWARDED) return null;
   const expected = request[0] === RECEIVER_PREFIX ? RECEIVER_REPLY_PREFIX : request[0];
   if (reply[0] !== expected || reply[1] !== request[1] || reply[2] !== request[2]) return null;
-  if (((reply[3] ?? 0) & REPLY_OK) === 0) return null;
+  // The vendor tool accepts a reply whose byte 3 carries the request's op bit:
+  // `11` answers a read (op `01`), `14` a write (op `04`).
+  if (((reply[3] ?? 0) & request[3]!) === 0) return null;
   return reply.subarray(4);
 }
 
@@ -168,6 +183,10 @@ export function eightBitDoEnabledStages(table: EightBitDoDpiTable): number[] {
 export interface EightBitDoPolling {
   /** Rates the mouse offers, in Hz. */
   rates: number[];
+  /** All six stored rate slots, unused ones 0; written back unchanged. */
+  slots: number[];
+  /** Byte 0 as the mouse reported it (the rate count); written back unchanged. */
+  count: number;
   /** 0-based index into `rates`. */
   activeIndex: number;
   rateHz: number;
@@ -178,10 +197,11 @@ export function eightBitDoParsePolling(payload: Uint8Array): EightBitDoPolling |
   if (payload.length < 6) return null;
   const count = payload[0]!;
   const activeIndex = payload[1]!;
-  const rates = Array.from({ length: 6 }, (_, i) => u16(payload, 4 + i * 2)).slice(0, count).filter((hz) => hz > 0);
+  const slots = Array.from({ length: 6 }, (_, i) => u16(payload, 4 + i * 2));
+  const rates = slots.slice(0, count).filter((hz) => hz > 0);
   const rateHz = rates[activeIndex];
   if (rateHz === undefined) return null;
-  return { rates, activeIndex, rateHz };
+  return { rates, slots, count, activeIndex, rateHz };
 }
 
 /** Lift-off setting: the vendor tool offers 1 (lower) and 2 (higher). */
@@ -199,7 +219,102 @@ export const EIGHTBITDO_R8_EDITIONS: ReadonlyMap<number, string> = new Map([
   [8, "GoW Edition"],
 ]);
 
+/**
+ * Firmware version from a mouse (`01 04 04`) or receiver (`06 02 03`) version
+ * reply: major in payload byte 8, minor in byte 14, shown as "11.03" the way
+ * the vendor tool and 8BitDo's firmware catalog write it. Null when both are 0
+ * or the payload is too short.
+ */
+export function eightBitDoParseFirmwareVersion(payload: Uint8Array): string | null {
+  if (payload.length < 15) return null;
+  const major = payload[8]!;
+  const minor = payload[14]!;
+  if (major === 0 && minor === 0) return null;
+  return `${major}.${String(minor).padStart(2, "0")}`;
+}
+
 /** The edition sits in payload byte 3. */
 export function eightBitDoParseEdition(payload: Uint8Array): string | null {
   return EIGHTBITDO_R8_EDITIONS.get(payload[3] ?? -1) ?? null;
+}
+
+// ── Writes ───────────────────────────────────────────────────────────────────
+
+/** DPI the vendor tool accepts for the Retro R8: 50 to 26,000 in steps of 50. */
+export const EIGHTBITDO_R8_DPI = { min: 50, max: 26000, step: 50 } as const;
+export const EIGHTBITDO_DPI_STAGE_COUNT = 6;
+
+const WRITABLE_COMMANDS: ReadonlySet<number> = new Set([
+  EIGHTBITDO_CMD.liftOff,
+  EIGHTBITDO_CMD.activeDpi,
+  EIGHTBITDO_CMD.dpiTable,
+  EIGHTBITDO_CMD.pollingRate,
+]);
+
+function encodeMouseWrite(command: EightBitDoMouseCommand, payload: readonly number[]): Uint8Array<ArrayBuffer> {
+  if (!WRITABLE_COMMANDS.has(command)) throw new RangeError(`0x${command.toString(16)} is not a known 8BitDo write.`);
+  const report = new Uint8Array(EIGHTBITDO_REPORT_SIZE);
+  report.set([...MOUSE_PREFIX, command, OP_WRITE]);
+  payload.forEach((value, i) => { report[4 + i] = value & 0xff; });
+  return report;
+}
+
+const le16 = (value: number) => [value & 0xff, (value >> 8) & 0xff];
+
+export function eightBitDoIsValidDpi(dpi: number): boolean {
+  return Number.isInteger(dpi) && dpi >= EIGHTBITDO_R8_DPI.min && dpi <= EIGHTBITDO_R8_DPI.max
+    && dpi % EIGHTBITDO_R8_DPI.step === 0;
+}
+
+function assertSlot(slot: number): void {
+  if (!Number.isInteger(slot) || slot < 0 || slot >= EIGHTBITDO_DPI_STAGE_COUNT) {
+    throw new RangeError(`DPI stage slot must be 0-${EIGHTBITDO_DPI_STAGE_COUNT - 1}.`);
+  }
+}
+
+/** Lift-off level, 1 (lower) or 2 (higher): `01 06 26 04 <level>`. */
+export function eightBitDoEncodeLiftOffWrite(level: 1 | 2): Uint8Array<ArrayBuffer> {
+  if (level !== 1 && level !== 2) throw new RangeError("8BitDo lift-off level must be 1 or 2.");
+  return encodeMouseWrite(EIGHTBITDO_CMD.liftOff, [level]);
+}
+
+/**
+ * Selects the active stage: `01 06 12 04 06 <slot> <dpi u16 LE>`, where `dpi`
+ * is that slot's value in the table. The leading 6 is what the vendor tool
+ * always sends (the stage count).
+ */
+export function eightBitDoEncodeActiveDpiWrite(slot: number, dpi: number): Uint8Array<ArrayBuffer> {
+  assertSlot(slot);
+  if (!eightBitDoIsValidDpi(dpi)) throw new RangeError(`${dpi} DPI is outside 50-26000 in steps of 50.`);
+  return encodeMouseWrite(EIGHTBITDO_CMD.activeDpi, [EIGHTBITDO_DPI_STAGE_COUNT, slot, ...le16(dpi)]);
+}
+
+/** One axis of the stage table: `<axis> <enabled mask> <6 x dpi u16 LE>`. */
+export function eightBitDoEncodeDpiTableWrite(table: EightBitDoDpiTable): Uint8Array<ArrayBuffer> {
+  if (table.stages.length !== EIGHTBITDO_DPI_STAGE_COUNT) throw new RangeError("8BitDo DPI tables have six stages.");
+  table.stages.forEach((dpi, i) => {
+    // A disabled stage may hold 0; every enabled one needs a real value.
+    const enabled = (table.enabledMask & (1 << i)) !== 0;
+    if (!(eightBitDoIsValidDpi(dpi) || (!enabled && dpi === 0))) {
+      throw new RangeError(`${dpi} DPI is outside 50-26000 in steps of 50.`);
+    }
+  });
+  return encodeMouseWrite(EIGHTBITDO_CMD.dpiTable, [
+    table.axis, table.enabledMask & 0x3f, ...table.stages.flatMap(le16),
+  ]);
+}
+
+/**
+ * Polling: `<rate count> <active index> 00 00 00 00 <6 x Hz u16 LE>`. The
+ * write carries the rates two bytes later than the read does, as the vendor
+ * tool sends them; the rate list itself is written back unchanged.
+ */
+export function eightBitDoEncodePollingWrite(polling: EightBitDoPolling, activeIndex: number): Uint8Array<ArrayBuffer> {
+  if (polling.slots.length !== 6) throw new RangeError("8BitDo polling carries six rate slots.");
+  if (!Number.isInteger(activeIndex) || activeIndex < 0 || activeIndex >= polling.rates.length) {
+    throw new RangeError("Polling rate index is out of range.");
+  }
+  return encodeMouseWrite(EIGHTBITDO_CMD.pollingRate, [
+    polling.count, activeIndex, 0, 0, 0, 0, ...polling.slots.flatMap(le16),
+  ]);
 }
