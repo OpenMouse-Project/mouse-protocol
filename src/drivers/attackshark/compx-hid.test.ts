@@ -57,10 +57,15 @@ test("the generic Attack Shark receiver does not assume RS3-only DPI or lift-off
   assert.deepEqual(client.getSupportedPollingRates(), [125, 250, 500, 1000, 2000, 4000, 8000]);
 });
 
-test("unverified Attack Shark controls refuse writes instead of using Scyrox behavior", async () => {
-  const client = new AttackSharkCompxHidClient(device(0xf515, "RS3 Ultra"));
-  await assert.rejects(client.setButtonMapping("M4", "Forward"), /not yet verified/);
-  await assert.rejects(client.setDpiStageColor(0, "#ff0000"), /not yet verified/);
-  await assert.rejects(client.setDebounceTime(5), /not yet verified/);
-  await assert.rejects(client.setProfile(1), /not yet verified/);
+test("Attack Shark keeps the V8S control implementation under its own identity", () => {
+  const client = new AttackSharkCompxHidClient(device(0xf517, "ATTACK SHARK Mouse"));
+  assert.ok(client instanceof ScyroxHidClient);
+  assert.equal(deviceBrand(client), "Attack Shark");
+  assert.equal(client.displayName(), "Attack Shark Mouse");
+  assert.deepEqual(client.getSupportedPollingRates(), [125, 250, 500, 1000, 2000, 4000, 8000]);
+  assert.equal(client.getDpiOptions().at(-1), 50000);
+  assert.equal(client.getDebounceMaxMs(), 15);
+  assert.equal(AttackSharkCompxHidClient.prototype.setButtonMapping, ScyroxHidClient.prototype.setButtonMapping);
+  assert.equal(AttackSharkCompxHidClient.prototype.setDpiStageColor, ScyroxHidClient.prototype.setDpiStageColor);
+  assert.equal(AttackSharkCompxHidClient.prototype.setProfile, ScyroxHidClient.prototype.setProfile);
 });
