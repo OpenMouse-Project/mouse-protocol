@@ -22,6 +22,7 @@ import {
 } from "@openmouse/protocol/delux";
 import { COOLERMASTER_PRODUCT_IDS } from "@openmouse/protocol/coolermaster";
 import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
+import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
 import {
   REDGEAR_X13_VENDOR_ID,
   REDGEAR_X13_PRODUCT_ID,
@@ -58,6 +59,16 @@ test("Kmart picker filters use the protocol identity constants", () => {
     SUPPORTED_HID_FILTERS.filter((filter) => filter.vendorId === KMART_VENDOR_ID),
     KMART_PRODUCT_IDS.map((productId) => ({
       vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
+    })),
+  );
+});
+
+test("8BitDo picker filters ask for the receiver's vendor collection only", () => {
+  assert.equal(VENDOR_ID.eightBitDo, EIGHTBITDO_VENDOR_ID);
+  assert.deepEqual(
+    SUPPORTED_HID_FILTERS.filter((filter) => filter.vendorId === EIGHTBITDO_VENDOR_ID),
+    EIGHTBITDO_PRODUCT_IDS.map((productId) => ({
+      vendorId: EIGHTBITDO_VENDOR_ID, productId, usagePage: EIGHTBITDO_USAGE_PAGE, usage: EIGHTBITDO_USAGE,
     })),
   );
 });
