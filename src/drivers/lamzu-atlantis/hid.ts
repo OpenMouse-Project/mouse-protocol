@@ -38,6 +38,8 @@ import {
   lamzuAtlantisNearestLiftOffStop,
   lamzuAtlantisProduct,
   lamzuAtlantisSealField,
+  LAMZU_ATLANTIS_CID,
+  LAMZU_ATLANTIS_MODELS_BY_MID,
   type LamzuAtlantisDpiLayout,
   type LamzuAtlantisDpiStage,
   type LamzuAtlantisProduct,
@@ -49,12 +51,17 @@ import {
   teevolutionReadKeyTable,
   teevolutionRemapButton,
 } from "@openmouse/protocol/teevolution";
+import { SCYROX_HANDSHAKE_KEY, scyroxDecodeHandshake, scyroxEncodeHandshake } from "@openmouse/protocol/scyrox";
 
 const RESPONSE_TIMEOUT_MS = 600;
 const RESPONSE_ATTEMPTS = 3;
 /** How long Scyrox's configurator waits for the ClearSetting echo. */
 const RESTORE_TIMEOUT_MS = 6000;
 const DEBOUNCE_MAX_MS = 15;
+/** CompX's identity handshake; the reply carries the paired mouse's CID and MID. */
+const HANDSHAKE_COMMAND = 0x01;
+/** No new handshake before this, after one went unanswered (as Scyrox's client). */
+const IDENTIFY_RETRY_MS = 30_000;
 const ANGLE_TUNING_MAX_DEGREES = 30;
 
 type LiftOffDistance = NonNullable<MouseStatus["liftOffDistance"]>;
@@ -100,6 +107,10 @@ export class LamzuAtlantisHidClient {
    */
   private stagesY: number[] = [];
   private readonly productOverride: LamzuAtlantisProduct | null;
+  /** The model the receiver's paired mouse named in the handshake, once it has. */
+  private handshakeModel: string | undefined;
+  private midSettled = false;
+  private nextMidQueryAt = 0;
 
   constructor(device: HIDDevice, productOverride: LamzuAtlantisProduct | null = null) {
     this.device = device;
@@ -301,8 +312,9 @@ export class LamzuAtlantisHidClient {
   displayName(): string {
     const known = this.product();
     if (!known) return this.device.productName || "Lamzu";
-    // The family shares product ids, but a Maya's cable names it.
-    const model = known.wireless ? undefined : lamzuAtlantisModelFromProductName(this.device.productName);
+    // The family shares product ids: a Maya's cable names it, and behind a
+    // receiver the paired mouse names itself in the handshake.
+    const model = known.wireless ? this.handshakeModel : lamzuAtlantisModelFromProductName(this.device.productName);
     return `${known.brand ?? "Lamzu"} ${model ?? known.model}`;
   }
 
@@ -1020,7 +1032,25 @@ export class LamzuAtlantisHidClient {
    * before the name is computed, so a subclass can tell models apart that share
    * a product id. The default has nothing to ask.
    */
-  protected async identify(): Promise<void> {}
+  protected async identify(): Promise<void> {
+    // Subclasses with their own catalog (Scyrox, Noir) are not Lamzu models,
+    // and a cable already names itself through its product string.
+    if (this.productOverride || this.midSettled || Date.now() < this.nextMidQueryAt) return;
+    if (!this.product()?.wireless) {
+      this.midSettled = true;
+      return;
+    }
+    try {
+      const reply = await this.request(HANDSHAKE_COMMAND, 0, scyroxEncodeHandshake(SCYROX_HANDSHAKE_KEY));
+      // Any reply settles it: asking again would get the same answer.
+      this.midSettled = true;
+      const identity = scyroxDecodeHandshake(reply);
+      if (identity?.cid === LAMZU_ATLANTIS_CID) this.handshakeModel = LAMZU_ATLANTIS_MODELS_BY_MID.get(identity.mid);
+    } catch {
+      // A mouse asleep behind its receiver does not answer; ask on a later read.
+      this.nextMidQueryAt = Date.now() + IDENTIFY_RETRY_MS;
+    }
+  }
 
   /** Unqueued: the caller already holds the transaction lock. */
   protected async request(command: number, address = 0, payload: readonly number[] = []): Promise<Uint8Array> {

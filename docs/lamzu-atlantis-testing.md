@@ -31,7 +31,7 @@ Six models share these ids: Atlantis OG V2, Atlantis Mini, Atlantis Mini Pro,
 Thorn, Maya and Paro of this generation, with the same product id and firmware version.
 The Atlantis Mini above reported `LAMZU Atlantis Pro`, and Lamzu's Windows configurator asks the user to pick the model from a list.
 The catalog therefore names the family, `Lamzu Atlantis`.
-The Maya is the exception: its cable reports `LAMZU MAYA`, so the driver names it - see [lamzu-maya-testing.md](lamzu-maya-testing.md).
+The Maya is the exception: its cable reports `LAMZU MAYA`, and behind a receiver the mouse answers the identity handshake with MID 4, so the driver names it - see [lamzu-maya-testing.md](lamzu-maya-testing.md).
 
 | Interface | Collection | Usage page | Usage | Report 8 | Role |
 | --- | --- | --- | --- | --- | --- |

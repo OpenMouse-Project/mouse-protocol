@@ -90,7 +90,13 @@ That still needs an end-to-end check in OpenMouse.
 The receiver enumerates with the same seven collections as the cable, plus one more vendor collection, `0xff06`/`0x0002`, which this driver does not use.
 Windows reports the product string `LAMZU 4K Receiver` both from HID (`HidD_GetProductString`, via node-hid) and from the USB descriptor (`BusReportedDeviceDesc`).
 Chrome's `navigator.hid.getDevices()` reported the same `productName`, `LAMZU 4K Receiver`, for `f510`; on the cable it reported `LAMZU MAYA`.
-That is the same string the Atlantis notes record for that family's receiver, so the receiver is still named `Lamzu Atlantis`.
+That is the same string the Atlantis notes record for that family's receiver, so the string cannot name the mouse.
+The mouse names itself instead, through CompX's identity handshake: command `0x01` with four key bytes and four zero bytes, the exchange `src/scyrox/index.ts` already decodes for Scyrox.
+Through the receiver the Maya answered CID `0x0b` and MID `4` (capture: [`captures/lamzu-maya/receiver-4k-handshake.json`](../captures/lamzu-maya/receiver-4k-handshake.json)).
+Lamzu's Windows configurator lists `CID=11` and maps `MID=4` to `Maya` in its Config.ini (version 1.5.0.43), beside 1 Atlantis OG V2, 2 Atlantis Mini, 3 Thorn, 5 Paro and 9 Atlantis Nordic-R'lyeh.
+The client asks once per connection, on receivers only, and keeps the family name when the reply is refused, carries another CID, or names an unknown MID.
+Only MID 4 has been seen on hardware; the other names come from the vendor table.
+A handshake followed at once by the full read sequence got all 23 replies, with flash identical to the first capture, so the handshake leaves the receiver and mouse as they were.
 
 The read capture is in [`captures/lamzu-maya/receiver-4k-read.json`](../captures/lamzu-maya/receiver-4k-read.json).
 Every flash byte from 0 to 199 matched the cable read, because it is the same mouse's flash.
@@ -108,7 +114,8 @@ Run by the owner on the dev build with this branch's package, 2026-12-01:
 | Connection | Name shown | DPI | Polling | Battery | Profile | Firmware |
 | --- | --- | --- | --- | --- | --- | --- |
 | Cable | Lamzu Maya | 1600 | 1000 Hz | 95%, charging | 1 | Mouse v1.24 |
-| 4K receiver | Lamzu Atlantis | 1600 | 4000 Hz | 100%, discharging | 1 | Mouse v1.24 |
+| 4K receiver | Lamzu Atlantis (before the handshake change) | 1600 | 4000 Hz | 100%, discharging | 1 | Mouse v1.24 |
+| 4K receiver, with the handshake | Lamzu Maya | | | | | |
 
 On the receiver, the owner then changed the polling rate in OpenMouse from 4,000 to 2,000 Hz and back to 4,000 Hz.
 The receiver did not drop off or re-enumerate, and each new rate showed afterwards without an error.

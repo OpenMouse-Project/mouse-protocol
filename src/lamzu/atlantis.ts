@@ -215,7 +215,8 @@ const RATES_4K = [125, 250, 500, 1000, 2000, 4000] as const;
  * cable, and Lamzu's configurator makes the user pick that model from a list,
  * so this catalog names the family. The Maya's cable is the exception: it
  * reports "LAMZU MAYA", which `lamzuAtlantisModelFromProductName` resolves.
- * A receiver ("LAMZU 4K Receiver") never says which mouse is paired to it.
+ * A receiver's string ("LAMZU 4K Receiver") does not say which mouse is paired
+ * to it; the mouse's MID in the handshake does (`LAMZU_ATLANTIS_MODELS_BY_MID`).
  *
  * 0xf50f (the mouse on its cable) is confirmed on hardware. The 1K receiver
  * still has only vendor-table evidence. F510 has partial wireless read/write
@@ -561,6 +562,30 @@ export function lamzuAtlantisDecodeFirmware(label: string, payload: Uint8Array):
   if (payload.length < 2) return null;
   return `${label} v${payload[0] ?? 0}.${(payload[1] ?? 0).toString(16).padStart(2, "0")}`;
 }
+
+/**
+ * The CID this family answers in CompX's command 0x01 handshake (the same
+ * exchange `../scyrox/index.ts` decodes; Scyrox answers 0x3e). Lamzu's
+ * Windows configurator lists it as `CID=11` in its Config.ini, and a Maya
+ * behind its 4K receiver answered 0x0b.
+ */
+export const LAMZU_ATLANTIS_CID = 0x0b;
+
+/**
+ * The handshake's MID names the model the shared product ids cannot. This is
+ * the `[DeviceN]` table of Lamzu's Windows configurator (Config.ini, version
+ * 1.5.0.43). Only MID 4 has been seen on hardware: a Maya behind its 4K
+ * receiver (docs/lamzu-maya-testing.md). The rest are the vendor's own names,
+ * used only for the display name.
+ */
+export const LAMZU_ATLANTIS_MODELS_BY_MID: ReadonlyMap<number, string> = new Map([
+  [1, "Atlantis OG V2"],
+  [2, "Atlantis Mini"],
+  [3, "Thorn"],
+  [4, "Maya"],
+  [5, "Paro"],
+  [9, "Atlantis Nordic-R'lyeh"],
+]);
 
 /**
  * The model a cable product string names, for the strings seen on hardware.
