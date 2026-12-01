@@ -21,12 +21,15 @@ being able to change the settings. Prior diagnostics specifically confirm DPI
 and polling-rate reads and writes on both connections; individual read/write
 captures for every advanced control were not provided.
 
-The wired descriptor confirms the RS3 Ultra model. Its DPI ceiling and step are
-set to 52,000 and 1 DPI according to the manufacturer; the receiver keeps the
-existing V8S limit of 50,000 at 50-DPI steps because its product string does
-not identify the exact model. The shared profile includes the five lift-off
-heights (0.7, 0.9, 1.2, 1.4, and 1.6 mm). The manufacturer lists dual 8,000 Hz
-polling and those sensor specifications on the [official product
+The wired descriptor confirms the RS3 Ultra model and uses a 52,000 DPI
+ceiling. The receiver keeps the existing V8S limit of 50,000 at 50-DPI steps
+because its product string does not identify the exact model. The RS3 is
+advertised with 1-DPI adjustments, but the shared 3955 encoder halves values
+from 42,002 upward, so odd values in that range cannot be read back. OpenMouse
+uses 2-DPI steps on the wired profile to prevent failed writes. The shared
+profile includes the five lift-off heights (0.7, 0.9, 1.2, 1.4, and 1.6 mm).
+The manufacturer lists dual 8,000 Hz polling and those sensor specifications
+on the [official product
 page](https://attackshark.com/products/rs3-ultra-carbon-fiber-gaming-mouse).
 
 The driver retains the controls offered by the existing V8S profile without

@@ -24,10 +24,11 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
       ...product,
       brand: "Attack Shark",
       model: modelConfirmed ? "RS3 Ultra" : "Mouse",
-      // Attack Shark advertises 52K / 1-DPI tuning for the wired model. Keep
-      // the receiver's Scyrox V8S limits until its generic descriptor can
-      // confirm the exact Attack Shark model.
-      ...(modelConfirmed ? { maxDpi: 52000, dpiStep: 1 } : {}),
+      // Keep the wired RS3 Ultra's advertised 52K ceiling. The shared 3955
+      // record halves values from 42,002 up, so only even values round-trip;
+      // use a 2-DPI editor step across the range to avoid failed writes.
+      // The receiver retains the existing Scyrox V8S limits.
+      ...(modelConfirmed ? { maxDpi: 52000, dpiStep: 2 } : {}),
     };
   }
 

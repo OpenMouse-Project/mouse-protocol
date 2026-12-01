@@ -47,7 +47,14 @@ test("the RS3 Ultra profile uses its advertised DPI ceiling and dual 8K rates", 
   const client = new AttackSharkCompxHidClient(device(0xf515, "RS3 Ultra"));
   assert.equal(client.maxDpi(), 52000);
   assert.equal(client.getDpiOptions().at(-1), 52000);
+  assert.equal(client.getDpiOptions().includes(42002), true);
+  assert.equal(client.getDpiOptions().includes(42003), false);
   assert.deepEqual(client.getSupportedPollingRates(), [125, 250, 500, 1000, 2000, 4000, 8000]);
+});
+
+test("the RS3 Ultra rejects upper odd DPI values that the 3955 codec cannot round-trip", async () => {
+  const client = new AttackSharkCompxHidClient(device(0xf515, "RS3 Ultra"));
+  await assert.rejects(client.setDpiStageValue(0, 42003), /2-DPI steps/);
 });
 
 test("the generic Attack Shark receiver does not assume RS3-only DPI or lift-off settings", () => {
