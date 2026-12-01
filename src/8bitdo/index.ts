@@ -16,8 +16,9 @@
  * - mouse settings: `01 06 <cmd> 01 [args]` reads. The receiver acknowledges
  *   at once with `21 06 <cmd> 01 … 14` while it forwards the request over the
  *   air; the mouse's own reply `01 06 <cmd> 11 <payload>` follows a few ms
- *   later. Only the acknowledgement arrives when the mouse is asleep, switched
- *   off, or does not know the command;
+ *   later. Only the acknowledgement arrives when the mouse is asleep or
+ *   switched off. The mouse answers ids it does not use with an empty `11`
+ *   reply, so a reply is only trusted when it carries the expected payload;
  * - receiver: `06 <class> <id> 01` reads; the reply is `26 <class> <id> 11
  *   <payload>`.
  *

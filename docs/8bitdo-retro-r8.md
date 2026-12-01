@@ -29,6 +29,10 @@ Service.
   `/dev/hidraw` and the replies recorded. The DPI button was pressed while the
   replies were polled, and the active stage followed it through all six
   stages and back.
+- **[mbs1337/r8-rs](https://github.com/mbs1337/r8-rs)** (GPL-3.0), an
+  independent Linux tool for the same receiver, uses the same frame and
+  `01 06 12 01` for the active DPI, which corroborates the layout above. No
+  code from it is used here.
 
 ## Frame
 
@@ -43,9 +47,14 @@ Unnumbered 64-byte output report, reply as a 64-byte input report.
 
 For a mouse request the receiver first acknowledges at once with
 `21 06 <cmd> 01 … 14` while it forwards the request over the air; the mouse's
-reply `01 06 <cmd> 11 …` follows about 5 ms later. Wait for the reply and skip
-the acknowledgement. When the mouse is asleep, switched off, or does not know
-the command, only the acknowledgement arrives.
+reply `01 06 <cmd> 11 …` follows 5–210 ms later. Wait for the reply and skip
+the acknowledgement. When the mouse is asleep or switched off, only the
+acknowledgement arrives.
+
+The mouse answers almost every id with `11`, including ids it does not use:
+those get an empty payload. An empty `01 06 <cmd> 11` therefore does not prove
+that a command exists or that it read anything, and the driver rejects replies
+without the payload it expects.
 
 ## Verified reads
 
@@ -63,6 +72,18 @@ wheel direction, `0x24` wheel speed (all `0` on the test mouse), receiver
 `06 02 03` and mouse `01 04 04` (versions; the date-like fields have not been
 confirmed).
 
+### Other mouse ids
+
+A read-only sweep of `0x00`–`0x3F` (every known id above, `0x1E` and `0x20`
+skipped; link and active DPI re-read after every id, all unchanged), waiting
+for the mouse's own reply past the acknowledgement:
+
+- `0x0E` and `0x13` return the active DPI and the stage table in two other
+  layouts (`03 06 60 09 …` and `06 03 20 03 …` with the mouse on stage 4 of 6);
+- `0x17` returns one byte, `01`, of unknown meaning;
+- `0x1B` and `0x2E` get only the receiver's acknowledgement;
+- every other id, `0x1A` included, gets an empty `11`.
+
 ## Not verified, not implemented
 
 - **Writes.** The vendor tool writes DPI (`0x28`, `0x12`), polling (`0x0D`),
@@ -76,11 +97,12 @@ confirmed).
 Not available through the receiver:
 
 - the vendor tool never reads a battery value for PID `0x5206`;
-- mouse reads `0x00`–`0x3F` and receiver classes `06 02 xx` and `06 03 xx`
-  (`xx` = `0x00`–`0x3F`) were swept read-only with the mouse awake (link and
-  active DPI re-read after every id): the unknown mouse ids get only the
-  receiver's acknowledgement, the receiver ids return nothing battery-like,
-  and charging on the dock changes no reply.
+- `0x1A`, the opcode of the vendor DLL's `ReadBAT` export (used for other
+  products) and the read r8-rs tries, answers with an empty `11`; r8-rs's
+  README also notes that the battery is not exposed over this link;
+- the mouse-id sweep above returns nothing battery-like, nor do receiver
+  classes `06 02 xx` and `06 03 xx` (`xx` = `0x00`–`0x3F`), and charging on
+  the dock changes no reply.
 
 ## Do not send
 
