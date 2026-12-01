@@ -1,5 +1,5 @@
 import type { MouseStatus } from "../mouse-types.ts";
-import { PULSAR_MODEL_NAMES, pulsarNordicModelName } from "./model-names.ts";
+import { PULSAR_MODEL_NAMES, PULSAR_NORDIC_RIGHT_FLANK_MIDS, pulsarNordicModelName } from "./model-names.ts";
 import {
   PULSAR_COMMAND as COMMAND,
   PULSAR_CONFIG_PACKET_LENGTH as CONFIG_PACKET_LENGTH,
@@ -17,8 +17,11 @@ import {
   pulsarVgnEncodeDpi,
 } from "@openmouse/protocol/pulsar";
 import {
+  TEEVOLUTION_FLASH,
+  TEEVOLUTION_KEY_RECORD_LENGTH,
   TEEVOLUTION_SHARED_BUTTON_OPTIONS,
   teevolutionDecodeButtonMappings,
+  teevolutionKeyFunctionLabel,
   teevolutionRemapButton,
 } from "@openmouse/protocol/teevolution";
 import { ATK_COMPX_PRODUCT_IDS } from "../atk/products.ts";
@@ -42,6 +45,14 @@ const CLAIMED_VGN_PRODUCT_IDS: ReadonlySet<number> = new Set([
   ...SCYROX_PRODUCT_IDS, // Scyrox V8S, its Turbo 8K dongle and the V8's 8K dongle
 ]);
 const PULSAR_POLLING_RATES = [125, 250, 500, 1000, 2000, 4000, 8000];
+/**
+ * The KM=14 layout (X2A and the two KM=14 X2 Customs): the shared six records
+ * plus the right-hand pair at 0x78 (back) and 0x7C (front). On the other
+ * Nordic models those two slots hold firmware data, so they stay hidden.
+ */
+const PULSAR_NORDIC_BUTTONS = [
+  "Left", "Right", "Middle", "Back", "Forward", "DPI", "Right Back", "Right Front",
+] as const;
 
 export interface PulsarReport {
   timestamp: number;
@@ -142,6 +153,7 @@ export class PulsarHidClient {
 
   async readStatus(): Promise<MouseStatus> {
     const info = this.deviceInfo ?? await this.readDeviceInfo();
+    const rightFlank = info.cid === 6 && PULSAR_NORDIC_RIGHT_FLANK_MIDS.has(info.mid);
     return await this.withDeviceControl(async () => {
       const flash = await this.readFlash(FLASH.reportRate, FLASH.performanceTime + 2);
       const battery = await this.query(COMMAND.batteryLevel);
@@ -187,7 +199,7 @@ export class PulsarHidClient {
         performanceMode: flash[FLASH.performanceState] === 1,
         supportedLiftOffDistances: this.isVgnReceiver() ? ["Medium", "High"] : undefined,
         liftOffDistance: this.decodeLiftOffDistance(lodValue),
-        buttonMappings: teevolutionDecodeButtonMappings(flash),
+        buttonMappings: this.decodeButtonMappings(flash, rightFlank),
         buttonOptions: TEEVOLUTION_SHARED_BUTTON_OPTIONS,
         firmware: [
           this.decodeVersionOptional("Mouse", deviceVersion) ?? "Mouse firmware unavailable",
@@ -233,6 +245,24 @@ export class PulsarHidClient {
     if (!this.isVgnReceiver()) return ({ Low: 3, Medium: 1, High: 2 } as const)[level];
     if (level === "Low") throw new Error("This Pulsar receiver supports 1 mm and 2 mm lift-off.");
     return level === "Medium" ? 1 : 2;
+  }
+
+  /**
+   * KM=14 models answer for eight key records; the shared decoder stops at
+   * the six every other mouse on this table has, so the right pair is decoded
+   * here with the same record format and action labels. On the other models
+   * slots 0x78 and 0x7C are not buttons and stay out of the map.
+   */
+  private decodeButtonMappings(flash: Uint8Array, rightFlank: boolean): Record<string, string> {
+    if (!rightFlank) return teevolutionDecodeButtonMappings(flash);
+    const mappings: Record<string, string> = {};
+    PULSAR_NORDIC_BUTTONS.forEach((name, index) => {
+      const offset = TEEVOLUTION_FLASH.keyFunction + index * TEEVOLUTION_KEY_RECORD_LENGTH;
+      mappings[name] = flash.length >= offset + TEEVOLUTION_KEY_RECORD_LENGTH
+        ? teevolutionKeyFunctionLabel(flash.slice(offset, offset + TEEVOLUTION_KEY_RECORD_LENGTH))
+        : "Custom";
+    });
+    return mappings;
   }
 
   async setPollingRate(pollingRateHz: number): Promise<number> {
@@ -339,20 +369,24 @@ export class PulsarHidClient {
   }
 
   /**
-   * The key table sits where Teevolution's does (six 4-byte records from 96),
+   * The key table sits where Teevolution's does (4-byte records from 96),
    * inside the flash range readStatus already reads, so buttonMappings costs
-   * no extra reads.
+   * no extra reads. KM=14 models use eight records; the rest stop at six.
    *
    * ponytail: G-Wolves' web driver writes this exact table on the same
    * reference firmware, but nobody has captured Pulsar Fusion doing it yet.
    */
   async setButtonMapping(button: string, action: string): Promise<void> {
+    const info = this.deviceInfo ?? await this.readDeviceInfo();
+    const rightFlank = info.cid === 6 && PULSAR_NORDIC_RIGHT_FLANK_MIDS.has(info.mid);
     await this.withDeviceControl(() => teevolutionRemapButton(
       (address, length) => this.readFlash(address, length),
       (address, data) => this.writeFlash(address, data),
       button,
       action,
-      { actions: TEEVOLUTION_SHARED_BUTTON_OPTIONS },
+      rightFlank
+        ? { buttons: PULSAR_NORDIC_BUTTONS.length, names: PULSAR_NORDIC_BUTTONS, actions: TEEVOLUTION_SHARED_BUTTON_OPTIONS }
+        : { actions: TEEVOLUTION_SHARED_BUTTON_OPTIONS },
     ));
   }
 

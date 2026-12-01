@@ -176,3 +176,15 @@ export function pulsarNordicModelName(cid: number, mid: number): string | null {
   if (cid !== 6) return null;
   return PULSAR_NORDIC_MODEL_NAMES.get(mid) ?? null;
 }
+
+/**
+ * Nordic models with four side buttons (Fusion's KM=14 key matrix): the two
+ * regular side buttons plus a right-hand pair. On the other 17 models slots
+ * 0x78 and 0x7C hold firmware data, so they must not be offered as buttons.
+ */
+export const PULSAR_NORDIC_RIGHT_FLANK_MIDS: ReadonlySet<number> = new Set([
+  0x08, // X2A Wireless
+  0x09, // X2A Mini Wireless
+  0x12, // X2 Custom Optical (KM 14)
+  0x13, // X2 Custom Mech (KM 14)
+]);
