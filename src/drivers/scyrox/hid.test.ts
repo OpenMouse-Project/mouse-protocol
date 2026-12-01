@@ -57,7 +57,8 @@ const device = (
   vendorId: number,
   productId: number,
   collections: HIDCollectionInfo[] = SCYROX_COLLECTIONS,
-): HIDDevice => ({ vendorId, productId, productName: "Scyrox V8S", collections } as unknown as HIDDevice);
+  productName = "Scyrox V8S",
+): HIDDevice => ({ vendorId, productId, productName, collections } as unknown as HIDDevice);
 
 test("the V8S and the V8 are claimed on both transports", () => {
   for (const productId of SCYROX_PRODUCT_IDS) {
@@ -93,6 +94,15 @@ test("the registry creates the Scyrox client under the Scyrox brand", () => {
     assert.ok(client instanceof ScyroxHidClient);
     assert.equal(deviceBrand(client), "Scyrox");
     assert.equal(client.displayName(), V8_PRODUCT_IDS.includes(productId) ? "Scyrox V8" : "Scyrox V8S");
+  }
+});
+
+test("Attack Shark RS3 Ultra keeps its HID product identity on both transports", () => {
+  for (const [productId, productName] of [[0xf515, "RS3 Ultra"], [0xf517, "ATTACK SHARK Mouse"]] as const) {
+    const client = createSupportedClient(device(SCYROX_VENDOR_ID, productId, SCYROX_COLLECTIONS, productName));
+    assert.ok(client instanceof ScyroxHidClient);
+    assert.equal(deviceBrand(client), "Attack Shark");
+    assert.equal(client.displayName(), productId === 0xf515 ? "Attack Shark RS3 Ultra" : "Attack Shark Mouse");
   }
 });
 
