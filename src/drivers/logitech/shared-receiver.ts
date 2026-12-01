@@ -195,6 +195,7 @@ export class LogitechSharedReceiver {
     for (let attempt = 0; attempt < 15; attempt += 1) {
       this.softwareId = (this.softwareId % 15) + 1;
       const address = fn | this.softwareId;
+      if (feature === DEVICE_CONNECTION && (address === 0x11 || address === 0x0c)) continue;
       const key = (slot << 16) | (feature << 8) | address;
       if (!this.staleReplies.has(key)) return { address, key };
     }

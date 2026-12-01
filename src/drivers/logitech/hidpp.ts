@@ -3057,7 +3057,7 @@ export class LogitechHidppClient {
 
   private async open(): Promise<void> {
     if (!this.receiver) await this.bindBoltIoDevice();
-    const devices = new Set<HIDDevice>([this.device, this.reportDevice]);
+    const devices = this.receiver ? [this.receiver] : new Set<HIDDevice>([this.device, this.reportDevice]);
     for (const device of devices) {
       if (!device.opened) {
         await device.open();

@@ -45,6 +45,27 @@ function short(slot: number) {
   return Uint8Array.of(slot, 3, 0x15, 0, 0, 0);
 }
 
+test("connection notifications cannot consume the reply to feature 0x41", async (t) => {
+  const hardware = new FakeReceiver();
+  const links: unknown[] = [];
+  const receiver = new LogitechSharedReceiver(hardware, [], link => links.push(link));
+  t.after(() => receiver.close());
+  const endpoint = new LogitechReceiverEndpoint(receiver, 1, "Mouse");
+  await endpoint.open();
+  for (const fn of [0x10, 0x00]) {
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      const request = endpoint.request(0x10, Uint8Array.of(1, 0x41, fn | 5, 0, 0, 0), 350);
+      await setImmediate();
+      const address = hardware.sent.at(-1)?.body[2];
+      assert.ok(address !== undefined && address !== 0x11 && address !== 0x0c);
+      hardware.input(0x10, [1, 0x41, fn === 0x10 ? 0x11 : 0x0c, 0xa2, 0x99, 0x40]);
+      hardware.input(0x10, [1, 0x41, address, 0x2a]);
+      assert.equal((await request)[3], 0x2a);
+    }
+  }
+  assert.equal(links.length, 30);
+});
+
 test("shared receiver serializes commands and delivers only same-slot notifications and exact replies", async (t) => {
   const hardware = new FakeReceiver();
   const links: unknown[] = [];
