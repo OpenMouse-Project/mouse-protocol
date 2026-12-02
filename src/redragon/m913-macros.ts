@@ -115,6 +115,12 @@ export function redragonM913DecodeMacro(region: ArrayLike<number>): RedragonM913
       delayMs: (((region[at + 3] ?? 0) & 0xff) << 8) | ((region[at + 4] ?? 0) & 0xff),
     });
   }
+  // Validate the checksum over count+events before returning a macro.
+  const end = 0x20 + count * 5;
+  const storedChecksum = region[end] ?? null;
+  if (storedChecksum === null || storedChecksum !== checksum(Uint8Array.from({ length: 1 + count * 5 }, (_, i) => region[0x1f + i] ?? 0))) {
+    return null;
+  }
   return { name, repeat: 1, events };
 }
 

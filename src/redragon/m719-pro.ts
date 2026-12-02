@@ -1189,7 +1189,7 @@ function parseGenericKeyAction(action: string): readonly [number, number] | null
       ? action.slice(6).trim()
       : null;
   if (!body) return null;
-  const parts = body.split("+").map((part) => part.trim()).filter(Boolean);
+  const parts = body.split(/\+(?!$)/).map((part) => part.trim()).filter(Boolean);
   if (parts.length === 0) return null;
   let mask = 0;
   let keyUsage = 0;

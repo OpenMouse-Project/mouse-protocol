@@ -544,10 +544,10 @@ export class RedragonM719ProHidClient {
           : battery.percent;
         if (wireless) {
           batteryState = battery.charging
-            ? (battery.percent >= 100 ? "Full" : "Charging")
+            ? (batteryPercent >= 100 ? "Full" : "Charging")
             : "Discharging";
         } else {
-          batteryState = battery.percent >= 100 ? "Full" : "Charging";
+          batteryState = batteryPercent >= 100 ? "Full" : "Charging";
         }
       }
 
@@ -1014,19 +1014,30 @@ export class RedragonM719ProHidClient {
 
     await this.serialized(async () => {
       await this.requireReady();
-      await this.writeEeprom(base, region.subarray(0, written));
-      const pairBaseSlot = entry.slot & ~1;
-      const pairAddress = REDRAGON_M719_PRO_EEPROM.buttonMatrix + pairBaseSlot * 4;
-      const pairChunk = await this.readEeprom(pairAddress, 8);
-      pairChunk.set(action, (entry.slot & 1) * 4);
-      await this.writeEeprom(pairAddress, pairChunk);
 
+      // Preserve Left click: never let a macro replace the only left-click button.
+      const currentButtons = await this.readButtons();
+      const nextMappings = { ...currentButtons.buttonMappings, [button]: "Macro" };
+      if (!Object.values(nextMappings).includes("Left click")) {
+        throw new Error("Keep Left click on at least one button before assigning a macro to this one.");
+      }
+
+      await this.writeEeprom(base, region.subarray(0, written));
+
+      // Verify macro contents BEFORE installing the binding.
       const confirmedRegion = await this.readEeprom(base, written);
       for (let i = 0; i < written; i += 1) {
         if (confirmedRegion[i] !== region[i]) {
           throw new Error(`The mouse did not confirm the ${button} macro contents.`);
         }
       }
+
+      const pairBaseSlot = entry.slot & ~1;
+      const pairAddress = REDRAGON_M719_PRO_EEPROM.buttonMatrix + pairBaseSlot * 4;
+      const pairChunk = await this.readEeprom(pairAddress, 8);
+      pairChunk.set(action, (entry.slot & 1) * 4);
+      await this.writeEeprom(pairAddress, pairChunk);
+
       const confirmedAction = await this.readEeprom(entry.offset, 4);
       for (let i = 0; i < 4; i += 1) {
         if (confirmedAction[i] !== action[i]) {
