@@ -1331,25 +1331,36 @@ export class RedragonM719ProHidClient {
 
     const { buttonMappings, fixedButtons } = await this.readButtons();
 
-    const rgbRaw = this.isM913()
-      ? await (async () => {
-        const raw = await this.readEeprom(0x54, 8);
-        const off = await this.readEeprom(0x58, 2).catch(() => new Uint8Array());
-        // M913 stores RGB as [r,g,b,chk,mode,chk,brightness,chk] at 0x54.
-        // The off command clears the two-byte record at 0x58.
-        const effect = off[0] === 0 ? 4 : (raw[4] === 3 ? 0 : (raw[4] ?? 0));
-        return Uint8Array.from([
-          effect,
-          raw[0] ?? 0,
-          raw[1] ?? 0,
-          raw[2] ?? 0,
-          0,
-          raw[6] ?? 255,
-          0,
-        ]);
-      })()
-      : await this.readEeprom(REDRAGON_M719_PRO_EEPROM.rgbLighting, 7);
-    const rgb = redragonM719ProDecodeRgbLighting(rgbRaw);
+    let rgb;
+    if (this.isM913()) {
+      const raw = await this.readEeprom(0x54, 8);
+      const off = await this.readEeprom(0x58, 2).catch(() => new Uint8Array());
+      const speedRaw = await this.readEeprom(0x5c, 1).catch(() => new Uint8Array());
+      // M913: RGB at 0x54 [r,g,b,chk,mode,chk,brightness,chk]; off at 0x58; speed 1-5 at 0x5c.
+      // M913 mode 1=static -> steady, 2=breathing -> breathing (reverse of M719); 3=neon; off.
+      const off_ = off[0] === 0;
+      const m913effect = raw[4] ?? 0;
+      const effect = off_
+        ? REDRAGON_M719_PRO_RGB_EFFECT.off
+        : m913effect === 3
+          ? REDRAGON_M719_PRO_RGB_EFFECT.neon
+          : m913effect === 2
+            ? REDRAGON_M719_PRO_RGB_EFFECT.breathing
+            : m913effect === 1
+              ? REDRAGON_M719_PRO_RGB_EFFECT.steady
+              : REDRAGON_M719_PRO_RGB_EFFECT.off;
+      const speed = Math.max(1, Math.min(5, speedRaw[0] || 3));
+      const brightness = Math.round(((raw[6] ?? 255) / 2.55));
+      rgb = {
+        effect,
+        color: { r: (raw[0] ?? 0xff) & 0xff, g: (raw[1] ?? 0) & 0xff, b: (raw[2] ?? 0) & 0xff },
+        speed,
+        brightness: Math.max(10, Math.min(100, brightness)),
+      };
+    } else {
+      const rgbRaw = await this.readEeprom(REDRAGON_M719_PRO_EEPROM.rgbLighting, 7);
+      rgb = redragonM719ProDecodeRgbLighting(rgbRaw);
+    }
 
     return {
       pollingHz,
