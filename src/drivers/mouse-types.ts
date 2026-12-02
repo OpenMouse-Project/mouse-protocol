@@ -76,6 +76,8 @@ export interface MouseUiHints {
     minDpi: number;
     maxDpi: number;
     stepDpi: number;
+    /** Exact selectable values in ascending order. Takes precedence over the range and step. */
+    dpiValues?: readonly number[];
   };
   /** Simple DPI indicator modes normalized as 0 off, 1 steady, 2 breathing. */
   dpiLighting?: {

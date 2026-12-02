@@ -242,7 +242,8 @@ test("Delux M800 Pro (M802) status decodes live hardware capture and exposes Del
   assert.equal(status.lighting?.zone, "Mouse");
   assert.equal(status.lighting?.writeOnly, true);
   assert.equal(status.dpiStageColors?.length, 5);
-  assert.equal(client.getDpiOptions().length, KMART_PAW3370_DPI_VALUES.length);
+  assert.deepEqual(client.getDpiOptions(), KMART_PAW3370_DPI_VALUES);
+  assert.deepEqual(status.ui?.dpiStageEditor?.dpiValues, KMART_PAW3370_DPI_VALUES);
 
   // Kmart M3612 must never gain M802-only methods.
   const kmartClient = new KmartHidClient(device().hid);
@@ -299,6 +300,11 @@ test("Delux M800 Pro writes DPI stages, polling rate, LOD, debounce, and sleep",
   assert.deepEqual([...dpiWrite.slice(4, 16)], [1, 18, 0x25, 0x1f, 7, 0, 24, 0, 31, 0, 63, 0]);
   assert.equal((await client.readStatus()).dpi, 1250);
 
+  await assert.rejects(client.setDpiStageValue!(1, 10_050), RangeError);
+  assert.equal(writes.filter((report) => report[1] === KMART_COMMAND.dpiStages).length, 1);
+  assert.equal(await client.setDpiStageValue!(1, 10_100), 10_100);
+  assert.equal((await client.readStatus()).dpi, 10_100);
+
   assert.equal(await client.setActiveDpiStage!(2), 2);
   assert.equal((await client.readStatus()).activeDpiStage, 2);
 
@@ -330,6 +336,22 @@ test("Delux M800 Pro writes DPI stages, polling rate, LOD, debounce, and sleep",
   assert.equal(after.lighting?.mode, "Static");
   assert.equal(after.lighting?.color, "#123456");
   assert.equal(after.lighting?.brightness, 75);
+});
+
+test("Delux M800 Pro keeps its last valid color when a lighting mode ignores color", async () => {
+  const { hid, writes } = m800ProDevice();
+  const client = new KmartHidClient(hid);
+  await client.readStatus();
+
+  await client.setLighting!({ mode: "Static", color: " 12AB56 " });
+  const cycling = await client.setLighting!({ mode: "Cycling", color: "invalid" });
+  assert.equal(cycling.mode, "Cycling");
+  assert.equal(cycling.color, "#12ab56");
+
+  const breathing = await client.setLighting!({ mode: "Breathing single" });
+  assert.equal(breathing.color, "#12ab56");
+  const lightingWrite = writes.filter((report) => report[1] === KMART_COMMAND.lighting).at(-1)!;
+  assert.deepEqual([...lightingWrite.slice(9, 12)], [0x12, 0xab, 0x56]);
 });
 
 test("Delux M800 Pro button remapping enforces left-click guard, resets defaults, and encodes macros", async () => {

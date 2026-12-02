@@ -26,6 +26,7 @@ const M802_DEFAULT_POLLING_HZ = 1000;
 const M802_DEFAULT_LIFT_OFF: KmartLiftOffLevel = "High";
 const M802_DEFAULT_DEBOUNCE_MS = 12;
 const M802_DEFAULT_SLEEP_SECONDS = 360;
+const M802_LIGHTING_COLOR_MODES: readonly KmartLightingMode[] = ["Static", "Breathing single"];
 
 function hasControlCollection(collections: readonly HIDCollectionInfo[]): boolean {
   return collections.some((collection) =>
@@ -268,6 +269,7 @@ export class KmartHidClient {
             minDpi: dpiValues[0]!,
             maxDpi: dpiValues[dpiValues.length - 1]!,
             stepDpi: 50,
+            dpiValues: [...dpiValues],
           },
         } : {}),
         ...(note ? { statusNote: note } : {}),
@@ -376,14 +378,16 @@ export class KmartHidClient {
         throw new RangeError(`Unsupported Delux M800 Pro lighting mode "${String(lighting.mode)}".`);
       }
       const mode = lighting.mode as KmartLightingMode;
-      const color = lighting.color ?? this.lightingState.color;
+      const selectedColor = M802_LIGHTING_COLOR_MODES.includes(mode) ? lighting.color : null;
+      const color = selectedColor ?? this.lightingState.color;
       const brightness = lighting.brightness ?? this.lightingState.brightness;
       const speed = lighting.speed ?? this.lightingState.speed;
       const data = kmartLightingData({ mode, color, brightness, speed });
+      const trimmedColor = color.trim().toLowerCase();
+      const normalizedColor = trimmedColor.startsWith("#") ? trimmedColor : `#${trimmedColor}`;
       this.requireVerifiedPath();
       await this.requireLinked();
       await this.write(KMART_COMMAND.lighting, data);
-      const normalizedColor = color.trim().startsWith("#") ? color.trim().toLowerCase() : `#${color.trim().toLowerCase()}`;
       this.lightingState = { mode, color: normalizedColor, brightness, speed };
       return this.buildM802Lighting();
     });
@@ -458,7 +462,7 @@ export class KmartHidClient {
       mode: this.lightingState.mode,
       color: this.lightingState.color,
       color2: null,
-      colorModes: ["Static", "Breathing single"],
+      colorModes: [...M802_LIGHTING_COLOR_MODES],
       dualColorModes: [],
       reactiveModes: ["Breathing single", "Cycling", "Neon", "Wave"],
       speeds: [...KMART_M802_LIGHTING_SPEEDS],
