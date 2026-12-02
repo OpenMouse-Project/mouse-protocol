@@ -21,7 +21,7 @@ import {
 const PRODUCT_IDS = new Set<number>(A4TECH_PRODUCT_IDS);
 
 /** Polls between a status request and the input report it produces. */
-const STATUS_WAIT_MS = 120;
+const STATUS_WAIT_MS = 150;
 /** How long a status request waits before retrying. */
 const STATUS_ATTEMPTS = 4;
 
@@ -72,9 +72,14 @@ export class A4techHidClient {
     );
   }
 
-  /** Half a second between polls keeps the vendor collection quiet. */
+  /**
+   * The status report describes the mouse only right after it was asked: a
+   * second read of the cached handle comes back all zeros once the mouse
+   * idles. A background poll would therefore replace real settings with blank
+   * ones, so this client never polls and the panel re-reads on its own.
+   */
   get pollIntervalMs(): number {
-    return 5_000;
+    return 0;
   }
 
   getDpiOptions(): number[] {

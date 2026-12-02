@@ -159,6 +159,8 @@ test("setPollingRate keeps the active preset and only swaps the rate code", asyn
 
 test("the driver reports the rates and DPI grid its receiver accepts", () => {
   const { client } = clientOf();
+  // A background poll would overwrite live settings with a zeroed frame.
+  assert.equal(client.pollIntervalMs, 0);
   assert.deepEqual(client.getSupportedPollingRates(), [1000, 2000]);
   assert.equal(client.getDpiOptions()[0], 100);
   assert.equal(A4TECH_R36_ULTRA_FAMILY, PROFILE);
