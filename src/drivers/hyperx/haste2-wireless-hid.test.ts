@@ -37,6 +37,7 @@ class FixtureDevice extends EventTarget {
   ignoreWrite = false;
   drop: number | null = null;
   reject: number | null = null;
+  emptyDpi = false;
   sent: Uint8Array[] = [];
   tables = [dpiAt1000.slice(4), dpiAt1000.slice(4)];
   lod = [new Uint8Array(5), new Uint8Array(5)];
@@ -80,7 +81,10 @@ class FixtureDevice extends EventTarget {
         break;
       case "82:1": reply([Number(this.awake)]); break;
       case "80:2": this.input(capturedBattery); break;
-      case "50:2": reply(this.tables[slot]); break;
+      case "50:2":
+        reply(this.emptyDpi ? [] : this.tables[slot]);
+        this.emptyDpi = false;
+        break;
       case "54:2": reply(this.lod[slot]); break;
       case "64:2": reply([this.brightness[slot]]); break;
       case "66:3": reply(this.lighting); break;
@@ -193,6 +197,8 @@ test("checks receiver sleep, times out missing replies, and cancels outstanding 
   await assert.rejects(client.setDpi(800), /wake/);
   assert.ok(device.sent.every((out) => out[0] === READ.info[0] || out[0] === READ.link[0]));
   device.awake = true;
+  device.emptyDpi = true;
+  assert.equal((await client.readStatus()).dpi, 1600);
   device.drop = READ.dpi[0];
   await assert.rejects(client.readStatus(), /timed out/);
   const pending = client.readStatus();

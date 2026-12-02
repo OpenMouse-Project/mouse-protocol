@@ -118,7 +118,9 @@ export class HyperXHaste2WirelessHidClient {
     const generation = this.generation;
     const wait = Math.max(this.nextSendAt, this.blockedUntil) - performance.now();
     if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-    if (generation !== this.generation || !this.device.opened) throw new Error("Haste 2 Wireless disconnected.");
+    if (this.closing || generation !== this.generation || !this.device.opened) {
+      throw new Error("Haste 2 Wireless disconnected.");
+    }
     if (this.receiver && this.linked === false && !SAME(command, READ.link) && !SAME(command, READ.info)) {
       throw new Error("Move the Haste 2 Wireless to wake it, then retry.");
     }
@@ -181,7 +183,16 @@ export class HyperXHaste2WirelessHidClient {
   }
 
   private async readDpi(slot: Slot): Promise<DpiTable> {
-    return parseDpi(await this.query(READ.dpi, [slot]));
+    const reply = await this.query(READ.dpi, [slot]);
+    try {
+      return parseDpi(reply);
+    } catch (error) {
+      if (!this.receiver) throw error;
+      // On RF the receiver can send an incomplete table as the mouse wakes.
+      // Confirm the link and fetch the table again before exposing any values.
+      await this.ready();
+      return parseDpi(await this.query(READ.dpi, [slot]));
+    }
   }
 
   private async writeDpi(table: DpiTable, slot: Slot): Promise<void> {
