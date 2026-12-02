@@ -19,6 +19,7 @@
     "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true,
     "paths": {
+      "@openmouse/protocol/a4tech": ["./src/a4tech/index.ts"],
       "@openmouse/protocol/redgear": ["./src/redgear/index.ts"],
       "@openmouse/protocol": ["./src/index.ts"],
       "@openmouse/protocol/atk": ["./src/atk/index.ts"],

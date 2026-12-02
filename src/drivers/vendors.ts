@@ -278,6 +278,8 @@ export const VENDOR_ID = {
   roccat: ROCCAT_VENDOR_ID,
   thermaltake: THERMALTAKE_VENDOR_ID,
   xiaomi: 0x2717,
+  // A4Tech Bloody; the configuration collection is report 7 on page 0xFF32.
+  a4tech: 0x09da,
 } as const;
 
 /**
@@ -1039,6 +1041,15 @@ export const XIAOMI_HID_FILTERS: HIDDeviceFilter[] = [0x5009, 0x500b].map((produ
   productId,
 }));
 
+const A4TECH_CONFIG_USAGE_PAGE = 0xff32;
+
+/** R36 Ultra 2.4 GHz receiver: report 7 on the vendor collection. */
+export const A4TECH_HID_FILTERS: HIDDeviceFilter[] = [0xfa38].map((productId) => ({
+  vendorId: VENDOR_ID.a4tech,
+  productId,
+  usagePage: A4TECH_CONFIG_USAGE_PAGE,
+}));
+
 export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   {
     vendorId: SC380_PRO_VENDOR_ID,
@@ -1202,4 +1213,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...[...new Set([...HITSCAN_PRODUCTS.keys(), ...HITSCAN_XVI_PRODUCTS.keys()])]
     .map((productId) => ({ vendorId: VENDOR_ID.hitscan, productId })),
   ...XIAOMI_HID_FILTERS,
+  // A4Tech ships mice, keyboards and audio under 0x09da, so this pins the
+  // product id and the ff32 collection rather than the vendor id alone.
+  ...A4TECH_HID_FILTERS,
 ];
