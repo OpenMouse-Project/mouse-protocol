@@ -177,7 +177,7 @@ export function a4techPresetCpi(preset: A4TechCpiPreset): { x: number; y: number
   if (preset.scaleX !== A4TECH_LINKED_SCALE || preset.scaleY !== A4TECH_LINKED_SCALE) {
     throw new RangeError("Scaled A4Tech presets need the sensor table; only linked presets decode here.");
   }
-  const cpi = a4techCpiFromCode(preset.code);
+  const cpi = a4techNominalCpi(preset.code);
   return { x: cpi, y: cpi };
 }
 

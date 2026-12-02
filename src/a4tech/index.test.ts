@@ -97,9 +97,9 @@ test("a linked preset round-trips through the frame and the parser", () => {
   const frame = a4techSensitivityRequest(4, 2, exact, 0x01);
   // 0d <6 zero bytes> <count-1> <level> <x> <y> <code> <rate> <pad>
   assert.deepEqual([...frame], [0, 0, 0, 0, 0, 0, 3, 2, 0x40, 0x40, 0x48, 0x01, 0]);
-  assert.deepEqual(a4techPresetCpi(exact), { x: 3212, y: 3212 });
-  // 1200 sits on the 44-CPI grid: the bucket decodes back to the value encoded.
-  assert.deepEqual(a4techPresetCpi(a4techLinkedPreset(1200)), { x: 1188, y: 1188 });
+  assert.deepEqual(a4techPresetCpi(exact), { x: 3190, y: 3190 });
+  // 1200 sits on the 44-CPI grid; the nominal value is the middle of its bucket.
+  assert.deepEqual(a4techPresetCpi(a4techLinkedPreset(1200)), { x: 1166, y: 1166 });
 });
 
 test("the sensitivity request refuses an index outside its level table", () => {

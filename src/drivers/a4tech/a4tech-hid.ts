@@ -124,11 +124,12 @@ export class A4techHidClient {
       return {
         brand: "A4Tech",
         name: this.device.productName || "A4Tech Bloody mouse",
+        // This firmware answers no battery opcode and stores no battery record
+        // (see docs/a4tech-r36-ultra.md), so the panel shows no reading rather
+        // than a made-up one.
         batteryPercent: null,
         batteryState: "Unknown",
         dpi: cpi,
-        // Levels are stored as a table on the mouse; the active one is an
-        // index and the CPI values are what the index decodes to today.
         pollingRateHz: rate,
         supportedPollingRates: this.getSupportedPollingRates(),
         activeProfile: status.level,
