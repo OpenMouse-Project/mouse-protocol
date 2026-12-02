@@ -58,6 +58,8 @@ export class A4techHidClient {
   readonly device: HIDDevice;
   private queue: Promise<unknown> = Promise.resolve();
   private latestStatus: Uint8Array | null = null;
+  /** Last status the mouse answered with, used to re-enter the settings channel. */
+  private lastKnownStatus: A4TechStatus | null = null;
 
   constructor(device: HIDDevice) {
     this.device = device;
@@ -121,8 +123,9 @@ export class A4techHidClient {
       if (info.family !== A4TECH_R36_ULTRA_FAMILY) {
         throw new Error(`Unverified A4Tech configuration family 0x${info.family.toString(16)}.`);
       }
-      const status = await this.requestStatus();
+      const status = await this.requestStatusWithRecovery(this.lastKnownStatus);
       if (!status) throw new Error("The A4Tech mouse did not answer the status request.");
+      this.lastKnownStatus = status;
       const rate = a4techR36UltraPollingRate(status.pollingCode);
       if (rate === null) throw new Error(`Unknown A4Tech polling code 0x${status.pollingCode.toString(16)}.`);
       const cpi = this.reportedCpi(status);
@@ -167,8 +170,9 @@ export class A4techHidClient {
     }
     return this.run(async () => {
       const preset = a4techLinkedPreset(dpi);
-      const status = await this.requestStatus();
+      const status = await this.requestStatusWithRecovery(this.lastKnownStatus);
       if (!status) throw new Error("The A4Tech mouse did not answer the status request.");
+      this.lastKnownStatus = status;
       const rate = a4techR36UltraPollingCode(a4techR36UltraPollingRate(status.pollingCode) ?? 1000);
       if (rate === null) throw new Error("The A4Tech mouse reports no known polling rate.");
       await this.write(
@@ -191,8 +195,9 @@ export class A4techHidClient {
     const code = a4techR36UltraPollingCode(rate);
     if (code === null) throw new RangeError("This A4Tech connection supports 1000 Hz and 2000 Hz.");
     return this.run(async () => {
-      const status = await this.requestStatus();
+      const status = await this.requestStatusWithRecovery(this.lastKnownStatus);
       if (!status) throw new Error("The A4Tech mouse did not answer the status request.");
+      this.lastKnownStatus = status;
       const preset = { scaleX: status.scaleX, scaleY: status.scaleY, code: status.code };
       await this.write(
         frame(
@@ -279,12 +284,37 @@ export class A4techHidClient {
       for (let attempt = 0; attempt < STATUS_ATTEMPTS; attempt += 1) {
         await this.write(frame(A4TECH_REPORT_ID, A4TECH_COMMAND.status));
         await new Promise((resolve) => setTimeout(resolve, STATUS_WAIT_MS));
-        if (this.latestStatus) return a4techParseStatus(this.latestStatus);
+        const parsed = this.latestStatus ? a4techParseStatus(this.latestStatus) : null;
+        if (parsed) return parsed;
       }
       return null;
     } finally {
       await this.write(frame(A4TECH_REPORT_ID, A4TECH_COMMAND.statusReporting));
     }
+  }
+
+  /**
+   * Ask for the status, and if the mouse answers with a stream of raw packets
+   * instead of a settings report, put it back into the settings channel.
+   *
+   * Measured on an R36 Ultra: after the vendor utility or a session on the
+   * USB cable the input report carries unrelated bytes (the settings fields
+   * look like `84 2f 00 0d 0c ..`), and a single sensitivity write returns it
+   * to the documented layout. The write repeats the values the caller already
+   * had, so a recovery never changes a setting.
+   */
+  private async requestStatusWithRecovery(known: A4TechStatus | null): Promise<A4TechStatus | null> {
+    const status = await this.requestStatus();
+    if (status) return status;
+    if (!known) return null;
+    await this.write(
+      frame(
+        A4TECH_REPORT_ID,
+        A4TECH_COMMAND.sensitivity,
+        ...a4techSensitivityRequest(known.levelCount, a4techRequestLevel(known), known, known.pollingCode),
+      ),
+    );
+    return this.requestStatus();
   }
 }
 

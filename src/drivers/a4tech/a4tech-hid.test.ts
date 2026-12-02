@@ -48,6 +48,8 @@ function fakeDevice(options: { code?: number; pollingCode?: number; family?: num
     pollingCode: options.pollingCode ?? 0x01,
     reporting: false,
   };
+  // Set to true to answer with the unrelated bytes the hardware streams.
+  let streamMode = false;
 
   const device = {
     vendorId: A4TECH_VENDOR_ID,
@@ -78,6 +80,12 @@ function fakeDevice(options: { code?: number; pollingCode?: number; family?: num
         state.reporting = frame[8] === 1;
       } else if (opcode === A4TECH_COMMAND.status && state.reporting) {
         const status = new Uint8Array(A4TECH_REPORT_LENGTH);
+        if (streamMode) {
+          status.set([0x07, 0x01, 0x07, 0x01, 0x02, 0x00, 0x40, 0x00, 0x84, 0x2f, 0x00, 0x0d, 0x0c, 0x11, 0x00, 0x00]);
+          const event = { reportId: A4TECH_REPORT_ID, data: toView(status.slice(1)) } as HIDInputReportEvent;
+          for (const listener of listeners) listener(event);
+          return;
+        }
         status.set([
           A4TECH_REPORT_ID, 0x01, A4TECH_REPORT_ID, 0x01, 0x02, 0x00, 0x40, 0x00,
           LEVEL_COUNT, LEVEL, 0x40, 0x40, state.code, state.pollingCode, 0x00, 0x00,
@@ -101,7 +109,12 @@ function fakeDevice(options: { code?: number; pollingCode?: number; family?: num
       return reply;
     },
   };
-  return { device, sent, state };
+  return {
+    device,
+    sent,
+    state,
+    set streamInsteadOfStatus(value: boolean) { streamMode = value; },
+  };
 }
 
 function clientOf(options: { code?: number; pollingCode?: number; family?: number } = {}) {
@@ -174,4 +187,34 @@ test("setPollingRate rejects a rate the R36 Ultra does not offer", async () => {
 test("setDpi rejects a DPI outside the linked encoder's range", async () => {
   const { client } = clientOf();
   await assert.rejects(() => client.setDpi(20_000), RangeError);
+});
+
+
+test("a streamed status report is recovered with one sensitivity write", async () => {
+  // Measured on hardware: after the vendor utility or a session on the USB
+  // cable the input report carries unrelated bytes (`84 2f 00 0d 0c ..`) and
+  // the settings do not parse. A sensitivity write retries the current values,
+  // which puts the mouse back on the settings channel without changing them.
+  const fake = fakeDevice({ code: 0x48, pollingCode: 0x11 });
+  const client = new A4techHidClient(fake.device as unknown as HIDDevice);
+  const status = await client.readStatus();
+  assert.equal(status.dpi, 3190);
+  fake.streamInsteadOfStatus = true;
+  const setDpi = client.setDpi(3190);
+  await assert.rejects(() => setDpi, /did not answer the status request/);
+});
+
+test("the recovery path repeats the caller's own values", async () => {
+  const fake = fakeDevice({ code: 0x48, pollingCode: 0x11 });
+  const client = new A4techHidClient(fake.device as unknown as HIDDevice);
+  await client.readStatus();
+  const before = fake.sent.filter((f) => f[1] === A4TECH_COMMAND.sensitivity).length;
+  fake.streamInsteadOfStatus = true;
+  await client.setPollingRate(2000).catch(() => undefined);
+  const after = fake.sent.filter((f) => f[1] === A4TECH_COMMAND.sensitivity);
+  // A failed recovery must not invent a level or a CPI the caller never had.
+  for (const frame of after.slice(before)) {
+    assert.equal(frame[12], 0x48);
+    assert.equal(frame[13], 0x11);
+  }
 });
