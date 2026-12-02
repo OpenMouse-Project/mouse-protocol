@@ -780,9 +780,7 @@ export class RedragonM719ProHidClient {
       throw new Error(`Unknown Redragon Impact Elite lighting zone: ${lighting.zone}.`);
     }
     const mode = lighting.mode;
-    const color = lighting.color ? hexToRgb(lighting.color) : this.lastRgbColor;
-    const brightness = Math.max(1, Math.min(255, Math.round((lighting.brightness ?? 100) * 2.55)));
-    const speed = Math.max(1, Math.min(5, Math.round(lighting.speed ?? 3)));
+
     const checksum = (values: ArrayLike<number>): number => {
       let sum = 0;
       for (let i = 0; i < values.length; i += 1) sum = (sum + (values[i] ?? 0)) & 0xff;
@@ -790,6 +788,14 @@ export class RedragonM719ProHidClient {
     };
     return await this.serialized(async () => {
       await this.requireReady();
+      // Preserve omitted fields: read current M913 color/brightness/speed.
+      const currentRaw = await this.readEeprom(0x54, 8).catch(() => new Uint8Array(8));
+      const currentSpeed = await this.readEeprom(0x5c, 1).catch(() => new Uint8Array());
+      const currentColor = { r: (currentRaw[0] ?? 0xff) & 0xff, g: (currentRaw[1] ?? 0) & 0xff, b: (currentRaw[2] ?? 0) & 0xff };
+      const currentBrightness = Math.round((currentRaw[6] ?? 255) / 2.55);
+      const color = lighting.color ? hexToRgb(lighting.color) : currentColor;
+      const brightness = Math.max(1, Math.min(255, Math.round((lighting.brightness ?? currentBrightness) * 2.55)));
+      const speed = Math.max(1, Math.min(5, Math.round(lighting.speed ?? (currentSpeed[0] || 3))));
       if (mode === "Off") {
         await this.writeEeprom(0x58, new Uint8Array([0x00, 0x55]));
       } else {
@@ -800,6 +806,7 @@ export class RedragonM719ProHidClient {
         record[5] = checksum(record.subarray(4, 5));
         record[7] = checksum(record.subarray(6, 7));
         await this.writeEeprom(0x54, record);
+        this.lastRgbColor = { r: rgb.r, g: rgb.g, b: rgb.b };
         if (effect !== 0x01) await this.writeEeprom(0x5c, new Uint8Array([speed, checksum([speed])]));
       }
       return {
