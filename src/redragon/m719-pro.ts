@@ -3,7 +3,8 @@
  *
  * The M719RGB-PRO enumerates under CompX / Areson's vendor ID (0x25a7) rather
  * than Holtek (0x04d9) or SinoWealth (0x258a):
- * - 0x25a7:0xfa7e — 2.4 GHz wireless receiver
+ * - 0x25a7:0xfa7e — M719 2.4 GHz wireless receiver
+ * - 0x25a7:0xfa07 — M913 Impact Elite 2.4 GHz wireless receiver
  * - 0x25a7:0xfab0 — wired USB cable
  *
  * Transport:
@@ -31,7 +32,7 @@ export interface RedragonM719ProProduct {
   name: string;
   productId: number;
   connection: "Wired" | "Wireless";
-  sensor: "PAW3325";
+  sensor: string;
   maxDpi: number;
   maxPollingRate: number;
   dpiSteps: number;
@@ -46,6 +47,9 @@ export const REDRAGON_M719_PRO_VENDOR_ID = 0x25a7;
 export const REDRAGON_M719_PRO_WIRELESS_PRODUCT_ID = 0xfa7e;
 export const REDRAGON_M719_PRO_WIRED_PRODUCT_ID = 0xfab0;
 export const REDRAGON_M719_PRO_RECEIVER_PRODUCT_ID = REDRAGON_M719_PRO_WIRELESS_PRODUCT_ID;
+/** Redragon Impact Elite M913 receiver, using the same packet/EEPROM layout. */
+export const REDRAGON_M913_WIRELESS_PRODUCT_ID = 0xfa07;
+export const REDRAGON_M913_WIRED_PRODUCT_ID = 0xfa08;
 
 export const REDRAGON_M719_PRO_COMMAND_USAGE_PAGE = 0xff02;
 export const REDRAGON_M719_PRO_COMMAND_USAGE = 0x0002;
@@ -85,6 +89,30 @@ export const REDRAGON_M719_PRO_PRODUCTS: ReadonlyMap<number, RedragonM719ProProd
     dpiSteps: 5,
     buttons: 8,
     verified: true,
+  }],
+  [REDRAGON_M913_WIRELESS_PRODUCT_ID, {
+    name: "Impact Elite M913",
+    productId: REDRAGON_M913_WIRELESS_PRODUCT_ID,
+    connection: "Wireless",
+    sensor: "Unknown",
+    maxDpi: 16000,
+    maxPollingRate: 1000,
+    dpiSteps: 5,
+    buttons: 16,
+    // The receiver identity is confirmed locally; EEPROM compatibility still
+    // needs a read/write capture from this exact hardware revision.
+    verified: false,
+  }],
+  [REDRAGON_M913_WIRED_PRODUCT_ID, {
+    name: "Impact Elite M913",
+    productId: REDRAGON_M913_WIRED_PRODUCT_ID,
+    connection: "Wired",
+    sensor: "Unknown",
+    maxDpi: 16000,
+    maxPollingRate: 1000,
+    dpiSteps: 5,
+    buttons: 16,
+    verified: false,
   }],
 ]);
 
@@ -135,6 +163,43 @@ export const REDRAGON_M719_PRO_MAX_DPI_STAGES = 5;
 export const REDRAGON_M719_PRO_DPI_MIN = 200;
 export const REDRAGON_M719_PRO_DPI_MAX = 10000;
 export const REDRAGON_M719_PRO_DPI_STEP = 100;
+export const REDRAGON_M913_DPI_MIN = 100;
+export const REDRAGON_M913_DPI_MAX = 16000;
+
+// M913 uses the OEM sensor-code table, not the PAW3325 table used by M719.
+const REDRAGON_M913_DPI_CODES: ReadonlyArray<readonly [number, number]> = [
+  [100, 0x00], [200, 0x02], [300, 0x03], [400, 0x04], [500, 0x05],
+  [600, 0x06], [700, 0x07], [800, 0x09], [900, 0x0a], [1000, 0x0b],
+  [1100, 0x0c], [1200, 0x0d], [1300, 0x0e], [1400, 0x10], [1500, 0x11],
+  [1600, 0x12], [1700, 0x13], [1800, 0x14], [1900, 0x16], [2000, 0x17],
+  [2100, 0x18], [2200, 0x19], [2300, 0x1a], [2400, 0x1b], [2500, 0x1d],
+  [2600, 0x1e], [2700, 0x1f], [2800, 0x20], [2900, 0x21], [3000, 0x23],
+  [3200, 0x26], [3600, 0x2a], [4000, 0x2f], [4800, 0x39], [5000, 0x3b],
+  [5500, 0x41], [6000, 0x47], [6400, 0x4c], [6600, 0x4f], [7000, 0x53],
+  [7200, 0x56], [7300, 0x57], [7400, 0x58], [7500, 0x59], [8000, 0x5f],
+  [8500, 0x65], [9000, 0x6b], [9600, 0x73], [10000, 0x77], [11000, 0x83],
+  [12000, 0x8f], [13000, 0x9b], [14000, 0xa7], [15000, 0xb3], [16000, 0xbd],
+];
+
+export function redragonM913NearestDpi(dpi: number): number {
+  const wanted = Math.max(REDRAGON_M913_DPI_MIN, Math.min(REDRAGON_M913_DPI_MAX, Math.round(dpi)));
+  return REDRAGON_M913_DPI_CODES.reduce((best, [value]) =>
+    Math.abs(value - wanted) < Math.abs(best - wanted) ? value : best, 100);
+}
+
+export function redragonM913EncodeDpiStage(dpi: number): Uint8Array {
+  const value = redragonM913NearestDpi(dpi);
+  const code = REDRAGON_M913_DPI_CODES.find(([candidate]) => candidate === value)?.[1] ?? 0x0b;
+  const high = value > 5000 ? 1 : 0;
+  return new Uint8Array([code, code, high, (REDRAGON_M719_PRO_CHECKSUM_TARGET - code - code - high) & 0xff]);
+}
+
+export function redragonM913DecodeDpiStage(bytes: ArrayLike<number>): number {
+  const code = bytes[0] ?? 0x0b;
+  return REDRAGON_M913_DPI_CODES.reduce((best, [value, candidate]) =>
+    Math.abs(candidate - code) < Math.abs(best[1] - code) ? [value, candidate] : best,
+    [1000, 0x0b] as [number, number])[0];
+}
 
 export const REDRAGON_M719_PRO_DEFAULT_STAGES = [800, 1600, 2400, 3200, 4800] as const;
 export const REDRAGON_M719_PRO_DEFAULT_STAGE_COLORS: readonly RedragonM719ProRgb[] = [
@@ -908,6 +973,31 @@ export const REDRAGON_M719_PRO_BUTTONS = [
   { label: "DPI down (8)", slot: 11, offset: 0x008c },
 ] as const;
 
+/**
+ * The M913 vendor panel exposes all sixteen records in the button matrix.
+ * Its numbered controls map directly to matrix slots 0..15.
+ */
+/**
+ * The M913's EEPROM matrix is not laid out in the physical button order.
+ * Physical buttons 7..12 are stored after the first six side buttons, while
+ * the primary buttons are interleaved with the remaining side-button slots.
+ *
+ * Physical order -> EEPROM slot:
+ * 1..6, 9, 10, 13, 14, 15, 16, 8, 7, 11, 12
+ */
+const REDRAGON_M913_STORAGE_SLOTS = [0, 1, 2, 3, 4, 5, 8, 9, 12, 13, 14, 15, 7, 6, 10, 11] as const;
+
+export const REDRAGON_M913_BUTTONS = Array.from({ length: 16 }, (_, physicalIndex) => {
+  const storageSlot = REDRAGON_M913_STORAGE_SLOTS[physicalIndex] ?? physicalIndex;
+  return {
+    label: physicalIndex < 12
+      ? `Button ${physicalIndex + 1}`
+      : (["LMB", "RMB", "MMB", "Fire Key"][physicalIndex - 12] ?? `Button ${physicalIndex + 1}`),
+    slot: storageSlot,
+    offset: REDRAGON_M719_PRO_EEPROM.buttonMatrix + storageSlot * 4,
+  };
+}) as ReadonlyArray<{ label: string; slot: number; offset: number }>;
+
 export type RedragonM719ProButtonLabel = (typeof REDRAGON_M719_PRO_BUTTONS)[number]["label"];
 
 /** Direct 4-byte matrix actions (`[b0, b1, b2]`). */
@@ -991,6 +1081,8 @@ const KEY_USAGES: ReadonlyArray<readonly [string, number]> = [
   ["Left arrow", 0x50],
   ["Down arrow", 0x51],
   ["Up arrow", 0x52],
+  ["Num+", 0x57],
+  ["Num-", 0x56],
 ];
 
 const KEY_BY_NAME: ReadonlyMap<string, number> = new Map(
@@ -1014,6 +1106,7 @@ export const REDRAGON_M719_PRO_BUTTON_ACTIONS: readonly string[] = [
   ...MULTIMEDIA_ACTIONS.map(([label]) => label),
   ...SHORTCUT_ACTIONS.map(([label]) => label),
   ...KEY_USAGES.map(([name]) => `Key ${name}`),
+  ...Array.from({ length: 16 }, (_, index) => `Macro ${index + 1}`),
 ];
 
 export interface RedragonM719ProEncodedButton {
@@ -1096,7 +1189,7 @@ function parseGenericKeyAction(action: string): readonly [number, number] | null
       ? action.slice(6).trim()
       : null;
   if (!body) return null;
-  const parts = body.split("+").map((part) => part.trim()).filter(Boolean);
+  const parts = body.split(/\+(?!$)/).map((part) => part.trim()).filter(Boolean);
   if (parts.length === 0) return null;
   let mask = 0;
   let keyUsage = 0;
@@ -1145,6 +1238,15 @@ export function redragonM719ProEncodeButtonAction(action: string): RedragonM719P
     return {
       slotBytes: new Uint8Array([...slotTriplet, redragonM719ProDataChecksum(slotTriplet)]),
       comboPayload: redragonM719ProEncodeKeyComboPayload(modifierMask, hidKey),
+    };
+  }
+
+  const macro = /^Macro ([1-9]|1[0-6])$/.exec(action);
+  if (macro) {
+    const slot = Number(macro[1]) - 1;
+    const triplet = [0x06, slot, 0x00] as const;
+    return {
+      slotBytes: new Uint8Array([...triplet, redragonM719ProDataChecksum(triplet)]),
     };
   }
 

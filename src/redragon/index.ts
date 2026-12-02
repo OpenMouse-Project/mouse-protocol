@@ -61,3 +61,11 @@ export * from "./m901.js";
 export * from "./deprecated.js";
 export * from "./m690-pro.js";
 export * from "./m719-pro.js";
+// Explicit re-exports keep the M913 codecs visible to bundlers that do not
+// eagerly resolve the star export from the protocol barrel.
+export {
+  redragonM913DecodeDpiStage,
+  redragonM913EncodeDpiStage,
+  redragonM913NearestDpi,
+} from "./m719-pro.js";
+export * from "./m913-macros.js";
