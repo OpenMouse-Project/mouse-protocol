@@ -151,6 +151,57 @@ table the dump can see. The factory preset table this unit starts from is
 - **Onboard preset table edits**: the R36 Ultra answered no block read for a
   CPI profile, so only the live selection is written.
 
+## Battery: what was tried and why there is no percentage
+
+This firmware reports no battery level to a host. Three independent approaches
+were tried on the unit; none produced a value, so the driver reports `null`
+instead of a guess.
+
+**Opcode sweep.** Every command from `00` to `2f` was sent with and without the
+`0x25` memory unlock. Only the identification commands answer; the rest return
+empty frames.
+
+**Memory dump.** The configuration area was read back in full (see below) and
+holds no battery or power record.
+
+**Vendor API.** The module M-Esport installs for this model
+(`module\R36Ultra\ESAPI.dll`) exports `GetBatteryValue`. Disassembled at RVA
+`0x3230`, it builds the frame `00 00 00 00 8b 00 00 00 00 00 74`, calls the
+module's `SendData`, expects the reply to echo `0x8b` and returns the high byte
+of the answer. That frame was sent to the receiver byte for byte: the feature
+report accepts it and returns nothing. The module's own entry points were then
+called from a 32-bit host (the DLL is `0x014c`), with the interface defaults
+read from its `.data` section (`usage page 0xFF02`, usage `6`): `ES_EnumDev`
+returns `0`, because `ES_EnumDev` filters devices by exactly that
+`ff02:0006` collection and this receiver exposes only `ff32:0438`. The vendor
+battery command belongs to the Pro/Duo firmware family, not to this one.
+
+**Candidate bytes.** The device block `07 05` was sampled before charging,
+while charging and after unplugging. Byte 30 stayed `0x5a` (90) in all three
+states. Bytes 44-45 moved once (`ff 02` → `fc ff` → `00 00`) and were then
+stable at `00 00` across 20 reads, which rules out a percentage and a plain
+cable flag.
+
+The mouse measures its own cell internally; that is what makes the underside
+LED blink at a low charge. It does not expose the measurement.
+
+## Firmware: dump, update and the streaming mode
+
+The configuration area was dumped twice: before and after the vendor utility
+offered a firmware update. Both dumps are 15568 bytes with SHA-256
+`79caad1125344925dfc11e487cc1d3d7bac766b7758456a4369b0919d0e2d1c3`, so the
+update did not change anything the host can see, and `07 1f` still reports
+family `0x0438` and firmware `0x15`. The dump is not the controller firmware
+itself: `0x02` reads a configuration window, `0x1e00`-`0x23ff` answers with
+zeros, and `0x4000` mirrors `0x0000`.
+
+After the vendor utility had run, or after a session with the mouse on the USB
+cable, the `07 01` input report stopped carrying settings and streamed
+unrelated bytes instead (`84 2f 00 0d 0c ..`), while `07 1f` and `07 05` kept
+answering. One sensitivity write that repeated the known values returned the
+report to `04 04 40 40 48 11`. The driver now retries once through that
+recovery and never invents a level or a rate while doing it.
+
 ## Evidence sources
 
 - Prior art: [sprinterz5/bloody-w95-linux](https://github.com/sprinterz5/bloody-w95-linux)
