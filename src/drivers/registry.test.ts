@@ -140,6 +140,12 @@ function collection(
  */
 function collectionShapes(): HIDCollectionInfo[][] {
   const shapes: HIDCollectionInfo[][] = [[]];
+  // Haste 2 Wireless uses numbered 64-byte reports, including the report ID.
+  shapes.push([{
+    ...collection(0xff00, 1),
+    inputReports: [0x11, 0x33, 0xff].map((id) => report(id, 63)),
+    outputReports: [0x10, 0x32].map((id) => report(id, 63)),
+  }]);
   // Native descriptor of the X13 Pro: report 3, 39 payload bytes + report ID.
   shapes.push([{ ...collection(0xff00, 1), featureReports: [report(3, 39)] } as HIDCollectionInfo]);
   // Dareu's receiver exposes a service collection beside its report-8 command

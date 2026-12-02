@@ -267,6 +267,8 @@ export interface MouseStatus {
   ui?: MouseUiHints;
   batteryPercent: number | null;
   batteryVoltageMv?: number | null;
+  /** Battery temperature in degrees Celsius, when explicitly reported by the mouse. */
+  batteryTemperatureC?: number | null;
   batteryState: "Charging" | "Charging slowly" | "Almost full" | "Full" | "Discharging" | "Unknown";
   dpi: number;
   dpiY?: number;

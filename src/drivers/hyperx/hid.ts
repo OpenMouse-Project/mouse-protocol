@@ -1,4 +1,5 @@
 import type { MouseStatus } from "../mouse-types.ts";
+import { HASTE2_PRODUCTS, HASTE2_VENDOR_ID } from "../../hyperx/haste2-wireless.js";
 import {
   CMD,
   HYPERX_USAGE,
@@ -59,6 +60,7 @@ export class HyperXHidClient {
   static isSupported(device: HIDDevice): boolean {
     const vid = device.vendorId;
     if (vid !== HYPERX_VENDOR_ID_KINGSTON && vid !== HYPERX_VENDOR_ID_HP) return false;
+    if (vid === HASTE2_VENDOR_ID && HASTE2_PRODUCTS.some((pid) => pid === device.productId)) return false;
     const hasVendorCollection = (collections: readonly HIDCollectionInfo[]): boolean =>
       collections.some(
         (collection) =>

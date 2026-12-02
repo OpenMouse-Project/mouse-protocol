@@ -129,6 +129,7 @@ import {
   HYPERX_VENDOR_ID_HP,
   HYPERX_VENDOR_ID_KINGSTON,
 } from "@openmouse/protocol/hyperx";
+import { HASTE2_PRODUCTS } from "../hyperx/haste2-wireless.js";
 import { RAWM_PRODUCT_IDS, RAWM_USAGE, RAWM_USAGE_PAGE, RAWM_VENDOR_ID } from "@openmouse/protocol/rawm";
 import {
   RYUNIX_PRODUCT_IDS,
@@ -987,6 +988,7 @@ export const HYPERX_HP_HID_FILTERS: HIDDeviceFilter[] = [...HYPERX_PULSEFIRE_HAS
 export const HYPERX_HID_FILTERS: HIDDeviceFilter[] = [
   ...HYPERX_KINGSTON_HID_FILTERS,
   ...HYPERX_HP_HID_FILTERS,
+  ...HASTE2_PRODUCTS.map((productId) => ({ vendorId: VENDOR_ID.hyperxHp, productId, usagePage: HYPERX_USAGE_PAGE, usage: 1 })),
 ];
 
 // The Kone Pro family exposes one 0xFF00:0x0001 vendor interface across the
