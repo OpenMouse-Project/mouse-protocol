@@ -95,8 +95,8 @@ test("linked CPI encoding refuses values outside the slider", () => {
 test("a linked preset round-trips through the frame and the parser", () => {
   const exact = a4techLinkedPreset(3200);
   const frame = a4techSensitivityRequest(4, 2, exact, 0x01);
-  // 0d <6 zero bytes> <count-1> <level> <x> <y> <code> <rate> <pad>
-  assert.deepEqual([...frame], [0, 0, 0, 0, 0, 0, 3, 2, 0x40, 0x40, 0x48, 0x01, 0]);
+  // 0d <6 zero bytes> <count as reported> <level> <x> <y> <code> <rate> <pad>
+  assert.deepEqual([...frame], [0, 0, 0, 0, 0, 0, 4, 2, 0x40, 0x40, 0x48, 0x01, 0]);
   assert.deepEqual(a4techPresetCpi(exact), { x: 3190, y: 3190 });
   // 1200 sits on the 44-CPI grid; the nominal value is the middle of its bucket.
   assert.deepEqual(a4techPresetCpi(a4techLinkedPreset(1200)), { x: 1166, y: 1166 });
@@ -119,12 +119,12 @@ test("polling-rate codes cover the rates the driver offers", () => {
 });
 
 test("status reporting request toggles the last byte", () => {
-  assert.deepEqual([...a4techStatusRequest(true)], [0, 0, 0, 0, 0, 0, 0, 1]);
-  assert.deepEqual([...a4techStatusRequest(false)], [0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual([...a4techStatusRequest(true)], [0, 0, 0, 0, 0, 0, 1]);
+  assert.deepEqual([...a4techStatusRequest(false)], [0, 0, 0, 0, 0, 0, 0]);
 });
 
 test("memory read request encodes the word address", () => {
-  assert.deepEqual([...a4techMemoryReadRequest(0x1a00, 28)], [0x1a, 0x00, 28]);
+  assert.deepEqual([...a4techMemoryReadRequest(0x1a00, 28)], [0x00, 0x1a, 0x00, 28]);
   assert.throws(() => a4techMemoryReadRequest(0x1a01, 28));
   assert.throws(() => a4techMemoryReadRequest(0x1a00, 29));
 });

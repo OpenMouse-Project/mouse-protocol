@@ -100,7 +100,10 @@ export class A4techHidClient {
   }
 
   async close(): Promise<void> {
-    if (this.device.opened) await this.device.close();
+    // After any queued operation, so none reopens the device once it is closed.
+    await this.serialize(async () => {
+      if (this.device.opened) await this.device.close();
+    });
   }
 
   async startNotifications(): Promise<boolean> {
@@ -119,10 +122,7 @@ export class A4techHidClient {
 
   async readStatus(): Promise<MouseStatus> {
     return this.run(async () => {
-      const info = a4techParseInfo(await this.exchange(A4TECH_COMMAND.info));
-      if (info.family !== A4TECH_R36_ULTRA_FAMILY) {
-        throw new Error(`Unverified A4Tech configuration family 0x${info.family.toString(16)}.`);
-      }
+      const info = await this.verifiedInfo();
       const status = await this.requestStatusWithRecovery(this.lastKnownStatus);
       if (!status) throw new Error("The A4Tech mouse did not answer the status request.");
       this.lastKnownStatus = status;
@@ -170,10 +170,13 @@ export class A4techHidClient {
     }
     return this.run(async () => {
       const preset = a4techLinkedPreset(dpi);
+      await this.verifiedInfo();
       const status = await this.requestStatusWithRecovery(this.lastKnownStatus);
       if (!status) throw new Error("The A4Tech mouse did not answer the status request.");
       this.lastKnownStatus = status;
-      const rate = a4techR36UltraPollingCode(a4techR36UltraPollingRate(status.pollingCode) ?? 1000);
+      // An unknown rate stops the write: guessing one would change it.
+      const hz = a4techR36UltraPollingRate(status.pollingCode);
+      const rate = hz === null ? null : a4techR36UltraPollingCode(hz);
       if (rate === null) throw new Error("The A4Tech mouse reports no known polling rate.");
       await this.write(
         frame(
@@ -187,6 +190,7 @@ export class A4techHidClient {
       if (confirmed.code !== preset.code) {
         throw new Error("A4Tech DPI write did not persist.");
       }
+      this.lastKnownStatus = confirmed;
       return this.reportedCpi(confirmed);
     });
   }
@@ -195,6 +199,7 @@ export class A4techHidClient {
     const code = a4techR36UltraPollingCode(rate);
     if (code === null) throw new RangeError("This A4Tech connection supports 1000 Hz and 2000 Hz.");
     return this.run(async () => {
+      await this.verifiedInfo();
       const status = await this.requestStatusWithRecovery(this.lastKnownStatus);
       if (!status) throw new Error("The A4Tech mouse did not answer the status request.");
       this.lastKnownStatus = status;
@@ -210,6 +215,7 @@ export class A4techHidClient {
       if (!confirmed) throw new Error("The A4Tech mouse did not confirm the polling change.");
       const measured = a4techR36UltraPollingRate(confirmed.pollingCode);
       if (measured !== rate) throw new Error("A4Tech polling-rate write did not persist.");
+      this.lastKnownStatus = confirmed;
       return measured;
     });
   }
@@ -233,6 +239,15 @@ export class A4techHidClient {
     }
     if (a4techParseStatus(full)) this.latestStatus = full;
   };
+
+  /** The identity reply, refusing any family other than the verified R36 Ultra one. */
+  private async verifiedInfo() {
+    const info = a4techParseInfo(await this.exchange(A4TECH_COMMAND.info));
+    if (info.family !== A4TECH_R36_ULTRA_FAMILY) {
+      throw new Error(`Unverified A4Tech configuration family 0x${info.family.toString(16)}.`);
+    }
+    return info;
+  }
 
   private serialize<T>(action: () => Promise<T>): Promise<T> {
     const task = this.queue.then(action, action);

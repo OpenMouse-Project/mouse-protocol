@@ -203,12 +203,15 @@ export function a4techSensitivityRequest(
   if (!Number.isInteger(pollingCode) || pollingCode < 0 || pollingCode > 0xff) {
     throw new RangeError("Invalid A4Tech polling code.");
   }
-  // 07 0d 00 00 00 00 00 00 <count-1> <level> <scaleX> <scaleY> <code> <polling>
+  // 07 0d 00 00 00 00 00 00 <count> <level> <scaleX> <scaleY> <code> <polling>
+  // <count> is the status report's byte 8, sent back unchanged: every verified
+  // write carried the `04` the mouse reported, so rewriting it would change
+  // the preset table on each DPI or rate edit.
   // On the wire byte 13 is the polling code and byte 14 is the X scale high
   // byte (zero for every linked preset), which is why the request carries 13
   // bytes and the reply-side parser reads the same offsets.
   const body = new Uint8Array(13);
-  body.set([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, levelCount - 1, level, preset.scaleX, preset.scaleY, preset.code, pollingCode]);
+  body.set([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, levelCount, level, preset.scaleX, preset.scaleY, preset.code, pollingCode]);
   return body;
 }
 
@@ -281,7 +284,8 @@ export function a4techParseStatus(report: Uint8Array): A4TechStatus | null {
 
 /** Enable or disable the status input reports with a `0x09` request. */
 export function a4techStatusRequest(enabled: boolean): Uint8Array {
-  return Uint8Array.of(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, enabled ? 0x01 : 0x00);
+  // Six zero bytes, then the flag at frame byte 8, as the driver sends it.
+  return Uint8Array.of(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, enabled ? 0x01 : 0x00);
 }
 
 /** Body of a `0x02` memory read of `words` 16-bit words from `address`. */
@@ -292,7 +296,8 @@ export function a4techMemoryReadRequest(address: number, words: number): Uint8Ar
   if (!Number.isInteger(words) || words < 1 || words > A4TECH_READ_WORDS) {
     throw new RangeError(`An A4Tech memory read carries 1..${A4TECH_READ_WORDS} words.`);
   }
-  return Uint8Array.of((address >> 8) & 0xff, address & 0xff, words);
+  // `07 02 00 <hi> <lo> <words>`: a reserved zero follows the opcode.
+  return Uint8Array.of(0x00, (address >> 8) & 0xff, address & 0xff, words);
 }
 
 /**

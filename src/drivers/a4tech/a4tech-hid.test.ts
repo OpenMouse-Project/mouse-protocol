@@ -155,9 +155,9 @@ test("setDpi writes a sensitivity frame and confirms it through the status repor
   // middle of that bucket, the same value the vendor slider displays.
   assert.equal(confirmed, 3190);
   const sensitivity = sent.filter((frame) => frame[1] === A4TECH_COMMAND.sensitivity).at(-1)!;
-  // 07 0d <6 zero bytes> <count-1> <level> <x> <y> <code> <rate>
+  // 07 0d <6 zero bytes> <count as reported> <level> <x> <y> <code> <rate>
   assert.deepEqual([...sensitivity.slice(0, 14)], [
-    A4TECH_REPORT_ID, A4TECH_COMMAND.sensitivity, 0, 0, 0, 0, 0, 0, LEVEL_COUNT - 1, LEVEL - 1, 0x40, 0x40, 0x48, 0x01,
+    A4TECH_REPORT_ID, A4TECH_COMMAND.sensitivity, 0, 0, 0, 0, 0, 0, LEVEL_COUNT, LEVEL - 1, 0x40, 0x40, 0x48, 0x01,
   ]);
 });
 
@@ -217,4 +217,17 @@ test("the recovery path repeats the caller's own values", async () => {
     assert.equal(frame[12], 0x48);
     assert.equal(frame[13], 0x11);
   }
+});
+
+test("setters refuse a device of another configuration family before writing", async () => {
+  const { client, sent } = clientOf({ family: 0x04ec });
+  await assert.rejects(() => client.setDpi(800), /Unverified A4Tech configuration family/);
+  await assert.rejects(() => client.setPollingRate(2000), /Unverified A4Tech configuration family/);
+  assert.equal(sent.filter((frame) => frame[1] === A4TECH_COMMAND.sensitivity).length, 0);
+});
+
+test("setDpi refuses to guess an unknown polling rate", async () => {
+  const { client, sent } = clientOf({ code: 0x16, pollingCode: 0x02 });
+  await assert.rejects(() => client.setDpi(800), /no known polling rate/);
+  assert.equal(sent.filter((frame) => frame[1] === A4TECH_COMMAND.sensitivity).length, 0);
 });
