@@ -34,9 +34,12 @@ import {
   lamzuAtlantisEncodeRequest,
   lamzuAtlantisFieldIsIntact,
   lamzuAtlantisLiftOffScale,
+  lamzuAtlantisModelFromProductName,
   lamzuAtlantisNearestLiftOffStop,
   lamzuAtlantisProduct,
   lamzuAtlantisSealField,
+  LAMZU_ATLANTIS_CID,
+  LAMZU_ATLANTIS_MODELS_BY_MID,
   type LamzuAtlantisDpiLayout,
   type LamzuAtlantisDpiStage,
   type LamzuAtlantisProduct,
@@ -48,12 +51,17 @@ import {
   teevolutionReadKeyTable,
   teevolutionRemapButton,
 } from "@openmouse/protocol/teevolution";
+import { SCYROX_HANDSHAKE_KEY, scyroxDecodeHandshake, scyroxEncodeHandshake } from "@openmouse/protocol/scyrox";
 
 const RESPONSE_TIMEOUT_MS = 600;
 const RESPONSE_ATTEMPTS = 3;
 /** How long Scyrox's configurator waits for the ClearSetting echo. */
 const RESTORE_TIMEOUT_MS = 6000;
 const DEBOUNCE_MAX_MS = 15;
+/** CompX's identity handshake; the reply carries the paired mouse's CID and MID. */
+const HANDSHAKE_COMMAND = 0x01;
+/** No new handshake before this, after one went unanswered (as Scyrox's client). */
+const IDENTIFY_RETRY_MS = 30_000;
 const ANGLE_TUNING_MAX_DEGREES = 30;
 
 type LiftOffDistance = NonNullable<MouseStatus["liftOffDistance"]>;
@@ -99,6 +107,12 @@ export class LamzuAtlantisHidClient {
    */
   private stagesY: number[] = [];
   private readonly productOverride: LamzuAtlantisProduct | null;
+  /** The model the receiver's paired mouse named in the handshake, once it has. */
+  private handshakeModel: string | undefined;
+  private midSettled = false;
+  private nextMidQueryAt = 0;
+  /** Exposed so a test can retry without waiting. */
+  protected midRetryMs = IDENTIFY_RETRY_MS;
 
   constructor(device: HIDDevice, productOverride: LamzuAtlantisProduct | null = null) {
     this.device = device;
@@ -272,6 +286,10 @@ export class LamzuAtlantisHidClient {
   private async closeOnce(): Promise<void> {
     this.closed = true;
     this.lastStatus = null;
+    // A reopened receiver may be paired to another mouse by then.
+    this.midSettled = false;
+    this.handshakeModel = undefined;
+    this.nextMidQueryAt = 0;
     this.pending = null;
     const abort = this.abortPending;
     this.abortPending = null;
@@ -299,7 +317,23 @@ export class LamzuAtlantisHidClient {
 
   displayName(): string {
     const known = this.product();
-    return known ? `${known.brand ?? "Lamzu"} ${known.model}` : this.device.productName || "Lamzu";
+    if (!known) return this.device.productName || "Lamzu";
+    // The family shares product ids: a Maya's cable names it, and behind a
+    // receiver the paired mouse names itself in the handshake.
+    const model = known.wireless ? this.handshakeModel : lamzuAtlantisModelFromProductName(this.device.productName);
+    return `${known.brand ?? "Lamzu"} ${model ?? known.model}`;
+  }
+
+  /**
+   * The rate byte holds whatever the last transport wrote, and a cable runs at
+   * most its own top rate. A Maya whose 4K receiver had stored 0x20 (4,000 Hz)
+   * read 1,000 Hz in Lamzu's configurator on the cable, where the wired table
+   * alone would report 2,000 Hz, a rate the cable cannot run.
+   */
+  private decodePollingRate(raw: number): number | null {
+    const rate = lamzuAtlantisDecodePollingRate(raw, this.rateFamily());
+    if (rate === null || this.isWireless()) return rate;
+    return Math.min(rate, Math.max(...this.getSupportedPollingRates()));
   }
 
   deviceBrand(): MouseStatus["brand"] {
@@ -337,7 +371,12 @@ export class LamzuAtlantisHidClient {
   async readStatus(live = false): Promise<MouseStatus> {
     await this.open();
     return await this.transaction(async () => {
-      if (live && this.lastStatus) return await this.readLiveStatus(this.lastStatus);
+      if (live && this.lastStatus) {
+        // A mouse asleep at connect missed the handshake; live polling is the
+        // only read that follows, so it retries once the delay has passed.
+        await this.identifyModel();
+        return await this.readLiveStatus(this.lastStatus);
+      }
 
       await this.identify();
       const battery = lamzuAtlantisDecodeBattery(await this.request(COMMAND.batteryLevel));
@@ -440,7 +479,7 @@ export class LamzuAtlantisHidClient {
         dpiStages: stages,
         dpiStageColors: colors,
         activeDpiStage: stageIndex,
-        pollingRateHz: lamzuAtlantisDecodePollingRate(pollingRaw, this.rateFamily()) ?? this.getSupportedPollingRates()[0] ?? 1000,
+        pollingRateHz: this.decodePollingRate(pollingRaw) ?? this.getSupportedPollingRates()[0] ?? 1000,
         supportedPollingRates: this.getSupportedPollingRates(),
         // The profile byte is 0-based on the wire and 1-based in Lamzu's UI.
         activeProfile: activeProfile === null ? null : activeProfile + 1,
@@ -482,10 +521,11 @@ export class LamzuAtlantisHidClient {
     const dpi = stages[stageIndex];
     return this.lastStatus = {
       ...previous,
+      name: this.displayName(),
       batteryPercent: battery.percent,
       batteryVoltageMv: battery.millivolts,
       batteryState: battery.charging ? "Charging" : "Discharging",
-      pollingRateHz: lamzuAtlantisDecodePollingRate(pollingRaw, this.rateFamily()) ?? previous.pollingRateHz,
+      pollingRateHz: this.decodePollingRate(pollingRaw) ?? previous.pollingRateHz,
       ...(dpi === undefined ? {} : {
         activeDpiStage: stageIndex,
         dpi,
@@ -1004,7 +1044,30 @@ export class LamzuAtlantisHidClient {
    * before the name is computed, so a subclass can tell models apart that share
    * a product id. The default has nothing to ask.
    */
-  protected async identify(): Promise<void> {}
+  protected async identify(): Promise<void> {
+    await this.identifyModel();
+  }
+
+  /** Unqueued: the caller already holds the transaction lock. */
+  private async identifyModel(): Promise<void> {
+    // Subclasses with their own catalog (Scyrox, Noir) are not Lamzu models,
+    // and a cable already names itself through its product string.
+    if (this.productOverride || this.midSettled || Date.now() < this.nextMidQueryAt) return;
+    if (!this.product()?.wireless) {
+      this.midSettled = true;
+      return;
+    }
+    try {
+      const reply = await this.request(HANDSHAKE_COMMAND, 0, scyroxEncodeHandshake(SCYROX_HANDSHAKE_KEY));
+      // Any reply settles it: asking again would get the same answer.
+      this.midSettled = true;
+      const identity = scyroxDecodeHandshake(reply);
+      if (identity?.cid === LAMZU_ATLANTIS_CID) this.handshakeModel = LAMZU_ATLANTIS_MODELS_BY_MID.get(identity.mid);
+    } catch {
+      // A mouse asleep behind its receiver does not answer; ask on a later read.
+      this.nextMidQueryAt = Date.now() + this.midRetryMs;
+    }
+  }
 
   /** Unqueued: the caller already holds the transaction lock. */
   protected async request(command: number, address = 0, payload: readonly number[] = []): Promise<Uint8Array> {
