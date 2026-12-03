@@ -19,6 +19,10 @@
     "CONTRIBUTING.md"
   ],
   "exports": {
+    "./a4tech": {
+      "types": "./dist/a4tech/index.d.ts",
+      "import": "./dist/a4tech/index.js"
+    },
     "./redgear": {
       "types": "./dist/redgear/index.d.ts",
       "import": "./dist/redgear/index.js"

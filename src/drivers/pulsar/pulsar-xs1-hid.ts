@@ -180,14 +180,14 @@ export class PulsarXs1HidClient {
 
   async setDpi(dpi: number): Promise<number> {
     if (!this.getDpiOptions().includes(dpi)) {
-      throw new Error(`${dpi.toLocaleString()} DPI is not supported by this Pulsar sensor.`);
+      throw new Error(`${dpi.toLocaleString("en-US")} DPI is not supported by this Pulsar sensor.`);
     }
     await this.send(WRITE.dpi(dpi));
     const confirmed = await this.query(QUERY.dpi);
     const confirmedX = readUint16LE(confirmed, DPI_VALUE_OFFSET);
     const confirmedY = readUint16LE(confirmed, DPI_VALUE_OFFSET + 2);
     if (confirmedX !== dpi || confirmedY !== dpi) {
-      throw new Error(`The mouse kept ${confirmedX.toLocaleString()} DPI instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmedX.toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}.`);
     }
     this.patch({ dpi: confirmedX });
     return confirmedX;

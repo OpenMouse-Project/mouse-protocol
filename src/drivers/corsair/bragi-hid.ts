@@ -167,7 +167,7 @@ export class CorsairBragiHidClient {
       const confirmedX = corsairBragiDecode.reply(await this.get(slot, CORSAIR_BRAGI_PROPERTY.dpiX)).value;
       const confirmedY = corsairBragiDecode.reply(await this.get(slot, CORSAIR_BRAGI_PROPERTY.dpiY)).value;
       if (confirmedX !== dpi || confirmedY !== dpiY) {
-        throw new Error(`The mouse kept ${confirmedX.toLocaleString()}×${confirmedY.toLocaleString()} DPI instead of ${dpi.toLocaleString()}×${dpiY.toLocaleString()}.`);
+        throw new Error(`The mouse kept ${confirmedX.toLocaleString("en-US")}×${confirmedY.toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}×${dpiY.toLocaleString("en-US")}.`);
       }
       return confirmedX;
     });
@@ -231,7 +231,7 @@ export class CorsairBragiHidClient {
         const confirmedX = corsairBragiDecode.reply(await this.get(slot, CORSAIR_BRAGI_PROPERTY.dpiX)).value;
         const confirmedY = corsairBragiDecode.reply(await this.get(slot, CORSAIR_BRAGI_PROPERTY.dpiY)).value;
         if (confirmedX !== entry.x || confirmedY !== entry.y) {
-          throw new Error(`The mouse kept ${confirmedX.toLocaleString()}×${confirmedY.toLocaleString()} DPI instead of ${entry.x.toLocaleString()}×${entry.y.toLocaleString()}.`);
+          throw new Error(`The mouse kept ${confirmedX.toLocaleString("en-US")}×${confirmedY.toLocaleString("en-US")} DPI instead of ${entry.x.toLocaleString("en-US")}×${entry.y.toLocaleString("en-US")}.`);
         }
       }
       return this.lastStages.length > 0 ? this.lastStages.findIndex((s) => s.slot === confirmedSlot) : confirmedSlot;
@@ -938,7 +938,7 @@ function identityOnly(name: string, note: string): MouseStatus {
 
 function assertDpiInRange(dpi: number, mouse: CorsairBragiMouse): void {
   if (!Number.isInteger(dpi) || dpi < mouse.dpiMin || dpi > mouse.dpiMax) {
-    throw new Error(`Corsair DPI must be ${mouse.dpiMin}–${mouse.dpiMax.toLocaleString()}.`);
+    throw new Error(`Corsair DPI must be ${mouse.dpiMin}–${mouse.dpiMax.toLocaleString("en-US")}.`);
   }
 }
 

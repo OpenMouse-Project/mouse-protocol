@@ -751,13 +751,13 @@ export class RazerHidClient {
     const ceiling = this.maxDpi();
     for (const value of [dpi, dpiY]) {
       if (!Number.isInteger(value) || value < DPI_MIN || value > ceiling) {
-        throw new Error(`DPI must be a whole number between ${DPI_MIN} and ${ceiling.toLocaleString()}.`);
+        throw new Error(`DPI must be a whole number between ${DPI_MIN} and ${ceiling.toLocaleString("en-US")}.`);
       }
     }
     await this.request(razerSetDpiCommand(dpi, dpiY, this.dpiStorageByte()));
     const confirmed = decodeDpi(await this.request(razerReadDpiCommand(this.dpiStorageByte())));
     if (confirmed.x !== dpi || confirmed.y !== dpiY) {
-      throw new Error(`The mouse kept ${confirmed.x.toLocaleString()} DPI instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed.x.toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}.`);
     }
     return confirmed.x;
   }
@@ -787,8 +787,8 @@ export class RazerHidClient {
     const pollingRateHz = await this.readPollingRateHz();
     if (pollingRateHz > LOW_POWER_MAX_POLLING_HZ) {
       throw new Error(
-        `Low power mode is unavailable at ${pollingRateHz.toLocaleString()} Hz.`
-        + ` Set the polling rate to ${LOW_POWER_MAX_POLLING_HZ.toLocaleString()} Hz or lower first.`,
+        `Low power mode is unavailable at ${pollingRateHz.toLocaleString("en-US")} Hz.`
+        + ` Set the polling rate to ${LOW_POWER_MAX_POLLING_HZ.toLocaleString("en-US")} Hz or lower first.`,
       );
     }
     await this.request(razerSetLowPowerThresholdCommand(percent));
@@ -805,7 +805,7 @@ export class RazerHidClient {
       await this.readPollingRateHz();
     }
     if (!this.getSupportedPollingRates().includes(pollingRateHz)) {
-      throw new Error(`This mouse does not support ${pollingRateHz.toLocaleString()} Hz on this connection.`);
+      throw new Error(`This mouse does not support ${pollingRateHz.toLocaleString("en-US")} Hz on this connection.`);
     }
     const highRate = this.usesHighRatePolling();
     await this.request(highRate
@@ -826,7 +826,7 @@ export class RazerHidClient {
     if (this.isWireless()) await this.delay(POLLING_LINK_SETTLE_MS);
     const confirmed = await this.readPollingRateHz();
     if (confirmed !== pollingRateHz) {
-      throw new Error(`The mouse kept ${confirmed.toLocaleString()} Hz instead of ${pollingRateHz.toLocaleString()} Hz.`);
+      throw new Error(`The mouse kept ${confirmed.toLocaleString("en-US")} Hz instead of ${pollingRateHz.toLocaleString("en-US")} Hz.`);
     }
     return confirmed;
   }
@@ -919,7 +919,7 @@ export class RazerHidClient {
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
     const ceiling = this.maxDpi();
     if (!Number.isInteger(dpi) || dpi < DPI_MIN || dpi > ceiling) {
-      throw new Error(`DPI must be a whole number between ${DPI_MIN} and ${ceiling.toLocaleString()}.`);
+      throw new Error(`DPI must be a whole number between ${DPI_MIN} and ${ceiling.toLocaleString("en-US")}.`);
     }
     const table = await this.readDpiTable();
     if (!table || table.stages.length === 0) {
@@ -933,7 +933,7 @@ export class RazerHidClient {
     const confirmed = await this.readDpiTable();
     if (!confirmed || confirmed.stages[stage]?.x !== dpi) {
       throw new Error(
-        `The mouse kept ${confirmed?.stages[stage]?.x.toLocaleString() ?? "no"} DPI on stage ${stage + 1} instead of ${dpi.toLocaleString()}.`,
+        `The mouse kept ${confirmed?.stages[stage]?.x.toLocaleString("en-US") ?? "no"} DPI on stage ${stage + 1} instead of ${dpi.toLocaleString("en-US")}.`,
       );
     }
     return dpi;

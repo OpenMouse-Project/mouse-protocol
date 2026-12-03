@@ -481,7 +481,7 @@ export class WLMouseHidClient {
     stages[active] = { x: dpi, y: dpiY };
     const confirmed = (await this.writeStages(profile, stages))[active];
     if (!confirmed || confirmed.x !== dpi || confirmed.y !== dpiY) {
-      throw new Error(`The mouse kept ${confirmed ? confirmed.x.toLocaleString() : "an unknown"} DPI instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed ? confirmed.x.toLocaleString("en-US") : "an unknown"} DPI instead of ${dpi.toLocaleString("en-US")}.`);
     }
     return confirmed.x;
   }
@@ -498,7 +498,7 @@ export class WLMouseHidClient {
     stages[stage] = { x: dpi, y: entry.y === entry.x ? dpi : entry.y };
     const confirmed = (await this.writeStages(profile, stages))[stage];
     if (!confirmed || confirmed.x !== dpi) {
-      throw new Error(`The mouse kept ${confirmed ? confirmed.x.toLocaleString() : "an unknown"} DPI on stage ${stage + 1} instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed ? confirmed.x.toLocaleString("en-US") : "an unknown"} DPI on stage ${stage + 1} instead of ${dpi.toLocaleString("en-US")}.`);
     }
     return confirmed.x;
   }
@@ -536,7 +536,7 @@ export class WLMouseHidClient {
 
   private assertDpi(value: number): void {
     if (!Number.isInteger(value) || value < DPI_STEP || value > DPI_MAX || value % DPI_STEP !== 0) {
-      throw new Error(`${value.toLocaleString()} is not a supported DPI value.`);
+      throw new Error(`${value.toLocaleString("en-US")} is not a supported DPI value.`);
     }
   }
 

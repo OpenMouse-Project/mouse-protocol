@@ -194,7 +194,7 @@ export function steelseriesRival3WirelessEncodeDpiPresets(
     const byte = TRUEMOVE_AIR_DPI_TO_BYTE.get(dpi);
     if (byte === undefined) {
       throw new Rival3WirelessProtocolError(
-        `SteelSeries Rival 3 Wireless DPI must be ${RIVAL3_WIRELESS_DPI_MIN}–${RIVAL3_WIRELESS_DPI_MAX.toLocaleString()} in ${RIVAL3_WIRELESS_DPI_STEP} DPI steps.`,
+        `SteelSeries Rival 3 Wireless DPI must be ${RIVAL3_WIRELESS_DPI_MIN}–${RIVAL3_WIRELESS_DPI_MAX.toLocaleString("en-US")} in ${RIVAL3_WIRELESS_DPI_STEP} DPI steps.`,
       );
     }
     encoded.push(byte & 0xff, 0x00);

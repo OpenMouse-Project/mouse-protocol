@@ -144,25 +144,25 @@ export class RazerViperHidClient {
     const ceiling = this.maxDpi();
     for (const value of [dpi, dpiY]) {
       if (!Number.isInteger(value) || value < DPI_MIN || value > ceiling) {
-        throw new Error(`DPI must be a whole number between ${DPI_MIN} and ${ceiling.toLocaleString()}.`);
+        throw new Error(`DPI must be a whole number between ${DPI_MIN} and ${ceiling.toLocaleString("en-US")}.`);
       }
     }
     await this.request(razerSetDpiCommand(dpi, dpiY));
     const confirmed = decodeDpi(await this.request(VIPER_DPI_READ));
     if (confirmed.x !== dpi || confirmed.y !== dpiY) {
-      throw new Error(`The mouse kept ${confirmed.x.toLocaleString()} DPI instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed.x.toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}.`);
     }
     return confirmed.x;
   }
 
   async setPollingRate(pollingRateHz: number): Promise<number> {
     if (!this.getSupportedPollingRates().includes(pollingRateHz)) {
-      throw new Error(`This mouse does not support ${pollingRateHz.toLocaleString()} Hz on this connection.`);
+      throw new Error(`This mouse does not support ${pollingRateHz.toLocaleString("en-US")} Hz on this connection.`);
     }
     await this.request(razerSetLegacyPollingCommand(pollingRateHz));
     const confirmed = decodeLegacyPollingRate(await this.request(RAZER_READ.pollingRate));
     if (confirmed !== pollingRateHz) {
-      throw new Error(`The mouse kept ${confirmed.toLocaleString()} Hz instead of ${pollingRateHz.toLocaleString()} Hz.`);
+      throw new Error(`The mouse kept ${confirmed.toLocaleString("en-US")} Hz instead of ${pollingRateHz.toLocaleString("en-US")} Hz.`);
     }
     return confirmed;
   }
