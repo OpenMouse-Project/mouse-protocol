@@ -175,6 +175,10 @@
       "types": "./dist/dareu/index.d.ts",
       "import": "./dist/dareu/index.js"
     },
+    "./fallen": {
+      "types": "./dist/fallen/index.d.ts",
+      "import": "./dist/fallen/index.js"
+    },
     "./redragon": {
       "types": "./dist/redragon/index.d.ts",
       "import": "./dist/redragon/index.js"
