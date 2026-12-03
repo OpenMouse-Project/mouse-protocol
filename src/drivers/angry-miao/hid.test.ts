@@ -579,6 +579,29 @@ describe("AngryMiaoHidClient", () => {
     assert.equal(sent.some((report) => report[0] === CMD.SET_OPTIONPARAM0 || report[0] === CMD.SET_DPI), false);
   });
 
+  it("keeps both of two settings changes sent back to back", async () => {
+    const reads = capture("cable-reads.json");
+    const option0 = [...Buffer.from(reads.replies.option0, "hex"), ...new Array(64).fill(0)].slice(0, 64);
+    const { device } = fakeDevice({ ids: WIRED, replies: {
+      [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
+      [CMD.GET_OPTIONPARAM0]: option0,
+    } });
+    // The mouse keeps each options block it is sent, so the next read returns it.
+    const fake = device as unknown as { sendFeatureReport: (id: number, data: Uint8Array) => Promise<void> };
+    const send = fake.sendFeatureReport;
+    fake.sendFeatureReport = async (id, data) => {
+      if (data[0] === CMD.SET_OPTIONPARAM0) option0.splice(8, 56, ...data.subarray(8));
+      return send(id, data);
+    };
+    const client = new AngryMiaoHidClient(device);
+    assert.equal((await client.readStatus()).liftOffDistance, "Medium");
+    // Neither call waits for the other, as when two controls change at once.
+    await Promise.all([client.setLiftOffDistance("Low"), client.setMotionSync(true)]);
+    const status = await client.readStatus();
+    assert.equal(status.liftOffDistance, "Low");
+    assert.equal(status.motionSync, true);
+  });
+
   it("accepts a settings change while a status read is running", async () => {
     const reads = capture("cable-reads.json");
     const { device, sent } = fakeDevice({ ids: WIRED, replies: {

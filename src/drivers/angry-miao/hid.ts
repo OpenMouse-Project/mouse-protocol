@@ -231,50 +231,59 @@ export class AngryMiaoHidClient {
 
   /** One mouse command and its reply, relayed on 2.4 GHz. */
   async command(bytes: readonly number[], opts: { echoes?: boolean } = {}): Promise<Uint8Array> {
-    const echoes = opts.echoes ?? true;
+    return this.enqueue(() => this.exchange(bytes, opts.echoes ?? true));
+  }
+
+  /** The body of `command`. Call it only from a task that already holds the queue. */
+  private async exchange(bytes: readonly number[], echoes: boolean): Promise<Uint8Array> {
     const encoded = am30EncodeCommand(bytes);
-    return this.enqueue(async () => {
-      await this.open();
-      if (this.transport === "bluetooth") return this.exchangeBluetooth(encoded, bytes[0], echoes);
-      if (this.transport === "direct") {
-        await this.rawSend(encoded);
-        await delay(10);
-        return this.verifyReply(await this.rawRead(), bytes[0], echoes);
-      }
-      return this.relay(async () => {
-        await this.prepareRelay();
-        await this.rawSend(encoded);
-        if (!(await this.waitReady(0))) throw new Error("The 2.4 GHz receiver never became ready to read.");
-        await this.rawSend([AM30_RELAY.NOTICE_READ]);
-        await delay(10);
-        return this.verifyReply(await this.rawRead(), bytes[0], echoes);
-      });
+    await this.open();
+    if (this.transport === "bluetooth") return this.exchangeBluetooth(encoded, bytes[0], echoes);
+    if (this.transport === "direct") {
+      await this.rawSend(encoded);
+      await delay(10);
+      return this.verifyReply(await this.rawRead(), bytes[0], echoes);
+    }
+    return this.relay(async () => {
+      await this.prepareRelay();
+      await this.rawSend(encoded);
+      if (!(await this.waitReady(0))) throw new Error("The 2.4 GHz receiver never became ready to read.");
+      await this.rawSend([AM30_RELAY.NOTICE_READ]);
+      await delay(10);
+      return this.verifyReply(await this.rawRead(), bytes[0], echoes);
     });
   }
 
   /** Product ids and names are shared, so only a device id we have tested may be written to. */
   private async sendWrite(cmd: Uint8Array): Promise<void> {
+    this.assertModelVerified();
+    return this.enqueue(() => this.transmit(cmd));
+  }
+
+  /** The body of `sendWrite`. Call it only from a task that already holds the queue. */
+  private async transmit(cmd: Uint8Array): Promise<void> {
+    const encoded = am30EncodeCommand([...cmd]);
+    await this.open();
+    if (this.transport === "bluetooth") {
+      await this.device.sendReport(AM30_BT_REPORT_ID, am30BluetoothPacket(encoded));
+      await delay(60);
+      return;
+    }
+    if (this.transport === "direct") {
+      await this.rawSend(encoded);
+      await delay(10);
+      return;
+    }
+    // A retry only happens before the write is sent: `prepareRelay` is the step that can fail.
+    await this.relay(() => this.prepareRelay());
+    await this.rawSend(encoded);
+    await delay(50);
+  }
+
+  private assertModelVerified(): void {
     if (!this.modelVerified) {
       throw new Error(`Device id ${this.deviceId ?? "unknown"} is not a verified Angry Miao model; settings are read-only.`);
     }
-    const encoded = am30EncodeCommand([...cmd]);
-    return this.enqueue(async () => {
-      await this.open();
-      if (this.transport === "bluetooth") {
-        await this.device.sendReport(AM30_BT_REPORT_ID, am30BluetoothPacket(encoded));
-        await delay(60);
-        return;
-      }
-      if (this.transport === "direct") {
-        await this.rawSend(encoded);
-        await delay(10);
-        return;
-      }
-      // A retry only happens before the write is sent: `prepareRelay` is the step that can fail.
-      await this.relay(() => this.prepareRelay());
-      await this.rawSend(encoded);
-      await delay(50);
-    });
   }
 
   private get modelVerified(): boolean {
@@ -379,19 +388,25 @@ export class AngryMiaoHidClient {
     return this.lastKeyMatrix;
   }
 
-  /** Read-modify-write of the whole options block; bytes not overridden are written back as read. */
+  /**
+   * Read-modify-write of the whole options block; bytes not overridden are written back as read.
+   * The read and the write run as one queued task, so another change cannot land between them.
+   */
   private async patchOptionParam0(
     overrides: Record<number, number | ((current: number, block: Uint8Array) => number)>,
   ): Promise<void> {
-    const current = await this.getOptionParam0();
-    const block = new Uint8Array(AM30_REPORT_SIZE);
-    block.set(current.subarray(8, AM30_REPORT_SIZE), 8);
-    block[0] = AM30_CMD.SET_OPTIONS;
-    for (const [offset, value] of Object.entries(overrides)) {
-      const i = Number(offset);
-      block[i] = (typeof value === "function" ? value(current[i], current) : value) & 0xff;
-    }
-    await this.sendWrite(block);
+    this.assertModelVerified();
+    await this.enqueue(async () => {
+      const current = await this.exchange([AM30_CMD.GET_OPTIONS], true);
+      const block = new Uint8Array(AM30_REPORT_SIZE);
+      block.set(current.subarray(8, AM30_REPORT_SIZE), 8);
+      block[0] = AM30_CMD.SET_OPTIONS;
+      for (const [offset, value] of Object.entries(overrides)) {
+        const i = Number(offset);
+        block[i] = (typeof value === "function" ? value(current[i], current) : value) & 0xff;
+      }
+      await this.transmit(block);
+    });
   }
 
   // ── Settings ──────────────────────────────────────────────────────────────
