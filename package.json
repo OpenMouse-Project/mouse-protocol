@@ -143,6 +143,10 @@
       "types": "./dist/kmart/index.d.ts",
       "import": "./dist/kmart/index.js"
     },
+    "./8bitdo": {
+      "types": "./dist/8bitdo/index.d.ts",
+      "import": "./dist/8bitdo/index.js"
+    },
     "./vaxee": {
       "types": "./dist/vaxee/index.d.ts",
       "import": "./dist/vaxee/index.js"
