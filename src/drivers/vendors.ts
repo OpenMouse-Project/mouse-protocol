@@ -155,6 +155,7 @@ import {
   REDRAGON_M719_PRO_NOTIFY_USAGE_PAGE,
   REDRAGON_M719_PRO_PRODUCT_IDS,
   REDRAGON_M719_PRO_VENDOR_ID,
+  REDRAGON_M991_PRODUCT_IDS,
   REDRAGON_PRODUCT_IDS,
   REDRAGON_VENDOR_ID,
 } from "@openmouse/protocol/redragon";
@@ -353,9 +354,10 @@ export const REDRAGON_M690_PRO_HID_FILTERS: HIDDeviceFilter[] = REDRAGON_M690_PR
 /**
  * Redragon M719RGB-PRO (INVADER PRO, Compx/Areson 0x25a7): cable (0xfab0) and
  * 2.4 GHz receiver (0xfa7e), offering both the 0xff02:0x0002 command feature
- * report collection and the 0xff01:0x0001 response/notify collection.
+ * report collection and the 0xff01:0x0001 response/notify collection. The
+ * Redragon M991 (cable 0xfa08, receiver 0xfa07) uses the same collections.
  */
-export const REDRAGON_M719_PRO_HID_FILTERS: HIDDeviceFilter[] = REDRAGON_M719_PRO_PRODUCT_IDS.flatMap((productId) => [
+export const REDRAGON_M719_PRO_HID_FILTERS: HIDDeviceFilter[] = [...REDRAGON_M719_PRO_PRODUCT_IDS, ...REDRAGON_M991_PRODUCT_IDS].flatMap((productId) => [
   {
     vendorId: REDRAGON_M719_PRO_VENDOR_ID,
     productId,

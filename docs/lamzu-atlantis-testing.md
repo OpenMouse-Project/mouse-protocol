@@ -28,10 +28,10 @@ ids the other driver handles (`0x373e`, `0x37b0`).
 `0xf517` was in Lamzu's shipped table as a fourth receiver, but hardware showed it enumerating as a Scyrox Turbo 8k dongle; it moved to `src/scyrox/index.ts`.
 
 Six models share these ids: Atlantis OG V2, Atlantis Mini, Atlantis Mini Pro,
-Thorn, Maya and Paro of this generation. Nothing on the wire separates them —
-same product id, same USB product string, same firmware version — and Lamzu's
-own Windows configurator resolves this by asking the user to pick the model
-from a list. The catalog therefore names the family, `Lamzu Atlantis`.
+Thorn, Maya and Paro of this generation, with the same product id and firmware version.
+The Atlantis Mini above reported `LAMZU Atlantis Pro`, and Lamzu's Windows configurator asks the user to pick the model from a list.
+The catalog therefore names the family, `Lamzu Atlantis`.
+The Maya is the exception: its cable reports `LAMZU MAYA`, and behind a receiver the mouse answers the identity handshake with MID 4, so the driver names it - see [lamzu-maya-testing.md](lamzu-maya-testing.md).
 
 | Interface | Collection | Usage page | Usage | Report 8 | Role |
 | --- | --- | --- | --- | --- | --- |
@@ -227,7 +227,8 @@ Hardware tests with the corrected driver, OpenMouse BETA v2.0.1348, on
   2000 Hz also reconnects the receiver; its ACK and post-reconnect read were
   captured. The original 2000 Hz setting was restored and confirmed.
 
-F510 remains `verified: false`. This correction does not add reconnect handling.
+This correction does not add reconnect handling.
+F510 was later marked `verified: true` on the strength of a Maya run on the same receiver id, which passed reads, writes and rate changes without a reconnect; see [lamzu-maya-testing.md](lamzu-maya-testing.md).
 The USB reconnect's firmware-level cause has not been established.
 
 ## What was verified on the original wired hardware

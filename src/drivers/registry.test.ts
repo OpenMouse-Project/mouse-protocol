@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { DEVICE_DRIVERS, createSupportedClient, deviceBrand } from "./registry.ts";
 import { UtechsmartVenusHidClient } from "./utechsmart/hid.ts";
 import { RedragonHidClient } from "./redragon/hid.ts";
+import { LamzuAtlantisHidClient } from "./lamzu-atlantis/hid.ts";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "./vendors.ts";
 import { LAMZU_ATLANTIS_PRODUCTS, LAMZU_PRODUCTS } from "@openmouse/protocol/lamzu";
 import { SCYROX_PRODUCTS } from "@openmouse/protocol/scyrox";
@@ -51,6 +52,28 @@ test("Holtek Venus discovery is disjoint from Redragon and picker targets config
     assert.equal(deviceBrand(client), productId === 0xfc55 ? "UtechSmart" : "Redragon");
     assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(device)).length, 1);
   }
+});
+
+test("a Lamzu Maya on its cable routes to the Atlantis client, not the Pulsar fallback", () => {
+  // The Atlantis collection shape Chrome reported on 3554:f50f (docs/lamzu-atlantis-testing.md),
+  // which node-hid also enumerated on this Maya (docs/lamzu-maya-testing.md).
+  const device = {
+    vendorId: 0x3554,
+    productId: 0xf50f,
+    productName: "LAMZU MAYA",
+    collections: [
+      collection(0xff05, 0, { input: [16] }),
+      collection(0xff03, 0, { input: [2] }),
+      collection(0x000c, 1, { input: [5] }),
+      collection(0x0001, 0x80),
+      collection(0xff02, 2, { input: [8], output: [8] }),
+      collection(0xff04, 2, { feature: [6] }),
+    ],
+  } as unknown as HIDDevice;
+  const client = createSupportedClient(device)!;
+  assert.ok(client instanceof LamzuAtlantisHidClient);
+  assert.equal(client.displayName(), "Lamzu Maya");
+  assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(device)).length, 1);
 });
 
 test("Kmart picker filters use the protocol identity constants", () => {
