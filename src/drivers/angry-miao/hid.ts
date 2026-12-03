@@ -112,8 +112,6 @@ export class AngryMiaoHidClient {
   private blastMode: boolean | null = null;
   /** Last key matrix read, decoded again with Angry Miao's actions. */
   private lastKeyMatrix: Uint8Array | null = null;
-  /** `D4` byte 3: how many stages the DPI button cycles through. */
-  private dpiCount: number = AM30_MAX_DPI_STAGES;
   /** `80` reply from the last status read. */
   private firmwareCode: number | null = null;
   /** Receiver firmware labels, read once per connection. */
@@ -503,7 +501,6 @@ export class AngryMiaoHidClient {
         rgb: (resp[rgb] << 16) | (resp[rgb + 1] << 8) | resp[rgb + 2],
       });
     }
-    this.dpiCount = count;
     return { stages, activeIndex: Math.min(resp[2], count - 1), count };
   }
 
@@ -855,7 +852,7 @@ export class AngryMiaoHidClient {
     const buttonMappings = matrix && Object.fromEntries(this.buttonSlots().map(({ name, slot }) => [
       name, am30DecodeButtonAction(matrix.subarray(slot * 4, slot * 4 + 4)),
     ]));
-    const count = this.dpiCount;
+    const { count } = dpi;
 
     // F7 byte 2 mirrors the mouse battery through the receiver; D6 reads it from the mouse itself.
     let battery: ReturnType<typeof am30DecodeBattery> = { percent: null, state: "Unknown" };

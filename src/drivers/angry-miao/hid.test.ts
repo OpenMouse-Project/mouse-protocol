@@ -375,6 +375,32 @@ describe("AngryMiaoHidClient", () => {
     assert.deepEqual([...write.subarray(8 + 3 * 2, 8 + 4 * 2)], [0xa4, 0x06], "1700 DPI on stage 4's X axis");
   });
 
+  it("lists the stage count from the status read's own DPI reply", async () => {
+    const reads = capture("cable-reads.json");
+    const bytes = (key: string) => [...Buffer.from(reads.replies[key], "hex"), ...new Array(64).fill(0)].slice(0, 64);
+    const dpi = bytes("dpi");
+    const { device } = fakeDevice({ ids: WIRED, replies: {
+      [CMD.GET_DPI]: dpi,
+      [CMD.GET_OPTIONPARAM0]: bytes("option0"),
+    } });
+    const client = new AngryMiaoHidClient(device);
+    await client.readStatus();
+    // The status read gets eight stages, then another D4 sees two before the status read finishes.
+    const fake = device as unknown as { sendFeatureReport: (id: number, data: Uint8Array) => Promise<void> };
+    const send = fake.sendFeatureReport;
+    fake.sendFeatureReport = async (id, data) => {
+      await send(id, data);
+      if (data[0] === CMD.GET_DPI) {
+        fake.sendFeatureReport = send;
+        dpi.splice(2, 2, 1, 2);
+        void client.getDpi();
+      }
+    };
+    const status = await client.readStatus();
+    assert.equal(status.dpiStages.length, 8);
+    assert.equal(status.activeDpiStage, 3);
+  });
+
   it("writes the DPI stage count and keeps every stage's value", async () => {
     const reads = capture("cable-reads.json");
     const bytes = (key: string) => [...Buffer.from(reads.replies[key], "hex"), ...new Array(64).fill(0)].slice(0, 64);
