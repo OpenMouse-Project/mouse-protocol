@@ -505,6 +505,59 @@ test("SCIMITAR restores hardware mode if software-mode SET ack is lost and propa
   // 5. Fresh client checks live mode (0x03) before sending a write and blocks when in software mode.
   const swFresh = scimitar({ properties: { ...SCIMITAR_PROPERTIES, 0x03: 2 } });
   await assert.rejects(new CorsairBragiHidClient(swFresh.device).setDpi(1600), /software mode/);
+
+  // 6. If writeResource fails on a lighting layer write, 0x0049 backup is restored.
+  const writeFailResources = { ...SCIMITAR_RESOURCES };
+  const writeFail = scimitar({ resources: writeFailResources });
+  const writeFailClient = new CorsairBragiHidClient(writeFail.device);
+  const wfInit = await writeFailClient.readStatus();
+  // Remove 0x6d72 right before setLighting so openHandle(0x6d72) fails after 0x0049 was stripped.
+  delete writeFail.resources[0x6d72];
+  await assert.rejects(
+    writeFailClient.setLighting({ ...wfInit.lightingZones![0]!, mode: "Static", color: "#00ff00" }),
+    /not supported/,
+  );
+  assert.equal(writeFail.resources[0x6d9a]!.length, 136, "0x0049 backup restored when layer writeResource throws");
+});
+
+test("SCIMITAR handles multi-layer onboard profiles: dedicated zone Off/On, shared layer owner effect, and All zones updates", async () => {
+  const multiResources: Record<number, Uint8Array> = {
+    ...SCIMITAR_RESOURCES,
+    // 2 layers: 0x6d72 dedicated to Logo (0) Static Red, 0x6d76 shared by Scroll (1) + Front (2) Spectrum speed 2
+    0x6d99: hexBytes("69 6c 02 00 08 00 72 6d 08 00 76 6d"),
+    0x6d72: hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"),
+    0x6d76: hexBytes("02 a4 02 04 00 00 00 02 01 02"),
+  };
+  const { device, resources } = scimitar({ resources: multiResources });
+  const client = new CorsairBragiHidClient(device);
+
+  const initial = await client.readStatus();
+  // Logo has a dedicated layer -> full controls; Scroll/Front share 0x6d76 Spectrum -> report Spectrum (not Logo's Static!)
+  assert.deepEqual(initial.lightingZones![1]!.modes, ["Off", "Static", "Spectrum"]);
+  assert.equal(initial.lightingZones![1]!.mode, "Static");
+  assert.equal(initial.lightingZones![1]!.color, "#ff0000");
+  assert.deepEqual(initial.lightingZones![2]!.modes, ["Off", "Spectrum"]);
+  assert.equal(initial.lightingZones![2]!.mode, "Spectrum");
+  assert.deepEqual(initial.lightingZones![3]!.modes, ["Off", "Spectrum"]);
+  assert.equal(initial.lightingZones![3]!.mode, "Spectrum");
+
+  // Turn dedicated Logo Off -> keeps dedicated association & controls across readStatus, then turning back On restores 0x6d72
+  await client.setLighting({ ...initial.lightingZones![1]!, mode: "Off" });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 00"));
+  const afterLogoOff = await client.readStatus();
+  assert.equal(afterLogoOff.lightingZones![1]!.mode, "Off");
+  assert.deepEqual(afterLogoOff.lightingZones![1]!.modes, ["Off", "Static", "Spectrum"]);
+  assert.equal(afterLogoOff.lightingZones![1]!.color, "#ff0000");
+
+  await client.setLighting({ ...afterLogoOff.lightingZones![1]!, mode: "Static", color: "#00ff00" });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 ff 00 01 00"));
+  assert.deepEqual(resources[0x6d76], hexBytes("02 a4 02 04 00 00 00 02 01 02"), "shared layer untouched by dedicated Logo edit");
+
+  // All zones edit updates EVERY onboard layer (both 0x6d72 and 0x6d76) consistently
+  const beforeAll = await client.readStatus();
+  await client.setLighting({ ...beforeAll.lightingZones![0]!, mode: "Static", color: "#0000ff" });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 01 00"));
+  assert.deepEqual(resources[0x6d76], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 02 01 02"));
 });
 
 test("SCIMITAR setLiftOffDistance writes 2/3/4, verifies read-back, and rejects mismatches", async () => {

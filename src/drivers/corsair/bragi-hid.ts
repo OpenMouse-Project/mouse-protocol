@@ -40,6 +40,8 @@ const MAX_ONBOARD_RESOURCE_BYTES = 4096;
 interface StoredLightingLayer {
   resourceId: number;
   layer: CorsairBragiLightingLayer;
+  /** Remembered zone ID when a multi-layer profile dedicates this layer to one zone (survives Off/On). */
+  dedicatedZoneId?: number;
 }
 
 /**
@@ -307,26 +309,44 @@ export class CorsairBragiHidClient {
         return;
       }
 
-      const dedicatedEntry = singleZoneDef && this.lastLightingLayers.length > 1
-        ? this.lastLightingLayers.find((entry) => entry.layer.zones.length === 1 && entry.layer.zones[0] === singleZoneDef.id)
+      const allZoneIds = zoneDefs.map((zone) => zone.id);
+      const dedicatedEntry = singleZoneDef
+        ? this.lastLightingLayers.find((entry) => entry.dedicatedZoneId === singleZoneDef.id)
         : undefined;
-      const targetEntry = dedicatedEntry ?? this.lastLightingLayers[0]!;
       const isSharedSingleZone = singleZoneDef !== undefined && dedicatedEntry === undefined;
+      const targetEntries = singleZoneDef
+        ? [
+          dedicatedEntry
+          ?? this.lastLightingLayers.find((entry) => entry.dedicatedZoneId === undefined && entry.layer.zones.includes(singleZoneDef.id))
+          ?? this.lastLightingLayers.find((entry) => entry.dedicatedZoneId === undefined)
+          ?? this.lastLightingLayers[0]!,
+        ]
+        : this.lastLightingLayers;
 
-      const nextLayer = buildUpdatedLayer(
-        targetEntry.layer,
-        next,
-        singleZoneDef ? singleZoneDef.id : null,
-        isSharedSingleZone,
-        zoneDefs.map((zone) => zone.id),
-        this.lastStaticColor,
-        this.lastSpectrumSpeed,
-        explicitBrightnessChange,
-      );
+      const updates = targetEntries.map((entry) => {
+        const entryAllZones = singleZoneDef === undefined && this.lastLightingLayers.length > 1
+          ? (entry.dedicatedZoneId !== undefined
+            ? [entry.dedicatedZoneId]
+            : entry.layer.zones.length > 0
+              ? entry.layer.zones
+              : allZoneIds)
+          : allZoneIds;
+        const nextLayer = buildUpdatedLayer(
+          entry.layer,
+          next,
+          singleZoneDef ? singleZoneDef.id : null,
+          isSharedSingleZone,
+          entryAllZones,
+          this.lastStaticColor,
+          this.lastSpectrumSpeed,
+          explicitBrightnessChange,
+        );
+        const previousBytes = corsairBragiEncode.lightingLayer(entry.layer);
+        const nextBytes = corsairBragiEncode.lightingLayer(nextLayer);
+        return { entry, nextLayer, nextBytes, changed: !bytesEqual(previousBytes, nextBytes) };
+      });
 
-      const previousBytes = corsairBragiEncode.lightingLayer(targetEntry.layer);
-      const nextBytes = corsairBragiEncode.lightingLayer(nextLayer);
-      const layerChanged = !bytesEqual(previousBytes, nextBytes);
+      const layerChanged = updates.some((u) => u.changed);
 
       // Pure global brightness changes (with no layer change and no pending reload)
       // should not touch onboard settings resources or alter the Side keypad.
@@ -339,8 +359,9 @@ export class CorsairBragiHidClient {
       // the Side keypad's current colour painted when known, and leave LED 3
       // untouched (`undefined`) when unknown (e.g. a fresh session after 0x0049
       // was already stripped).
-      const syncSideColor: string | null | undefined = !isSingleZone && nextLayer.kind === "static" && next.mode === "Static"
-        ? nextLayer.color
+      const primaryNext = updates[0]!.nextLayer;
+      const syncSideColor: string | null | undefined = !isSingleZone && primaryNext.kind === "static" && next.mode === "Static"
+        ? primaryNext.color
         : (this.lastSideColor ?? undefined);
       const sideChanged = syncSideColor !== undefined && syncSideColor !== this.lastSideColor;
 
@@ -351,16 +372,23 @@ export class CorsairBragiHidClient {
         : { backup: null };
 
       if (layerChanged) {
-        await this.writeResource(slot, targetEntry.resourceId, nextBytes);
-        const confirmed = await this.readResource(slot, targetEntry.resourceId);
-        if (!confirmed || !bytesEqual(confirmed, nextBytes)) {
+        try {
+          for (const { entry, nextLayer, nextBytes, changed } of updates) {
+            if (!changed) continue;
+            await this.writeResource(slot, entry.resourceId, nextBytes);
+            const confirmed = await this.readResource(slot, entry.resourceId);
+            if (!confirmed || !bytesEqual(confirmed, nextBytes)) {
+              throw new Error(`The mouse did not retain the lighting change on resource 0x${hex(entry.resourceId, 4)}.`);
+            }
+            entry.layer = nextLayer;
+            if (nextLayer.kind === "static") this.lastStaticColor = nextLayer.color;
+            if (nextLayer.kind === "spectrum") this.lastSpectrumSpeed = nextLayer.speed;
+            this.pendingLightingReload = true;
+          }
+        } catch (error) {
           await this.restoreProfileSettingsBackup(slot, backup);
-          throw new Error(`The mouse did not retain the lighting change on resource 0x${hex(targetEntry.resourceId, 4)}.`);
+          throw error;
         }
-        targetEntry.layer = nextLayer;
-        if (nextLayer.kind === "static") this.lastStaticColor = nextLayer.color;
-        if (nextLayer.kind === "spectrum") this.lastSpectrumSpeed = nextLayer.speed;
-        this.pendingLightingReload = true;
       }
 
       try {
@@ -521,7 +549,21 @@ export class CorsairBragiHidClient {
     this.lastMode = mode;
     this.lastStages = onboard?.stages ?? [];
     this.lastSettingsResourceId = onboard?.settingsResourceId ?? null;
-    this.lastLightingLayers = onboard?.lightingLayers ?? [];
+    const previousDedicated = new Map<number, number>();
+    for (const prev of this.lastLightingLayers) {
+      if (prev.dedicatedZoneId !== undefined) previousDedicated.set(prev.resourceId, prev.dedicatedZoneId);
+    }
+    const nextLayers = onboard?.lightingLayers ?? [];
+    if (nextLayers.length > 1) {
+      for (const entry of nextLayers) {
+        if (entry.layer.zones.length === 1) {
+          entry.dedicatedZoneId = entry.layer.zones[0]!;
+        } else if (entry.layer.zones.length === 0 && previousDedicated.has(entry.resourceId)) {
+          entry.dedicatedZoneId = previousDedicated.get(entry.resourceId)!;
+        }
+      }
+    }
+    this.lastLightingLayers = nextLayers;
     for (const entry of this.lastLightingLayers) {
       if (entry.layer.kind === "static") this.lastStaticColor = entry.layer.color;
       if (entry.layer.kind === "spectrum") this.lastSpectrumSpeed = entry.layer.speed;
@@ -953,12 +995,10 @@ function buildLightingZones(
         writeOnly: true,
       };
     }
-    const dedicated = layers.length > 1
-      ? layers.find((entry) => entry.layer.zones.length === 1 && entry.layer.zones[0] === zoneDef.id)?.layer ?? null
-      : null;
-    const owner = dedicated ?? layers.find((entry) => entry.layer.zones.includes(zoneDef.id))?.layer ?? null;
-    const lit = brightness > 0 && owner !== null;
-    if (dedicated) {
+    const dedicatedEntry = layers.find((entry) => entry.dedicatedZoneId === zoneDef.id);
+    if (dedicatedEntry) {
+      const dedicated = dedicatedEntry.layer;
+      const lit = brightness > 0 && dedicated.zones.includes(zoneDef.id);
       return {
         zone: zoneDef.name,
         group: "Zone",
@@ -979,14 +1019,17 @@ function buildLightingZones(
     // Shared hardware layer (e.g. single 0x6d72 layer covering Logo, Scroll
     // wheel, and Front): expose only Off / active-effect toggle so editing this
     // zone never silently overwrites the colour or effect of sibling zones.
-    const sharedMode: MouseLightingMode = primary.kind === "static" ? "Static" : "Spectrum";
+    const owner = layers.find((entry) => entry.dedicatedZoneId === undefined && entry.layer.zones.includes(zoneDef.id))?.layer ?? null;
+    const lit = brightness > 0 && owner !== null;
+    const sharedLayer = owner ?? primary;
+    const sharedMode: MouseLightingMode = sharedLayer.kind === "static" ? "Static" : "Spectrum";
     return {
       zone: zoneDef.name,
       group: "Zone",
       hardwareZoneId: index + 1,
       modes: ["Off", sharedMode],
       mode: lit ? sharedMode : "Off",
-      color: primary.kind === "static" ? primary.color : fallbackColor,
+      color: sharedLayer.kind === "static" ? sharedLayer.color : fallbackColor,
       color2: null,
       colorModes: [],
       dualColorModes: [],
