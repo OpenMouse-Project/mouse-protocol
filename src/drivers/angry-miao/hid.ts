@@ -537,8 +537,8 @@ export class AngryMiaoHidClient {
   }
 
   async setDpi(dpi: number, dpiY = dpi): Promise<number> {
-    const { activeIndex } = await this.getDpi();
-    await this.setDpiForStage(dpi, dpiY, activeIndex);
+    // An out-of-range stage targets the active stage of the table `setDpiForStage` reads, so `D4` runs once.
+    await this.setDpiForStage(dpi, dpiY, -1);
     return dpi;
   }
 

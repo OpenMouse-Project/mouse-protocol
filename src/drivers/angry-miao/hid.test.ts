@@ -357,6 +357,24 @@ describe("AngryMiaoHidClient", () => {
     );
   });
 
+  it("sets the active stage's DPI from one read of the table", async () => {
+    const reads = capture("cable-reads.json");
+    const bytes = (key: string) => [...Buffer.from(reads.replies[key], "hex"), ...new Array(64).fill(0)].slice(0, 64);
+    const { device, sent } = fakeDevice({ ids: WIRED, replies: {
+      [CMD.GET_DPI]: bytes("dpi"),
+      [CMD.GET_OPTIONPARAM0]: bytes("option0"),
+    } });
+    const client = new AngryMiaoHidClient(device);
+    await client.readStatus();
+    const before = sent.length;
+    assert.equal(await client.setDpi(1700), 1700);
+    const after = sent.slice(before);
+    assert.equal(after.filter((report) => report[0] === CMD.GET_DPI).length, 1);
+    const write = after.find((report) => report[0] === CMD.SET_DPI)!;
+    assert.equal(write[2], 3, "the captured table's active stage");
+    assert.deepEqual([...write.subarray(8 + 3 * 2, 8 + 4 * 2)], [0xa4, 0x06], "1700 DPI on stage 4's X axis");
+  });
+
   it("writes the DPI stage count and keeps every stage's value", async () => {
     const reads = capture("cable-reads.json");
     const bytes = (key: string) => [...Buffer.from(reads.replies[key], "hex"), ...new Array(64).fill(0)].slice(0, 64);
