@@ -9,14 +9,20 @@ chip and owns vendor ID 0x3151, so the mouse speaks the Yichip protocol.
   passing commands through the receiver, and the settings layout.
 - Other brands use the same product IDs. The driver claims a device only when
   the product ID and the product name both say Angry Miao.
-- Before any write, the driver reads the device ID with `8F`. It writes only
-  when the ID is **2222** (`0x08AE`). For any other ID, settings are read-only.
+- The driver reads the device ID with `8F` during each status read. It writes
+  to the mouse only when that ID is **2222** (`0x08AE`), so a caller must finish
+  a status read before it changes a mouse setting. For any other ID, mouse
+  settings are read-only.
+- The receiver light belongs to the receiver, not the mouse. Its writes go
+  straight to the receiver and do not need the device ID.
 
 How to read this page:
 
 - A command is named by its first byte, in hex, such as `D3`.
 - Byte numbers start at 0 in the 64-byte reply.
-- A write gets no reply. The driver reads the value back to check it.
+- A write gets no reply. Only a profile switch (`85`) and a light change (`D3`,
+  or `88` and `87` for the receiver light) read the value back. To confirm any
+  other setting, read the status again.
 - The vendor app is Angry Miao's own configurator.
 
 ## Connections
@@ -173,6 +179,9 @@ too.
   value it wrote, as the vendor app does.
 - **Profiles.** The mouse has 2.
   - `85` byte 1 is the active profile. The driver reads it before `D0`.
+  - When `85` does not answer, the driver does not know which profile is
+    active. It hides the button mappings and refuses to change them until the
+    next status read gets an answer.
   - To switch, send `05 <profile> 02`, confirm with `85`, then send `62 00`, as
     the vendor app does.
   - The `D0` request names the profile. `D3`, `D4` and `54` have no profile
