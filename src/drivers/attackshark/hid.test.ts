@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import {
   AttackSharkHidClient,
@@ -551,9 +552,15 @@ test("an X11 edit over a transport where read-back never worked uses the cached 
   assert.equal(write.data[4], 0x3f);
 });
 
-test("X11 read-back requests keep the receiver gap from config writes, both ways", async () => {
+test("X11 read-back requests keep the receiver gap from config writes, both ways", async (t) => {
   resetAttackSharkX11DpiState();
   resetAttackSharkX11RuntimeState();
+  const receiverWriteGapMs = 200;
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000 });
+  const schedule = globalThis.setTimeout;
+  // Simulate an early timer wake-up. A 1 ms retry must still advance the clock.
+  const earlyTimeout = t.mock.method(globalThis, "setTimeout", (callback: () => void, delay = 0) =>
+    schedule(callback, Math.max(1, delay - 1)));
   const { device, sent, announce } = nativeX11WithReadBack();
   const times: number[] = [];
   const send = device.sendFeatureReport.bind(device);
@@ -561,18 +568,39 @@ test("X11 read-back requests keep the receiver gap from config writes, both ways
     times.push(Date.now());
     return send(reportId, data);
   };
-  const client = new AttackSharkHidClient(device, { batteryWaitMs: 0, receiverWriteGapMs: 200, x11QueryWaitMs: 50 });
-  await client.open();
-  announce(0x55);
-  await client.setDpi(700);
-  await client.readX11Configuration();
-  await client.setDpi(650);
+  const client = new AttackSharkHidClient(device, { batteryWaitMs: 0, receiverWriteGapMs, x11QueryWaitMs: 50 });
+  let finished = false;
+  const configure = async () => {
+    await client.open();
+    announce(0x55);
+    await client.setDpi(700);
+    await client.readX11Configuration();
+    await client.setDpi(650);
+  };
+  const configuration = configure().finally(() => { finished = true; });
+  const advanceClock = async () => {
+    for (let elapsed = 0; elapsed < 3_000 && !finished; elapsed++) {
+      // Let the HID promises resume and schedule their next delay between ticks.
+      await setImmediate();
+      if (finished) break;
+      t.mock.timers.tick(1);
+    }
+    assert.ok(finished, "X11 configuration did not finish in 3 seconds of simulated time");
+  };
+  try {
+    await Promise.all([configuration, advanceClock()]);
+  } finally {
+    earlyTimeout.mock.restore();
+  }
   assert.deepEqual(
     sent.map(({ reportId }) => reportId),
     [0xa0, 0x04, 0xa0, 0xa0, 0xa0, 0xa0, 0xa0, 0xa0, 0x04],
   );
   // Both writes and the writes that initiate reads must respect the gap.
-  assert.ok(times.slice(1).every((time, index) => time - times[index] >= 200));
+  for (let index = 1; index < times.length; index++) {
+    const gap = times[index] - times[index - 1];
+    assert.ok(gap >= receiverWriteGapMs, `Reports ${index} and ${index + 1} were only ${gap} ms apart`);
+  }
 });
 
 test("a different model behind the same receiver drops the cached X11 table", async () => {
