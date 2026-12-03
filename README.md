@@ -39,6 +39,7 @@ checklist.
 
 | Brand | Import |
 | --- | --- |
+| A4Tech Bloody R36 Ultra | `@openmouse/protocol/a4tech` |
 | AJAZZ | `@openmouse/protocol/ajazz` |
 | ATK | `@openmouse/protocol/atk` |
 | Corsair | `@openmouse/protocol/corsair` |
@@ -109,6 +110,13 @@ AJAZZ AJ179 PRO is supported by the GearHub driver, identified by device id
 have been exercised on hardware. See [docs/ajazz-aj179-pro.md](docs/ajazz-aj179-pro.md)
 for transport framing, verified writes and remaining limitations. This does
 not claim support for other AJAZZ models or measured high-rate Bluetooth input.
+
+A4Tech Bloody R36 Ultra (`09da:fa38`, 2.4 GHz receiver) is the only A4Tech
+model with a driver. Its configuration channel is report 7 on usage page
+`0xFF32`; identification, DPI and polling rate were written and read back on
+hardware. Battery has no confirmed command on this firmware, so the status
+reports `null` rather than a guess. See
+[docs/a4tech-r36-ultra.md](docs/a4tech-r36-ultra.md) for the measured frames.
 
 The SteelSeries Rival 3 Gen 1 codec and driver are derived from the public
 rivalcfg project, corroborated against libratbag and OpenRGB. The device is
