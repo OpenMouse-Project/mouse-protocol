@@ -22,6 +22,7 @@
       "@openmouse/protocol/redgear": ["./src/redgear/index.ts"],
       "@openmouse/protocol": ["./src/index.ts"],
       "@openmouse/protocol/atk": ["./src/atk/index.ts"],
+      "@openmouse/protocol/fallen": ["./src/fallen/index.ts"],
       "@openmouse/protocol/endgame-gear-we": ["./src/endgame-gear/wireless.ts"],
       "@openmouse/protocol/endgame-gear-op1": ["./src/endgame-gear/op1.ts"],
       "@openmouse/protocol/finalmouse": ["./src/finalmouse/index.ts"],

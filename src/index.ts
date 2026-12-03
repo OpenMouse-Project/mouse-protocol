@@ -39,6 +39,7 @@ export * as incott from "./incott/index.js";
 export * as instant from "./instant/index.js";
 export * as ryunix from "./ryunix/index.js";
 export * as amkette from "./amkette/index.js";
+export * as fallen from "./fallen/index.js";
 export * as redragon from "./redragon/index.js";
 export * as sinowealth from "./sinowealth/index.js";
 export * as utechsmart from "./utechsmart/index.js";
