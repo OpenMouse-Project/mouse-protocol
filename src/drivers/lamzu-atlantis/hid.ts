@@ -374,7 +374,8 @@ export class LamzuAtlantisHidClient {
       if (live && this.lastStatus) {
         // A mouse asleep at connect missed the handshake; live polling is the
         // only read that follows, so it retries once the delay has passed.
-        await this.identifyModel();
+        // identify() so subclasses with their own handshake retry here too.
+        await this.identify();
         return await this.readLiveStatus(this.lastStatus);
       }
 
