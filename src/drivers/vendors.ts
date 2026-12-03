@@ -29,6 +29,7 @@ import { GLORIOUS_SINOWEALTH_PRODUCTS } from "../glorious-sinowealth/index.ts";
 import { EGG_WE_HID_FILTERS } from "./endgame/egg-we-control.ts";
 import { HITSCAN_PRODUCTS, HITSCAN_VENDOR_ID, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
 import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
+import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
 import { VAXEE_PRODUCT_IDS, VAXEE_USAGE, VAXEE_USAGE_PAGE, VAXEE_VENDOR_ID } from "@openmouse/protocol/vaxee";
 import {
   GEARHUB_BLUETOOTH_USAGE,
@@ -155,6 +156,7 @@ import {
   REDRAGON_M719_PRO_NOTIFY_USAGE_PAGE,
   REDRAGON_M719_PRO_PRODUCT_IDS,
   REDRAGON_M719_PRO_VENDOR_ID,
+  REDRAGON_M991_PRODUCT_IDS,
   REDRAGON_PRODUCT_IDS,
   REDRAGON_VENDOR_ID,
 } from "@openmouse/protocol/redragon";
@@ -206,6 +208,7 @@ export const VENDOR_ID = {
   ajazz: 0x1a2c,
   vaxee: VAXEE_VENDOR_ID,
   kmart: KMART_VENDOR_ID,
+  eightBitDo: EIGHTBITDO_VENDOR_ID,
   asus: ASUS_VENDOR_ID,
   ryunix: RYUNIX_VENDOR_ID,
   // Amkette's XS series shares the 0x04F3 OEM firmware and IDs with Ryunix; the
@@ -355,9 +358,10 @@ export const REDRAGON_M690_PRO_HID_FILTERS: HIDDeviceFilter[] = REDRAGON_M690_PR
 /**
  * Redragon M719RGB-PRO (INVADER PRO, Compx/Areson 0x25a7): cable (0xfab0) and
  * 2.4 GHz receiver (0xfa7e), offering both the 0xff02:0x0002 command feature
- * report collection and the 0xff01:0x0001 response/notify collection.
+ * report collection and the 0xff01:0x0001 response/notify collection. The
+ * Redragon M991 (cable 0xfa08, receiver 0xfa07) uses the same collections.
  */
-export const REDRAGON_M719_PRO_HID_FILTERS: HIDDeviceFilter[] = REDRAGON_M719_PRO_PRODUCT_IDS.flatMap((productId) => [
+export const REDRAGON_M719_PRO_HID_FILTERS: HIDDeviceFilter[] = [...REDRAGON_M719_PRO_PRODUCT_IDS, ...REDRAGON_M991_PRODUCT_IDS].flatMap((productId) => [
   {
     vendorId: REDRAGON_M719_PRO_VENDOR_ID,
     productId,
@@ -1030,6 +1034,11 @@ export const KMART_HID_FILTERS: HIDDeviceFilter[] = KMART_PRODUCT_IDS.map((produ
   vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
 }));
 
+/** 8BitDo Retro R8 receiver: its 0xFF00 vendor collection only, never the mouse/keyboard ones. */
+export const EIGHTBITDO_HID_FILTERS: HIDDeviceFilter[] = EIGHTBITDO_PRODUCT_IDS.map((productId) => ({
+  vendorId: EIGHTBITDO_VENDOR_ID, productId, usagePage: EIGHTBITDO_USAGE_PAGE, usage: EIGHTBITDO_USAGE,
+}));
+
 /**
  * Xiaomi Mi Gaming Mouse, wired (0x5009) and wireless (0x500b). No HID
  * descriptor has been captured, so the usage page is unknown; the driver
@@ -1067,6 +1076,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   })),
   ...VAXEE_HID_FILTERS,
   ...KMART_HID_FILTERS,
+  ...EIGHTBITDO_HID_FILTERS,
   ...ASUS_HID_FILTERS,
   ...DAREU_HID_FILTERS,
   ...REDRAGON_HID_FILTERS,

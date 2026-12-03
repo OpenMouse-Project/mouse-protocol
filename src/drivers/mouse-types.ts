@@ -14,6 +14,12 @@ export interface MouseUiHints {
   family?: string;
   /** When false, core settings grid stays hidden. Default true. */
   settingsReady?: boolean;
+  /** The confirmed X11 firmware returned an editable button table. */
+  x11MacroBindings?: boolean;
+  /** This X11 can load its configuration on request. */
+  x11ConfigurationAvailable?: boolean;
+  /** This connection has seen a live X11 receiver message and can load once on connect. */
+  x11AutoReadReady?: boolean;
   /**
    * DPI and polling in this status were read from the mouse rather than filled
    * in, so they are worth reporting even while `settingsReady` hides the grid.
@@ -76,6 +82,8 @@ export interface MouseUiHints {
     minDpi: number;
     maxDpi: number;
     stepDpi: number;
+    /** Exact selectable values in ascending order. Takes precedence over the range and step. */
+    dpiValues?: readonly number[];
   };
   /** Simple DPI indicator modes normalized as 0 off, 1 steady, 2 breathing. */
   dpiLighting?: {
@@ -129,6 +137,8 @@ export interface MouseLighting {
   brightness?: number | null;
   /** Brightness percentages the device accepts. */
   brightnessLevels?: readonly number[];
+  /** Effects that use the brightness picker. Omission shows it for every effect. */
+  brightnessModes?: readonly MouseLightingMode[];
   /** True when the mouse cannot report the effect back (Razer effect writes). */
   writeOnly?: boolean;
   /** Driver-specific per-LED zone id when this is a directly painted RGB cell. */
@@ -151,7 +161,10 @@ export type MouseLightingMode =
   | "Cycling Flash"
   | "YOYO Ball"
   | "Single Flash"
-  | "Breathing Loop";
+  | "Breathing Loop"
+  | "Static DPI"
+  | "Breathing DPI"
+  | "Single color flow";
 
 export interface AtkStoredButton {
   id: "left" | "right" | "middle" | "back" | "forward" | "bottom";
@@ -246,7 +259,7 @@ export interface MouseStatus {
     dynamicDpi: KeychronDynamicDpi | null;
     factoryReset: boolean;
   };
-  brand: "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "AJAZZ" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "A4Tech";
+  brand: "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "AJAZZ" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech";
   name: string;
   /** Optional LunaFury controls, populated only after successful device reads. */
   lunafury?: import("../lamzu/lunafury.js").LunaFurySettings;
@@ -446,6 +459,8 @@ export interface MouseStatus {
   ninjutsoSlamClick?: "Low" | "Medium" | "High" | null;
   debounceMs?: number | null;
   sleepTimeout?: number | null;
+  /** Deep sleep duration in minutes, on devices with a separate timer. */
+  deepSleepMinutes?: number;
   angleSnapping?: boolean | null;
   rippleControl?: boolean | null;
   slamclickFilter?: boolean | null;
