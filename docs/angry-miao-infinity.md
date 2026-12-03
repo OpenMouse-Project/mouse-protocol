@@ -9,20 +9,31 @@ chip and owns vendor ID 0x3151, so the mouse speaks the Yichip protocol.
   passing commands through the receiver, and the settings layout.
 - Other brands use the same product IDs. The driver claims a device only when
   the product ID and the product name both say Angry Miao.
-- The driver reads the device ID with `8F` during each status read. It writes
-  to the mouse only when that ID is **2222** (`0x08AE`), so a caller must finish
-  a status read before it changes a mouse setting. For any other ID, mouse
-  settings are read-only.
+- The driver reads the device ID with `8F` during each status read that reaches
+  the mouse. It writes to the mouse only when that ID is **2222** (`0x08AE`), so
+  a caller must finish such a status read before it changes a mouse setting.
+  For any other ID, mouse settings are read-only.
+- A status read where only the receiver answers does not send `8F`. It clears
+  the device ID, so mouse settings stay read-only until the mouse answers again.
 - The receiver light belongs to the receiver, not the mouse. Its writes go
   straight to the receiver and do not need the device ID.
+- Each setting change and each status read runs as one step. A change that
+  starts during a status read waits for it, so two changes never undo each
+  other.
 
 How to read this page:
 
 - A command is named by its first byte, in hex, such as `D3`.
 - Byte numbers start at 0 in the 64-byte reply.
-- A write gets no reply. Only a profile switch (`85`) and a light change (`D3`,
-  or `88` and `87` for the receiver light) read the value back. To confirm any
-  other setting, read the status again.
+- A write gets no reply, so the driver reads back what the mouse can report.
+  - Every options change (`53`) reads `D3` again and fails if a changed byte
+    does not match. That covers the report rate, debounce, standby, lift-off,
+    angle snapping, ripple control, motion sync and the mouse light.
+  - A profile switch reads `85`, and a receiver light change reads `88` and
+    `87`.
+  - DPI table (`54`), button (`50`) and Blast Mode (`62`) writes are not read
+    back. To confirm them, read the status again. `E2` does not reflect Blast
+    Mode on SoC firmware 1.1.1.
 - The vendor app is Angry Miao's own configurator.
 
 ## Connections
