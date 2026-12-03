@@ -455,7 +455,7 @@ export class TeevolutionHidClient {
       connection: info.connection,
     });
     if (!ui.editable) {
-      throw new Error(`Sensor mode cannot be changed at ${pollingRateHz.toLocaleString()} Hz over ${info.connection.toLowerCase()}.`);
+      throw new Error(`Sensor mode cannot be changed at ${pollingRateHz.toLocaleString("en-US")} Hz over ${info.connection.toLowerCase()}.`);
     }
     return await this.withDeviceControl(async () => {
       const encoded = teevolutionEncodeSensorMode(mode);

@@ -294,7 +294,7 @@ export class AtkBitmouseHidClient {
   private async writeStage(index: number, dpi: number): Promise<number> {
     const range = BITMOUSE_DPI_RANGES[this.product?.sensor ?? "PAW3950Ultra"];
     if (!Number.isInteger(dpi) || dpi < range.min || dpi > range.max) {
-      throw new Error(`${dpi.toLocaleString()} is not a supported DPI value.`);
+      throw new Error(`${dpi.toLocaleString("en-US")} is not a supported DPI value.`);
     }
     if (!this.dpiBlock) this.dpiBlock = await this.readDpiBlock();
     const stage = this.dpiBlock?.stages[index];
@@ -316,7 +316,7 @@ export class AtkBitmouseHidClient {
     this.dpiBlock = await this.readDpiBlock();
     const confirmed = this.dpiBlock?.stages[index]?.x;
     if (confirmed !== dpi) {
-      throw new Error(`The mouse kept ${confirmed?.toLocaleString() ?? "an unknown value"} instead of ${dpi.toLocaleString()} DPI.`);
+      throw new Error(`The mouse kept ${confirmed?.toLocaleString("en-US") ?? "an unknown value"} instead of ${dpi.toLocaleString("en-US")} DPI.`);
     }
     const stages = this.dpiBlock ? bitmouseEnabledStages(this.dpiBlock).map((entry) => entry.x) : undefined;
     this.patch({

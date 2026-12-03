@@ -484,7 +484,7 @@ export class EggOp1HidClient {
   private assertCpi(value: number): void {
     if (!eggIsValidCpi(this.profile, value)) {
       throw new Error(
-        `${this.profile.name} CPI must be ${this.profile.cpiMin.toLocaleString()} to ${this.profile.cpiMax.toLocaleString()} using the device's supported steps.`,
+        `${this.profile.name} CPI must be ${this.profile.cpiMin.toLocaleString("en-US")} to ${this.profile.cpiMax.toLocaleString("en-US")} using the device's supported steps.`,
       );
     }
   }
