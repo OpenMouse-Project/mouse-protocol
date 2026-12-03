@@ -170,7 +170,7 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   { brand: "Teevolution", supports: (device) => TeevolutionHidClient.isSupported(device), create: (device) => new TeevolutionHidClient(device), score: () => 7 },
   { brand: "VGN", supports: (device) => VgnF2HidClient.isSupported(device), create: (device) => new VgnF2HidClient(device), score: () => 7 },
   { brand: "VAXEE", supports: (device) => VaxeeHidClient.isSupported(device), create: (device) => new VaxeeHidClient(device), score: () => 7 },
-  // Kmart 43499755 (VID 0x248a): only PIDs 0x5b2e/0x5b2f with the 0xff00 report-0x0c collection.
+  // XCTECH 0x248a (Kmart 43499755 / Delux M800 Pro): PIDs 0x5b2e/0x5b2f with the 0xff00 report-0x0c collection.
   { brand: "Kmart", supports: (device) => KmartHidClient.isSupported(device), create: (device) => new KmartHidClient(device), score: () => 7 },
   // 8BitDo Retro R8 receiver (2dc8:5206), its 0xFF00/0x01 vendor collection; read-only.
   { brand: "8BitDo", supports: (device) => EightBitDoHidClient.isSupported(device), create: (device) => new EightBitDoHidClient(device), score: () => 7 },
@@ -319,6 +319,7 @@ export function deviceBrand(client: SupportedClient): string {
   if (client instanceof LamzuHidClient) return client.deviceBrand();
   if (client instanceof AtkHidClient) return client.deviceBrand();
   if (client instanceof DeluxHidClient) return client.deviceBrand();
+  if (client instanceof KmartHidClient) return client.deviceBrand();
   if (client instanceof AttackSharkHidClient) return client.deviceBrand();
   if (client instanceof AmketteXsHidClient) return client.deviceBrand();
   if (client instanceof KsnakeHidClient && isNoirM2NexDevice(client.device)) return "Noir Gear";
