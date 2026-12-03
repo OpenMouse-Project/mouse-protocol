@@ -39,12 +39,11 @@ checklist.
 
 | Brand | Import |
 | --- | --- |
-| A4Tech Bloody R36 Ultra | `@openmouse/protocol/a4tech` |
 | AJAZZ | `@openmouse/protocol/ajazz` |
 | ATK | `@openmouse/protocol/atk` |
 | Corsair | `@openmouse/protocol/corsair` |
 | Dareu | `@openmouse/protocol/dareu` |
-| Delux M800 Mini / M600 Pro / M800 Pro | `@openmouse/protocol/delux` |
+| Delux M800 Mini / M600 Pro | `@openmouse/protocol/delux` |
 | Endgame Gear OP1/XM2 8K | `@openmouse/protocol/endgame-gear-op1` |
 | Endgame Gear XM1r/OP1/OP1 RGB | `@openmouse/protocol/endgame-gear-ot` |
 | Endgame Gear wireless | `@openmouse/protocol/endgame-gear-we` |
@@ -75,7 +74,7 @@ checklist.
 | Razer legacy/current | `@openmouse/protocol/razer` |
 | Rapoo VT9 Pro | `@openmouse/protocol/rapoo` |
 | Razer V4 | `@openmouse/protocol/razer-v4` |
-| Redragon (M612 / M724 / M690 PRO / M719RGB-PRO / M991) | `@openmouse/protocol/redragon` |
+| Redragon (M612 / M724 / M690 PRO / M719RGB-PRO) | `@openmouse/protocol/redragon` |
 | Ryunix | `@openmouse/protocol/ryunix` |
 | Amkette XS series | `@openmouse/protocol/amkette` |
 | SteelSeries Rival 3 (Gen 1) | `@openmouse/protocol/steelseries` |
@@ -87,9 +86,10 @@ checklist.
 | Zaunkoenig | `@openmouse/protocol/zaunkoenig` |
 
 The Attack Shark RS3 Ultra appears under the CompX vendor id `0x3554` and uses
-its own Attack Shark identity with the shared V8S/CompX controls. The receiver
-shows a generic product name, so its model remains unconfirmed. Its current
-verification scope is documented in [docs/attackshark-rs3-ultra.md](docs/attackshark-rs3-ultra.md).
+its own Attack Shark identity with the shared V8S/CompX controls. Its receiver
+reports a generic product name, but the CompX identity handshake identifies
+the paired RS3 Ultra. Its verification scope is documented in
+[docs/attackshark-rs3-ultra.md](docs/attackshark-rs3-ultra.md).
 
 An exported protocol means OpenMouse implements that wire format. It does not
 claim every mouse from that brand works. When a catalog provides a `verified`
@@ -111,13 +111,6 @@ have been exercised on hardware. See [docs/ajazz-aj179-pro.md](docs/ajazz-aj179-
 for transport framing, verified writes and remaining limitations. This does
 not claim support for other AJAZZ models or measured high-rate Bluetooth input.
 
-A4Tech Bloody R36 Ultra (`09da:fa38`, 2.4 GHz receiver) is the only A4Tech
-model with a driver. Its configuration channel is report 7 on usage page
-`0xFF32`; identification, DPI and polling rate were written and read back on
-hardware. Battery has no confirmed command on this firmware, so the status
-reports `null` rather than a guess. See
-[docs/a4tech-r36-ultra.md](docs/a4tech-r36-ultra.md) for the measured frames.
-
 The SteelSeries Rival 3 Gen 1 codec and driver are derived from the public
 rivalcfg project, corroborated against libratbag and OpenRGB. The device is
 write-only — only the firmware version can be read back — and no entry is
@@ -131,3 +124,4 @@ polling, lift-off and debounce writes have not. See
 [docs/glorious-series-one-pro.md](docs/glorious-series-one-pro.md) for those
 replies and the resident Compx bootloader protocol (entry, read-back,
 erase/program behavior).
+
