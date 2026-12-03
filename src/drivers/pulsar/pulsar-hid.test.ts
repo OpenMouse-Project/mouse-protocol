@@ -181,6 +181,22 @@ test("maps the Nordic two-stop lift-off without inventing a Low step", async () 
   assert.equal(fake.flash[10], 1);
 });
 
+test("other 0x3554 receivers keep the three-stop lift-off and the 0xAD sleep byte", async () => {
+  const fake = flashDevice({ vendorId: 0x3554, productId: 0x0002, cid: 6, mid: 0x08 });
+  fake.flash[10] = 3;
+  fake.flash[0xad] = 30;
+  fake.flash[0xb7] = 60;
+  const client = new PulsarHidClient(fake);
+  const status = await client.readStatus();
+  assert.equal(status.liftOffDistance, "Low");
+  assert.equal(status.supportedLiftOffDistances, undefined);
+  assert.equal(status.sleepTimeout, 30);
+  await client.open();
+  assert.equal(await client.setLiftOffDistance("Low"), "Low");
+  await client.setSleepTimeout(12);
+  assert.equal(fake.flash[0xad], 12);
+});
+
 function seedEightButtons(fake: HIDDevice & { flash: Uint8Array }): void {
   const table: Array<[number, number]> = [
     [KEY.mouse, 0x0100], [KEY.mouse, 0x0200], [KEY.mouse, 0x0400],

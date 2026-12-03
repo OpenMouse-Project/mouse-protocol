@@ -44,6 +44,8 @@ const CLAIMED_VGN_PRODUCT_IDS: ReadonlySet<number> = new Set([
   ...GRAVASTAR_PRODUCT_IDS, // GravaStarHidClient, a subclass of this client
   ...SCYROX_PRODUCT_IDS, // Scyrox V8S, its Turbo 8K dongle and the V8's 8K dongle
 ]);
+/** Nordic-chipset Pulsar mice: 0xf507 by cable, 0xf508/0xf509 through a receiver. */
+const PULSAR_NORDIC_PRODUCT_IDS: ReadonlySet<number> = new Set([0xf507, 0xf508, 0xf509]);
 const PULSAR_POLLING_RATES = [125, 250, 500, 1000, 2000, 4000, 8000];
 /**
  * The KM=14 layout (X2A and the two KM=14 X2 Customs): the shared six records
@@ -170,7 +172,7 @@ export class PulsarHidClient {
       const modelName = this.device.vendorId === PULSAR_VENDOR_ID
         ? PULSAR_MODEL_NAMES.get((info.cid << 8) | info.mid)
           ?? (this.device.productId === 0x5406 ? "Pulsar CrazyLight 8K Dongle" : null)
-        : this.isVgnReceiver()
+        : this.isNordicReceiver()
           ? pulsarNordicModelName(info.cid, info.mid)
           : null;
 
@@ -193,11 +195,11 @@ export class PulsarHidClient {
         // written for, but on the Nordic family (shared 0x3554 receivers) it
         // reads 06 in every profile; 0xB7 is the timer there, confirmed by
         // watching Fusion move it (packerlschupfer/pulsar-mouse-linux).
-        sleepTimeout: flash[this.isVgnReceiver() ? FLASH.performanceTime : FLASH.sleepTime] ?? null,
+        sleepTimeout: flash[this.isNordicReceiver() ? FLASH.performanceTime : FLASH.sleepTime] ?? null,
         angleSnapping: flash[FLASH.angleSnapping] === 1,
         rippleControl: flash[FLASH.rippleControl] === 1,
         performanceMode: flash[FLASH.performanceState] === 1,
-        supportedLiftOffDistances: this.isVgnReceiver() ? ["Medium", "High"] : undefined,
+        supportedLiftOffDistances: this.isNordicReceiver() ? ["Medium", "High"] : undefined,
         liftOffDistance: this.decodeLiftOffDistance(lodValue),
         buttonMappings: this.decodeButtonMappings(flash, rightFlank),
         buttonOptions: TEEVOLUTION_SHARED_BUTTON_OPTIONS,
@@ -223,6 +225,15 @@ export class PulsarHidClient {
     return this.device.vendorId === VGN_VENDOR_ID;
   }
 
+  /**
+   * Pulsar's Nordic family only. Not `isVgnReceiver()`: that matches every
+   * 0x3554 device (GravaStar among them) and Areson clients override it, and
+   * those keep the three-stop lift-off and the 0xAD sleep byte.
+   */
+  private isNordicReceiver(): boolean {
+    return this.device.vendorId === VGN_VENDOR_ID && PULSAR_NORDIC_PRODUCT_IDS.has(this.device.productId);
+  }
+
   protected encodeDpi(dpi: number): Uint8Array {
     return this.isVgnReceiver() ? pulsarVgnEncodeDpi(dpi) : pulsarEncodeDpi(dpi);
   }
@@ -237,12 +248,12 @@ export class PulsarHidClient {
    * labels for a 1/2 mm mouse, as Finalmouse's driver does.
    */
   private decodeLiftOffDistance(value: number | undefined): MouseStatus["liftOffDistance"] {
-    if (this.isVgnReceiver()) return value === 1 ? "Medium" : value === 2 ? "High" : null;
+    if (this.isNordicReceiver()) return value === 1 ? "Medium" : value === 2 ? "High" : null;
     return value === 3 ? "Low" : value === 1 ? "Medium" : value === 2 ? "High" : null;
   }
 
   private encodeLiftOffDistance(level: NonNullable<MouseStatus["liftOffDistance"]>): number {
-    if (!this.isVgnReceiver()) return ({ Low: 3, Medium: 1, High: 2 } as const)[level];
+    if (!this.isNordicReceiver()) return ({ Low: 3, Medium: 1, High: 2 } as const)[level];
     if (level === "Low") throw new Error("This Pulsar receiver supports 1 mm and 2 mm lift-off.");
     return level === "Medium" ? 1 : 2;
   }
@@ -351,7 +362,7 @@ export class PulsarHidClient {
       throw new Error("Unsupported Pulsar sleep timeout.");
     }
     return await this.withDeviceControl(async () => {
-      if (this.isVgnReceiver()) {
+      if (this.isNordicReceiver()) {
         await this.writeCheckedByte(FLASH.performanceTime, timeout);
         const confirmed = (await this.readFlash(FLASH.performanceTime, 2))[0];
         if (confirmed !== timeout) throw new Error("The mouse did not confirm the requested sleep timeout.");
