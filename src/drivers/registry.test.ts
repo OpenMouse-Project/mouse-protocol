@@ -7,9 +7,11 @@ import { fileURLToPath } from "node:url";
 import { DEVICE_DRIVERS, createSupportedClient, deviceBrand } from "./registry.ts";
 import { UtechsmartVenusHidClient } from "./utechsmart/hid.ts";
 import { RedragonHidClient } from "./redragon/hid.ts";
+import { LamzuAtlantisHidClient } from "./lamzu-atlantis/hid.ts";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "./vendors.ts";
 import { LAMZU_ATLANTIS_PRODUCTS, LAMZU_PRODUCTS } from "@openmouse/protocol/lamzu";
 import { SCYROX_PRODUCTS } from "@openmouse/protocol/scyrox";
+import { ZAOPIN_PRODUCTS } from "@openmouse/protocol/zaopin";
 import { HITSCAN_PRODUCTS, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
 import { ORBITAL_DEVICES } from "@openmouse/protocol/orbital";
 import { MCHOSE_V3_PRODUCT_IDS } from "@openmouse/protocol/mchose";
@@ -22,6 +24,7 @@ import {
 } from "@openmouse/protocol/delux";
 import { COOLERMASTER_PRODUCT_IDS } from "@openmouse/protocol/coolermaster";
 import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
+import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
 import {
   REDGEAR_X13_VENDOR_ID,
   REDGEAR_X13_PRODUCT_ID,
@@ -52,12 +55,44 @@ test("Holtek Venus discovery is disjoint from Redragon and picker targets config
   }
 });
 
+test("a Lamzu Maya on its cable routes to the Atlantis client, not the Pulsar fallback", () => {
+  // The Atlantis collection shape Chrome reported on 3554:f50f (docs/lamzu-atlantis-testing.md),
+  // which node-hid also enumerated on this Maya (docs/lamzu-maya-testing.md).
+  const device = {
+    vendorId: 0x3554,
+    productId: 0xf50f,
+    productName: "LAMZU MAYA",
+    collections: [
+      collection(0xff05, 0, { input: [16] }),
+      collection(0xff03, 0, { input: [2] }),
+      collection(0x000c, 1, { input: [5] }),
+      collection(0x0001, 0x80),
+      collection(0xff02, 2, { input: [8], output: [8] }),
+      collection(0xff04, 2, { feature: [6] }),
+    ],
+  } as unknown as HIDDevice;
+  const client = createSupportedClient(device)!;
+  assert.ok(client instanceof LamzuAtlantisHidClient);
+  assert.equal(client.displayName(), "Lamzu Maya");
+  assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(device)).length, 1);
+});
+
 test("Kmart picker filters use the protocol identity constants", () => {
   assert.equal(VENDOR_ID.kmart, KMART_VENDOR_ID);
   assert.deepEqual(
     SUPPORTED_HID_FILTERS.filter((filter) => filter.vendorId === KMART_VENDOR_ID),
     KMART_PRODUCT_IDS.map((productId) => ({
       vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
+    })),
+  );
+});
+
+test("8BitDo picker filters ask for the receiver's vendor collection only", () => {
+  assert.equal(VENDOR_ID.eightBitDo, EIGHTBITDO_VENDOR_ID);
+  assert.deepEqual(
+    SUPPORTED_HID_FILTERS.filter((filter) => filter.vendorId === EIGHTBITDO_VENDOR_ID),
+    EIGHTBITDO_PRODUCT_IDS.map((productId) => ({
+      vendorId: EIGHTBITDO_VENDOR_ID, productId, usagePage: EIGHTBITDO_USAGE_PAGE, usage: EIGHTBITDO_USAGE,
     })),
   );
 });
@@ -159,6 +194,7 @@ function candidateProductIds(): number[] {
     // Scyrox's ids live in the codec package, not under src/drivers/, so the
     // source scan below would not find them.
     ...SCYROX_PRODUCTS.keys(),
+    ...ZAOPIN_PRODUCTS.keys(),
     // Likewise defined in src/hitscan/.
     ...HITSCAN_PRODUCTS.keys(),
     ...HITSCAN_XVI_PRODUCTS.keys(),

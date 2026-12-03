@@ -43,7 +43,7 @@ checklist.
 | ATK | `@openmouse/protocol/atk` |
 | Corsair | `@openmouse/protocol/corsair` |
 | Dareu | `@openmouse/protocol/dareu` |
-| Delux M800 Mini / M600 Pro | `@openmouse/protocol/delux` |
+| Delux M800 Mini / M600 Pro / M800 Pro | `@openmouse/protocol/delux` |
 | Endgame Gear OP1/XM2 8K | `@openmouse/protocol/endgame-gear-op1` |
 | Endgame Gear XM1r/OP1/OP1 RGB | `@openmouse/protocol/endgame-gear-ot` |
 | Endgame Gear wireless | `@openmouse/protocol/endgame-gear-we` |
@@ -74,7 +74,7 @@ checklist.
 | Razer legacy/current | `@openmouse/protocol/razer` |
 | Rapoo VT9 Pro | `@openmouse/protocol/rapoo` |
 | Razer V4 | `@openmouse/protocol/razer-v4` |
-| Redragon (M612 / M724 / M690 PRO / M719RGB-PRO) | `@openmouse/protocol/redragon` |
+| Redragon (M612 / M724 / M690 PRO / M719RGB-PRO / M991) | `@openmouse/protocol/redragon` |
 | Ryunix | `@openmouse/protocol/ryunix` |
 | Amkette XS series | `@openmouse/protocol/amkette` |
 | SteelSeries Rival 3 (Gen 1) | `@openmouse/protocol/steelseries` |
@@ -84,6 +84,11 @@ checklist.
 | WLMouse | `@openmouse/protocol/wlmouse` |
 | Wooting | `@openmouse/protocol/wooting` |
 | Zaunkoenig | `@openmouse/protocol/zaunkoenig` |
+
+The Attack Shark RS3 Ultra appears under the CompX vendor id `0x3554` and uses
+its own Attack Shark identity with the shared V8S/CompX controls. The receiver
+shows a generic product name, so its model remains unconfirmed. Its current
+verification scope is documented in [docs/attackshark-rs3-ultra.md](docs/attackshark-rs3-ultra.md).
 
 An exported protocol means OpenMouse implements that wire format. It does not
 claim every mouse from that brand works. When a catalog provides a `verified`

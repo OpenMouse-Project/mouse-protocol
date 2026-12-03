@@ -28,6 +28,7 @@ import { ATK_COMPX_PRODUCT_IDS } from "../atk/products.ts";
 import { GRAVASTAR_PRODUCT_IDS } from "../gravastar/products.ts";
 import { LAMZU_ATLANTIS_PRODUCTS } from "@openmouse/protocol/lamzu";
 import { SCYROX_PRODUCT_IDS } from "@openmouse/protocol/scyrox";
+import { ZAOPIN_PRODUCT_IDS } from "@openmouse/protocol/zaopin";
 
 // The Pulsar 4K Wireless Receiver is sold as a Pulsar product but enumerates
 // under the shared Teevolution/VGN vendor id (0x3554) and speaks the same
@@ -43,6 +44,7 @@ const CLAIMED_VGN_PRODUCT_IDS: ReadonlySet<number> = new Set([
   ...LAMZU_ATLANTIS_PRODUCTS.keys(), // Lamzu Atlantis generation
   ...GRAVASTAR_PRODUCT_IDS, // GravaStarHidClient, a subclass of this client
   ...SCYROX_PRODUCT_IDS, // Scyrox V8S, its Turbo 8K dongle and the V8's 8K dongle
+  ...ZAOPIN_PRODUCT_IDS, // Zaopin's wired mouse and receivers
 ]);
 /** Nordic-chipset Pulsar mice: 0xf507 by cable, 0xf508/0xf509 through a receiver. */
 const PULSAR_NORDIC_PRODUCT_IDS: ReadonlySet<number> = new Set([0xf507, 0xf508, 0xf509]);
@@ -409,7 +411,7 @@ export class PulsarHidClient {
     if (this.device.opened) await this.device.close();
   }
 
-  private async withDeviceControl<T>(operation: () => Promise<T>): Promise<T> {
+  protected async withDeviceControl<T>(operation: () => Promise<T>): Promise<T> {
     await this.setDeviceOnline(true);
     try {
       return await operation();
@@ -433,7 +435,7 @@ export class PulsarHidClient {
     if (enabled && response[5] !== 1) throw new Error("The Pulsar mouse is offline. Move it or click a button, then retry.");
   }
 
-  private async readFlash(address: number, length: number): Promise<Uint8Array> {
+  protected async readFlash(address: number, length: number): Promise<Uint8Array> {
     const result = new Uint8Array(length);
     for (let offset = 0; offset < length; offset += 10) {
       const count = Math.min(10, length - offset);
@@ -480,7 +482,7 @@ export class PulsarHidClient {
     return (await this.setVerifiedByte(address, enabled ? 1 : 0, label)) === 1;
   }
 
-  private async writeFlash(address: number, data: Uint8Array): Promise<void> {
+  protected async writeFlash(address: number, data: Uint8Array): Promise<void> {
     for (let offset = 0; offset < data.length; offset += 10) {
       const chunk = data.slice(offset, offset + 10);
       const packet = this.createPacket(COMMAND.writeFlashData);

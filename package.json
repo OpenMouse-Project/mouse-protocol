@@ -14,6 +14,7 @@
   },
   "files": [
     "dist",
+    "docs/attackshark-rs3-ultra.md",
     "README.md",
     "CONTRIBUTING.md"
   ],
@@ -142,6 +143,10 @@
       "types": "./dist/kmart/index.d.ts",
       "import": "./dist/kmart/index.js"
     },
+    "./8bitdo": {
+      "types": "./dist/8bitdo/index.d.ts",
+      "import": "./dist/8bitdo/index.js"
+    },
     "./vaxee": {
       "types": "./dist/vaxee/index.d.ts",
       "import": "./dist/vaxee/index.js"
@@ -173,6 +178,10 @@
     "./dareu": {
       "types": "./dist/dareu/index.d.ts",
       "import": "./dist/dareu/index.js"
+    },
+    "./fallen": {
+      "types": "./dist/fallen/index.d.ts",
+      "import": "./dist/fallen/index.js"
     },
     "./redragon": {
       "types": "./dist/redragon/index.d.ts",
@@ -269,6 +278,10 @@
     "./scyrox": {
       "types": "./dist/scyrox/index.d.ts",
       "import": "./dist/scyrox/index.js"
+    },
+    "./zaopin": {
+      "types": "./dist/zaopin/index.d.ts",
+      "import": "./dist/zaopin/index.js"
     },
     "./hitscan": {
       "types": "./dist/hitscan/index.d.ts",
