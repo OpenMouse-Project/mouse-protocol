@@ -155,3 +155,9 @@ test("accepts a write reply only with the write bit", () => {
   // The read reply to the same command does not confirm a write.
   assert.equal(eightBitDoDecodeReply(bytes("01 06 26 11 01"), write), null);
 });
+
+test("refuses receiver queries outside the known reads", () => {
+  assert.throws(() => eightBitDoEncodeReceiverRead([0x04, 0x00] as never), RangeError);
+  assert.throws(() => eightBitDoEncodeReceiverRead([0x07, 0x00] as never), RangeError);
+  assert.equal(eightBitDoEncodeReceiverRead(EIGHTBITDO_RECEIVER_QUERY.version)[1], 0x02);
+});

@@ -107,6 +107,9 @@ export function eightBitDoEncodeMouseVersionRead(): Uint8Array<ArrayBuffer> {
 
 /** 64-byte report that queries the receiver itself. */
 export function eightBitDoEncodeReceiverRead(query: EightBitDoReceiverQuery): Uint8Array<ArrayBuffer> {
+  // Other receiver classes erase flash or reset the receiver: only the known reads are encoded.
+  const known = Object.values(EIGHTBITDO_RECEIVER_QUERY).some(([c, k]) => c === query[0] && k === query[1]);
+  if (query.length !== 2 || !known) throw new RangeError(`${query.join(",")} is not a known 8BitDo receiver read.`);
   const report = new Uint8Array(EIGHTBITDO_REPORT_SIZE);
   report.set([RECEIVER_PREFIX, query[0], query[1], OP_READ]);
   return report;
