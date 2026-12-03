@@ -624,6 +624,30 @@ describe("AngryMiaoHidClient", () => {
     assert.deepEqual([...sent.at(-1)!.subarray(0, 2)], [0xf6, 0x00], "F6 00 after the last try");
   });
 
+  it("releases the receiver when a relayed write fails to send, and does not retry it", async () => {
+    const dongle = capture("dongle-reads.json");
+    const bytes = (hex: string) => [...Buffer.from(hex, "hex")];
+    const { device, sent } = fakeDevice({ ids: RECEIVER, replies: {
+      [CMD.GET_OPTIONPARAM0]: bytes(dongle.relayed.option0),
+      [CMD.GET_DPI]: bytes(dongle.relayed.dpi),
+    } });
+    const client = new AngryMiaoHidClient(device);
+    await client.readStatus();
+    const fake = device as unknown as { sendFeatureReport: (id: number, data: Uint8Array) => Promise<void> };
+    const send = fake.sendFeatureReport;
+    let attempts = 0;
+    fake.sendFeatureReport = async (id, data) => {
+      if (data[0] === CMD.SET_OPTIONPARAM0) {
+        attempts++;
+        throw new Error("USB transfer failed");
+      }
+      return send(id, data);
+    };
+    await assert.rejects(client.setMotionSync(true), /USB transfer failed/);
+    assert.equal(attempts, 1);
+    assert.deepEqual([...sent.at(-1)!.subarray(0, 2)], [0xf6, 0x00]);
+  });
+
   it("reports the receiver and the mouse apart on 2.4 GHz", async () => {
     const dongle = capture("dongle-reads.json");
     const bytes = (hex: string) => [...Buffer.from(hex, "hex")];

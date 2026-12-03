@@ -276,7 +276,13 @@ export class AngryMiaoHidClient {
     }
     // A retry only happens before the write is sent: `prepareRelay` is the step that can fail.
     await this.relay(() => this.prepareRelay());
-    await this.rawSend(encoded);
+    try {
+      await this.rawSend(encoded);
+    } catch (error) {
+      // No retry, because the receiver may already hold the write. Release it so it does not stay on the mouse.
+      await this.rawSend([AM30_RELAY.SELECT_TARGET, AM30_TARGET_NONE]).catch(() => undefined);
+      throw error;
+    }
     await delay(50);
   }
 
