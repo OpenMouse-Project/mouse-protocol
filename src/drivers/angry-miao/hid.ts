@@ -114,8 +114,10 @@ export class AngryMiaoHidClient {
   private lastKeyMatrix: Uint8Array | null = null;
   /** `80` reply from the last status read. */
   private firmwareCode: number | null = null;
-  /** Receiver firmware labels, read once per connection. */
-  private receiverFirmware: string[] | null = null;
+  /** Receiver version replies, kept once each answers, so a later status read retries only the missing ones. */
+  private receiverFirmware: { usb: Uint8Array | null; rf: Uint8Array | null; led: Uint8Array | null } = {
+    usb: null, rf: null, led: null,
+  };
   /** `8F` device id from the last status read; writes need a known one. */
   private deviceId: number | null = null;
 
@@ -721,17 +723,17 @@ export class AngryMiaoHidClient {
 
   /** The vendor app's order: USB, a 500 ms pause, RF, LED. */
   private async readReceiverFirmware(): Promise<string[]> {
-    if (this.receiverFirmware) return this.receiverFirmware;
+    const known = this.receiverFirmware;
     const read = async (command: number, echoes = true) => {
       try { return await this.receiverCommand(am30EncodeCommand([command]), true, echoes); } catch { return null; }
     };
-    const usb = await read(AM30_RECEIVER_GET_USB_VERSION);
-    await delay(500);
-    const rf = await read(AM30_RECEIVER_GET_RF_VERSION, false);
-    const led = await read(AM30_RECEIVER_GET_LED_VERSION);
-    const labels = am30ReceiverFirmwareLabels(usb, rf, led);
-    if (labels.length > 0) this.receiverFirmware = labels;
-    return labels;
+    if (!known.usb) {
+      known.usb = await read(AM30_RECEIVER_GET_USB_VERSION);
+      if (!known.rf) await delay(500);
+    }
+    known.rf ??= await read(AM30_RECEIVER_GET_RF_VERSION, false);
+    known.led ??= await read(AM30_RECEIVER_GET_LED_VERSION);
+    return am30ReceiverFirmwareLabels(known.usb, known.rf, known.led);
   }
 
   /** The receiver answers on its own while the mouse sleeps, is off, or is on another link. */

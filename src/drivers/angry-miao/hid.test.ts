@@ -728,6 +728,33 @@ describe("AngryMiaoHidClient", () => {
     assert.deepEqual([...sent.at(-1)!.subarray(0, 2)], [0xf6, 0x00]);
   });
 
+  it("retries only the receiver versions that did not answer", async () => {
+    const dongle = capture("dongle-reads.json");
+    const bytes = (hex: string) => [...Buffer.from(hex, "hex")];
+    // The RF read first answers zeros, which the driver treats as unanswered.
+    const receiverReplies: Record<number, number[]> = {
+      0xf0: [0xf0, 0x08, 0x00],
+      0xfb: [],
+      0xae: [0xae, 0x09, 0x01],
+    };
+    const { device, sent } = fakeDevice({ ids: RECEIVER, receiverReplies, replies: {
+      [CMD.GET_OPTIONPARAM0]: bytes(dongle.relayed.option0),
+      [CMD.GET_DPI]: bytes(dongle.relayed.dpi),
+    } });
+    const client = new AngryMiaoHidClient(device);
+    const receiverLabels = (firmware: string[]) => firmware.filter((label) => label.startsWith("Receiver"));
+    assert.deepEqual(receiverLabels((await client.readStatus()).firmware), ["Receiver USB 0x0008", "Receiver LED 0x0109"]);
+
+    receiverReplies[0xfb] = [0xdf, 0, 0, 0xf0];
+    const before = sent.length;
+    assert.deepEqual(
+      receiverLabels((await client.readStatus()).firmware),
+      ["Receiver USB 0x0008", "Receiver RF 0xf0", "Receiver LED 0x0109"],
+    );
+    const heads = sent.slice(before).map((report) => report[0]);
+    assert.deepEqual([heads.includes(0xf0), heads.includes(0xfb), heads.includes(0xae)], [false, true, false]);
+  });
+
   it("reports the receiver and the mouse apart on 2.4 GHz", async () => {
     const dongle = capture("dongle-reads.json");
     const bytes = (hex: string) => [...Buffer.from(hex, "hex")];
