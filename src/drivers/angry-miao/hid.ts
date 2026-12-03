@@ -108,10 +108,10 @@ export class AngryMiaoHidClient {
   private resolvedProfile: AngryMiaoProfile | null = null;
   /** The relay is stateful, so exchanges run one at a time. */
   private queue: Promise<unknown> = Promise.resolve();
+  /** Setting changes and status reads, one whole step at a time (see `exclusive`). */
+  private settingsQueue: Promise<unknown> = Promise.resolve();
   /** Last Blast Mode write; on SoC firmware 1.1.1 `E2` does not reflect it. */
   private blastMode: boolean | null = null;
-  /** Last key matrix read, decoded again with Angry Miao's actions. */
-  private lastKeyMatrix: Uint8Array | null = null;
   /** `80` reply from the last status read. */
   private firmwareCode: number | null = null;
   /** Receiver version replies, kept once each answers, so a later status read retries only the missing ones. */
@@ -167,6 +167,17 @@ export class AngryMiaoHidClient {
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
     const run = this.queue.then(task, task);
     this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Runs a whole setting change or status read before the next one starts, as the 8BitDo driver does.
+   * Reads, edits and writes inside it still go through `enqueue` one report at a time. Nothing else can
+   * change the device id or the profile mid-step, so a step checks them once, at its start.
+   */
+  private exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.settingsQueue.then(operation, operation);
+    this.settingsQueue = run.catch(() => undefined);
     return run;
   }
 
@@ -390,32 +401,36 @@ export class AngryMiaoHidClient {
       return reply;
     };
     try {
-      this.lastKeyMatrix = await read();
+      return await read();
     } catch {
-      this.lastKeyMatrix = await read();
+      return await read();
     }
-    return this.lastKeyMatrix;
   }
 
   /**
    * Read-modify-write of the whole options block; bytes not overridden are written back as read.
-   * The read and the write run as one queued task, so another change cannot land between them.
+   * The read and the write run as one exclusive step, so another change cannot land between them.
    */
-  private async patchOptionParam0(
+  private patchOptionParam0(
+    overrides: Record<number, number | ((current: number, block: Uint8Array) => number)>,
+  ): Promise<void> {
+    return this.exclusive(() => this.patchOptions(overrides));
+  }
+
+  /** The body of `patchOptionParam0`. Call it only from inside `exclusive`. */
+  private async patchOptions(
     overrides: Record<number, number | ((current: number, block: Uint8Array) => number)>,
   ): Promise<void> {
     this.assertModelVerified();
-    await this.enqueue(async () => {
-      const current = await this.exchange([AM30_CMD.GET_OPTIONS], true);
-      const block = new Uint8Array(AM30_REPORT_SIZE);
-      block.set(current.subarray(8, AM30_REPORT_SIZE), 8);
-      block[0] = AM30_CMD.SET_OPTIONS;
-      for (const [offset, value] of Object.entries(overrides)) {
-        const i = Number(offset);
-        block[i] = (typeof value === "function" ? value(current[i], current) : value) & 0xff;
-      }
-      await this.transmit(block);
-    });
+    const current = await this.getOptionParam0();
+    const block = new Uint8Array(AM30_REPORT_SIZE);
+    block.set(current.subarray(8, AM30_REPORT_SIZE), 8);
+    block[0] = AM30_CMD.SET_OPTIONS;
+    for (const [offset, value] of Object.entries(overrides)) {
+      const i = Number(offset);
+      block[i] = (typeof value === "function" ? value(current[i], current) : value) & 0xff;
+    }
+    await this.sendWrite(block);
   }
 
   // ── Settings ──────────────────────────────────────────────────────────────
@@ -431,10 +446,16 @@ export class AngryMiaoHidClient {
   }
 
   /** 1-based. The vendor app confirms with `85`, then always turns Blast Mode off. */
-  async setProfile(profile: number): Promise<number> {
+  setProfile(profile: number): Promise<number> {
+    return this.exclusive(() => this.switchProfile(profile));
+  }
+
+  private async switchProfile(profile: number): Promise<number> {
     if (!Number.isInteger(profile) || profile < 1 || profile > AM30_PROFILE_COUNT) {
       throw new Error(`The Angry Miao Infinity .100 has onboard profiles 1 to ${AM30_PROFILE_COUNT}.`);
     }
+    // Unknown from here on: the mouse may switch even if the send or every confirmation fails.
+    this.profileConfirmed = false;
     await this.sendWrite(Uint8Array.from([AM30_SET_PROFILE, profile - 1, AM30_PROFILE_COUNT]));
     let active: number | null = null;
     for (let attempt = 0; attempt < 3 && active !== profile - 1; attempt++) {
@@ -451,7 +472,7 @@ export class AngryMiaoHidClient {
     }
     this.currentProfile = active;
     this.profileConfirmed = true;
-    await this.setTurboMode(false);
+    await this.writeBlastMode(false);
     return profile;
   }
 
@@ -468,8 +489,11 @@ export class AngryMiaoHidClient {
   }
 
   /** The vendor app locks Left to Left Click so the mouse always keeps a primary click. */
-  async setButtonMapping(button: string, action: string): Promise<void> {
-    const profile = this.confirmedProfile();
+  setButtonMapping(button: string, action: string): Promise<void> {
+    return this.exclusive(() => this.writeButton(this.confirmedProfile(), button, action));
+  }
+
+  private async writeButton(profile: number, button: string, action: string): Promise<void> {
     const target = this.buttonSlots().find((b) => b.name === button);
     if (!target) throw new Error(`Unknown button "${button}".`);
     const value = am30EncodeButtonAction(button === "Left" ? "Left Click" : action);
@@ -481,14 +505,18 @@ export class AngryMiaoHidClient {
   }
 
   /** Rewrites each button that differs from its factory action, as the vendor's restore does. */
-  async resetButtonMappings(): Promise<void> {
-    const matrix = await this.getKeyMatrix(this.confirmedProfile());
-    for (const { name, slot } of this.buttonSlots()) {
-      const action = AM30_DEFAULT_BUTTON_MAPPINGS[name];
-      if (am30DecodeButtonAction(matrix.subarray(slot * 4, slot * 4 + 4)) !== action) {
-        await this.setButtonMapping(name, action);
+  resetButtonMappings(): Promise<void> {
+    return this.exclusive(async () => {
+      // The comparison and every write use the one profile read here.
+      const profile = this.confirmedProfile();
+      const matrix = await this.getKeyMatrix(profile);
+      for (const { name, slot } of this.buttonSlots()) {
+        const action = AM30_DEFAULT_BUTTON_MAPPINGS[name];
+        if (am30DecodeButtonAction(matrix.subarray(slot * 4, slot * 4 + 4)) !== action) {
+          await this.writeButton(profile, name, action);
+        }
       }
-    }
+    });
   }
 
   /** All eight stage slots; stages past the count keep their values for when it grows again. */
@@ -521,7 +549,12 @@ export class AngryMiaoHidClient {
     await this.sendWrite(cmd);
   }
 
-  async setDpiForStage(x: number, y: number, index: number): Promise<number> {
+  setDpiForStage(x: number, y: number, index: number): Promise<number> {
+    return this.exclusive(() => this.writeStageDpi(x, y, index));
+  }
+
+  /** Reads the table, edits one stage and writes it back; out-of-range `index` means the active stage. */
+  private async writeStageDpi(x: number, y: number, index: number): Promise<number> {
     const { minDpi, maxDpi, dpiStep } = this.profile;
     if (![x, y].every((v) => Number.isInteger(v) && v >= minDpi && v <= maxDpi && (v - minDpi) % dpiStep === 0)) {
       throw new Error(`DPI must be ${minDpi}..${maxDpi} in ${dpiStep} DPI steps.`);
@@ -534,44 +567,50 @@ export class AngryMiaoHidClient {
   }
 
   /** The stage editor's shared entry point; one value sets both axes. */
-  async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    return this.setDpiForStage(dpi, dpi, stage);
+  setDpiStageValue(stage: number, dpi: number): Promise<number> {
+    return this.exclusive(() => this.writeStageDpi(dpi, dpi, stage));
   }
 
   async setDpi(dpi: number, dpiY = dpi): Promise<number> {
-    // An out-of-range stage targets the active stage of the table `setDpiForStage` reads, so `D4` runs once.
-    await this.setDpiForStage(dpi, dpiY, -1);
+    // An out-of-range stage targets the active stage of the table `writeStageDpi` reads, so `D4` runs once.
+    await this.exclusive(() => this.writeStageDpi(dpi, dpiY, -1));
     return dpi;
   }
 
-  async setDpiStageColor(index: number, color: string): Promise<string> {
-    const match = /^#?([0-9a-f]{6})$/i.exec(color);
-    if (!match) throw new Error(`Invalid DPI stage colour "${color}".`);
-    const rgb = parseInt(match[1], 16);
-    const { stages, activeIndex, count } = await this.getDpi();
-    const target = index >= 0 && index < count ? index : activeIndex;
-    stages[target] = { ...stages[target], rgb };
-    await this.writeStageTable(stages, activeIndex, count);
-    return `#${match[1].toLowerCase()}`;
+  setDpiStageColor(index: number, color: string): Promise<string> {
+    return this.exclusive(async () => {
+      const match = /^#?([0-9a-f]{6})$/i.exec(color);
+      if (!match) throw new Error(`Invalid DPI stage colour "${color}".`);
+      const rgb = parseInt(match[1], 16);
+      const { stages, activeIndex, count } = await this.getDpi();
+      const target = index >= 0 && index < count ? index : activeIndex;
+      stages[target] = { ...stages[target], rgb };
+      await this.writeStageTable(stages, activeIndex, count);
+      return `#${match[1].toLowerCase()}`;
+    });
   }
 
-  async setActiveDpiStage(index: number): Promise<number> {
-    const { stages, count } = await this.getDpi();
-    const target = Math.max(0, Math.min(index, count - 1));
-    await this.writeStageTable(stages, target, count);
-    return target;
+  setActiveDpiStage(index: number): Promise<number> {
+    return this.exclusive(async () => {
+      const { stages, count } = await this.getDpi();
+      const target = Math.max(0, Math.min(index, count - 1));
+      await this.writeStageTable(stages, target, count);
+      return target;
+    });
   }
 
   /** The DPI button cycles through the first `count` stages; the active stage clamps to the last. */
-  async setDpiStageCount(count: number): Promise<number> {
-    if (!Number.isInteger(count) || count < 1 || count > AM30_MAX_DPI_STAGES) {
-      throw new Error(`The Angry Miao Infinity .100 holds 1 to ${AM30_MAX_DPI_STAGES} DPI stages.`);
-    }
-    const { stages, activeIndex } = await this.getDpi();
-    // The vendor app fills a slot it does not hold with 800 DPI, red.
-    const filled = stages.map((stage) => (stage.x === 0 ? { x: 800, y: 800, rgb: 0xff0000 } : stage));
-    await this.writeStageTable(filled, Math.min(activeIndex, count - 1), count);
-    return count;
+  setDpiStageCount(count: number): Promise<number> {
+    return this.exclusive(async () => {
+      if (!Number.isInteger(count) || count < 1 || count > AM30_MAX_DPI_STAGES) {
+        throw new Error(`The Angry Miao Infinity .100 holds 1 to ${AM30_MAX_DPI_STAGES} DPI stages.`);
+      }
+      const { stages, activeIndex } = await this.getDpi();
+      // The vendor app fills a slot it does not hold with 800 DPI, red.
+      const filled = stages.map((stage) => (stage.x === 0 ? { x: 800, y: 800, rgb: 0xff0000 } : stage));
+      await this.writeStageTable(filled, Math.min(activeIndex, count - 1), count);
+      return count;
+    });
   }
 
   async setReportRate(hz: number): Promise<number> {
@@ -660,7 +699,11 @@ export class AngryMiaoHidClient {
   }
 
   /** Angry Miao's "Blast Mode". */
-  async setTurboMode(enabled: boolean): Promise<boolean> {
+  setTurboMode(enabled: boolean): Promise<boolean> {
+    return this.exclusive(() => this.writeBlastMode(enabled));
+  }
+
+  private async writeBlastMode(enabled: boolean): Promise<boolean> {
     await this.sendWrite(Uint8Array.from([AM30_SET_BLAST_MODE, enabled ? 1 : 0]));
     this.blastMode = enabled;
     return enabled;
@@ -683,7 +726,13 @@ export class AngryMiaoHidClient {
   }
 
   /** The vendor's mouse light panel writes its one colour into both RGB slots. */
-  async setLighting(
+  setLighting(
+    lighting: Pick<MouseLighting, "mode" | "color"> & Partial<Pick<MouseLighting, "zone" | "speed" | "brightness">>,
+  ): Promise<MouseLighting> {
+    return this.exclusive(() => this.writeLighting(lighting));
+  }
+
+  private async writeLighting(
     lighting: Pick<MouseLighting, "mode" | "color"> & Partial<Pick<MouseLighting, "zone" | "speed" | "brightness">>,
   ): Promise<MouseLighting> {
     if (lighting.zone === "Receiver") return this.setReceiverLight(lighting);
@@ -700,7 +749,7 @@ export class AngryMiaoHidClient {
         overrides[AM30_OPT0_LIGHT_COLOR_2 + i] = byte;
       });
     }
-    await this.patchOptionParam0(overrides);
+    await this.patchOptions(overrides);
     return this.mouseLight(await this.getOptionParam0());
   }
 
@@ -730,12 +779,13 @@ export class AngryMiaoHidClient {
     const read = async (command: number, echoes = true) => {
       try { return await this.receiverCommand(am30EncodeCommand([command]), true, echoes); } catch { return null; }
     };
+    // A failed read never replaces a version that is already known.
     if (!known.usb) {
-      known.usb = await read(AM30_RECEIVER_GET_USB_VERSION);
+      known.usb = await read(AM30_RECEIVER_GET_USB_VERSION) ?? known.usb;
       if (!known.rf) await delay(500);
     }
-    known.rf ??= await read(AM30_RECEIVER_GET_RF_VERSION, false);
-    known.led ??= await read(AM30_RECEIVER_GET_LED_VERSION);
+    if (!known.rf) known.rf = await read(AM30_RECEIVER_GET_RF_VERSION, false) ?? known.rf;
+    if (!known.led) known.led = await read(AM30_RECEIVER_GET_LED_VERSION) ?? known.led;
     return am30ReceiverFirmwareLabels(known.usb, known.rf, known.led);
   }
 
@@ -814,9 +864,12 @@ export class AngryMiaoHidClient {
     return this.readReceiverLight();
   }
 
-  async readStatus(): Promise<MouseStatus> {
+  readStatus(): Promise<MouseStatus> {
+    return this.exclusive(() => this.readStatusNow());
+  }
+
+  private async readStatusNow(): Promise<MouseStatus> {
     await this.open();
-    this.lastKeyMatrix = null;
     this.firmwareCode = null;
     // The last verified id stays until `8F` answers again, so a write made during this read still goes out.
     let receiverStatus: Uint8Array | null = null;
@@ -847,14 +900,15 @@ export class AngryMiaoHidClient {
     // The DPI read has to work: it proves the relay and checksum path.
     const dpi = await this.getDpi();
     const active = dpi.stages[dpi.activeIndex] ?? dpi.stages[0];
-    const [opt0Result] = await Promise.allSettled([
+    const [opt0Result, matrixResult] = await Promise.allSettled([
       this.getOptionParam0(),
       // Without a confirmed profile the mappings stay hidden rather than show a guessed profile's.
       profile !== null ? this.getKeyMatrix(profile) : Promise.resolve(null),
       this.getFirmwareVersion(),
     ]);
     const opt0 = opt0Result.status === "fulfilled" ? opt0Result.value : null;
-    const matrix = this.lastKeyMatrix as Uint8Array | null;
+    // Only this read's own `D0` reply, never another call's.
+    const matrix = matrixResult.status === "fulfilled" ? matrixResult.value : null;
     const buttonMappings = matrix && Object.fromEntries(this.buttonSlots().map(({ name, slot }) => [
       name, am30DecodeButtonAction(matrix.subarray(slot * 4, slot * 4 + 4)),
     ]));

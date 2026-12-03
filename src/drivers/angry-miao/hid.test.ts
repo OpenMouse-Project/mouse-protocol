@@ -112,6 +112,18 @@ function fakeBluetooth() {
   return { device: device as unknown as HIDDevice, sent };
 }
 
+/** Makes the fake keep what it is sent, as the mouse does: `54` replaces the `D4` table, `53` the `D3` block and `05` the `85` profile. */
+function holdWrites(device: HIDDevice, held: { dpi?: number[]; option0?: number[]; profile?: number[] }) {
+  const fake = device as unknown as { sendFeatureReport: (id: number, data: Uint8Array) => Promise<void> };
+  const send = fake.sendFeatureReport;
+  fake.sendFeatureReport = async (id, data) => {
+    if (data[0] === CMD.SET_DPI && held.dpi) held.dpi.splice(2, 62, ...data.subarray(2, 64));
+    if (data[0] === CMD.SET_OPTIONPARAM0 && held.option0) held.option0.splice(8, 56, ...data.subarray(8, 64));
+    if (data[0] === 0x05 && held.profile) held.profile[1] = data[1];
+    return send(id, data);
+  };
+}
+
 describe("AngryMiaoHidClient", () => {
   it("reads and writes over Bluetooth in report 6, as captured", async () => {
     const { device, sent } = fakeBluetooth();
@@ -657,6 +669,60 @@ describe("AngryMiaoHidClient", () => {
     await assert.rejects(client.setMotionSync(true), /not a verified Angry Miao model/);
     await assert.rejects(client.setDpiStageCount(4), /not a verified Angry Miao model/);
     assert.equal(sent.some((report) => report[0] === CMD.SET_OPTIONPARAM0 || report[0] === CMD.SET_DPI), false);
+  });
+
+  it("runs each setting change and status read as one step, so none undoes or misdirects another", async () => {
+    const reads = capture("cable-reads.json");
+    const bytes = (key: string) => [...Buffer.from(reads.replies[key], "hex"), ...new Array(64).fill(0)].slice(0, 64);
+    const dpi = bytes("dpi");
+    const option0 = bytes("option0");
+    const keyMatrix = bytes("keyMatrix");
+    const profile = [0x85, 0, 0, 0, 0, 0, 0, 0x7a];
+    const { device, sent } = fakeDevice({ ids: WIRED, replies: {
+      [CMD.GET_DPI]: dpi,
+      [CMD.GET_OPTIONPARAM0]: option0,
+      [CMD.GET_KEYMATRIX]: keyMatrix,
+      [0x85]: profile,
+    } });
+    holdWrites(device, { dpi, option0, profile });
+    const client = new AngryMiaoHidClient(device);
+    await client.readStatus();
+
+    // Two DPI table edits started together both stay on the mouse.
+    await Promise.all([client.setDpiStageColor(0, "#00ff00"), client.setDpiStageValue(1, 900)]);
+    const table = await client.getDpi();
+    assert.equal(table.stages[0].rgb, 0x00ff00);
+    assert.equal(table.stages[1].x, 900);
+
+    // A remap started right after a profile switch goes to the new profile.
+    await Promise.all([client.setProfile(2), client.setButtonMapping("Back", "Forward")]);
+    assert.equal(sent.filter((report) => report[0] === CMD.SET_KEYMATRIX).at(-1)![1], 1);
+
+    // A restore started right after a profile switch reads and writes the new profile.
+    keyMatrix.splice(16, 4, 0x03, 0, 0xe9, 0);
+    const before = sent.length;
+    await Promise.all([client.setProfile(1), client.resetButtonMappings()]);
+    const restore = sent.slice(before).filter((report) => report[0] === CMD.GET_KEYMATRIX || report[0] === CMD.SET_KEYMATRIX);
+    assert.deepEqual(restore.map((report) => [report[0], report[1]]), [[CMD.GET_KEYMATRIX, 0], [CMD.SET_KEYMATRIX, 0]]);
+  });
+
+  it("sends no setting change once 8F reports a device id it has not verified", async () => {
+    const reads = capture("cable-reads.json");
+    const usbVersion = new Array(64).fill(0);
+    usbVersion.splice(0, 3, CMD.GET_USB_VERSION, 2222 & 0xff, 2222 >> 8);
+    const { device, sent } = fakeDevice({ ids: WIRED, replies: {
+      [CMD.GET_USB_VERSION]: usbVersion,
+      [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
+      [CMD.GET_OPTIONPARAM0]: [...Buffer.from(reads.replies.option0, "hex")],
+    } });
+    const client = new AngryMiaoHidClient(device);
+    await client.readStatus();
+    // The next status read finds another model, and a change starts before that read finishes.
+    usbVersion.splice(1, 2, 1893 & 0xff, 1893 >> 8);
+    const [status, change] = await Promise.allSettled([client.readStatus(), client.setMotionSync(true)]);
+    assert.equal(status.status === "fulfilled" && status.value.ui?.settingsReady, false);
+    assert.equal(change.status, "rejected");
+    assert.equal(sent.some((report) => report[0] === CMD.SET_OPTIONPARAM0), false);
   });
 
   it("keeps both of two settings changes sent back to back", async () => {
