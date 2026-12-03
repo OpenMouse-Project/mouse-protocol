@@ -103,6 +103,20 @@ test("the receiver handshake identifies the RS3 Ultra and unlocks its exact prof
   assert.equal(client.getDpiOptions().includes(42003), false);
 });
 
+test("closing forgets the receiver identity so the next open asks the paired mouse again", async () => {
+  const client = new HandshakeClient(
+    device(0xf517, "ATTACK SHARK Mouse"),
+    Uint8Array.of(0x59, 0x7e, 0x47, 0x68, 0x7c, 0x0e, 0x05, 0, 0, 0),
+  );
+  await client.identifyForTest();
+  assert.equal(client.displayName(), "Attack Shark RS3 Ultra");
+
+  await client.close();
+  assert.equal(client.displayName(), "Attack Shark Mouse");
+  await client.identifyForTest();
+  assert.equal(client.requestCount, 2);
+});
+
 test("an unknown receiver handshake keeps the generic Attack Shark identity", async () => {
   const client = new HandshakeClient(
     device(0xf517, "ATTACK SHARK Mouse"),

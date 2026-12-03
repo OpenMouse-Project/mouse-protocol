@@ -28,6 +28,14 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
   private nextAttackSharkIdentifyAt = 0;
   private rs3UltraIdentified = false;
 
+  /** The receiver can be paired with another mouse before the next open, so confirm it again. */
+  override async close(): Promise<void> {
+    await super.close();
+    this.attackSharkIdentitySettled = false;
+    this.nextAttackSharkIdentifyAt = 0;
+    this.rs3UltraIdentified = false;
+  }
+
   protected override async identify(): Promise<void> {
     if (this.attackSharkIdentitySettled || Date.now() < this.nextAttackSharkIdentifyAt) return;
     if (this.device.productId !== ATTACK_SHARK_RS3_ULTRA_RECEIVER) {
