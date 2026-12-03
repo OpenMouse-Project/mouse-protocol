@@ -436,6 +436,42 @@ describe("AngryMiaoHidClient", () => {
     await assert.rejects(client.setProfile(3), /profiles 1 to 2/);
   });
 
+  it("confirms a profile switch after an unanswered 85, and treats an unconfirmed switch as unknown", async () => {
+    const reads = capture("cable-reads.json");
+    const bytes = (key: string) => [...Buffer.from(reads.replies[key], "hex"), ...new Array(64).fill(0)].slice(0, 64);
+    const profileReply = [0x85, 0, 0, 0, 0, 0, 0, 0x7a];
+    const { device } = fakeDevice({ ids: WIRED, replies: {
+      [CMD.GET_DPI]: bytes("dpi"),
+      [CMD.GET_OPTIONPARAM0]: bytes("option0"),
+      [CMD.GET_KEYMATRIX]: bytes("keyMatrix"),
+      [0x85]: profileReply,
+    } });
+    const fake = device as unknown as { sendFeatureReport: (id: number, data: Uint8Array) => Promise<void> };
+    const send = fake.sendFeatureReport;
+    let dropNextProfileRead = false;
+    fake.sendFeatureReport = async (id, data) => {
+      if (data[0] === 0x05) {
+        profileReply[1] = data[1];
+        dropNextProfileRead = true;
+      }
+      if (data[0] === 0x85 && dropNextProfileRead) {
+        dropNextProfileRead = false;
+        // A report of zeros reads back as zeros, which the driver treats as unanswered.
+        return send(id, new Uint8Array(64));
+      }
+      return send(id, data);
+    };
+    const client = new AngryMiaoHidClient(device);
+    await client.readStatus();
+    assert.equal(await client.setProfile(2), 2);
+    assert.equal((await client.readStatus()).activeProfile, 2);
+
+    // When no 85 read answers, the mouse may or may not have switched.
+    profileReply.fill(0);
+    await assert.rejects(client.setProfile(1), /did not confirm the switch to profile 1/);
+    await assert.rejects(client.setButtonMapping("Back", "Forward"), /active profile is unknown/);
+  });
+
   it("hides the profile selector and keeps button mappings read-only when 85 is not answered", async () => {
     const reads = capture("cable-reads.json");
     const { device, sent } = fakeDevice({ ids: WIRED, replies: {

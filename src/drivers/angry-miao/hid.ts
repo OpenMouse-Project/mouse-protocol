@@ -436,10 +436,15 @@ export class AngryMiaoHidClient {
     let active: number | null = null;
     for (let attempt = 0; attempt < 3 && active !== profile - 1; attempt++) {
       if (attempt > 0) await delay(100);
-      active = await this.readProfile();
+      // One unanswered read does not mean the switch failed, so the remaining attempts still run.
+      try { active = await this.readProfile(); } catch { active = null; }
     }
     if (active !== profile - 1) {
-      throw new Error(`The mouse stayed on profile ${active === null ? "unknown" : active + 1}.`);
+      this.profileConfirmed = active !== null;
+      if (active !== null) this.currentProfile = active;
+      throw new Error(active === null
+        ? `The mouse did not confirm the switch to profile ${profile}. Read the status again.`
+        : `The mouse stayed on profile ${active + 1}.`);
     }
     this.currentProfile = active;
     this.profileConfirmed = true;
