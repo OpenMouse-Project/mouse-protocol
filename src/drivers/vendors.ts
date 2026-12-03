@@ -25,6 +25,7 @@ import {
 } from "../roccat/index.ts";
 import { GLORIOUS_CORE2_PRODUCTS, GLORIOUS_CORE2_USAGE_PAGE, GLORIOUS_CORE2_VENDOR_ID } from "../glorious-core2/index.ts";
 import { SC380_PRO_RECEIVER_ID, SC380_PRO_USAGE, SC380_PRO_USAGE_PAGE, SC380_PRO_VENDOR_ID } from "../aula/index.ts";
+import { SC590_PRO_RECEIVER_FILTER, SC590_PRO_WIRED_FILTER } from "./aula/sc590-pro-hid.js";
 import { GLORIOUS_SINOWEALTH_PRODUCTS } from "../glorious-sinowealth/index.ts";
 import { EGG_WE_HID_FILTERS } from "./endgame/egg-we-control.ts";
 import { HITSCAN_PRODUCTS, HITSCAN_VENDOR_ID, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
@@ -202,6 +203,7 @@ import {
 import { AJ200P_PRODUCTS, AJ200P_USAGE, AJ200P_USAGE_PAGE, AJ200P_VENDOR_ID } from "../ajazz/aj200p.ts";
 
 export const VENDOR_ID = {
+  aulaSc590: SC590_PRO_WIRED_FILTER.vendorId,
   ajazzAj200p: AJ200P_VENDOR_ID,
   redgear: REDGEAR_X13_VENDOR_ID,
   sades: INSTANT_VENDOR_ID,
@@ -1066,6 +1068,8 @@ export const A4TECH_HID_FILTERS: HIDDeviceFilter[] = [0xfa38].map((productId) =>
 }));
 
 export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
+  SC590_PRO_WIRED_FILTER,
+  SC590_PRO_RECEIVER_FILTER,
   {
     vendorId: SC380_PRO_VENDOR_ID,
     productId: SC380_PRO_RECEIVER_ID,
