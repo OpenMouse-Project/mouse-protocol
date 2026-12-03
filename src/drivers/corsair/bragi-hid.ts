@@ -309,6 +309,18 @@ export class CorsairBragiHidClient {
         return;
       }
 
+      if (!isSingleZone && explicitBrightnessChange && !this.pendingLightingReload) {
+        const primary = this.lastLightingLayers[0]!.layer;
+        const primaryMode = primary.kind === "static" ? "Static" : "Spectrum";
+        const sameAsDisplayedAllZones = next.mode == null
+          || next.mode === "Off"
+          || (next.mode === primaryMode && (
+            (primary.kind === "static" && (next.color == null || next.color.toLowerCase() === primary.color))
+            || (primary.kind === "spectrum" && (next.speed == null || next.speed === primary.speed))
+          ));
+        if (sameAsDisplayedAllZones) return;
+      }
+
       const allZoneIds = zoneDefs.map((zone) => zone.id);
       const dedicatedEntry = singleZoneDef
         ? this.lastLightingLayers.find((entry) => entry.dedicatedZoneId === singleZoneDef.id)

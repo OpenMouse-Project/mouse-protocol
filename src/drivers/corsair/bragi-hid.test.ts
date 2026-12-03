@@ -553,6 +553,12 @@ test("SCIMITAR handles multi-layer onboard profiles: dedicated zone Off/On, shar
   assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 ff 00 01 00"));
   assert.deepEqual(resources[0x6d76], hexBytes("02 a4 02 04 00 00 00 02 01 02"), "shared layer untouched by dedicated Logo edit");
 
+  // Brightness-only change on All zones in a mixed profile preserves both Static and Spectrum layers!
+  const beforeBright = await client.readStatus();
+  await client.setLighting({ ...beforeBright.lightingZones![0]!, brightness: 33 });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 ff 00 01 00"));
+  assert.deepEqual(resources[0x6d76], hexBytes("02 a4 02 04 00 00 00 02 01 02"), "brightness-only edit preserves Spectrum layer");
+
   // All zones edit updates EVERY onboard layer (both 0x6d72 and 0x6d76) consistently
   const beforeAll = await client.readStatus();
   await client.setLighting({ ...beforeAll.lightingZones![0]!, mode: "Static", color: "#0000ff" });
