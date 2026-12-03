@@ -270,4 +270,15 @@ test("encodes and decodes hardware lighting list, Static BGR, and Spectrum layer
     0x00, 0xff, 0x00, 0x00, 0xff,
     0x00, 0x00, 0xff, 0xff, 0xff,
   ]);
+
+  // Validation edge cases: inherited LOD names, out-of-range writeHandle slot, >255 zones, full 0xd43d table
+  assert.throws(() => encode.setLiftOffDistance(0, "toString" as unknown as "Low", SIZE), /Low, Medium, or High/);
+  assert.throws(() => encode.writeHandle(8, 1, new Uint8Array([1, 2]), SIZE), /slot must be 0–7/);
+  assert.throws(
+    () => encode.lightingLayer({ kind: "static", color: "#ffffff", opacity: 100, zones: Array.from({ length: 256 }, (_, i) => i) }),
+    /at most 255 zones/,
+  );
+  const fullTable = new Uint8Array(4 + 0xffff * 6);
+  fullTable.set([0x3d, 0xd4, 0xff, 0xff], 0);
+  assert.equal(encode.upsertProfileSetting(fullTable, 0x0049, 0x00ff0000), null);
 });

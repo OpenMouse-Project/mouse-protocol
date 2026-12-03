@@ -319,8 +319,8 @@ export const corsairBragiEncode = {
     corsairBragiPacketOfSize(size, slot, CORSAIR_BRAGI_COMMAND.set, CORSAIR_BRAGI_PROPERTY.angleSnapping, enabled ? 1 : 0, 0x00),
   /** Lift-off distance (`Low` = 2, `Medium` = 3, `High` = 4). Verified on SCIMITAR RGB ELITE fw 1.2.21. */
   setLiftOffDistance: (slot: number, level: CorsairBragiLiftOffName, size = CORSAIR_BRAGI_PACKET_SIZE): Uint8Array => {
-    const raw = CORSAIR_BRAGI_LIFT_OFF_LEVELS[level];
-    if (raw === undefined) throw new Error(`Corsair Bragi lift-off distance must be Low, Medium, or High.`);
+    const raw = Object.hasOwn(CORSAIR_BRAGI_LIFT_OFF_LEVELS, level) ? CORSAIR_BRAGI_LIFT_OFF_LEVELS[level] : undefined;
+    if (raw !== 2 && raw !== 3 && raw !== 4) throw new Error(`Corsair Bragi lift-off distance must be Low, Medium, or High.`);
     return corsairBragiPacketOfSize(size, slot, CORSAIR_BRAGI_COMMAND.set, CORSAIR_BRAGI_PROPERTY.liftOffDistance, raw, 0x00);
   },
   /** Active onboard DPI stage index (0-based; 0–4 on SCIMITAR RGB ELITE). */
@@ -346,6 +346,9 @@ export const corsairBragiEncode = {
    * when `data` exceeds `size - 7` bytes.
    */
   writeHandle: (slot: number, handle: number, data: Uint8Array, size = CORSAIR_BRAGI_PACKET_SIZE): Uint8Array[] => {
+    if (!Number.isInteger(slot) || slot < 0 || slot > CORSAIR_BRAGI_MAX_SLOT) {
+      throw new Error(`Corsair Bragi slot must be 0–${CORSAIR_BRAGI_MAX_SLOT}.`);
+    }
     if (!Number.isInteger(size) || size < 8) throw new Error("Corsair Bragi packet size must be at least 8 bytes.");
     const firstCap = size - 7;
     const contCap = size - 3;
@@ -382,6 +385,7 @@ export const corsairBragiEncode = {
    */
   lightingLayer: (layer: CorsairBragiLightingLayer): Uint8Array => {
     const zones = layer.zones.filter((id, idx, arr) => Number.isInteger(id) && id >= 0 && id <= 0xff && arr.indexOf(id) === idx);
+    if (zones.length > 0xff) throw new Error("Corsair Bragi lighting layer supports at most 255 zones.");
     if (layer.kind === "static") {
       const [r, g, b] = parseRgbHex(layer.color);
       const opacity = Math.max(0, Math.min(100, Math.round(layer.opacity)));
@@ -449,6 +453,7 @@ export const corsairBragiEncode = {
         return out;
       }
     }
+    if (count >= 0xffff) return null;
     const appended = new Uint8Array(4 + (count + 1) * 6);
     appended.set(data.subarray(0, 4 + count * 6), 0);
     const nextCount = count + 1;

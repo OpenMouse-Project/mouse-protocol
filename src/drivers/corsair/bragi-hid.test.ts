@@ -48,6 +48,8 @@ interface FakeOptions {
   ignoreWrites?: number[];
   /** Optional onboard filesystem resources answered over handles (0x0d/0x09/0x08/0x05). */
   resources?: Record<number, Uint8Array>;
+  /** Apply SET mode=2 to state, then drop its ack so reloadHardwareMode times out. */
+  dropSoftwareModeAck?: boolean;
 }
 
 /**
@@ -141,9 +143,11 @@ function fakeDevice(options: FakeOptions = {}) {
       } else if (command === 0x01) {
         if (options.silent?.includes(property)) return;
         const status = options.setStatus?.[property] ?? 0x00;
+        const val = request[4]! | (request[5]! << 8);
         if (status === 0x00 && !options.ignoreWrites?.includes(property)) {
-          state[property] = request[4]! | (request[5]! << 8);
+          state[property] = val;
         }
+        if (options.dropSoftwareModeAck && property === 0x03 && val === 2) return;
         reply.set([slot, command, status]);
       } else {
         if (options.silent?.includes(property)) return;
@@ -365,6 +369,15 @@ test("SCIMITAR reads and writes hardware RGB zones, independent Side keypad colo
   assert.equal(initial.lightingZones![4]!.mode, "Static");
   assert.equal(initial.lightingZones![4]!.color, "#ff0000");
 
+  // Shared-layer per-zone entries (Logo, Scroll wheel, Front) only expose Off / active-effect toggles
+  // so editing one zone never silently overwrites sibling zones' colour or effect.
+  assert.deepEqual(initial.lightingZones![1]!.modes, ["Off", "Static"]);
+  assert.deepEqual(initial.lightingZones![1]!.colorModes, []);
+  assert.deepEqual(initial.lightingZones![1]!.speeds, []);
+  assert.equal(initial.lightingZones![1]!.speed, null);
+  assert.deepEqual(initial.lightingZones![4]!.modes, ["Off", "Static"]);
+  assert.deepEqual(initial.lightingZones![4]!.colorModes, ["Static"]);
+
   // Set All zones to Static Blue (#0000ff → BGR ff 00 00): updates 0x6d72, strips 0x0049 from 0x6d9a so
   // firmware never forces LED 3 back to red, paints LED 3 Blue in direct framebuffer 0x0001, and returns to HW mode.
   await client.setLighting({ ...initial.lightingZones![0]!, mode: "Static", color: "#0000ff" });
@@ -376,8 +389,12 @@ test("SCIMITAR reads and writes hardware RGB zones, independent Side keypad colo
   assert.equal(state[0x03], 1);
   assert.equal((await client.readStatus()).lightingZones![4]!.color, "#0000ff");
 
-  // Set Side keypad (zone 4) independently to Magenta (#ff00ff) without disturbing Blue on 0x6d72!
+  // Attempting a colour/effect edit on a single zone in a shared layer leaves sibling zones untouched.
   const afterBlue = await client.readStatus();
+  await client.setLighting({ ...afterBlue.lightingZones![1]!, mode: "Static", color: "#ff0000" });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 04 00 01 02 03"));
+
+  // Set Side keypad (zone 4) independently to Magenta (#ff00ff) without disturbing Blue on 0x6d72!
   await client.setLighting({ ...afterBlue.lightingZones![4]!, mode: "Static", color: "#ff00ff" });
   assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 04 00 01 02 03"));
   assert.equal(resources[0x6d9a]!.length, 130);
@@ -405,8 +422,89 @@ test("SCIMITAR reads and writes hardware RGB zones, independent Side keypad colo
   assert.deepEqual(resources[0x6d72], hexBytes("02 a4 03 04 00 00 00 03 01 02 03"));
   const afterLogoOff = await client.readStatus();
   assert.equal(afterLogoOff.lightingZones![1]!.mode, "Off");
+  assert.deepEqual(afterLogoOff.lightingZones![1]!.modes, ["Off", "Spectrum"]);
   assert.equal(afterLogoOff.lightingZones![2]!.mode, "Spectrum");
-  assert.equal(afterLogoOff.lightingZones![2]!.speed, 3);
+  assert.equal(afterLogoOff.lightingZones![0]!.speed, 3);
+  assert.equal(afterLogoOff.lightingZones![2]!.speed, null);
+});
+
+test("SCIMITAR preserves zone membership and Side colour when raising brightness from 0 %", async () => {
+  const { device, state, resources } = scimitar({ resources: SCIMITAR_RESOURCES });
+  const client = new CorsairBragiHidClient(device);
+  const initial = await client.readStatus();
+  await client.setLighting({ ...initial.lightingZones![4]!, mode: "Static", color: "#ff00ff" });
+  await client.setLighting({ ...initial.lightingZones![0]!, mode: "Off" });
+  assert.equal(state[0x02], 0);
+
+  // At 0 % brightness, per-zone entries report mode: "Off" even though they are still enabled.
+  const atZero = await client.readStatus();
+  assert.equal(atZero.lightingZones![1]!.mode, "Off");
+  assert.equal(atZero.lightingZones![4]!.mode, "Off");
+
+  // Raising brightness from the Logo tab must not remove Logo from 0x6d72.
+  const layerBefore = new Uint8Array(resources[0x6d72]!);
+  await client.setLighting({ ...atZero.lightingZones![1]!, brightness: 66 });
+  assert.equal(state[0x02], 660);
+  assert.deepEqual(resources[0x6d72], layerBefore);
+  const afterLogoBrightness = await client.readStatus();
+  assert.equal(afterLogoBrightness.lightingZones![1]!.mode, "Static");
+  assert.equal(afterLogoBrightness.lightingZones![4]!.color, "#ff00ff");
+
+  // Raising brightness from the Side tab at 0 % must preserve the Side colour.
+  await client.setLighting({ ...afterLogoBrightness.lightingZones![0]!, mode: "Off" });
+  const atZeroAgain = await client.readStatus();
+  await client.setLighting({ ...atZeroAgain.lightingZones![4]!, brightness: 100 });
+  assert.equal(state[0x02], 1000);
+  const afterSideBrightness = await client.readStatus();
+  assert.equal(afterSideBrightness.lightingZones![4]!.mode, "Static");
+  assert.equal(afterSideBrightness.lightingZones![4]!.color, "#ff00ff");
+});
+
+test("SCIMITAR restores hardware mode if software-mode SET ack is lost and propagates 0x0001 open failure", async () => {
+  // 1. Software-mode SET reaches the mouse (state[0x03]=2) but its ack times out: finally restores hardware mode (1).
+  const dropped = scimitar({ resources: SCIMITAR_RESOURCES, dropSoftwareModeAck: true });
+  const droppedClient = new CorsairBragiHidClient(dropped.device);
+  const droppedInit = await droppedClient.readStatus();
+  await assert.rejects(
+    droppedClient.setLighting({ ...droppedInit.lightingZones![0]!, mode: "Static", color: "#00ff00" }),
+    /did not acknowledge/,
+  );
+  assert.equal(dropped.state[0x03], 1, "finally block must restore hardware mode after lost software-mode ack");
+
+  // 2. Direct framebuffer 0x0001 open failure propagates, restores 0x0049 backup, and does not cache the unapplied Side colour.
+  const noDirectResources = { ...SCIMITAR_RESOURCES };
+  delete noDirectResources[0x0001];
+  const noDirect = scimitar({ resources: noDirectResources });
+  const noDirectClient = new CorsairBragiHidClient(noDirect.device);
+  const noDirectInit = await noDirectClient.readStatus();
+  assert.equal(noDirectInit.lightingZones![4]!.color, "#ff0000");
+  await assert.rejects(
+    noDirectClient.setLighting({ ...noDirectInit.lightingZones![4]!, mode: "Static", color: "#00ff00" }),
+    /not supported/,
+  );
+  assert.equal(noDirect.state[0x03], 1);
+  assert.equal(noDirect.resources[0x6d9a]!.length, 136, "0x0049 backup restored when Side paint fails");
+  assert.equal((await noDirectClient.readStatus()).lightingZones![4]!.color, "#ff0000");
+
+  // 3. Brightness-only change on All zones does not strip 0x0049 or alter Side.
+  const brightOnly = scimitar({ resources: SCIMITAR_RESOURCES });
+  const brightClient = new CorsairBragiHidClient(brightOnly.device);
+  const brightInit = await brightClient.readStatus();
+  await brightClient.setLighting({ ...brightInit.lightingZones![0]!, brightness: 33 });
+  assert.equal(brightOnly.state[0x02], 330);
+  assert.equal(brightOnly.resources[0x6d9a]!.length, 136, "brightness-only edit leaves 0x6d9a untouched");
+  assert.equal((await brightClient.readStatus()).lightingZones![4]!.color, "#ff0000");
+
+  // 4. Unreadable active profile header refuses falling back to an inactive profile.
+  const brokenHeaderResources = { ...SCIMITAR_RESOURCES };
+  delete brokenHeaderResources[0x0007];
+  const brokenHeader = scimitar({ resources: brokenHeaderResources });
+  const brokenStatus = await new CorsairBragiHidClient(brokenHeader.device).readStatus();
+  assert.equal(brokenStatus.lightingZones, undefined);
+
+  // 5. Fresh client checks live mode (0x03) before sending a write and blocks when in software mode.
+  const swFresh = scimitar({ properties: { ...SCIMITAR_PROPERTIES, 0x03: 2 } });
+  await assert.rejects(new CorsairBragiHidClient(swFresh.device).setDpi(1600), /software mode/);
 });
 
 test("SCIMITAR setLiftOffDistance writes 2/3/4, verifies read-back, and rejects mismatches", async () => {
@@ -414,7 +512,7 @@ test("SCIMITAR setLiftOffDistance writes 2/3/4, verifies read-back, and rejects 
   const client = new CorsairBragiHidClient(device);
   assert.equal(await client.setLiftOffDistance("High"), "High");
   assert.equal(state[0x06], 4);
-  assert.deepEqual(sent.map(hex), ["08 01 06 00", "08 02 06 00"]);
+  assert.deepEqual(sent.map(hex), ["08 02 03 00", "08 01 06 00", "08 02 06 00"]);
   assert.equal(await client.setLiftOffDistance("Medium"), "Medium");
   assert.equal(state[0x06], 3);
 
@@ -428,12 +526,13 @@ test("SCIMITAR setDpi writes X and Y, verifies read-back, and validates bounds",
   assert.equal(await client.setDpi(1600, 1200), 1600);
   assert.equal(state[0x21], 1600);
   assert.equal(state[0x22], 1200);
-  assert.deepEqual(sent.map(hex), ["08 01 21 00", "08 01 22 00", "08 02 21 00", "08 02 22 00"]);
+  assert.deepEqual(sent.map(hex), ["08 02 03 00", "08 01 21 00", "08 01 22 00", "08 02 21 00", "08 02 22 00"]);
   assert.ok(sent.every((request) => request.length === 128));
-  await assert.rejects(client.setDpi(99), /100–18,000/);
-  await assert.rejects(client.setDpi(18_001), /100–18,000/);
-  await assert.rejects(client.setDpi(800, 18_001), /100–18,000/);
-  assert.equal(sent.length, 4, "out-of-range DPI fails before sending");
+  const maxStr = (18_000).toLocaleString();
+  await assert.rejects(client.setDpi(99), new RegExp(`100–${maxStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  await assert.rejects(client.setDpi(18_001), new RegExp(`100–${maxStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  await assert.rejects(client.setDpi(800, 18_001), new RegExp(`100–${maxStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.equal(sent.length, 5, "out-of-range DPI fails before sending");
 });
 
 test("SCIMITAR setDpi rejects firmware errors and read-back mismatches", async () => {
@@ -441,7 +540,8 @@ test("SCIMITAR setDpi rejects firmware errors and read-back mismatches", async (
   await assert.rejects(new CorsairBragiHidClient(rejected.device).setDpi(1600), /invalid value/);
 
   const mismatched = scimitar({ ignoreWrites: [0x22] });
-  await assert.rejects(new CorsairBragiHidClient(mismatched.device).setDpi(1600), /1,600×800 DPI/);
+  const dpiStr = (1600).toLocaleString().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  await assert.rejects(new CorsairBragiHidClient(mismatched.device).setDpi(1600), new RegExp(`${dpiStr}×800 DPI`));
 });
 
 test("SCIMITAR setAngleSnapping writes, verifies read-back, and rejects mismatches", async () => {
@@ -449,7 +549,7 @@ test("SCIMITAR setAngleSnapping writes, verifies read-back, and rejects mismatch
   const client = new CorsairBragiHidClient(device);
   assert.equal(await client.setAngleSnapping(true), true);
   assert.equal(state[0x07], 1);
-  assert.deepEqual(sent.map(hex), ["08 01 07 00", "08 02 07 00"]);
+  assert.deepEqual(sent.map(hex), ["08 02 03 00", "08 01 07 00", "08 02 07 00"]);
   assert.equal(await client.setAngleSnapping(false), false);
   assert.equal(state[0x07], 0);
 

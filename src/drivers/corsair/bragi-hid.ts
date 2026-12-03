@@ -55,9 +55,10 @@ interface StoredLightingLayer {
  * - On the IRONCLAW RGB WIRELESS (0x1b4c), writes have not been checked on
  *   hardware yet, so it stays strictly read-only.
  *
- * ckb-next flips to software mode before reading; this driver never changes the
- * mode, because a mouse left in software mode stops applying its onboard
- * settings until something flips it back.
+ * Status reads never change the operating mode. Hardware lighting updates on
+ * the SCIMITAR RGB ELITE briefly toggle software → hardware mode (`2 → 1`)
+ * inside a protected `try/finally` so firmware reloads the edited onboard
+ * lighting layer and always returns to hardware mode.
  *
  * A request is one output report (the mouse's `packetSize`, 64 or 128 bytes);
  * its answer is the next input report on the same interface with the same
@@ -81,10 +82,12 @@ export class CorsairBragiHidClient {
   private lastLightingLayers: StoredLightingLayer[] = [];
   private lastStaticColor = "#ffffff";
   private lastSpectrumSpeed = 2;
-  /** Current Side keypad (LED 3) colour (`#rrggbb`), or null when turned off. */
+  /** Current Side keypad (LED 3) colour (`#rrggbb`), or null when turned off/unknown. */
   private lastSideColor: string | null = null;
   private lastNonZeroSideColor = "#ffffff";
   private lastActiveStageColor = "#ffffff";
+  /** True after a verified lighting-layer write until `reloadHardwareMode` succeeds. */
+  private pendingLightingReload = false;
 
   constructor(device: HIDDevice) {
     this.device = device;
@@ -156,6 +159,7 @@ export class CorsairBragiHidClient {
       const { slot, mouse } = this.requireWritable("dpi", "DPI");
       assertDpiInRange(dpi, mouse);
       assertDpiInRange(dpiY, mouse);
+      await this.ensureHardwareMode(slot);
       await this.set(corsairBragiEncode.setDpi(slot, "x", dpi, this.packetSize), CORSAIR_BRAGI_PROPERTY.dpiX);
       await this.set(corsairBragiEncode.setDpi(slot, "y", dpiY, this.packetSize), CORSAIR_BRAGI_PROPERTY.dpiY);
       const confirmedX = corsairBragiDecode.reply(await this.get(slot, CORSAIR_BRAGI_PROPERTY.dpiX)).value;
@@ -172,6 +176,7 @@ export class CorsairBragiHidClient {
     return await this.run(async () => {
       await this.open();
       const { slot } = this.requireWritable("angleSnapping", "angle snapping");
+      await this.ensureHardwareMode(slot);
       await this.set(corsairBragiEncode.setAngleSnapping(slot, enabled, this.packetSize), CORSAIR_BRAGI_PROPERTY.angleSnapping);
       const raw = corsairBragiDecode.reply(await this.get(slot, CORSAIR_BRAGI_PROPERTY.angleSnapping)).value;
       const confirmed = corsairBragiDecode.angleSnapping(raw);
@@ -187,6 +192,7 @@ export class CorsairBragiHidClient {
     return await this.run(async () => {
       await this.open();
       const { slot } = this.requireWritable("liftOffDistance", "lift-off distance");
+      await this.ensureHardwareMode(slot);
       await this.set(corsairBragiEncode.setLiftOffDistance(slot, value, this.packetSize), CORSAIR_BRAGI_PROPERTY.liftOffDistance);
       const raw = corsairBragiDecode.reply(await this.get(slot, CORSAIR_BRAGI_PROPERTY.liftOffDistance)).value;
       const confirmed = corsairBragiDecode.liftOffDistance(raw);
@@ -211,6 +217,7 @@ export class CorsairBragiHidClient {
       if (!Number.isInteger(stage) || stage < 0 || stage >= maxStages) {
         throw new Error(`This mouse does not have a DPI stage ${stage + 1}.`);
       }
+      await this.ensureHardwareMode(slot);
       await this.set(corsairBragiEncode.setDpiStage(slot, hwSlot, this.packetSize), CORSAIR_BRAGI_PROPERTY.dpiStage);
       const confirmedSlot = corsairBragiDecode.reply(await this.get(slot, CORSAIR_BRAGI_PROPERTY.dpiStage)).value;
       if (confirmedSlot !== hwSlot) {
@@ -247,6 +254,10 @@ export class CorsairBragiHidClient {
       );
 
       if (!canWriteLayers) {
+        if (next.hardwareZoneId != null) {
+          throw new Error("Onboard lighting layers are unavailable for per-zone Corsair lighting updates.");
+        }
+        await this.ensureHardwareMode(slot);
         const target = resolveBrightnessTarget(next, this.lastBrightness, this.lastNonZeroBrightness);
         await this.writeBrightness(slot, target);
         return;
@@ -258,6 +269,8 @@ export class CorsairBragiHidClient {
       if (isSingleZone && !singleZoneDef) {
         throw new Error(`Unknown Corsair lighting zone ${next.hardwareZoneId}.`);
       }
+
+      await this.ensureHardwareMode(slot);
 
       const explicitBrightnessChange = next.brightness != null && next.brightness !== this.lastBrightness;
       if (explicitBrightnessChange) {
@@ -275,77 +288,126 @@ export class CorsairBragiHidClient {
       // whatever RGB colour was painted into the direct framebuffer (0x0001)
       // before returning to hardware mode.
       if (singleZoneDef?.id === SIDE_KEYPAD_LED_ID) {
+        // Raising or changing brightness while the UI carries the stale "Off"
+        // mode reported at 0 % brightness must preserve `lastSideColor`.
+        if (explicitBrightnessChange && next.mode === "Off") return;
         const nextSideColor = next.mode === "Off"
           ? null
           : (next.color ?? this.lastSideColor ?? this.lastNonZeroSideColor).toLowerCase();
         if (explicitBrightnessChange && nextSideColor === this.lastSideColor) return;
-        await this.stripProfileIndicatorOverride(slot);
-        await this.reloadHardwareMode(slot, nextSideColor);
+        const { backup } = await this.stripProfileIndicatorOverride(slot, true);
+        try {
+          await this.reloadHardwareMode(slot, nextSideColor);
+        } catch (error) {
+          await this.restoreProfileSettingsBackup(slot, backup);
+          throw error;
+        }
         this.lastSideColor = nextSideColor;
         if (nextSideColor && nextSideColor !== "#000000") this.lastNonZeroSideColor = nextSideColor;
         return;
       }
 
-      const targetEntry = singleZoneDef
+      const dedicatedEntry = singleZoneDef && this.lastLightingLayers.length > 1
         ? this.lastLightingLayers.find((entry) => entry.layer.zones.length === 1 && entry.layer.zones[0] === singleZoneDef.id)
-          ?? this.lastLightingLayers[0]!
-        : this.lastLightingLayers[0]!;
+        : undefined;
+      const targetEntry = dedicatedEntry ?? this.lastLightingLayers[0]!;
+      const isSharedSingleZone = singleZoneDef !== undefined && dedicatedEntry === undefined;
 
       const nextLayer = buildUpdatedLayer(
         targetEntry.layer,
         next,
         singleZoneDef ? singleZoneDef.id : null,
+        isSharedSingleZone,
         zoneDefs.map((zone) => zone.id),
         this.lastStaticColor,
         this.lastSpectrumSpeed,
         explicitBrightnessChange,
       );
 
-      // When editing All zones → Static, sync the Side keypad to the same colour
-      // so all 4 zones match. When editing Spectrum or Logo/Scroll/Front, keep
-      // the Side keypad's current colour painted so it never blanks out.
-      const syncSideColor = !isSingleZone && nextLayer.kind === "static" && next.mode === "Static"
-        ? nextLayer.color
-        : this.lastSideColor;
-      const sideChanged = syncSideColor !== this.lastSideColor;
-
       const previousBytes = corsairBragiEncode.lightingLayer(targetEntry.layer);
       const nextBytes = corsairBragiEncode.lightingLayer(nextLayer);
       const layerChanged = !bytesEqual(previousBytes, nextBytes);
-      const strippedIndicator = await this.stripProfileIndicatorOverride(slot);
 
-      if (!layerChanged && !sideChanged && !strippedIndicator) return;
+      // Pure global brightness changes (with no layer change and no pending reload)
+      // should not touch onboard settings resources or alter the Side keypad.
+      if (explicitBrightnessChange && !layerChanged && !this.pendingLightingReload) {
+        return;
+      }
+
+      // When editing All zones → Static, sync the Side keypad to the same colour
+      // so all 4 zones match. When editing Spectrum or Logo/Scroll/Front, keep
+      // the Side keypad's current colour painted when known, and leave LED 3
+      // untouched (`undefined`) when unknown (e.g. a fresh session after 0x0049
+      // was already stripped).
+      const syncSideColor: string | null | undefined = !isSingleZone && nextLayer.kind === "static" && next.mode === "Static"
+        ? nextLayer.color
+        : (this.lastSideColor ?? undefined);
+      const sideChanged = syncSideColor !== undefined && syncSideColor !== this.lastSideColor;
+
+      if (!layerChanged && !sideChanged && !this.pendingLightingReload) return;
+
+      const { backup } = syncSideColor !== undefined
+        ? await this.stripProfileIndicatorOverride(slot, false)
+        : { backup: null };
 
       if (layerChanged) {
         await this.writeResource(slot, targetEntry.resourceId, nextBytes);
         const confirmed = await this.readResource(slot, targetEntry.resourceId);
         if (!confirmed || !bytesEqual(confirmed, nextBytes)) {
+          await this.restoreProfileSettingsBackup(slot, backup);
           throw new Error(`The mouse did not retain the lighting change on resource 0x${hex(targetEntry.resourceId, 4)}.`);
         }
+        targetEntry.layer = nextLayer;
+        if (nextLayer.kind === "static") this.lastStaticColor = nextLayer.color;
+        if (nextLayer.kind === "spectrum") this.lastSpectrumSpeed = nextLayer.speed;
+        this.pendingLightingReload = true;
       }
 
-      await this.reloadHardwareMode(slot, syncSideColor);
-      targetEntry.layer = nextLayer;
-      if (nextLayer.kind === "static") this.lastStaticColor = nextLayer.color;
-      if (nextLayer.kind === "spectrum") this.lastSpectrumSpeed = nextLayer.speed;
-      this.lastSideColor = syncSideColor;
-      if (syncSideColor && syncSideColor !== "#000000") this.lastNonZeroSideColor = syncSideColor;
+      try {
+        await this.reloadHardwareMode(slot, syncSideColor);
+      } catch (error) {
+        if (!layerChanged) await this.restoreProfileSettingsBackup(slot, backup);
+        throw error;
+      }
+      this.pendingLightingReload = false;
+      if (syncSideColor !== undefined) {
+        this.lastSideColor = syncSideColor;
+        if (syncSideColor && syncSideColor !== "#000000") this.lastNonZeroSideColor = syncSideColor;
+      }
     });
   }
 
-  /** Strips `0x0049` from the active profile's `0xd43d` settings resource so firmware never overrides LED 3 to red. */
-  private async stripProfileIndicatorOverride(slot: number): Promise<boolean> {
-    if (this.lastSettingsResourceId === null) return false;
+  /**
+   * Strips `0x0049` from the active profile's `0xd43d` settings resource so
+   * firmware never overrides LED 3 to red. When `required` is true (direct Side
+   * edits), throws if the settings resource cannot be read and parsed.
+   */
+  private async stripProfileIndicatorOverride(slot: number, required: boolean): Promise<{ stripped: boolean; backup: Uint8Array | null }> {
+    if (this.lastSettingsResourceId === null) {
+      if (required) throw new Error("Onboard profile settings are unavailable to verify the Side keypad indicator.");
+      return { stripped: false, backup: null };
+    }
     const raw = await this.readResource(slot, this.lastSettingsResourceId);
-    if (!raw) return false;
+    if (!raw || !corsairBragiDecode.profileSettings(raw)) {
+      if (required) {
+        throw new Error(`Could not read onboard profile settings on resource 0x${hex(this.lastSettingsResourceId, 4)}.`);
+      }
+      return { stripped: false, backup: null };
+    }
     const stripped = corsairBragiEncode.removeProfileSetting(raw, CORSAIR_BRAGI_PROFILE_INDICATOR_COLOR_SETTING);
-    if (!stripped) return false;
+    if (!stripped) return { stripped: false, backup: null };
     await this.writeResource(slot, this.lastSettingsResourceId, stripped);
     const confirmed = await this.readResource(slot, this.lastSettingsResourceId);
     if (!confirmed || !bytesEqual(confirmed, stripped)) {
       throw new Error(`The mouse did not retain the updated profile settings on resource 0x${hex(this.lastSettingsResourceId, 4)}.`);
     }
-    return true;
+    return { stripped: true, backup: raw };
+  }
+
+  /** Best-effort rollback of `0xd43d` when a later Side/lighting step fails after stripping `0x0049`. */
+  private async restoreProfileSettingsBackup(slot: number, backup: Uint8Array | null): Promise<void> {
+    if (!backup || this.lastSettingsResourceId === null) return;
+    await this.writeResource(slot, this.lastSettingsResourceId, backup).catch(() => undefined);
   }
 
   private async writeBrightness(slot: number, target: number): Promise<void> {
@@ -365,16 +427,26 @@ export class CorsairBragiHidClient {
   /**
    * Briefly switches `mode` 2 → 1 so firmware reloads edited onboard lighting
    * while remaining in hardware mode. While in mode 2, paints the direct RGB
-   * framebuffer (`0x0001`) so LED 3 (the 12-button Side keypad) immediately
-   * takes `sideColor` and retains it once back in hardware mode.
+   * framebuffer (`0x0001`) when `sideColor !== undefined` so LED 3 (the
+   * 12-button Side keypad) takes `sideColor` and retains it in hardware mode.
    */
-  private async reloadHardwareMode(slot: number, sideColor: string | null): Promise<void> {
-    await this.set(corsairBragiEncode.setMode(slot, CORSAIR_BRAGI_MODE.software, this.packetSize), CORSAIR_BRAGI_PROPERTY.mode);
+  private async reloadHardwareMode(slot: number, sideColor: string | null | undefined): Promise<void> {
+    let primaryError: unknown = null;
     try {
-      await this.paintDirectSideLed(slot, sideColor);
+      await this.set(corsairBragiEncode.setMode(slot, CORSAIR_BRAGI_MODE.software, this.packetSize), CORSAIR_BRAGI_PROPERTY.mode);
+      if (sideColor !== undefined) {
+        await this.paintDirectSideLed(slot, sideColor);
+      }
       await delay(HARDWARE_RELOAD_DELAY_MS);
+    } catch (error) {
+      primaryError = error;
+      throw error;
     } finally {
-      await this.set(corsairBragiEncode.setMode(slot, CORSAIR_BRAGI_MODE.hardware, this.packetSize), CORSAIR_BRAGI_PROPERTY.mode);
+      try {
+        await this.set(corsairBragiEncode.setMode(slot, CORSAIR_BRAGI_MODE.hardware, this.packetSize), CORSAIR_BRAGI_PROPERTY.mode);
+      } catch (restoreError) {
+        if (primaryError === null) throw restoreError;
+      }
     }
     const mode = corsairBragiDecode.reply(await this.get(slot, CORSAIR_BRAGI_PROPERTY.mode)).value;
     this.lastMode = mode;
@@ -385,12 +457,11 @@ export class CorsairBragiHidClient {
 
   /** Paints the 5-LED direct framebuffer (`0x0001`) on handle 0 so LED 3 takes `sideColor` live. */
   private async paintDirectSideLed(slot: number, sideColor: string | null): Promise<void> {
-    const opened = await this.exchange(
+    await this.exchange(
       corsairBragiEncode.openHandle(slot, CORSAIR_BRAGI_LIGHTING_HANDLE, CORSAIR_BRAGI_RESOURCE.directLighting, this.packetSize),
       CORSAIR_BRAGI_RESOURCE.directLighting,
       "answer",
-    ).then(() => true, () => false);
-    if (!opened) return;
+    );
     try {
       const base = this.lastStaticColor;
       const side = sideColor ?? "#000000";
@@ -609,17 +680,25 @@ export class CorsairBragiHidClient {
     if (profileIds.length === 0) return null;
 
     let activeHeader = null;
+    let unreadableHeader = false;
     for (const profileId of profileIds) {
       const headerData = await this.readResource(slot, profileId);
-      if (!headerData) continue;
+      if (!headerData) {
+        unreadableHeader = true;
+        continue;
+      }
       const header = corsairBragiDecode.profileHeader(headerData);
-      if (!header) continue;
+      if (!header) {
+        unreadableHeader = true;
+        continue;
+      }
       if (!activeHeader || header.activeFlag !== 0) {
         activeHeader = header;
         if (header.activeFlag !== 0) break;
       }
     }
     if (!activeHeader || activeHeader.settingsId === 0) return null;
+    if (unreadableHeader && activeHeader.activeFlag === 0) return null;
 
     const settingsData = await this.readResource(slot, activeHeader.settingsId);
     const parsed = settingsData ? corsairBragiDecode.profileSettings(settingsData) : null;
@@ -722,6 +801,18 @@ export class CorsairBragiHidClient {
       throw new Error("iCUE has the mouse in software mode. Close iCUE before changing settings here.");
     }
     return { slot: this.lastSlot, mouse };
+  }
+
+  /** Confirms the mouse is currently in hardware mode before sending a write. */
+  private async ensureHardwareMode(slot: number): Promise<void> {
+    const mode = await this.value(slot, CORSAIR_BRAGI_PROPERTY.mode);
+    if (mode !== null) this.lastMode = mode;
+    if (mode === CORSAIR_BRAGI_MODE.software) {
+      throw new Error("iCUE has the mouse in software mode. Close iCUE before changing settings here.");
+    }
+    if (mode !== CORSAIR_BRAGI_MODE.hardware) {
+      throw new Error("Could not confirm the Corsair mouse is in hardware mode before writing.");
+    }
   }
 
   /** A property's value, or null when the mouse refuses it or stays silent. */
@@ -862,21 +953,46 @@ function buildLightingZones(
         writeOnly: true,
       };
     }
-    const owner = layers.find((entry) => entry.layer.zones.includes(zoneDef.id))?.layer ?? null;
+    const dedicated = layers.length > 1
+      ? layers.find((entry) => entry.layer.zones.length === 1 && entry.layer.zones[0] === zoneDef.id)?.layer ?? null
+      : null;
+    const owner = dedicated ?? layers.find((entry) => entry.layer.zones.includes(zoneDef.id))?.layer ?? null;
     const lit = brightness > 0 && owner !== null;
+    if (dedicated) {
+      return {
+        zone: zoneDef.name,
+        group: "Zone",
+        hardwareZoneId: index + 1,
+        modes: [...LIGHTING_MODES],
+        mode: !lit ? "Off" : dedicated.kind === "static" ? "Static" : "Spectrum",
+        color: dedicated.kind === "static" ? dedicated.color : fallbackColor,
+        color2: null,
+        colorModes: ["Static"],
+        dualColorModes: [],
+        reactiveModes: ["Spectrum"],
+        speeds: [...CORSAIR_BRAGI_LIGHTING_SPEEDS],
+        speed: dedicated.kind === "spectrum" ? dedicated.speed : fallbackSpeed,
+        brightness,
+        brightnessLevels: [...CORSAIR_BRAGI_BRIGHTNESS_LEVELS],
+      };
+    }
+    // Shared hardware layer (e.g. single 0x6d72 layer covering Logo, Scroll
+    // wheel, and Front): expose only Off / active-effect toggle so editing this
+    // zone never silently overwrites the colour or effect of sibling zones.
+    const sharedMode: MouseLightingMode = primary.kind === "static" ? "Static" : "Spectrum";
     return {
       zone: zoneDef.name,
       group: "Zone",
       hardwareZoneId: index + 1,
-      modes: [...LIGHTING_MODES],
-      mode: !lit ? "Off" : owner.kind === "static" ? "Static" : "Spectrum",
-      color: owner?.kind === "static" ? owner.color : fallbackColor,
+      modes: ["Off", sharedMode],
+      mode: lit ? sharedMode : "Off",
+      color: primary.kind === "static" ? primary.color : fallbackColor,
       color2: null,
-      colorModes: ["Static"],
+      colorModes: [],
       dualColorModes: [],
-      reactiveModes: ["Spectrum"],
-      speeds: [...CORSAIR_BRAGI_LIGHTING_SPEEDS],
-      speed: owner?.kind === "spectrum" ? owner.speed : fallbackSpeed,
+      reactiveModes: [],
+      speeds: [],
+      speed: null,
       brightness,
       brightnessLevels: [...CORSAIR_BRAGI_BRIGHTNESS_LEVELS],
     };
@@ -888,11 +1004,19 @@ function buildUpdatedLayer(
   existing: CorsairBragiLightingLayer,
   next: MouseLighting,
   singleZoneId: number | null,
+  isSharedSingleZone: boolean,
   allZoneIds: readonly number[],
   fallbackColor: string,
   fallbackSpeed: number,
   brightnessOnlyCandidate: boolean,
 ): CorsairBragiLightingLayer {
+  // Brightness-only updates (including raising brightness from 0 % while the
+  // UI carries the stale "Off" mode reported at 0 % brightness) must preserve
+  // existing zone membership and effect settings.
+  if (brightnessOnlyCandidate && next.mode === "Off") {
+    return existing;
+  }
+
   const zones = singleZoneId === null
     ? [...allZoneIds]
     : next.mode === "Off"
@@ -900,6 +1024,14 @@ function buildUpdatedLayer(
       : existing.zones.includes(singleZoneId)
         ? [...existing.zones]
         : [...existing.zones, singleZoneId];
+
+  // For a single zone inside a shared layer, only toggle that zone's
+  // membership without altering the shared colour, opacity, or effect.
+  if (isSharedSingleZone) {
+    return existing.kind === "static"
+      ? { ...existing, zones }
+      : { ...existing, zones };
+  }
 
   if (next.mode === "Off") {
     if (singleZoneId !== null) {

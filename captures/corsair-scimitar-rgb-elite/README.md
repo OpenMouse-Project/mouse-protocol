@@ -75,10 +75,11 @@ It adds the mouse to the Bragi table and reads name, firmware, mode, DPI X/Y, po
 rate, lift-off distance, angle snapping, brightness, active stage, the active onboard
 profile's DPI stages and colours, and its hardware lighting layers. In hardware mode
 (`GET 03` = 1), it writes and verifies via read-back: live DPI X/Y, active DPI stage,
-lift-off distance, angle snapping, global lighting brightness (`0x02`), and hardware
-lighting (`Off`, `Static` `#rrggbb`, `Spectrum` speed `1–3`, and per-zone toggles for
-Logo, Scroll wheel, Front, and Side). Polling rate remains read-only (writing `0x01`
-re-enumerates USB).
+lift-off distance, angle snapping, global lighting brightness (`0x02`), and onboard
+hardware lighting layers (`Off`, `Static` `#rrggbb`, `Spectrum` speed `1–3`, and
+per-zone enablement for Logo, Scroll wheel, and Front). The 12-button Side keypad
+(`0x0001` framebuffer) is write-only and retained in memory without colour read-back.
+Polling rate remains read-only (writing `0x01` re-enumerates USB).
 
 ## Not captured, or not understood
 
