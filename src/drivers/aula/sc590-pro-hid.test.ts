@@ -14,6 +14,7 @@ function mockDevice(productId: number) {
     staleReply: false,
     dropNextDpiReply: false,
     ignoreWrite: false,
+    afterDpiWrite: undefined as ((block: Uint8Array) => void) | undefined,
     commands: [] as number[],
   };
   let request: Uint8Array;
@@ -38,7 +39,10 @@ function mockDevice(productId: number) {
       state.commands.push(command);
       request = data.slice();
       if (!state.ignoreWrite && command === 0x03) state.polling = data[8]!;
-      if (!state.ignoreWrite && command === 0x06) state.dpi = data.slice(8, 8 + length);
+      if (command === 0x06) {
+        if (!state.ignoreWrite) state.dpi = data.slice(8, 8 + length);
+        state.afterDpiWrite?.(state.dpi);
+      }
     },
     async receiveFeatureReport(id: number) {
       assert.equal(id, 6);
@@ -138,6 +142,26 @@ test("SC590 Pro decodes wired settings and verifies targeted writes", async () =
   state.chip = 7;
   assert.equal((await client.readStatus()).ui?.settingsReady, false);
   await assert.rejects(client.setDpi(3300), /Unsupported .* sensor/);
+});
+
+test("SC590 Pro verifies only the requested DPI field after writing", async () => {
+  const { device, state } = mockDevice(0x4000);
+  const client = new AulaSc590ProHidClient(device);
+  state.afterDpiWrite = (block) => { block[1] = 4; };
+  await client.setDpiStageValue(5, 7600);
+  assert.equal(state.dpi[12], 0x2d);
+  assert.equal(state.dpi[1], 4);
+  state.afterDpiWrite = (block) => { block[1] = 5; };
+  await client.setDpi(5900);
+  const status = await client.readStatus();
+  assert.equal(status.dpiStages?.[3], 5900);
+  assert.equal(status.activeDpiStage, 4);
+
+  state.afterDpiWrite = (block) => { block[2] = 10; };
+  await client.setActiveDpiStage(0);
+  assert.equal(state.dpi[1], 1);
+  state.ignoreWrite = true;
+  await assert.rejects(client.setActiveDpiStage(1), /did not match on read-back/);
 });
 
 test("SC590 Pro follows the physical DPI button with the stage's own scale", async () => {

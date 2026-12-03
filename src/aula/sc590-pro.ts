@@ -88,8 +88,8 @@ export function decodeSc590ProDpi(block: Uint8Array) {
   return { active, stages };
 }
 
-/** Update only the requested stage in a caller-owned DPI block. */
-export function setSc590ProStageDpi(block: Uint8Array, stageIndex: number | "active", dpi: number): void {
+/** Update the requested stage in a caller-owned block and return its byte range [start, end). */
+export function setSc590ProStageDpi(block: Uint8Array, stageIndex: number | "active", dpi: number): readonly [number, number] {
   const { active, stages } = decodeSc590ProDpi(block);
   const stage = stageIndex === "active" ? active : stageIndex;
   const { minDpi, maxDpi, stepDpi } = dpiLimits(stage);
@@ -98,14 +98,17 @@ export function setSc590ProStageDpi(block: Uint8Array, stageIndex: number | "act
     || dpi < minDpi || dpi > maxDpi || code === undefined) {
     throw new Error("Invalid AULA SC590 Pro DPI stage or value.");
   }
-  new DataView(block.buffer, block.byteOffset, block.byteLength).setUint16(2 + stage * 2, code, true);
+  const offset = 2 + stage * 2;
+  new DataView(block.buffer, block.byteOffset, block.byteLength).setUint16(offset, code, true);
+  return [offset, offset + 2];
 }
 
-/** Update only the active stage index in a caller-owned DPI block. */
-export function setSc590ProActiveDpiStage(block: Uint8Array, stage: number): void {
+/** Update the active stage index in a caller-owned block and return its byte range [start, end). */
+export function setSc590ProActiveDpiStage(block: Uint8Array, stage: number): readonly [number, number] {
   const { stages } = decodeSc590ProDpi(block);
   if (!Number.isInteger(stage) || stage < 0 || stage >= stages.length) {
     throw new Error("Invalid AULA SC590 Pro DPI stage.");
   }
   block[1] = stage + 1;
+  return [1, 2];
 }

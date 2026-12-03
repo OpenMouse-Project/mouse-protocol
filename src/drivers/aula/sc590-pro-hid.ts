@@ -150,7 +150,7 @@ export class AulaSc590ProHidClient {
     return this.updateDpi((block) => setSc590ProStageDpi(block, "active", dpi));
   }
 
-  private updateDpi(edit: (block: Uint8Array) => void): Promise<void> {
+  private updateDpi(edit: (block: Uint8Array) => readonly [number, number]): Promise<void> {
     return this.run(async () => {
       await this.open();
       if ((await this.readDeviceStatus()).chip !== SC590_PRO_CHIP_3311) {
@@ -158,11 +158,14 @@ export class AulaSc590ProHidClient {
       }
       const before = await this.read(SC590_PRO_COMMAND.readDpi, SC590_PRO_DPI_BLOCK_BYTES);
       const updated = before.slice();
-      edit(updated);
-      if (before.every((byte, index) => byte === updated[index])) return;
+      const [start, end] = edit(updated);
+      const target = updated.subarray(start, end);
+      const matchesTarget = (block: Uint8Array) =>
+        target.every((byte, index) => byte === block[start + index]);
+      if (matchesTarget(before)) return;
       await this.write(SC590_PRO_COMMAND.writeDpi, updated);
       const actual = await this.read(SC590_PRO_COMMAND.readDpi, SC590_PRO_DPI_BLOCK_BYTES);
-      if (!updated.every((byte, index) => byte === actual[index])) {
+      if (!matchesTarget(actual)) {
         throw new Error("AULA SC590 Pro DPI settings did not match on read-back.");
       }
     });
