@@ -1853,9 +1853,10 @@ export class AttackSharkHidClient {
   ): Promise<void> {
     const receiver = this.family === "1d57-x11" && this.isWireless() ? x11ReceiverQueue(this.device.productId) : null;
     const send = () => this.run(async () => {
-      if (receiver) {
-        const wait = receiver.lastWriteAt + gapMs - Date.now();
-        if (wait > 0) await this.delay(wait);
+      // A timer can fire a millisecond early by the wall clock, so wait
+      // again until the whole gap has really passed.
+      for (let wait = receiver ? receiver.lastWriteAt + gapMs - Date.now() : 0; wait > 0; wait = receiver!.lastWriteAt + gapMs - Date.now()) {
+        await this.delay(wait);
       }
       try {
         beforeSend?.();

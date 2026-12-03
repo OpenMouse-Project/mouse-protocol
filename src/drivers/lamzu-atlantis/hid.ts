@@ -793,7 +793,7 @@ export class LamzuAtlantisHidClient {
     const stored = this.decodeDpiStage(await this.readRaw(address, this.dpiStageStride()));
     const confirmed = stored?.x ?? null;
     if (confirmed !== dpi) {
-      throw new Error(`The mouse kept ${confirmed?.toLocaleString() ?? "an unknown DPI"} instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed?.toLocaleString("en-US") ?? "an unknown DPI"} instead of ${dpi.toLocaleString("en-US")}.`);
     }
     const stages = this.lastStatus?.dpiStages?.slice();
     if (stages && stage < stages.length) stages[stage] = confirmed;

@@ -153,7 +153,7 @@ export function steelseriesRival650DpiOptions(): number[] {
 function encodeDpiByte(dpi: number): number {
   if (!Number.isInteger(dpi) || dpi < RIVAL650_DPI_MIN || dpi > RIVAL650_DPI_MAX || (dpi - RIVAL650_DPI_MIN) % RIVAL650_DPI_STEP !== 0) {
     throw new Rival650ProtocolError(
-      `SteelSeries Rival 650 Wireless DPI must be ${RIVAL650_DPI_MIN}–${RIVAL650_DPI_MAX.toLocaleString()} in ${RIVAL650_DPI_STEP} DPI steps.`,
+      `SteelSeries Rival 650 Wireless DPI must be ${RIVAL650_DPI_MIN}–${RIVAL650_DPI_MAX.toLocaleString("en-US")} in ${RIVAL650_DPI_STEP} DPI steps.`,
     );
   }
   return (dpi - RIVAL650_DPI_MIN) / RIVAL650_DPI_STEP;

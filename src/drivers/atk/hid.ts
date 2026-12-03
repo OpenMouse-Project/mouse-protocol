@@ -1089,12 +1089,12 @@ export class AtkHidClient {
     const options = sensor ? atkDpiOptionsForSensor(sensor) : null;
     for (const value of [dpi, dpiY]) {
       if (!Number.isInteger(value) || (options ? !options.includes(value) : value < DPI_MIN || value > DPI_MAX)) {
-        throw new Error(`${value.toLocaleString()} is not a supported DPI value.`);
+        throw new Error(`${value.toLocaleString("en-US")} is not a supported DPI value.`);
       }
     }
     const index = this.stageIndex(await this.read(REGISTER.system, SYSTEM_LENGTH));
     const stage = sensor ? atkPackDpiStageForSensor(sensor, dpi, dpiY) : atkPackDpiStage(dpi, dpiY);
-    if (!stage) throw new Error(`${dpi.toLocaleString()} DPI is not representable by this sensor.`);
+    if (!stage) throw new Error(`${dpi.toLocaleString("en-US")} DPI is not representable by this sensor.`);
     if (this.usesVerifiedR1ProMaxReceiverTransport()) {
       await this.writeR1ProMaxReceiverDpiStage(index, stage);
     } else if (this.usesR1CompxReceiver()) {
@@ -1105,7 +1105,7 @@ export class AtkHidClient {
 
     const confirmed = await this.readDpiStage(index);
     if (confirmed.x !== dpi || confirmed.y !== dpiY) {
-      throw new Error(`The mouse kept ${confirmed.x.toLocaleString()} DPI instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed.x.toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}.`);
     }
     this.patch({ dpi: confirmed.x, dpiY: confirmed.y });
     return confirmed.x;
@@ -1264,10 +1264,10 @@ export class AtkHidClient {
     const sensor = this.sensorKey();
     const options = sensor ? atkDpiOptionsForSensor(sensor) : this.getDpiOptions();
     if (!Number.isInteger(dpi) || !options.includes(dpi)) {
-      throw new Error(`${dpi.toLocaleString()} is not a supported DPI value.`);
+      throw new Error(`${dpi.toLocaleString("en-US")} is not a supported DPI value.`);
     }
     const packed = sensor ? atkPackDpiStageForSensor(sensor, dpi, dpi) : atkPackDpiStage(dpi, dpi);
-    if (!packed) throw new Error(`${dpi.toLocaleString()} DPI is not representable by this sensor.`);
+    if (!packed) throw new Error(`${dpi.toLocaleString("en-US")} DPI is not representable by this sensor.`);
     if (this.usesVerifiedR1ProMaxReceiverTransport()) {
       await this.writeR1ProMaxReceiverDpiStage(index, packed);
     } else if (this.usesR1CompxReceiver()) {
@@ -1278,7 +1278,7 @@ export class AtkHidClient {
 
     const confirmed = await this.readDpiStage(index);
     if (confirmed.x !== dpi || confirmed.y !== dpi) {
-      throw new Error(`The mouse kept ${confirmed.x.toLocaleString()} DPI instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed.x.toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}.`);
     }
     const dpiStages = this.lastStatus?.dpiStages?.slice() ?? [];
     while (dpiStages.length < count) dpiStages.push(dpiStages.at(-1) ?? dpi);

@@ -587,7 +587,7 @@ test("SCIMITAR setDpi writes X and Y, verifies read-back, and validates bounds",
   assert.equal(state[0x22], 1200);
   assert.deepEqual(sent.map(hex), ["08 02 03 00", "08 01 21 00", "08 01 22 00", "08 02 21 00", "08 02 22 00"]);
   assert.ok(sent.every((request) => request.length === 128));
-  const maxStr = (18_000).toLocaleString();
+  const maxStr = (18_000).toLocaleString("en-US");
   await assert.rejects(client.setDpi(99), new RegExp(`100–${maxStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
   await assert.rejects(client.setDpi(18_001), new RegExp(`100–${maxStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
   await assert.rejects(client.setDpi(800, 18_001), new RegExp(`100–${maxStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
@@ -599,7 +599,7 @@ test("SCIMITAR setDpi rejects firmware errors and read-back mismatches", async (
   await assert.rejects(new CorsairBragiHidClient(rejected.device).setDpi(1600), /invalid value/);
 
   const mismatched = scimitar({ ignoreWrites: [0x22] });
-  const dpiStr = (1600).toLocaleString().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const dpiStr = (1600).toLocaleString("en-US").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   await assert.rejects(new CorsairBragiHidClient(mismatched.device).setDpi(1600), new RegExp(`${dpiStr}×800 DPI`));
 });
 
