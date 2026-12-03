@@ -4,6 +4,7 @@ import test from "node:test";
 import { AttackSharkCompxHidClient } from "./compx-hid.ts";
 import { ScyroxHidClient } from "../scyrox/hid.ts";
 import { createSupportedClient, deviceBrand } from "../registry.ts";
+import { SCYROX_HANDSHAKE_KEY, scyroxEncodeHandshake } from "@openmouse/protocol/scyrox";
 
 function device(productId: number, productName: string, vendorId = 0x3554): HIDDevice {
   const collection = {
@@ -16,6 +17,25 @@ function device(productId: number, productName: string, vendorId = 0x3554): HIDD
     featureReports: [],
   } as unknown as HIDCollectionInfo;
   return { vendorId, productId, productName, collections: [collection] } as unknown as HIDDevice;
+}
+
+class HandshakeClient extends AttackSharkCompxHidClient {
+  requestCount = 0;
+  lastRequest: { command: number; address: number; payload: readonly number[] } | null = null;
+
+  constructor(device: HIDDevice, private readonly reply: Uint8Array) {
+    super(device);
+  }
+
+  async identifyForTest(): Promise<void> {
+    await this.identify();
+  }
+
+  protected override async request(command: number, address = 0, payload: readonly number[] = []): Promise<Uint8Array> {
+    this.requestCount += 1;
+    this.lastRequest = { command, address, payload };
+    return this.reply;
+  }
 }
 
 test("Attack Shark CompX profile claims its exact wired name and generic receiver", () => {
@@ -64,6 +84,37 @@ test("the generic Attack Shark receiver does not assume RS3-only DPI or lift-off
   assert.deepEqual(client.getSupportedPollingRates(), [125, 250, 500, 1000, 2000, 4000, 8000]);
 });
 
+test("the receiver handshake identifies the RS3 Ultra and unlocks its exact profile", async () => {
+  const client = new HandshakeClient(
+    device(0xf517, "ATTACK SHARK Mouse"),
+    // request() returns the protocol payload; offsets 4-6 carry CID/MID/type.
+    Uint8Array.of(0x59, 0x7e, 0x47, 0x68, 0x7c, 0x0e, 0x05, 0, 0, 0),
+  );
+
+  await client.identifyForTest();
+
+  assert.deepEqual(client.lastRequest, {
+    command: 0x01,
+    address: 0,
+    payload: scyroxEncodeHandshake(SCYROX_HANDSHAKE_KEY),
+  });
+  assert.equal(client.displayName(), "Attack Shark RS3 Ultra");
+  assert.equal(client.maxDpi(), 52000);
+  assert.equal(client.getDpiOptions().includes(42003), false);
+});
+
+test("an unknown receiver handshake keeps the generic Attack Shark identity", async () => {
+  const client = new HandshakeClient(
+    device(0xf517, "ATTACK SHARK Mouse"),
+    Uint8Array.of(0x59, 0x7e, 0x47, 0x68, 0x3e, 0x05, 0x05, 0, 0, 0),
+  );
+
+  await client.identifyForTest();
+
+  assert.equal(client.displayName(), "Attack Shark Mouse");
+  assert.equal(client.maxDpi(), 50000);
+});
+
 test("Attack Shark keeps the V8S control implementation under its own identity", () => {
   const client = new AttackSharkCompxHidClient(device(0xf517, "ATTACK SHARK Mouse"));
   assert.ok(client instanceof ScyroxHidClient);
@@ -76,3 +127,4 @@ test("Attack Shark keeps the V8S control implementation under its own identity",
   assert.equal(AttackSharkCompxHidClient.prototype.setDpiStageColor, ScyroxHidClient.prototype.setDpiStageColor);
   assert.equal(AttackSharkCompxHidClient.prototype.setProfile, ScyroxHidClient.prototype.setProfile);
 });
+
