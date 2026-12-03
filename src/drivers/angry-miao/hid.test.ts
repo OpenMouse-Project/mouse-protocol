@@ -41,6 +41,8 @@ function fakeDevice(options: {
   replies?: Record<number, number[]>;
   receiverReplies?: Record<number, number[]>;
   status?: number[];
+  /** False for a mouse that ignores options writes, so `D3` keeps answering the old block. */
+  keepsOptions?: boolean;
 }) {
   const usbVersion = new Array(64).fill(0);
   usbVersion.splice(0, 3, CMD.GET_USB_VERSION, 2222 & 0xff, 2222 >> 8);
@@ -72,7 +74,12 @@ function fakeDevice(options: {
       else if (head === 0xf6 || head === 0xfe) { /* relay prelude */ }
       else if (head === 0xfc) last = report(pending);
       else if (options.receiverReplies?.[head]) last = report(options.receiverReplies[head]);
-      else {
+      else if (head === CMD.SET_OPTIONPARAM0 && options.keepsOptions !== false && replies[CMD.GET_OPTIONPARAM0]) {
+        // The mouse keeps the block, so the read-back sees it. A copy, so a test's baseline array stays as read.
+        const held = replies[CMD.GET_OPTIONPARAM0];
+        replies[CMD.GET_OPTIONPARAM0] = Array.from({ length: 64 }, (_, i) => (i < 8 ? held[i] ?? 0 : data[i]));
+        pending = null;
+      } else {
         pending = replies[head] ?? null;
         if (wired) last = report(pending);
       }
@@ -101,8 +108,17 @@ function fakeBluetooth() {
     sendReport: async (_id: number, data: Uint8Array) => {
       sent.push(new Uint8Array(data));
       const key = Buffer.from(data.subarray(0, 2)).toString("hex");
+      if (data[1] === CMD.SET_OPTIONPARAM0) {
+        // The mouse keeps the block, so the `D3` read-back sees it.
+        const readKey = `55${CMD.GET_OPTIONPARAM0.toString(16)}`;
+        const held = Buffer.alloc(65);
+        held.set(Buffer.from(byCommand.get(readKey)!, "hex").subarray(0, 9));
+        held.set(data.subarray(9, 65), 9);
+        byCommand.set(readKey, held.toString("hex"));
+        return;
+      }
       const hex = byCommand.get(key) ?? (data[0] === 0x55 ? key : null);
-      if (hex === null || data[1] === CMD.SET_OPTIONPARAM0) return;
+      if (hex === null) return;
       const out = new Uint8Array(65);
       out.set(Buffer.from(hex, "hex"));
       queueMicrotask(() => listeners.forEach((listener) => listener({ reportId: 6, data: new DataView(out.buffer) })));
@@ -142,8 +158,9 @@ describe("AngryMiaoHidClient", () => {
     assert.equal(sent.some((report) => report[1] === AM30_GET_USB_VERSION), false, "AD is a cable read");
 
     await client.setSleepTimeout(300);
-    const write = sent.at(-1)!;
+    const write = sent.findLast((report) => report[1] === CMD.SET_OPTIONPARAM0)!;
     assert.deepEqual([write[0], write[1]], [0x55, CMD.SET_OPTIONPARAM0]);
+    assert.equal(sent.at(-1)![1], CMD.GET_OPTIONPARAM0, "the write is read back");
     assert.deepEqual([...write.subarray(1 + 40, 1 + 46)], [0x2c, 0x01, 0x2c, 0x01, 0x3c, 0x00], "only the Bluetooth timer changes");
   });
 
@@ -244,11 +261,17 @@ describe("AngryMiaoHidClient", () => {
     const client = new AngryMiaoHidClient(device);
     await client.readStatus();
     const lastWrite = () => sent.filter((report) => report[0] === CMD.SET_OPTIONPARAM0).at(-1)!;
-    const changed = (write: Uint8Array) => [...write.keys()].filter((i) => i >= 8 && write[i] !== option0[i]);
+    // The mouse keeps each write, so a change is measured against the block it held just before.
+    let held = option0;
+    const step = async (run: () => Promise<unknown>) => {
+      held = [...await client.getOptionParam0()];
+      await run();
+      return lastWrite();
+    };
+    const changed = (write: Uint8Array) => [...write.keys()].filter((i) => i >= 8 && write[i] !== held[i]);
 
     // Captured: 1000 -> 8000 Hz kept the 10 ms stop as USB 15, 2.4G 15, Bluetooth 3.
-    await client.setPollingRate(8000);
-    let write = lastWrite();
+    let write = await step(() => client.setPollingRate(8000));
     assert.equal(write[7], 0xac);
     assert.deepEqual(
       [write[OPT0_REPORT_RATE], write[OPT0_DEBOUNCE], write[OPT0_DEBOUNCE_24G], write[OPT0_DEBOUNCE_BT]],
@@ -258,8 +281,8 @@ describe("AngryMiaoHidClient", () => {
     assert.deepEqual([write[17], write[18]], [0, 0], "bytes 17/18 stay as read");
 
     // 5 ms is gear 5: raw 2 at 1000 Hz on every link.
-    assert.equal(await client.setDebounceTime(5), 5);
-    write = lastWrite();
+    await client.setPollingRate(1000);
+    write = await step(() => client.setDebounceTime(5));
     assert.deepEqual([write[OPT0_DEBOUNCE], write[OPT0_DEBOUNCE_24G], write[OPT0_DEBOUNCE_BT]], [2, 2, 2]);
     assert.deepEqual(changed(write), [OPT0_DEBOUNCE, OPT0_DEBOUNCE_24G, OPT0_DEBOUNCE_BT]);
     assert.equal(await client.setDebounceTime(7), 5, "snaps to the nearest slider stop");
@@ -270,17 +293,16 @@ describe("AngryMiaoHidClient", () => {
     await client.setRippleControl(true);
     assert.equal(lastWrite()[OPT0_FLAGS], 1);
 
-    await client.setMotionSync(true);
-    assert.deepEqual(changed(lastWrite()), [63]);
+    write = await step(() => client.setMotionSync(true));
+    assert.deepEqual(changed(write), [63]);
     assert.equal(lastWrite()[63], 1);
 
     // The vendor's lighting panel writes one colour into both RGB slots.
-    await client.setLighting({ mode: "Static", color: "#d0021b" });
-    write = lastWrite();
+    write = await step(() => client.setLighting({ mode: "Static", color: "#d0021b" }));
     assert.deepEqual([...write.subarray(54, 61)], [0xd0, 0x02, 0x1b, 0xd0, 0x02, 0x1b, 1]);
     assert.deepEqual(changed(write), [54, 55, 56, 57, 58, 59, 60]);
-    await client.setLighting({ mode: "Off", color: "#d0021b" });
-    assert.deepEqual(changed(lastWrite()), [], "off keeps the colours; baseline is off");
+    write = await step(() => client.setLighting({ mode: "Off", color: "#d0021b" }));
+    assert.deepEqual(changed(write), [60], "off clears the switch and keeps the colours");
     await assert.rejects(client.setLighting({ zone: "Receiver", mode: "Static", color: "#ffffff" }), /receiver/);
 
     // Captured from the vendor app: 1600 -> 3200 DPI (stage 3 -> 4) and back.
@@ -294,9 +316,8 @@ describe("AngryMiaoHidClient", () => {
     const vendor = capture("cable-vendor-writes.json");
     const bytes = (hex: string) => [...Buffer.from(hex, "hex")];
     const write = (change: string) => bytes(vendor.writes.find((w: { change: string }) => w.change === change).hex);
-    // The device answers with the block it holds, so after each write, read back what was written.
+    // The fake keeps each options write, as the mouse does, so the next change starts from it.
     const option0 = bytes(vendor.reads.option0);
-    const hold = (block: number[]) => option0.splice(0, 64, CMD.GET_OPTIONPARAM0, ...block.slice(1, 7), 0x2c, ...block.slice(8));
     const { device, sent } = fakeDevice({ ids: WIRED, replies: {
       [CMD.GET_DPI]: bytes(vendor.reads.dpi),
       [CMD.GET_OPTIONPARAM0]: option0,
@@ -320,9 +341,8 @@ describe("AngryMiaoHidClient", () => {
     ];
     for (const [change, run] of steps) {
       await run();
-      const last = [...sent.at(-1)!];
+      const last = [...sent.findLast((report) => [CMD.SET_OPTIONPARAM0, CMD.SET_DPI, CMD.SET_KEYMATRIX].includes(report[0]))!];
       assert.deepEqual(last, write(change), change);
-      if (last[0] === CMD.SET_OPTIONPARAM0) hold(last);
     }
   });
 
@@ -642,7 +662,8 @@ describe("AngryMiaoHidClient", () => {
     const beforeWrite = sent.length;
     await client.setMotionSync(true);
     const writeHeads = sent.slice(beforeWrite).map((report) => report[0]).filter((head) => head !== 0xf7);
-    assert.deepEqual(writeHeads.slice(-3), [0xf6, 0xfe, CMD.SET_OPTIONPARAM0], "writes get the same prelude");
+    const writeAt = writeHeads.indexOf(CMD.SET_OPTIONPARAM0);
+    assert.deepEqual(writeHeads.slice(writeAt - 2, writeAt + 1), [0xf6, 0xfe, CMD.SET_OPTIONPARAM0], "writes get the same prelude");
 
     const beforeLight = sent.length;
     await client.setLighting({ zone: "Receiver", mode: "Breathing single", color: "#d0021b", speed: 3, brightness: 50 });
@@ -723,6 +744,20 @@ describe("AngryMiaoHidClient", () => {
     assert.equal(status.status === "fulfilled" && status.value.ui?.settingsReady, false);
     assert.equal(change.status, "rejected");
     assert.equal(sent.some((report) => report[0] === CMD.SET_OPTIONPARAM0), false);
+  });
+
+  it("reads every options change back and fails when the mouse does not keep it", async () => {
+    const reads = capture("cable-reads.json");
+    const { device, sent } = fakeDevice({ ids: WIRED, keepsOptions: false, replies: {
+      [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
+      [CMD.GET_OPTIONPARAM0]: [...Buffer.from(reads.replies.option0, "hex")],
+    } });
+    const client = new AngryMiaoHidClient(device);
+    await client.readStatus();
+    await assert.rejects(client.setMotionSync(true), /did not keep the change: options byte 63/);
+    const heads = sent.map((report) => report[0]);
+    assert.equal(heads.at(-1), CMD.GET_OPTIONPARAM0, "D3 read after the write");
+    assert.equal(heads.at(-2), CMD.SET_OPTIONPARAM0);
   });
 
   it("keeps both of two settings changes sent back to back", async () => {

@@ -431,6 +431,12 @@ export class AngryMiaoHidClient {
       block[i] = (typeof value === "function" ? value(current[i], current) : value) & 0xff;
     }
     await this.sendWrite(block);
+    // Read the block back, as the maintainer asked: the mouse reports every byte this setter changed.
+    const kept = await this.getOptionParam0();
+    const lost = Object.keys(overrides).map(Number).find((i) => kept[i] !== block[i]);
+    if (lost !== undefined) {
+      throw new Error(`The mouse did not keep the change: options byte ${lost} reads ${kept[lost]}, not ${block[lost]}.`);
+    }
   }
 
   // ── Settings ──────────────────────────────────────────────────────────────
