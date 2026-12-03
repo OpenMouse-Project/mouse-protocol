@@ -1,3 +1,4 @@
+import { LogitechReceiverTimeoutError, type LogitechReceiverEndpoint } from "./shared-receiver.ts";
 import type { MouseLighting, MouseStatus } from "../mouse-types.ts";
 import { LOGITECH_BLUETOOTH_FILTERS, LOGITECH_RECEIVER_FILTERS, LOGITECH_RECEIVER_PRODUCT_IDS } from "../vendors.ts";
 import {
@@ -581,7 +582,7 @@ export class LogitechHidppClient {
 
   readonly device: HIDDevice;
 
-  constructor(device: HIDDevice) {
+  constructor(device: HIDDevice, private readonly receiver?: LogitechReceiverEndpoint) {
     this.device = device;
   }
 
@@ -636,6 +637,11 @@ export class LogitechHidppClient {
     excluded?: ReadonlySet<number>,
     priorAnsweredWithoutSensor = false,
   ): Promise<void> {
+    if (this.receiver) {
+      if (excluded?.has(this.receiver.slot)) throw new NotAMouseError(this.device.productName);
+      this.resolvedDeviceIndex = this.receiver.slot;
+      return;
+    }
     if (this.resolvedDeviceIndex !== null) return;
     const receiverAttached = KNOWN_RECEIVER_PRODUCT_IDS.has(this.device.productId);
     const candidates = hidppDeviceIndexCandidates(receiverAttached)
@@ -3050,8 +3056,8 @@ export class LogitechHidppClient {
   }
 
   private async open(): Promise<void> {
-    await this.bindBoltIoDevice();
-    const devices = new Set<HIDDevice>([this.device, this.reportDevice]);
+    if (!this.receiver) await this.bindBoltIoDevice();
+    const devices = this.receiver ? [this.receiver] : new Set<HIDDevice>([this.device, this.reportDevice]);
     for (const device of devices) {
       if (!device.opened) {
         await device.open();
@@ -3646,7 +3652,10 @@ export class LogitechHidppClient {
     // on it fails before reaching the receiver. Lightspeed and wired mice with
     // the short collection keep the short form for the three-parameter path
     // they were verified with; longer payloads still go through requestLong.
-    if (this.isBoltReceiver || this.isBluetooth || !hasHidppShortCollection(this.reportDevice)) {
+    const shortAvailable = this.receiver
+      ? this.receiver.receiver.supportsReport(SHORT_REPORT_ID)
+      : hasHidppShortCollection(this.reportDevice);
+    if (this.isBoltReceiver || this.isBluetooth || !shortAvailable) {
       return this.requestLong(featureIndex, functionId, parameters, options.timeoutMs);
     }
     if (parameters.length > 3) {
@@ -3661,6 +3670,7 @@ export class LogitechHidppClient {
       parameters[1] ?? 0,
       parameters[2] ?? 0,
     ]);
+    if (this.receiver) return this.requestReceiver(SHORT_REPORT_ID, report, options.timeoutMs);
     const response = this.waitForResponse(featureIndex, functionId, options.timeoutMs);
     // Keep the timeout rejection observed even when sendReport itself fails
     // (for example, when a browser selected a protected mouse collection).
@@ -3684,10 +3694,24 @@ export class LogitechHidppClient {
     report[1] = featureIndex;
     report[2] = withSoftwareId(functionId);
     report.set(parameters, 3);
+    if (this.receiver) return this.requestReceiver(LONG_REPORT_ID, report, timeoutMs);
     const response = this.waitForResponse(featureIndex, functionId, timeoutMs);
     void response.catch(() => undefined);
     await this.reportDevice.sendReport(LONG_REPORT_ID, report);
     return await response;
+  }
+
+  private async requestReceiver(
+    reportId: number,
+    report: Uint8Array<ArrayBuffer>,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+  ): Promise<Uint8Array> {
+    try {
+      return await this.receiver!.request(reportId, report, timeoutMs);
+    } catch (error) {
+      if (error instanceof LogitechReceiverTimeoutError) throw new HidppTimeoutError(error.message);
+      throw error;
+    }
   }
 
   private waitForResponse(
