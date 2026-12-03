@@ -788,9 +788,10 @@ export class RedragonM719ProHidClient {
     };
     return await this.serialized(async () => {
       await this.requireReady();
-      // Preserve omitted fields: read current M913 color/brightness/speed.
-      const currentRaw = await this.readEeprom(0x54, 8).catch(() => new Uint8Array(8));
-      const currentSpeed = await this.readEeprom(0x5c, 1).catch(() => new Uint8Array());
+      // Preserve omitted fields: read current M913 color/brightness/speed. A failed
+      // read stops here rather than writing made-up values over the stored ones.
+      const currentRaw = await this.readEeprom(0x54, 8);
+      const currentSpeed = await this.readEeprom(0x5c, 1);
       const currentColor = { r: (currentRaw[0] ?? 0xff) & 0xff, g: (currentRaw[1] ?? 0) & 0xff, b: (currentRaw[2] ?? 0) & 0xff };
       const currentBrightness = Math.round((currentRaw[6] ?? 255) / 2.55);
       const color = lighting.color ? hexToRgb(lighting.color) : currentColor;
