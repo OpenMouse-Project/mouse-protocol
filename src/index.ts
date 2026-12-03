@@ -53,6 +53,7 @@ export * as thermaltake from "./thermaltake/index.js";
 export * as coolermaster from "./coolermaster/index.js";
 export * as redgear from "./redgear/index.ts";
 export * as ajazz from "./ajazz/index.js";
+export * as angryMiao from "./angry-miao/index.js";
 export * as scyrox from "./scyrox/index.js";
 export * as zaopin from "./zaopin/index.js";
 export * as roccat from "./roccat/index.js";
