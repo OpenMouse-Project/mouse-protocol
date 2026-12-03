@@ -30,17 +30,17 @@
       30000
     ],
     "activeDpiStage": 3,
-    "batteryPercent": 87,
+    "batteryPercent": 77,
     "batteryState": "Discharging",
     "firmware": [
-      "SoC 0x0318",
+      "Mouse SoC 0x0318",
       "Receiver USB 0x0008",
       "Receiver RF 0xf0",
       "Receiver LED 0x0109",
       "PixArt PAW3950"
     ],
     "liftOffDistance": "Medium",
-    "driverFamily": "gearhub",
+    "driverFamily": "angry-miao",
     "deviceMode": null,
     "collectionsSummary": "interfaces 0xFFFF:0x0002",
     "signalStrength": null,
@@ -71,7 +71,7 @@
       "key": "driver",
       "label": "Driver identification",
       "status": "pass",
-      "detail": "Angry Miao gearhub"
+      "detail": "Angry Miao angry-miao"
     },
     {
       "key": "dpi",
@@ -89,13 +89,13 @@
       "key": "battery",
       "label": "Battery read-back",
       "status": "pass",
-      "detail": "87%"
+      "detail": "77%"
     },
     {
       "key": "firmware",
       "label": "Firmware read-back",
       "status": "pass",
-      "detail": "SoC 0x0318, Receiver USB 0x0008, Receiver RF 0xf0, Receiver LED 0x0109, PixArt PAW3950"
+      "detail": "Mouse SoC 0x0318, Receiver USB 0x0008, Receiver RF 0xf0, Receiver LED 0x0109, PixArt PAW3950"
     },
     {
       "key": "liftOff",
@@ -125,7 +125,7 @@
       "key": "sampling",
       "label": "Polling rate sampling",
       "status": "skip",
-      "detail": "avg 224 Hz vs reported 8000 Hz — dropout or rate mismatch detected, so the sample is not counted as a failure."
+      "detail": "avg 177 Hz vs reported 8000 Hz — dropout or rate mismatch detected, so the sample is not counted as a failure."
     },
     {
       "key": "flashWrite",
@@ -135,9 +135,9 @@
     }
   ],
   "verdict": "pass",
-  "durationMs": 39962.799999952316,
-  "runAt": "2026-12-03T05:55:24.179Z",
-  "build": "BETA · v2.0.1471",
+  "durationMs": 39594.90000009537,
+  "runAt": "2026-12-03T08:24:25.489Z",
+  "build": "BETA · v2.0.1472",
   "supportedPage": {
     "listed": false,
     "status": null,
