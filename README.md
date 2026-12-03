@@ -87,9 +87,10 @@ checklist.
 | Zaunkoenig | `@openmouse/protocol/zaunkoenig` |
 
 The Attack Shark RS3 Ultra appears under the CompX vendor id `0x3554` and uses
-its own Attack Shark identity with the shared V8S/CompX controls. The receiver
-shows a generic product name, so its model remains unconfirmed. Its current
-verification scope is documented in [docs/attackshark-rs3-ultra.md](docs/attackshark-rs3-ultra.md).
+its own Attack Shark identity with the shared V8S/CompX controls. Its receiver
+reports a generic product name, but the CompX identity handshake identifies
+the paired RS3 Ultra. Its verification scope is documented in
+[docs/attackshark-rs3-ultra.md](docs/attackshark-rs3-ultra.md).
 
 An exported protocol means OpenMouse implements that wire format. It does not
 claim every mouse from that brand works. When a catalog provides a `verified`
