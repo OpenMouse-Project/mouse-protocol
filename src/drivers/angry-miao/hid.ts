@@ -742,8 +742,9 @@ export class AngryMiaoHidClient {
     try { receiverLight = await this.readReceiverLight(); } catch { /* Optional: the zone stays hidden. */ }
     const firmware = await this.readReceiverFirmware();
     const spareBattery = am30DecodeSpareBattery(receiverStatus);
-    const { brand, model } = ANGRY_MIAO_INFINITY_PROFILE;
-    const name = `${brand} ${model}`;
+    const { brand } = ANGRY_MIAO_INFINITY_PROFILE;
+    // No mouse answers, so the receiver gets its own name instead of the mouse's.
+    const name = `${brand} Receiver`;
     return {
       brand,
       name,

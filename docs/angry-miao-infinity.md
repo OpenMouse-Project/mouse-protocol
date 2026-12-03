@@ -88,7 +88,8 @@ The receiver answers some commands itself, with no relay:
   the receiver versions instead: `Receiver USB 0x0008`, `Receiver RF 0xf0` and
   `Receiver LED 0x0109`.
 - When `F7` byte 4 is not 0, OpenMouse shows only the receiver (firmware, light
-  and spare battery) and sends nothing to the mouse.
+  and spare battery) and sends nothing to the mouse. The driver names it
+  "Angry Miao Receiver" until the mouse answers again.
 
 ## Settings
 
