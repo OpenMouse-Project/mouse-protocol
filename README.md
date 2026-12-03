@@ -41,6 +41,7 @@ checklist.
 | --- | --- |
 | A4Tech Bloody R36 Ultra | `@openmouse/protocol/a4tech` |
 | AJAZZ | `@openmouse/protocol/ajazz` |
+| Angry Miao | `@openmouse/protocol/angry-miao` |
 | ATK | `@openmouse/protocol/atk` |
 | Corsair | `@openmouse/protocol/corsair` |
 | Dareu | `@openmouse/protocol/dareu` |

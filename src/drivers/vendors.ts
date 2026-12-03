@@ -37,6 +37,7 @@ import {
   GEARHUB_PRODUCTS,
   GEARHUB_VENDOR_ID,
 } from "@openmouse/protocol/gearhub";
+import { ANGRY_MIAO_PRODUCTS, ANGRY_MIAO_VENDOR_ID } from "@openmouse/protocol/angry-miao";
 import { GWOLVES_PRODUCTS } from "./gwolves/products.ts";
 import { LAMZU_INCA_PRODUCTS, LAMZU_INCA_VENDOR_ID } from "@openmouse/protocol/lamzu";
 import {
@@ -924,6 +925,11 @@ export const GEARHUB_HID_FILTERS: HIDDeviceFilter[] = [...GEARHUB_PRODUCTS.entri
   }),
 );
 
+/** Angry Miao mice and receivers, on Yichip's shared vendor id. */
+export const ANGRY_MIAO_HID_FILTERS: HIDDeviceFilter[] = [...ANGRY_MIAO_PRODUCTS].map(
+  ([productId, { usagePage, usage }]) => ({ vendorId: ANGRY_MIAO_VENDOR_ID, productId, usagePage, usage }),
+);
+
 // Corsair NXP-family mice answer on the interface whose collection is usage
 // page 0xffc2, usage 4 (64-byte feature reports on id 0). MI_00 also carries
 // an 0xffc2 collection (usage 3) that never answers, so the usage is required
@@ -1189,6 +1195,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...LOGITECH_RECEIVER_FILTERS,
   ...LOGITECH_BLUETOOTH_FILTERS,
   ...GEARHUB_HID_FILTERS,
+  ...ANGRY_MIAO_HID_FILTERS,
   // Fantech mice use vendor usage page 0xFFFF, usage 0x02 for configuration.
   { vendorId: VENDOR_ID.fantech, usagePage: 0xffff, usage: 0x02 },
   ...WALLHACK_HID_FILTERS,

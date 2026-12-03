@@ -278,6 +278,10 @@ const NAMED_PROBES = [
     productName: "USB Gaming Mouse",
     collections: [collection(0x0b, 0, { feature: [4, 6] })],
   },
+  // Angry Miao is claimed by name: other brands reuse both product ids.
+  { vendorId: 0x3151, productId: 0x402a, productName: "Angry Miao Infinity", collections: [collection(0xffff, 0x02)] },
+  { vendorId: 0x3151, productId: 0x5007, productName: "AM INFINITY 8K MOUSE", collections: [collection(0xffff, 0x02)] },
+  { vendorId: 0x3151, productId: 0x402c, productName: "AM INFINITY BT MOUSE", collections: [collection(0xff55, 0x0202)] },
 ] as const;
 
 function claimsFor(
@@ -381,7 +385,9 @@ test("every product id offered in the picker has a driver", () => {
   for (const filter of SUPPORTED_HID_FILTERS) {
     const { vendorId, productId } = filter;
     if (vendorId === undefined || productId === undefined) continue;
-    const claimed = SHAPES.some((collections) => claimsFor(vendorId, productId, collections).length > 0);
+    const claimed = SHAPES.some((collections) => claimsFor(vendorId, productId, collections).length > 0)
+      || NAMED_PROBES.some((named) => named.vendorId === vendorId && named.productId === productId
+        && claimsFor(vendorId, productId, [...named.collections], named.productName).length > 0);
     if (!claimed) orphans.push(`vid 0x${vendorId.toString(16)} pid 0x${productId.toString(16)}`);
   }
   assert.deepEqual(
