@@ -231,7 +231,10 @@ export class AngryMiaoHidClient {
 
   /** One mouse command and its reply, relayed on 2.4 GHz. */
   async command(bytes: readonly number[], opts: { echoes?: boolean } = {}): Promise<Uint8Array> {
-    return this.enqueue(() => this.exchange(bytes, opts.echoes ?? true));
+    // Copied now, so a caller that reuses its array cannot change a command still waiting in the queue.
+    const request = [...bytes];
+    const echoes = opts.echoes ?? true;
+    return this.enqueue(() => this.exchange(request, echoes));
   }
 
   /** The body of `command`. Call it only from a task that already holds the queue. */

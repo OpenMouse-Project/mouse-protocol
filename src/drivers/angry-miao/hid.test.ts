@@ -697,6 +697,20 @@ describe("AngryMiaoHidClient", () => {
     assert.equal(sent.filter((report) => report[0] === CMD.SET_OPTIONPARAM0).length, 1);
   });
 
+  it("sends the command it was given, even if the caller changes its array afterwards", async () => {
+    const reads = capture("cable-reads.json");
+    const { device, sent } = fakeDevice({ ids: WIRED, replies: {
+      [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
+    } });
+    const client = new AngryMiaoHidClient(device);
+    const busy = client.command([CMD.GET_DPI]);
+    const request = [0x85];
+    const queued = client.command(request);
+    request[0] = CMD.GET_USB_VERSION;
+    await Promise.all([busy, queued]);
+    assert.deepEqual(sent.map((report) => report[0]), [CMD.GET_DPI, 0x85]);
+  });
+
   it("retries an unanswered relayed command three times, then releases the receiver", async () => {
     const { device, sent } = fakeDevice({ ids: RECEIVER });
     await assert.rejects(new AngryMiaoHidClient(device).command([0xd6]), /not answered/);
