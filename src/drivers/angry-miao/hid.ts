@@ -789,19 +789,26 @@ export class AngryMiaoHidClient {
     await this.open();
     this.lastKeyMatrix = null;
     this.firmwareCode = null;
-    this.deviceId = null;
-    this.resolvedProfile = null;
+    // The last verified id stays until `8F` answers again, so a write made during this read still goes out.
     let receiverStatus: Uint8Array | null = null;
     if (this.transport === "dongle") {
       receiverStatus = await this.readReceiverStatus();
-      if (receiverStatus[AM30_STATUS_MOUSE_OFFLINE] !== 0) return this.receiverOnlyStatus(receiverStatus);
+      if (receiverStatus[AM30_STATUS_MOUSE_OFFLINE] !== 0) {
+        // The mouse is absent, so nothing it reported earlier holds any more.
+        this.deviceId = null;
+        this.resolvedProfile = null;
+        this.profileConfirmed = false;
+        return this.receiverOnlyStatus(receiverStatus);
+      }
     }
     // Read first: `D0` and `50` take the profile index.
     let profile: number | null = null;
     try { profile = await this.readProfile(); } catch { /* Optional: the profile selector stays hidden. */ }
     this.profileConfirmed = profile !== null;
     if (profile !== null) this.currentProfile = profile;
-    try { this.deviceId = await this.getDeviceId(); } catch { /* Unknown: settings stay read-only. */ }
+    let deviceId: number | null = null;
+    try { deviceId = await this.getDeviceId(); } catch { /* Unknown: settings stay read-only. */ }
+    this.deviceId = deviceId;
     this.resolvedProfile = this.deviceId === null ? null : ANGRY_MIAO_PROFILES.get(this.deviceId) ?? null;
     const model = this.profile;
     const name = this.resolvedProfile

@@ -579,6 +579,21 @@ describe("AngryMiaoHidClient", () => {
     assert.equal(sent.some((report) => report[0] === CMD.SET_OPTIONPARAM0 || report[0] === CMD.SET_DPI), false);
   });
 
+  it("accepts a settings change while a status read is running", async () => {
+    const reads = capture("cable-reads.json");
+    const { device, sent } = fakeDevice({ ids: WIRED, replies: {
+      [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
+      [CMD.GET_OPTIONPARAM0]: [...Buffer.from(reads.replies.option0, "hex")],
+    } });
+    const client = new AngryMiaoHidClient(device);
+    await client.readStatus();
+    // A background poll starts, then the user changes a setting before it finishes.
+    const poll = client.readStatus();
+    assert.equal(await client.setMotionSync(true), true);
+    assert.equal((await poll).ui?.settingsReady, true);
+    assert.equal(sent.filter((report) => report[0] === CMD.SET_OPTIONPARAM0).length, 1);
+  });
+
   it("retries an unanswered relayed command three times, then releases the receiver", async () => {
     const { device, sent } = fakeDevice({ ids: RECEIVER });
     await assert.rejects(new AngryMiaoHidClient(device).command([0xd6]), /not answered/);
