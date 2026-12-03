@@ -214,8 +214,6 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   // product ids so it cannot shadow Fantech's own hardware. The client
   // identifies the specific model from the device id after connecting; the
   // registry label is the M5 Pro's brand (the fallback identity).
-  // Angry Miao reuses Yichip product ids (cable, receiver and the AJ179 PRO's
-  // Bluetooth id); its own driver claims them by name, so these two step aside.
   { brand: "Lingbao", supports: (device) => GearHubHidClient.isSupported(device) && !AngryMiaoHidClient.isSupported(device), create: (device) => new GearHubHidClient(device), score: () => 7 },
   { brand: "Angry Miao", supports: (device) => AngryMiaoHidClient.isSupported(device), create: (device) => new AngryMiaoHidClient(device), score: () => 7 },
   { brand: "Fantech", supports: (device) => FantechHidClient.isSupported(device) && !AngryMiaoHidClient.isSupported(device), create: (device) => new FantechHidClient(device), score: () => 5 },
