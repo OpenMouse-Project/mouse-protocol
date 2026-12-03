@@ -138,7 +138,8 @@ test("a receiver that never replies times out", async () => {
   const { device } = fakeDevice({ silent: true });
   const status = await new EightBitDoHidClient(device).readStatus();
   assert.equal(status.dpi, 0);
-  assert.match(status.ui?.statusNote ?? "", /asleep/);
+  // Not the asleep note: moving the mouse does not fix a silent receiver.
+  assert.match(status.ui?.statusNote ?? "", /receiver did not answer/);
 });
 
 /**
@@ -273,6 +274,15 @@ test("readStatus retries a settings read the mouse misses", async () => {
   const status = await new EightBitDoHidClient(device).readStatus();
   assert.equal(status.pollingRateHz, 500);
   assert.equal(status.ui?.settingsReady, true);
+});
+
+test("concurrent stage edits each keep their change", async () => {
+  const { device, state } = statefulDevice();
+  const client = new EightBitDoHidClient(device);
+  // Each one rewrites the whole table, so interleaved they would undo each other.
+  assert.deepEqual(await Promise.all([client.setDpiStageValue(0, 900), client.setDpiStageValue(5, 6000)]), [900, 6000]);
+  assert.deepEqual(state.tables[0], [900, 1200, 1600, 2400, 3200, 6000]);
+  assert.deepEqual(state.tables[1], [900, 1200, 1600, 2400, 3200, 6000]);
 });
 
 test("a read the mouse misses right after a stage change is retried", async () => {
