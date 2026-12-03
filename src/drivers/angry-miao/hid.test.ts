@@ -44,7 +44,9 @@ function fakeDevice(options: {
 }) {
   const usbVersion = new Array(64).fill(0);
   usbVersion.splice(0, 3, CMD.GET_USB_VERSION, 2222 & 0xff, 2222 >> 8);
-  const replies: Record<number, number[]> = { [CMD.GET_USB_VERSION]: usbVersion, ...options.replies };
+  // `85`: the first profile is active.
+  const profile = [0x85, 0, 0, 0, 0, 0, 0, 0x7a];
+  const replies: Record<number, number[]> = { [CMD.GET_USB_VERSION]: usbVersion, [0x85]: profile, ...options.replies };
   const wired = options.ids.productId === WIRED.productId;
   const sent: Uint8Array[] = [];
   const report = (bytes: number[] | null) => {
@@ -434,15 +436,24 @@ describe("AngryMiaoHidClient", () => {
     await assert.rejects(client.setProfile(3), /profiles 1 to 2/);
   });
 
-  it("hides the profile selector when 85 is not answered", async () => {
+  it("hides the profile selector and keeps button mappings read-only when 85 is not answered", async () => {
     const reads = capture("cable-reads.json");
-    const { device } = fakeDevice({ ids: WIRED, replies: {
+    const { device, sent } = fakeDevice({ ids: WIRED, replies: {
       [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
       [CMD.GET_OPTIONPARAM0]: [...Buffer.from(reads.replies.option0, "hex")],
+      [CMD.GET_KEYMATRIX]: [...Buffer.from(reads.replies.keyMatrix, "hex")],
+      // An empty reply reads as 64 zeros, which the driver treats as unanswered.
+      [0x85]: [],
     } });
-    const status = await new AngryMiaoHidClient(device).readStatus();
+    const client = new AngryMiaoHidClient(device);
+    const status = await client.readStatus();
     assert.equal(status.activeProfile, null);
     assert.equal(status.profileCount, undefined);
+    assert.equal(status.buttonMappings, undefined, "the first profile's map may not be the active one");
+    assert.equal(sent.some((report) => report[0] === CMD.GET_KEYMATRIX), false);
+    await assert.rejects(client.setButtonMapping("Back", "Forward"), /active profile is unknown/);
+    await assert.rejects(client.resetButtonMappings(), /active profile is unknown/);
+    assert.equal(sent.some((report) => report[0] === CMD.SET_KEYMATRIX), false);
   });
 
   it("reports the spare battery charging in the receiver dock", async () => {

@@ -102,6 +102,8 @@ export class AngryMiaoHidClient {
   currentProfile = 0;
 
   private readonly transportEntry: AngryMiaoTransport | undefined;
+  /** False until `85` answers, so button mappings never go to a guessed profile. */
+  private profileConfirmed = false;
   /** The model for the last `8F` device id, or null when it is not one we know. */
   private resolvedProfile: AngryMiaoProfile | null = null;
   /** The relay is stateful, so exchanges run one at a time. */
@@ -419,8 +421,17 @@ export class AngryMiaoHidClient {
       throw new Error(`The mouse stayed on profile ${active === null ? "unknown" : active + 1}.`);
     }
     this.currentProfile = active;
+    this.profileConfirmed = true;
     await this.setTurboMode(false);
     return profile;
+  }
+
+  /** `50` and `D0` name a profile, so the mappings stay read-only until `85` confirms the active one. */
+  private confirmedProfile(): number {
+    if (!this.profileConfirmed) {
+      throw new Error("The active profile is unknown, so button mappings are read-only. Read the status again.");
+    }
+    return this.currentProfile;
   }
 
   getButtonOptions(): string[] {
@@ -429,19 +440,20 @@ export class AngryMiaoHidClient {
 
   /** The vendor app locks Left to Left Click so the mouse always keeps a primary click. */
   async setButtonMapping(button: string, action: string): Promise<void> {
+    const profile = this.confirmedProfile();
     const target = this.buttonSlots().find((b) => b.name === button);
     if (!target) throw new Error(`Unknown button "${button}".`);
     const value = am30EncodeButtonAction(button === "Left" ? "Left Click" : action);
     if (!value) throw new Error(`Unsupported button action "${action}".`);
     const cmd = new Uint8Array(AM30_REPORT_SIZE);
-    cmd.set([AM30_CMD.SET_KEYMATRIX, this.currentProfile, target.slot]);
+    cmd.set([AM30_CMD.SET_KEYMATRIX, profile, target.slot]);
     cmd.set(value, 8);
     await this.sendWrite(cmd);
   }
 
   /** Rewrites each button that differs from its factory action, as the vendor's restore does. */
   async resetButtonMappings(): Promise<void> {
-    const matrix = await this.getKeyMatrix(this.currentProfile);
+    const matrix = await this.getKeyMatrix(this.confirmedProfile());
     for (const { name, slot } of this.buttonSlots()) {
       const action = AM30_DEFAULT_BUTTON_MAPPINGS[name];
       if (am30DecodeButtonAction(matrix.subarray(slot * 4, slot * 4 + 4)) !== action) {
@@ -787,6 +799,7 @@ export class AngryMiaoHidClient {
     // Read first: `D0` and `50` take the profile index.
     let profile: number | null = null;
     try { profile = await this.readProfile(); } catch { /* Optional: the profile selector stays hidden. */ }
+    this.profileConfirmed = profile !== null;
     if (profile !== null) this.currentProfile = profile;
     try { this.deviceId = await this.getDeviceId(); } catch { /* Unknown: settings stay read-only. */ }
     this.resolvedProfile = this.deviceId === null ? null : ANGRY_MIAO_PROFILES.get(this.deviceId) ?? null;
@@ -800,7 +813,8 @@ export class AngryMiaoHidClient {
     const active = dpi.stages[dpi.activeIndex] ?? dpi.stages[0];
     const [opt0Result] = await Promise.allSettled([
       this.getOptionParam0(),
-      this.getKeyMatrix(this.currentProfile),
+      // Without a confirmed profile the mappings stay hidden rather than show a guessed profile's.
+      profile !== null ? this.getKeyMatrix(profile) : Promise.resolve(null),
       this.getFirmwareVersion(),
     ]);
     const opt0 = opt0Result.status === "fulfilled" ? opt0Result.value : null;
