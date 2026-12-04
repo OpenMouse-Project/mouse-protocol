@@ -1,3 +1,5 @@
+export * from "./sc590-pro.js";
+
 export const SC380_PRO_VENDOR_ID = 0x258a;
 export const SC380_PRO_RECEIVER_ID = 0x0138;
 export const SC380_PRO_USAGE_PAGE = 0xff02;
