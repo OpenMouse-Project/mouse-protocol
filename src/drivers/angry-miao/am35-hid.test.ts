@@ -42,6 +42,7 @@ function fakeMouse(options: {
   silent?: number[];
   /** RGB per DPI slot; red by default. */
   rgb?: number[][];
+  prefix?: number;
 } = {}) {
   const ids = options.ids ?? { vendorId: 0x0e8d, productId: 0x0880 };
   const state = {
@@ -64,7 +65,7 @@ function fakeMouse(options: {
   let partial: number[] = [];
 
   const reply = (command: number, payload: number[]) => {
-    const frame = [0x05, 0x5b, ...le(payload.length + 2), ...le(command), ...payload];
+    const frame = [options.prefix ?? 0x05, 0x5b, ...le(payload.length + 2), ...le(command), ...payload];
     for (let i = 0; i < frame.length; i += 59) {
       const chunk = frame.slice(i, i + 59);
       pending.push([chunk.length, 0, ...chunk, ...new Array(59 - chunk.length).fill(0)]);
@@ -395,6 +396,13 @@ describe("AngryMiaoAm35HidClient", () => {
     assert.equal(status.dpi, 1600);
     await client.setMotionSync(false);
     assert.deepEqual(writes(sent).map(({ command, payload }) => [command, payload]), [[AM35_CMD.SET_MOTION_SYNC, [0]]]);
+  });
+
+  it("joins a long reply that starts with 0x15 on both transports", async () => {
+    for (const documented of [false, true]) {
+      const status = await new Writable97(fakeMouse({ documented, prefix: 0x15 }).device).readStatus();
+      assert.deepEqual(status.dpiStages, [400, 800, 1600, 3200, 6400, 12800]);
+    }
   });
 
   it("leaves no reply wait behind when a report cannot be sent", async () => {

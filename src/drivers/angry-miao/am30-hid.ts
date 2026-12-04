@@ -1,5 +1,5 @@
 import type { MouseLighting, MouseLightingMode, MouseStatus } from "../mouse-types.ts";
-import { AngryMiaoHidClient, type AngryMiaoLightingChange, type AngryMiaoSettingsChange } from "./hid.ts";
+import { AngryMiaoHidClient, type AngryMiaoLightingChange, type AngryMiaoSettingsChange } from "./base.ts";
 import {
   AM30_BUTTON_ACTIONS,
   AM30_CMD,

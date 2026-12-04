@@ -217,7 +217,7 @@ export function am35EncodeSleep(seconds24g: number, secondsBt: number): number[]
 /** Seconds per link, 0 = never; the reply may or may not lead with a status byte. */
 export function am35DecodeSleep(payload: readonly number[]): { seconds24g: number; secondsBt: number } {
   if (payload.length < 14) return { seconds24g: 0, secondsBt: 0 };
-  const at = payload.length >= 15 && payload[0] === 0 ? 1 : 0;
+  const at = payload.length % 2;
   const sum = (from: number) => le16(payload, from) + le16(payload, from + 2) + le16(payload, from + 4);
   const seconds = (raw: number) => (raw === AM35_SLEEP_NEVER ? 0 : raw);
   return { seconds24g: seconds(sum(at)), secondsBt: seconds(sum(at + 8)) };

@@ -1,5 +1,5 @@
 import type { MouseLighting, MouseLightingMode, MouseStatus } from "../mouse-types.ts";
-import { AngryMiaoHidClient, type AngryMiaoLightingChange, type AngryMiaoSettingsChange } from "./hid.ts";
+import { AngryMiaoHidClient, type AngryMiaoLightingChange, type AngryMiaoSettingsChange } from "./base.ts";
 import {
   AM30R2_KEY_OFFSET,
   AM35_CMD,
@@ -194,9 +194,10 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
     }
     const frame = am35Frame(command, payload);
     const deviceId = options.device ?? this.remoteDevice ?? AM35_LOCAL_DEVICE;
+    const remote = deviceId >= AM35_REMOTE_DEVICE || (this.isReceiver && options.device === undefined);
     return this.enqueue(async () => {
       await this.open();
-      const replyNow = options.reply === false ? null : this.useFeature ? null : this.waitForInput(command, deviceId);
+      const replyNow = options.reply === false ? null : this.useFeature ? null : this.waitForInput(command, remote);
       const reports = am35Reports(deviceId, frame, this.reportSize);
       try {
         for (const [i, report] of reports.entries()) {
@@ -209,7 +210,7 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
         throw error;
       }
       if (options.reply === false) return [];
-      const reply = replyNow ? await replyNow : await this.pollFeature(command, deviceId);
+      const reply = replyNow ? await replyNow : await this.pollFeature(command, remote);
       if (options.status !== false && reply.payload[0] !== 0) {
         throw new Error(`The mouse refused RACE command 0x${command.toString(16)} (status ${reply.payload[0] ?? "none"}).`);
       }
@@ -218,9 +219,9 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
   }
 
   /** The vendor app's read loop: poll report 0x14, joining a frame that spans several reports. */
-  private async pollFeature(command: number, deviceId: number): Promise<Am35Reply> {
-    const budget = deviceId >= AM35_REMOTE_DEVICE ? REMOTE_REPLY_TIMEOUT_MS : REPLY_TIMEOUT_MS;
-    const attempts = Math.max(deviceId >= AM35_REMOTE_DEVICE ? 48 : 8, Math.ceil(budget / EMPTY_READ_DELAY_MS) + 2);
+  private async pollFeature(command: number, remote: boolean): Promise<Am35Reply> {
+    const budget = remote ? REMOTE_REPLY_TIMEOUT_MS : REPLY_TIMEOUT_MS;
+    const attempts = Math.max(remote ? 48 : 8, Math.ceil(budget / EMPTY_READ_DELAY_MS) + 2);
     const start = performance.now();
     let partial: number[] = [];
     for (let attempt = 0; attempt < attempts && performance.now() - start < budget; attempt++) {
@@ -241,7 +242,7 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
       const frames = am35ParseFrames(chunk);
       const match = frames.find((f) => f.command === command && !am35IsVersionAck(f));
       if (match) return match;
-      if (partial.length > 0 || chunk[0] === 0x05) {
+      if (partial.length > 0 || chunk[0] === 0x05 || chunk[0] === 0x15) {
         partial.push(...chunk);
         const joined = am35ParseFrame(partial);
         if (joined) {
@@ -255,7 +256,7 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
   }
 
   /** Output 0x06 replies come back as input report 0x07; a long one, such as the DPI table, spans several. */
-  private waitForInput(command: number, deviceId: number): Promise<Am35Reply> {
+  private waitForInput(command: number, remote: boolean): Promise<Am35Reply> {
     return new Promise((resolve, reject) => {
       let partial: number[] = [];
       const cleanup = () => {
@@ -271,7 +272,7 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
         const chunk = am35ReportChunk(AM35_INPUT_REPORT, new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength));
         const match = am35ParseFrames(chunk).find((f) => f.command === command && !am35IsVersionAck(f));
         if (match) return done(match);
-        if (partial.length === 0 && chunk[0] !== 0x05) return;
+        if (partial.length === 0 && chunk[0] !== 0x05 && chunk[0] !== 0x15) return;
         partial.push(...chunk);
         const joined = am35ParseFrame(partial);
         if (!joined) return;
@@ -281,7 +282,7 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
       const timer = setTimeout(() => {
         cleanup();
         reject(new Error(`The mouse did not answer RACE command 0x${command.toString(16)}.`));
-      }, deviceId >= AM35_REMOTE_DEVICE ? REMOTE_REPLY_TIMEOUT_MS : REPLY_TIMEOUT_MS);
+      }, remote ? REMOTE_REPLY_TIMEOUT_MS : REPLY_TIMEOUT_MS);
       this.device.addEventListener("inputreport", onReport);
     });
   }

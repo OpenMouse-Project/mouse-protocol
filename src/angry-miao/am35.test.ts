@@ -83,6 +83,7 @@ it("encodes sleep as three parts per link plus the vendor's fixed tail", () => {
   assert.deepEqual(am35EncodeSleep(0, 15).slice(0, 6), [0x55, 0x55, 0x55, 0x55, 0x55, 0x55]);
   assert.deepEqual(am35DecodeSleep([0, ...am35EncodeSleep(0, 600)]), { seconds24g: 0, secondsBt: 600 });
   assert.deepEqual(am35DecodeSleep(am35EncodeSleep(61, 3600)), { seconds24g: 61, secondsBt: 3600 });
+  assert.deepEqual(am35DecodeSleep(am35EncodeSleep(768, 600)), { seconds24g: 768, secondsBt: 600 });
 });
 
 it("decodes the DPI table with its eight slots and colours", () => {
