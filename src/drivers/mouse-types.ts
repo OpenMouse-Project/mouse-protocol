@@ -504,11 +504,15 @@ export interface MouseStatus {
    */
   razerButtonOptions?: string[];
   /**
-   * The Hypershift layer's own assignments, same shape as
-   * `razerButtonMappings`. Absent when the firmware does not answer for that
-   * layer, in which case the layer has nothing to show and nothing to edit.
+   * What this session has written to the Hypershift layer, keyed like
+   * `razerButtonMappings`. It is deliberately not a read: this firmware answers
+   * a class `0x02` read with whichever layer was written last, ignoring the
+   * layer argument, so a "read" of Hypershift returns the Standard value. Only
+   * a value written here is known.
    */
   razerHypershiftMappings?: Record<string, string>;
+  /** True when the driver accepts writes to the Hypershift layer. */
+  razerHypershiftWritable?: boolean;
   /** Keychron Nape Pro user layer currently running on the device (1–8).
    * Matches firmware get/set. Undefined when the layer commands were not answered.
    */

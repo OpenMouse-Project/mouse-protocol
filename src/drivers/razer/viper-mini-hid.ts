@@ -176,7 +176,6 @@ export class RazerViperMiniHidClient {
   private buttonMappings: Record<string, string> | null = null;
   private buttonMappingsKnown = false;
   private hypershiftMappings: Record<string, string> | null = null;
-  private hypershiftKnown = false;
   /**
    * One probe at a time. The panel can ask for status while a previous read is
    * still in flight, and two interleaved probes answer each other's reads —
@@ -211,7 +210,6 @@ export class RazerViperMiniHidClient {
     this.buttonMappings = null;
     this.buttonMappingsKnown = false;
     this.hypershiftMappings = null;
-    this.hypershiftKnown = false;
     if (this.device.opened) await this.device.close();
   }
 
@@ -246,7 +244,7 @@ export class RazerViperMiniHidClient {
     const dpi = decodeDpi(await this.request(VIPER_MINI_DPI_READ));
     const pollingRateHz = decodeLegacyPollingRate(await this.request(RAZER_READ.pollingRate));
     const buttonMappings = await this.currentButtonMappings();
-    const hypershiftMappings = await this.readHypershiftMappings().catch(() => null);
+    const hypershiftMappings = this.hypershiftMappings;
     return {
       brand: "Razer",
       name: this.displayName(),
@@ -275,6 +273,7 @@ export class RazerViperMiniHidClient {
       unitId: serial ? decodeSerial(serial) : null,
       razerButtonMappings: buttonMappings ?? undefined,
       razerHypershiftMappings: hypershiftMappings ?? undefined,
+      razerHypershiftWritable: true,
       // Hypershift is included here and only here — see VIPER_MINI_BUTTON_MAPPINGS.
       razerButtonOptions: [...VIPER_MINI_BUTTON_MAPPINGS],
       liftOffDistance: null,
@@ -465,15 +464,15 @@ export class RazerViperMiniHidClient {
    * answer for it. Read separately from the Standard layer because a binding
    * only does something on this layer if the layer holds an action of its own.
    */
+  /**
+   * What this session has written to the Hypershift layer — never a read.
+   *
+   * The class `0x02` read ignores the layer argument and answers with whichever
+   * layer was written last, so a read of Hypershift returns the Standard value
+   * and would misrepresent the layer as untouched. Only writes are known, and
+   * the behaviour itself (holding the modifier) is the proof.
+   */
   async readHypershiftMappings(): Promise<Record<string, string> | null> {
-    // Read once and kept, like the Standard layer: six more reads on every
-    // status refresh is what made the panel feel slow.
-    if (!this.hypershiftKnown) {
-      await this.probeOnce(async () => {
-        this.hypershiftMappings = await this.readButtonMappings(RAZER_HYPERSHIFT_LAYER);
-        this.hypershiftKnown = this.hypershiftMappings !== null;
-      });
-    }
     return this.hypershiftMappings;
   }
 
@@ -505,7 +504,9 @@ export class RazerViperMiniHidClient {
       this.buttonMappings = { ...this.buttonMappings, [control]: confirmed };
       this.buttonMappingsKnown = true;
     }
-    if (layer === RAZER_HYPERSHIFT_LAYER) this.hypershiftKnown = false;
+    if (layer === RAZER_HYPERSHIFT_LAYER) {
+      this.hypershiftMappings = { ...this.hypershiftMappings, [control]: confirmed };
+    }
     return confirmed;
   }
 
@@ -537,7 +538,9 @@ export class RazerViperMiniHidClient {
       this.buttonMappings = { ...this.buttonMappings, [control]: label };
       this.buttonMappingsKnown = true;
     }
-    if (layer === RAZER_HYPERSHIFT_LAYER) this.hypershiftKnown = false;
+    if (layer === RAZER_HYPERSHIFT_LAYER) {
+      this.hypershiftMappings = { ...this.hypershiftMappings, [control]: label };
+    }
     return label;
   }
 

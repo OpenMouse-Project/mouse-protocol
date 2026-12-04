@@ -407,13 +407,21 @@ test("Viper Mini writes and reads the Hypershift layer separately", async () => 
   assert.equal((await client.readStatus()).razerHypershiftMappings?.mouse4, "Middle Click");
 });
 
-test("Viper Mini reports an empty Hypershift layer rather than hiding it", async () => {
+test("Viper Mini reports only what it wrote to the Hypershift layer", async () => {
+  // The class `0x02` read ignores the layer argument and answers with whichever
+  // layer was written last, so a read must never be presented as the Hypershift
+  // layer's contents.
   const { client } = fakeViperMini();
 
-  const status = await client.readStatus();
+  const untouched = await client.readStatus();
+  assert.equal(untouched.razerHypershiftMappings, undefined);
+  assert.equal(untouched.razerHypershiftWritable, true);
 
-  assert.equal(status.razerHypershiftMappings?.mouse4, "Disabled");
-  assert.equal(status.razerButtonMappings?.mouse4, "Mouse Button 4");
+  await client.setButtonMapping("mouse4", "Middle Click", 1);
+  const written = await client.readStatus();
+  assert.equal(written.razerHypershiftMappings?.mouse4, "Middle Click");
+  assert.equal(written.razerHypershiftMappings?.mouse5, undefined);
+  assert.equal(written.razerButtonMappings?.mouse4, "Mouse Button 4");
 });
 
 test("Viper Mini re-probes the controls a read missed", async () => {
