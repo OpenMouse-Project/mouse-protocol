@@ -69,10 +69,13 @@ itself:
    connect.
 3. `2C94` and `2C96` (device and paired lists).
 
-When either list holds a device, the mouse answers on device ID 0x80. When
-neither does, or the mouse does not answer, OpenMouse shows the receiver alone.
-Until the mouse has answered, the driver refuses any mouse command, so nothing
-meant for the mouse reaches the receiver as device 0.
+When either list holds a device, the mouse answers on device ID 0x80. Without
+feature report 0x14 the vendor app skips this sequence and sends mouse commands
+to device 0, and the drivers do the same. The DPI read decides whether the mouse
+answered; the battery read is optional. When the lists are empty or the DPI read
+fails, OpenMouse shows the receiver alone. Until the receiver has been set up
+this way, the driver refuses any mouse command, so nothing meant for the mouse
+reaches the receiver by mistake.
 
 The link type write is the one command a read-only driver still sends, because
 the vendor app sends it before it lists the receiver's devices.

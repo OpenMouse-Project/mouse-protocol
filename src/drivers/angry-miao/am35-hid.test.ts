@@ -38,6 +38,10 @@ function fakeMouse(options: {
   paired?: boolean;
   /** Commands the mouse acknowledges but does not apply. */
   ignores?: number[];
+  /** Commands the mouse never answers. */
+  silent?: number[];
+  /** RGB per DPI slot; red by default. */
+  rgb?: number[][];
 } = {}) {
   const ids = options.ids ?? { vendorId: 0x0e8d, productId: 0x0880 };
   const state = {
@@ -69,6 +73,7 @@ function fakeMouse(options: {
 
   const handle = (command: number, deviceId: number, payload: number[]) => {
     sent.push({ command, deviceId, payload });
+    if (options.silent?.includes(command)) return;
     if (options.ignores?.includes(command)) return reply(command, [0]);
     switch (command) {
       case AM35_CMD.GET_REPORT_RATE: return reply(command, [0, ...le(state.rate)]);
@@ -88,7 +93,7 @@ function fakeMouse(options: {
       case AM35_CMD.SET_FPS_MODE: state.fps = payload[0]; return reply(command, [0]);
       case AM35_CMD.GET_DPI: {
         const { count, active, xs, ys } = state.dpi;
-        return reply(command, [0, count, active, ...xs.flatMap(le), ...ys.flatMap(le), ...xs.flatMap(() => [0xff, 0, 0])]);
+        return reply(command, [0, count, active, ...xs.flatMap(le), ...ys.flatMap(le), ...xs.flatMap((_, i) => options.rgb?.[i] ?? [0xff, 0, 0])]);
       }
       case AM35_CMD.SET_DPI: {
         state.dpi.xs[payload[0]] = payload[1] | (payload[2] << 8);
@@ -308,7 +313,7 @@ describe("AngryMiaoAm35HidClient", () => {
       [AM35_CMD.SET_DONGLE_LINK_TYPE, 0, [6]],
       [AM35_CMD.GET_DONGLE_DEVICE_LIST, 0, []],
       [AM35_CMD.GET_DONGLE_PAIRED_LIST, 0, []],
-      [AM35_CMD.GET_BATTERY, 0x80, []],
+      [AM35_CMD.GET_DPI, 0x80, []],
     ]);
     const local = new Set<number>([AM35_CMD.GET_DONGLE_LIGHT, AM35_CMD.GET_VERSION]);
     assert.ok(sent.slice(4).every(({ command, deviceId }) => deviceId === (local.has(command) ? 0 : 0x80)));
@@ -323,6 +328,33 @@ describe("AngryMiaoAm35HidClient", () => {
     const status = await new AngryMiaoAm35HidClient(device).readStatus();
     assert.equal(status.ui?.receiverOnly, true);
     assert.equal(status.ui?.settingsReady, false);
+  });
+
+  it("counts the mouse as linked when it answers the DPI read, even without a battery reply", async () => {
+    const { device } = fakeMouse({ ids: { vendorId: 0x0e8d, productId: 0x0703 }, silent: [AM35_CMD.GET_BATTERY] });
+    const status = await new AngryMiaoAm35HidClient(device).readStatus();
+    assert.equal(status.ui?.receiverOnly, undefined);
+    assert.equal(status.dpi, 1600);
+    assert.equal(status.batteryPercent, null);
+  });
+
+  it("talks to the mouse as device 0 through a receiver without report 0x14, as the vendor app does", async () => {
+    const { device, sent } = fakeMouse({ ids: { vendorId: 0x0e8d, productId: 0x0703 }, documented: true });
+    const status = await new AngryMiaoAm35HidClient(device).readStatus();
+    assert.equal(status.ui?.receiverOnly, undefined);
+    assert.equal(status.connectionDetail, "2.4 GHz");
+    assert.equal(status.dpi, 1600);
+    assert.ok(sent.every(({ deviceId }) => deviceId === 0));
+    assert.ok(!sent.some(({ command }) => command === AM35_CMD.GET_DONGLE_MODE), "no opening sequence");
+  });
+
+  it("keeps a zero-filled continuation report of a long reply", async () => {
+    const black = [0, 0, 0];
+    const red = [0xff, 0, 0];
+    const { device } = fakeMouse({ rgb: [red, red, red, red, red, red, black, black] });
+    const status = await new AngryMiaoAm35HidClient(device).readStatus();
+    assert.equal(status.dpi, 1600);
+    assert.deepEqual(status.dpiStages, [400, 800, 1600, 3200, 6400, 12800]);
   });
 
   it("sends no mouse command through the receiver until it has found the mouse", async () => {

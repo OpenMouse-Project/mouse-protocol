@@ -97,6 +97,14 @@ it("decodes the DPI table with its eight slots and colours", () => {
   assert.deepEqual(am35EncodeDpiStage(2, 1600, 800), [2, 0x40, 0x06, 0x20, 0x03]);
 });
 
+it("treats a DPI reply too short for its X and Y fields as no stages", () => {
+  assert.equal(am35DecodeDpi([0, 1, 0]).count, 0);
+  assert.equal(am35DecodeDpi([0, 1, 0, 0x20, 0x03]).count, 0);
+  const one = am35DecodeDpi([0, 1, 0, 0x20, 0x03, 0x40, 0x06]);
+  assert.equal(one.count, 1);
+  assert.deepEqual(one.stages, [{ x: 800, y: 1600, color: null }]);
+});
+
 it("decodes battery, Blast Mode and version replies", () => {
   assert.deepEqual(am35DecodeBattery([0, 1, 86, 0, 0, 0, 0]), { percent: 86, charging: true });
   assert.deepEqual(am35DecodeBattery([1, 0, 86]), { percent: null, charging: false });

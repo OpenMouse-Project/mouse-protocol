@@ -233,6 +233,8 @@ export interface Am35DpiTable {
 export function am35DecodeDpi(payload: readonly number[]): Am35DpiTable {
   const count = payload[1] ?? 0;
   const slots = count > 0 && count <= 8 && payload.length >= 3 + 8 * 4 ? 8 : count;
+  // Unlike the vendor app, a reply too short for its X and Y fields has no stages rather than zero DPI.
+  if (payload.length < 3 + slots * 4) return { count: 0, activeIndex: 0, stages: [] };
   const yAt = 3 + slots * 2;
   const rgbAt = yAt + slots * 2;
   const hasRgb = payload.length >= rgbAt + slots * 3;

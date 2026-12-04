@@ -233,7 +233,8 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
         continue;
       }
       const chunk = am35ReportChunk(AM35_FEATURE_REPORT, new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-      if (chunk.length === 0 || chunk.every((b) => b === 0)) {
+      // Only a declared length of 0 is an empty read; a zero-filled continuation is frame data.
+      if (chunk.length === 0) {
         await delay(EMPTY_READ_DELAY_MS);
         continue;
       }
@@ -286,12 +287,16 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
   }
 
   /**
-   * Through the receiver, the vendor app asks for its mode and link type and lists its devices; any device
-   * there means the mouse answers on 0x80. False when the receiver holds no mouse.
+   * Through the receiver on report 0x14, the vendor app asks for its mode and link type and lists its devices;
+   * any device there means the mouse answers on 0x80. Without report 0x14 it skips this and talks to device 0.
+   * False when the receiver holds no mouse.
    */
   private async connectReceiver(): Promise<boolean> {
     if (!this.isReceiver || this.remoteDevice !== null) return true;
-    if (!this.useFeature) return false;
+    if (!this.useFeature) {
+      this.remoteDevice = AM35_LOCAL_DEVICE;
+      return true;
+    }
     const local = { device: AM35_LOCAL_DEVICE };
     await this.send(AM35_CMD.GET_DONGLE_MODE, AM35_DONGLE_MODE_QUERY, local);
     await this.send(AM35_CMD.SET_DONGLE_LINK_TYPE, AM35_DONGLE_LINK_TYPE, local);
@@ -567,21 +572,21 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
     const optional = async <T>(read: () => Promise<T>): Promise<T | null> => {
       try { return await read(); } catch { return null; }
     };
-    let battery: Awaited<ReturnType<typeof am35DecodeBattery>> | null = null;
+    let dpi: Am35DpiTable;
     if (this.isReceiver) {
       // The mouse may be asleep, off or on another link; the receiver still answers for itself.
       const linked = await optional(() => this.connectReceiver());
-      battery = linked ? await optional(async () => am35DecodeBattery(await this.send(AM35_CMD.GET_BATTERY))) : null;
-      if (!battery) {
+      const table = linked ? await optional(() => this.getDpi()) : null;
+      if (!table) {
         this.remoteDevice = null;
         return this.receiverOnlyStatus();
       }
+      dpi = table;
     } else {
-      battery = await optional(async () => am35DecodeBattery(await this.send(AM35_CMD.GET_BATTERY)));
+      // The DPI read has to work: it proves the transport.
+      dpi = await this.getDpi();
     }
-
-    // The DPI read has to work: it proves the transport.
-    const dpi = await this.getDpi();
+    const battery = await optional(async () => am35DecodeBattery(await this.send(AM35_CMD.GET_BATTERY)));
     const rate = await optional(() => this.readRate());
     const debounce = await optional(() => this.readDebounce());
     const liftOff = await optional(async () => am35DecodeLiftOff(await this.send(AM35_CMD.GET_LOD)));
