@@ -78,10 +78,14 @@ const RESPONSE_ATTEMPTS = 6;
 const SEND_ATTEMPTS = 3;
 // Let the mouse finish one class `0x02` read before asking the next.
 const PROBE_GAP_MS = 20;
-// Keymap reads answer in a few milliseconds, so waiting the shared 100 ms and
-// giving up after six tries is what made a status read take seconds.
-const KEYMAP_POLL_MS = 25;
-const KEYMAP_ATTEMPTS = 14;
+// Keymap reads are polled on the shared cadence: the mouse needs the same
+// settle between feature reports here as everywhere else, and asking faster
+// gets its previous answer back instead of the new one.
+const KEYMAP_POLL_MS = RESPONSE_DELAY_MS;
+const KEYMAP_ATTEMPTS = RESPONSE_ATTEMPTS;
+// Controls left unresolved by a probe are retried a couple at a time on later
+// status reads, so a stubborn one cannot stall every refresh.
+const PROBE_RETRY_LIMIT = 2;
 // A write lands in flash before the next read reflects it; reading instantly
 // answers with the old action and reads as a refused change.
 const KEYMAP_SETTLE_MS = 60;
@@ -373,13 +377,25 @@ export class RazerViperMiniHidClient {
    * caching the second case would hide a row for the rest of the session.
    */
   private async currentButtonMappings(): Promise<Record<string, string> | null> {
-    // A probe now costs a few hundred milliseconds at most, so an incomplete
-    // one is retried on the next status read rather than cached with rows
-    // missing. A complete probe is kept for the session.
     if (!this.buttonMappingsKnown) {
       const { mappings, complete } = await this.probeButtonMappings(RAZER_STANDARD_LAYER);
       this.buttonMappings = mappings ?? this.buttonMappings;
       this.buttonMappingsKnown = complete || Object.keys(mappings ?? {}).length >= VIPER_MINI_BUTTON_CONTROLS.length;
+      return this.buttonMappings;
+    }
+    // Nothing missing: nothing to do.
+    const missing = VIPER_MINI_BUTTON_CONTROLS.filter((control) => this.buttonMappings?.[control] === undefined);
+    if (missing.length === 0) return this.buttonMappings;
+    // Fill in a couple of the gaps per refresh. Reading the whole map again on
+    // every status poll is what made the panel crawl while one control stubbornly
+    // failed to answer.
+    for (const control of missing.slice(0, PROBE_RETRY_LIMIT)) {
+      const reply = await this.readControlMapping(control, RAZER_STANDARD_LAYER);
+      if (!reply) continue;
+      const mapping = razerDecodeButtonMapping(reply);
+      const key = mapping ? null : razerDecodeKeyboardMapping(reply);
+      if (mapping) this.buttonMappings = { ...this.buttonMappings, [control]: mapping };
+      else if (key) this.buttonMappings = { ...this.buttonMappings, [control]: razerKeyLabel(key) };
     }
     return this.buttonMappings;
   }
