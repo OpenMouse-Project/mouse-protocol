@@ -18,8 +18,11 @@ import {
   encodeRazerRequest,
   isRazerGetter,
   razerDecodeButtonMapping,
+  razerDecodeKeyboardMapping,
+  razerKeyLabel,
   razerReadButtonMappingCommand,
   razerSetButtonMappingCommand,
+  razerSetKeyboardMappingCommand,
   razerSetDpiCommand,
   razerSetExtendedEffectCommand,
   razerSetLegacyPollingCommand,
@@ -27,6 +30,7 @@ import {
   type RazerButtonMapping,
   type RazerCommand,
   type RazerExtendedEffect,
+  type RazerKeyAction,
   type RazerReactiveSpeed,
 } from "@openmouse/protocol/razer";
 
@@ -285,8 +289,17 @@ export class RazerViperMiniHidClient {
     await Promise.all(
       RAZER_BUTTON_CONTROLS.map(async (control) => {
         const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID).catch(() => null);
-        const mapping = reply ? razerDecodeButtonMapping(reply) : null;
-        if (mapping) mappings[control] = mapping;
+        if (!reply) return;
+        const mapping = razerDecodeButtonMapping(reply);
+        if (mapping) {
+          mappings[control] = mapping;
+          return;
+        }
+        // A key assignment encodes as type 0x02, which the mouse-action
+        // decoder reports as unknown. Reading it here keeps the row in the
+        // panel instead of silently dropping the control from the card.
+        const key = razerDecodeKeyboardMapping(reply);
+        if (key) mappings[control] = razerKeyLabel(key);
       }),
     );
     return Object.keys(mappings).length > 0 ? mappings : null;
@@ -321,6 +334,28 @@ export class RazerViperMiniHidClient {
     this.buttonMappings = { ...this.buttonMappings, [control]: confirmed };
     this.buttonMappingsKnown = true;
     return confirmed;
+  }
+
+  /**
+   * Assigns a keyboard key to a control and confirms it by read-back, the same
+   * way `setButtonMapping` does — the firmware stores any bytes it is handed, so
+   * only a read that shows the key back proves the assignment took.
+   *
+   * Returns the label the panel shows for the assignment (`Ctrl+F13`).
+   */
+  async setKeyboardMapping(control: RazerButtonControl, key: RazerKeyAction): Promise<string> {
+    await this.request(razerSetKeyboardMappingCommand(control, key), VIPER_MINI_KEYMAP_TRANSACTION_ID);
+    const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID);
+    const confirmed = razerDecodeKeyboardMapping(reply);
+    const label = razerKeyLabel(key);
+    if (!confirmed || confirmed.mods !== key.mods || confirmed.usage !== key.usage) {
+      throw new Error(
+        `The mouse kept ${confirmed ? razerKeyLabel(confirmed) : "a mouse action"} for ${RAZER_BUTTON_CONTROL_LABEL[control]} instead of ${label}.`,
+      );
+    }
+    this.buttonMappings = { ...this.buttonMappings, [control]: label };
+    this.buttonMappingsKnown = true;
+    return label;
   }
 
   /**

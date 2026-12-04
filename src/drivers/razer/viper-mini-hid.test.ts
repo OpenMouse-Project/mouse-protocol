@@ -164,7 +164,11 @@ function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: n
       const write = commandClass === 0x02 && commandId === 0x0c;
       if (read || write) {
         if (write && !options.ignoreButtonWrites) {
-          actions.set(control, [data[11], data[12], data[13]]);
+          // A mouse action is three bytes, a keyboard key is four (type, len,
+          // mods, usage) — the reply echoes whichever the write carried.
+          actions.set(control, data[11] === 0x02
+            ? [data[11], data[12], data[13], data[14]]
+            : [data[11], data[12], data[13]]);
         }
         const action = actions.get(control) ?? [0x00, 0x00, 0x00];
         pending = replyPacket(commandClass, commandId, data[5], [data[8], control, data[10], ...action], RAZER_STATUS.ok);
@@ -238,5 +242,30 @@ test("Viper Mini resends after a reply left over from an earlier exchange", asyn
   assert.deepEqual(status.firmware, ["Mouse 1.3"]);
   assert.equal(status.pollingRateHz, 125);
   assert.equal(sent.filter((packet) => packet[6] === 0x00 && packet[7] === 0x81).length, 2);
+});
+
+test("Viper Mini assigns a keyboard key and confirms it by read-back", async () => {
+  // Verified on hardware: F13 (usage 0x68) on the back button, pressed and seen
+  // as a real F13 in `wev`. The payload is the mouse-action layout with the
+  // keyboard type and a four-byte action.
+  const { client, sent } = fakeViperMini();
+
+  assert.equal(await client.setKeyboardMapping("mouse4", { mods: 0x00, usage: 0x68 }), "F13");
+  assert.deepEqual([...sent.at(-2)!.slice(8, 18)], [0x01, 0x04, 0x00, 0x02, 0x02, 0x00, 0x68, 0x00, 0x00, 0x00]);
+  assert.equal(sent.at(-2)![1], 0x1f);
+  assert.equal((await client.readStatus()).razerButtonMappings?.mouse4, "F13");
+});
+
+test("Viper Mini reports a key already stored on the mouse instead of dropping the control", async () => {
+  // The mouse's own DPI button ships as `02 02 00 73` (F24); a control decoded
+  // as a mouse action returns null, so without the keyboard read the row would
+  // vanish from the card.
+  const { client, actions } = fakeViperMini();
+  actions.set(0x05, [0x02, 0x02, 0x01, 0x68]);
+
+  const status = await client.readStatus();
+
+  assert.equal(status.razerButtonMappings?.mouse5, "Ctrl+F13");
+  assert.equal(status.razerButtonMappings?.mouse4, "Mouse Button 4");
 });
 
