@@ -121,6 +121,7 @@ function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: n
   let staleAcks = options.staleWriteAcks ?? 0;
   const actions = new Map<number, number[]>([
     [0x01, [0x01, 0x01, 0x01]],
+    [0x03, [0x01, 0x01, 0x03]],
     [0x02, [0x01, 0x01, 0x02]],
     [0x04, [0x01, 0x01, 0x04]],
     [0x05, [0x01, 0x01, 0x05]],
@@ -212,13 +213,25 @@ test("Viper Mini reports the four remappable controls in its status", async () =
 
   assert.deepEqual(status.razerButtonMappings, {
     leftClick: "Left Click",
+    scrollClick: "Middle Click",
     rightClick: "Right Click",
     mouse4: "Mouse Button 4",
     mouse5: "Mouse Button 5",
     dpiButton: "F24",
   });
   assert.ok(status.razerButtonOptions?.includes("Hypershift"));
-  assert.deepEqual(status.razerButtonOptions?.slice(0, 5), ["Left Click", "Right Click", "Mouse Button 4", "Mouse Button 5", "Disabled"]);
+  assert.ok(status.razerButtonOptions?.includes("Middle Click"));
+  assert.deepEqual(status.razerButtonOptions?.slice(0, 2), ["Left Click", "Middle Click"]);
+});
+
+test("Viper Mini assigns a middle click to another button", async () => {
+  // `01 01 03` is the wheel press's own action, read off the device; assigning
+  // it elsewhere is the same cross-assignment already confirmed for 1/2/4/5.
+  const { client, sent } = fakeViperMini();
+
+  assert.equal(await client.setButtonMapping("dpiButton", "Middle Click"), "Middle Click");
+  assert.deepEqual([...sent.at(-2)!.slice(8, 18)], [0x01, 0x60, 0x00, 0x01, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00]);
+  assert.equal((await client.readStatus()).razerButtonMappings?.dpiButton, "Middle Click");
 });
 
 test("Viper Mini turns its bottom button into the Hypershift modifier", async () => {
