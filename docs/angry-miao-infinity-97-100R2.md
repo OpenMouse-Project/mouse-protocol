@@ -10,6 +10,12 @@ configurator at ammaster.angrymiao.com sends, from its bundle
 `index-9145eff3.js`. The supported list marks both models "Test Needed" until
 owners confirm them with OpenMouse's Hardware test.
 
+Until then the drivers only read. A status read reports every setting, and the
+Hardware test records the readings, but OpenMouse shows no editor and every
+setter refuses before it sends a change. The write path below is in place and
+tested against a fake mouse; turning it on is a one-line change in
+`AngryMiaoAm35HidClient` (`writable`) once an owner's report confirms the reads.
+
 - `AngryMiaoAm35HidClient` (`src/drivers/angry-miao/am35-hid.ts`) drives the
   .97. `AngryMiaoAm30R2HidClient` drives the .100R2 and differs only in its
   button numbers.
@@ -65,6 +71,11 @@ itself:
 
 When either list holds a device, the mouse answers on device ID 0x80. When
 neither does, or the mouse does not answer, OpenMouse shows the receiver alone.
+Until the mouse has answered, the driver refuses any mouse command, so nothing
+meant for the mouse reaches the receiver as device 0.
+
+The link type write is the one command a read-only driver still sends, because
+the vendor app sends it before it lists the receiver's devices.
 
 ## Settings
 
@@ -85,7 +96,7 @@ setting back. A change the mouse does not keep shows an error.
 | DPI stage count | `30C5` | `30C6` | count, then `30C7` with the active stage |
 | Active DPI stage | `30C5` | `30C7` | stage |
 | Button | `30C3` | `30C2` | key, action type, parameters |
-| Mouse light | stored data `600A` | `30B3` | on, effect, speed; no reply |
+| Mouse light | stored data `600A` | `30B3` | on, effect, speed; no reply on report 0x14 |
 | Receiver light | `300E` | `300D` | on, effect, three hues with saturation, speed + 80, brightness; no reply |
 
 - A rate change rewrites debounce for the same step, because the raw bytes
@@ -128,6 +139,7 @@ cannot send factory reset, firmware update, pairing or reboot by mistake.
 - `src/angry-miao/am35.test.ts` checks the framing against the vendor app's own
   example, every encoder and decoder, and the refused commands.
 - `src/drivers/angry-miao/am35-hid.test.ts` runs both clients against a fake
-  mouse. It checks that a status read sends only reads, every write and its
-  read-back, the receiver's opening sequence, the .100R2 button numbers and the
-  output 0x06 fallback.
+  mouse. It checks that a status read sends only reads, that the read-only
+  default refuses every setter, that no mouse command reaches an unlinked
+  receiver, every write and its read-back, the receiver's opening sequence, the
+  .100R2 button numbers and the output 0x06 fallback.

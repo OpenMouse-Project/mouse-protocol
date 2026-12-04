@@ -6,6 +6,14 @@ import { AngryMiaoAm30R2HidClient, AngryMiaoAm35HidClient } from "./am35-hid.ts"
 
 const claimants = (device: HIDDevice) => DEVICE_DRIVERS.filter((driver) => driver.supports(device)).map((driver) => driver.brand);
 
+/** The write path as it runs once an owner has confirmed the mouse. */
+class Writable97 extends AngryMiaoAm35HidClient {
+  protected override readonly writable = true;
+}
+class WritableR2 extends AngryMiaoAm30R2HidClient {
+  protected override readonly writable = true;
+}
+
 const READS = new Set<number>([
   AM35_CMD.GET_REPORT_RATE, AM35_CMD.GET_SW_DEBOUNCE, AM35_CMD.GET_LOD, AM35_CMD.GET_MOTION_SYNC, AM35_CMD.GET_ANGLE_SNAPPING,
   AM35_CMD.GET_RIPPLE_CONTROL, AM35_CMD.GET_SLEEP_TIME, AM35_CMD.GET_FPS_MODE, AM35_CMD.GET_DPI, AM35_CMD.GET_BATTERY,
@@ -98,7 +106,7 @@ function fakeMouse(options: {
         if (address === 0x6200) return reply(command, [0, ...le(address), 7, 0, 0, 0, 0, 0, 0x00, 0xff, 0x00]);
         return reply(command, [1]);
       }
-      case AM35_CMD.SET_LIGHT_SETTINGS: state.light = payload; return;
+      case AM35_CMD.SET_LIGHT_SETTINGS: state.light = payload; return options.documented ? reply(command, [0]) : undefined;
       case AM35_CMD.GET_DONGLE_LIGHT: return reply(command, state.receiverLight);
       case AM35_CMD.SET_DONGLE_LIGHT: state.receiverLight = payload; return;
       case AM35_CMD.GET_VERSION:
@@ -177,7 +185,7 @@ describe("AngryMiaoAm35HidClient", () => {
 
   it("reads every setting on the cable and writes nothing doing it", async () => {
     const { device, sent } = fakeMouse();
-    const status = await new AngryMiaoAm35HidClient(device).readStatus();
+    const status = await new Writable97(device).readStatus();
     assert.equal(status.name, "Angry Miao Infinity .97");
     assert.equal(status.ui?.settingsReady, true);
     assert.equal(status.connectionDetail, "USB");
@@ -204,9 +212,31 @@ describe("AngryMiaoAm35HidClient", () => {
     assert.ok(sent.every(({ deviceId }) => deviceId === 0));
   });
 
+  it("only reads until an owner confirms the mouse: no editors, and every setter refuses", async () => {
+    const { device, sent } = fakeMouse();
+    const client = new AngryMiaoAm35HidClient(device);
+    const status = await client.readStatus();
+    assert.equal(status.ui?.settingsReady, false);
+    assert.equal(status.ui?.valuesVerified, true, "Hardware test still reports the readings");
+    assert.equal(status.ui?.pollingReadOnly, true);
+    assert.equal(status.ui?.dpiStageEditor, undefined);
+    assert.deepEqual(status.dpiStages, [400, 800, 1600, 3200, 6400, 12800]);
+    assert.equal(status.pollingRateHz, 1000);
+    assert.equal(status.liftOffDistance, "Medium");
+    assert.equal(status.buttonMappings?.Back, "Back");
+    for (const key of ["lighting", "lightingZones", "turboMode", "buttonOptions"] as const) assert.equal(status[key], undefined, key);
+    const refused = /only reads the Angry Miao Infinity \.97/;
+    await assert.rejects(client.setPollingRate(2000), refused);
+    await assert.rejects(client.setDpi(800), refused);
+    await assert.rejects(client.setButtonMapping("Back", "Mute"), refused);
+    await assert.rejects(client.setLighting({ mode: "Off", color: null }), refused);
+    await assert.rejects(client.setTurboMode(false), refused);
+    assert.deepEqual(writes(sent), []);
+  });
+
   it("keeps the debounce step when the rate changes, as the vendor app does", async () => {
     const { device, sent, state } = fakeMouse();
-    await new AngryMiaoAm35HidClient(device).setPollingRate(8000);
+    await new Writable97(device).setPollingRate(8000);
     assert.deepEqual(writes(sent).map(({ command, payload }) => [command, payload]), [
       [AM35_CMD.SET_REPORT_RATE, [0x40, 0x1f]],
       // 20 ms is raw 47 at 8000 Hz; Bluetooth keeps the 1000 Hz value.
@@ -216,10 +246,10 @@ describe("AngryMiaoAm35HidClient", () => {
   });
 
   it("reads every write back and reports a change the mouse did not keep", async () => {
-    const client = new AngryMiaoAm35HidClient(fakeMouse({ ignores: [AM35_CMD.SET_LOD] }).device);
+    const client = new Writable97(fakeMouse({ ignores: [AM35_CMD.SET_LOD] }).device);
     await assert.rejects(client.setLiftOffDistance("High"), /did not keep the change: lift-off reads "Medium", not "High"/);
     const { device, state } = fakeMouse();
-    const ok = new AngryMiaoAm35HidClient(device);
+    const ok = new Writable97(device);
     assert.equal(await ok.setDebounceTime(5), 5);
     assert.deepEqual(state.debounce, [2, 2, 2]);
     assert.equal(await ok.setSleepTimeout(0), 0);
@@ -230,7 +260,7 @@ describe("AngryMiaoAm35HidClient", () => {
 
   it("edits DPI stages with the vendor app's commands", async () => {
     const { device, sent, state } = fakeMouse();
-    const client = new AngryMiaoAm35HidClient(device);
+    const client = new Writable97(device);
     await client.setDpiStageValue(2, 1650);
     await client.setDpiStageValue(0, 450);
     await client.setDpiStageCount(2);
@@ -249,7 +279,7 @@ describe("AngryMiaoAm35HidClient", () => {
 
   it("maps buttons by the .97's key ids and keeps Left a left click", async () => {
     const { device, sent } = fakeMouse();
-    const client = new AngryMiaoAm35HidClient(device);
+    const client = new Writable97(device);
     await client.setButtonMapping("Back", "DPI +");
     await client.setButtonMapping("Left", "Mute");
     assert.deepEqual(writes(sent).map(({ payload }) => payload), [[5, 11, 0, 0, 0], [1, 1]]);
@@ -259,7 +289,7 @@ describe("AngryMiaoAm35HidClient", () => {
 
   it("numbers the .100R2's buttons 0xF0-0xF6 and names its two custom keys", async () => {
     const { device, sent } = fakeMouse({ ids: { vendorId: 0x0e8d, productId: 0x0881 }, productName: "AM INFINITY .100R2" });
-    const client = new AngryMiaoAm30R2HidClient(device);
+    const client = new WritableR2(device);
     const status = await client.readStatus();
     assert.equal(status.name, "Angry Miao Infinity .100R2");
     assert.equal(status.buttonMappings?.["Custom 1"], "Scroll Up");
@@ -271,7 +301,7 @@ describe("AngryMiaoAm35HidClient", () => {
 
   it("asks the receiver for its paired mouse, then talks to the mouse as device 0x80", async () => {
     const { device, sent } = fakeMouse({ ids: { vendorId: 0x0e8d, productId: 0x0703 }, productName: "AM INFINITY 2.4G Dongle" });
-    const status = await new AngryMiaoAm35HidClient(device).readStatus();
+    const status = await new Writable97(device).readStatus();
     assert.equal(status.connectionDetail, "2.4 GHz");
     assert.deepEqual(sent.slice(0, 5).map(({ command, deviceId, payload }) => [command, deviceId, payload]), [
       [AM35_CMD.GET_DONGLE_MODE, 0, [18, 0]],
@@ -295,9 +325,21 @@ describe("AngryMiaoAm35HidClient", () => {
     assert.equal(status.ui?.settingsReady, false);
   });
 
+  it("sends no mouse command through the receiver until it has found the mouse", async () => {
+    const linked = fakeMouse({ ids: { vendorId: 0x0e8d, productId: 0x0703 } });
+    await assert.rejects(new Writable97(linked.device).setPollingRate(2000), /not linked through the receiver/);
+    assert.deepEqual(linked.sent, [], "nothing reached the receiver as device 0");
+    const alone = fakeMouse({ ids: { vendorId: 0x0e8d, productId: 0x0703 }, paired: false });
+    const client = new Writable97(alone.device);
+    assert.equal((await client.readStatus()).ui?.receiverOnly, true);
+    const before = alone.sent.length;
+    await assert.rejects(client.setPollingRate(2000), /not linked through the receiver/);
+    assert.equal(alone.sent.length, before);
+  });
+
   it("turns the lights on and off without touching their stored patterns", async () => {
     const { device, sent, state } = fakeMouse({ ids: { vendorId: 0x0e8d, productId: 0x0703 } });
-    const client = new AngryMiaoAm35HidClient(device);
+    const client = new Writable97(device);
     await client.readStatus();
     const mouse = await client.setLighting({ mode: "Off", color: null });
     assert.equal(mouse.mode, "Off");
@@ -316,10 +358,29 @@ describe("AngryMiaoAm35HidClient", () => {
 
   it("falls back to output 0x06 and input 0x07 when the interface has no report 0x14", async () => {
     const { device, sent } = fakeMouse({ documented: true });
-    const client = new AngryMiaoAm35HidClient(device);
+    const client = new Writable97(device);
     const status = await client.readStatus();
     assert.equal(status.dpi, 1600);
     await client.setMotionSync(false);
     assert.deepEqual(writes(sent).map(({ command, payload }) => [command, payload]), [[AM35_CMD.SET_MOTION_SYNC, [0]]]);
+  });
+
+  it("leaves no reply wait behind when a report cannot be sent", async () => {
+    const { device } = fakeMouse({ documented: true });
+    device.sendReport = async () => {
+      throw new Error("unplugged");
+    };
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", record);
+    try {
+      await assert.rejects(new AngryMiaoAm35HidClient(device).getDpi(), /unplugged/);
+      await new Promise((resolve) => setTimeout(resolve, 3500));
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off("unhandledRejection", record);
+    }
+    assert.deepEqual(unhandled, []);
   });
 });

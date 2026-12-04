@@ -78,6 +78,29 @@ const MOUSE_EFFECT_MODE: Record<Am35MouseEffect, MouseLightingMode> = {
 /** Receiver light effects 1 and 2; the vendor's others (flow, mosaic, aurora, night city, arc) have no OpenMouse name. */
 const RECEIVER_MODES: readonly MouseLightingMode[] = ["Static", "Breathing single"];
 
+/** Commands that change a setting. The receiver link type is left out: the vendor app sends it to connect. */
+const SETTING_WRITES: ReadonlySet<number> = new Set(
+  Object.entries(AM35_CMD).filter(([name]) => name.startsWith("SET_") && name !== "SET_DONGLE_LINK_TYPE").map(([, command]) => command),
+);
+
+/** Without writes, report the readings but no editor that would offer a change. */
+function readOnlyStatus(status: MouseStatus): MouseStatus {
+  const { lighting, lightingZones, turboMode, buttonOptions, defaultButtonMappings, fixedButtons, ...readings } = status;
+  const { dpiStageEditor, ...ui } = status.ui ?? {};
+  return {
+    ...readings,
+    ui: {
+      ...ui,
+      settingsReady: false,
+      valuesVerified: !ui.receiverOnly,
+      pollingReadOnly: true,
+      ...(ui.receiverOnly ? {} : {
+        statusNote: "OpenMouse reads this mouse but does not change it yet. Run Hardware test and share the report so settings can be turned on.",
+      }),
+    },
+  };
+}
+
 interface SendOptions {
   /** Defaults to the mouse: through the receiver that is its paired device id. */
   device?: number;
@@ -111,6 +134,8 @@ function reportBytes(collections: readonly HIDCollectionInfo[], kind: "featureRe
  * pairing and stored-data writes cannot be sent. Untested on hardware.
  */
 export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
+  /** Off until an owner confirms the reads with Hardware test; the writes follow the vendor app but are untested. */
+  protected readonly writable: boolean = false;
   protected readonly product: Am35Product;
   readonly isReceiver: boolean;
   /** The mouse's device id behind the receiver, once the receiver has listed it. */
@@ -159,16 +184,29 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
 
   /** One command and, unless told otherwise, its reply payload. */
   private send(command: number, payload: readonly number[] = [], options: SendOptions = {}): Promise<number[]> {
+    const { brand, model } = this.model;
+    if (!this.writable && SETTING_WRITES.has(command)) {
+      return Promise.reject(new Error(`OpenMouse only reads the ${brand} ${model} until an owner confirms it with Hardware test.`));
+    }
+    // Through the receiver, device 0 is the receiver itself: a mouse command there would change or read the wrong device.
+    if (this.isReceiver && options.device === undefined && this.remoteDevice === null) {
+      return Promise.reject(new Error(`The ${brand} ${model} is not linked through the receiver; read its status first.`));
+    }
     const frame = am35Frame(command, payload);
     const deviceId = options.device ?? this.remoteDevice ?? AM35_LOCAL_DEVICE;
     return this.enqueue(async () => {
       await this.open();
       const replyNow = options.reply === false ? null : this.useFeature ? null : this.waitForInput(command, deviceId);
       const reports = am35Reports(deviceId, frame, this.reportSize);
-      for (const [i, report] of reports.entries()) {
-        if (i > 0) await delay(1);
-        if (this.useFeature) await this.device.sendFeatureReport(AM35_FEATURE_REPORT, report);
-        else await this.device.sendReport(AM35_OUTPUT_REPORT, report);
+      try {
+        for (const [i, report] of reports.entries()) {
+          if (i > 0) await delay(1);
+          if (this.useFeature) await this.device.sendFeatureReport(AM35_FEATURE_REPORT, report);
+          else await this.device.sendReport(AM35_OUTPUT_REPORT, report);
+        }
+      } catch (error) {
+        replyNow?.catch(() => undefined);
+        throw error;
       }
       if (options.reply === false) return [];
       const reply = replyNow ? await replyNow : await this.pollFeature(command, deviceId);
@@ -445,8 +483,8 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
     if (enabled && lighting.mode !== MOUSE_EFFECT_MODE[current.effect]) {
       throw new Error("OpenMouse can only turn this light on or off; change its effect in the Angry Miao app.");
     }
-    // The vendor app sends this one without waiting for a reply.
-    await this.write("the mouse light", () => this.send(AM35_CMD.SET_LIGHT_SETTINGS, am35EncodeMouseLight({ ...current, enabled }), { reply: false }),
+    // The vendor app skips this reply on report 0x14 only.
+    await this.write("the mouse light", () => this.send(AM35_CMD.SET_LIGHT_SETTINGS, am35EncodeMouseLight({ ...current, enabled }), { reply: !this.useFeature }),
       async () => (await this.readMouseLight()).enabled, enabled);
     return this.mouseLighting({ ...current, enabled }, await this.readMouseColor());
   }
@@ -519,8 +557,9 @@ export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
     return colors;
   }
 
-  readStatus(): Promise<MouseStatus> {
-    return this.exclusive(() => this.readStatusNow());
+  async readStatus(): Promise<MouseStatus> {
+    const status = await this.exclusive(() => this.readStatusNow());
+    return this.writable ? status : readOnlyStatus(status);
   }
 
   private async readStatusNow(): Promise<MouseStatus> {
