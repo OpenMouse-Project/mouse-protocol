@@ -4,7 +4,7 @@
  * vendor configurator (ammaster.angrymiao.com, bundle `index-9145eff3.js`),
  * which runs the .100R2 through its .97 driver and only renumbers the buttons.
  * Nothing here has been checked against a real mouse yet. See
- * docs/angry-miao-infinity.md.
+ * docs/angry-miao-infinity-97.md.
  */
 
 import {

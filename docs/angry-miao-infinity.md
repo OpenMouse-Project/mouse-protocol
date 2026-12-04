@@ -5,8 +5,11 @@ The Angry Miao Infinity .100 (model AM30) is a wireless mouse. It is sold as
 chip and owns vendor ID 0x3151, so the mouse speaks the Yichip protocol.
 
 - `AngryMiaoHidClient` (`src/drivers/angry-miao/hid.ts`) and its codec
-  (`src/angry-miao/`) handle everything for this mouse: sending reports,
-  passing commands through the receiver, and the settings layout.
+  (`src/angry-miao/am30.ts`) handle everything that goes over the wire for this
+  mouse: sending reports, passing commands through the receiver, and the
+  settings layout. The setters and their checks are shared with the
+  [Infinity .97 and .100R2](angry-miao-infinity-97.md) through
+  `AngryMiaoClientBase` (`src/drivers/angry-miao/base.ts`).
 - Other brands use the same product IDs. The driver claims a device only when
   the product ID and the product name both say Angry Miao.
 - The driver reads the device ID with `8F` during each status read that reaches
