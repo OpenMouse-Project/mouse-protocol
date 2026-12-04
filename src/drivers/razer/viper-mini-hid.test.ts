@@ -427,3 +427,15 @@ test("Viper Mini re-probes the controls a read missed", async () => {
   const second = await client.readStatus();
   assert.deepEqual(second.razerButtonMappings, ALL_DEFAULT_MAPPINGS);
 });
+
+test("Viper Mini reports every control when status is read twice at once", async () => {
+  // Two status reads used to interleave their probes and answer each other's
+  // reads, leaving one layer with the first few controls and the other with the
+  // rest. Only one probe may run at a time.
+  const { client } = fakeViperMini();
+
+  const [first, second] = await Promise.all([client.readStatus(), client.readStatus()]);
+
+  assert.deepEqual(first.razerButtonMappings, ALL_DEFAULT_MAPPINGS);
+  assert.deepEqual(second.razerButtonMappings, ALL_DEFAULT_MAPPINGS);
+});

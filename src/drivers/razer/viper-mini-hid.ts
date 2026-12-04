@@ -172,6 +172,13 @@ export class RazerViperMiniHidClient {
   private buttonMappingsKnown = false;
   private hypershiftMappings: Record<string, string> | null = null;
   private hypershiftKnown = false;
+  /**
+   * One probe at a time. The panel can ask for status while a previous read is
+   * still in flight, and two interleaved probes answer each other's reads —
+   * which is how one layer ends up holding the first few controls and the other
+   * the rest.
+   */
+  private probing: Promise<void> | null = null;
 
   readonly device: HIDDevice;
 
@@ -342,6 +349,17 @@ export class RazerViperMiniHidClient {
     return { mappings: Object.keys(mappings).length > 0 ? mappings : null, complete };
   }
 
+  /** Runs a probe, or waits for the one already running instead of starting a
+   *  second that would answer its own reads. */
+  private async probeOnce(probe: () => Promise<void>): Promise<void> {
+    if (!this.probing) {
+      this.probing = probe().finally(() => {
+        this.probing = null;
+      });
+    }
+    await this.probing;
+  }
+
   /**
    * One control's reply, retried once.
    *
@@ -378,9 +396,11 @@ export class RazerViperMiniHidClient {
    */
   private async currentButtonMappings(): Promise<Record<string, string> | null> {
     if (!this.buttonMappingsKnown) {
-      const { mappings, complete } = await this.probeButtonMappings(RAZER_STANDARD_LAYER);
-      this.buttonMappings = mappings ?? this.buttonMappings;
-      this.buttonMappingsKnown = complete || Object.keys(mappings ?? {}).length >= VIPER_MINI_BUTTON_CONTROLS.length;
+      await this.probeOnce(async () => {
+        const { mappings, complete } = await this.probeButtonMappings(RAZER_STANDARD_LAYER);
+        this.buttonMappings = mappings ?? this.buttonMappings;
+        this.buttonMappingsKnown = complete || Object.keys(mappings ?? {}).length >= VIPER_MINI_BUTTON_CONTROLS.length;
+      });
       return this.buttonMappings;
     }
     // Nothing missing: nothing to do.
@@ -409,8 +429,10 @@ export class RazerViperMiniHidClient {
     // Read once and kept, like the Standard layer: six more reads on every
     // status refresh is what made the panel feel slow.
     if (!this.hypershiftKnown) {
-      this.hypershiftMappings = await this.readButtonMappings(RAZER_HYPERSHIFT_LAYER);
-      this.hypershiftKnown = this.hypershiftMappings !== null;
+      await this.probeOnce(async () => {
+        this.hypershiftMappings = await this.readButtonMappings(RAZER_HYPERSHIFT_LAYER);
+        this.hypershiftKnown = this.hypershiftMappings !== null;
+      });
     }
     return this.hypershiftMappings;
   }
