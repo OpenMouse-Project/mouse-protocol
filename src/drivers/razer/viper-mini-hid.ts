@@ -624,11 +624,12 @@ export class RazerViperMiniHidClient {
       try {
         const args = decodeRazerResponse(reply, command);
         // The class answers for every control, so a reply addressed to this
-        // command can still be the previous control's answer. Keep reading the
-        // same send — ours is queued behind it — instead of dropping the reply
-        // and leaving that control out of the map.
-        if (accept && !accept(reply)) continue;
-        if (this.isMappingRead(command) && command.args?.some((byte, i) => args[i] !== byte)) continue;
+        // command can still be the previous control's answer. Polling again
+        // only returns that same packet, so hand back null and let the caller
+        // send again — the re-send is what makes the mouse flush its queue and
+        // answer the command we actually asked.
+        if (accept && !accept(reply)) return null;
+        if (this.isMappingRead(command) && command.args?.some((byte, i) => args[i] !== byte)) return null;
         return args;
       } catch (error) {
         if (!(error instanceof RazerProtocolError)) throw error;
