@@ -2,8 +2,9 @@ import type { MouseLighting, MouseStatus } from "../mouse-types.ts";
 import { VENDOR_ID } from "../vendors.ts";
 import { openRazerDevice } from "./hid-open.ts";
 import {
-  RAZER_BUTTON_CONTROLS,
   RAZER_BUTTON_CONTROL_LABEL,
+  VIPER_MINI_BUTTON_CONTROLS,
+  VIPER_MINI_BUTTON_MAPPINGS,
   RAZER_READ,
   RAZER_REPORT_ID,
   RAZER_STATUS,
@@ -239,6 +240,8 @@ export class RazerViperMiniHidClient {
       connectionDetail: "Wired USB",
       unitId: serial ? decodeSerial(serial) : null,
       razerButtonMappings: buttonMappings ?? undefined,
+      // Hypershift is included here and only here — see VIPER_MINI_BUTTON_MAPPINGS.
+      razerButtonOptions: [...VIPER_MINI_BUTTON_MAPPINGS],
       liftOffDistance: null,
       supportedLiftOffDistances: [],
       lighting: this.lightingFromCache(),
@@ -274,20 +277,18 @@ export class RazerViperMiniHidClient {
   }
 
   /**
-   * Every shipped control's current mapping, keyed by control name. Null when
-   * the class refuses every read, so the Buttons card is hidden outright rather
-   * than rendered empty.
+   * Every control's current mapping, keyed by control name. Null when the class
+   * refuses every read, so the Buttons card is hidden outright rather than
+   * rendered empty.
    *
-   * The DPI button is a fifth remappable slot on this model (id `0x60`), but it
-   * ships as a keyboard action (`02 02 00 73`, F24) and nothing this driver can
-   * send targets it, so it is left alone rather than half-supported: reading it
-   * would report an encoding the panel cannot name, and writing it would mean
-   * inventing a mapping vocabulary no other model shares.
+   * The bottom button is included: this firmware keeps a keyboard action in it
+   * (`02 02 00 73`, F24) rather than the sensitivity toggle the V3 Pro uses, so
+   * it behaves like any other cross-assignable control here.
    */
   async readButtonMappings(): Promise<Record<string, string> | null> {
     const mappings: Record<string, string> = {};
     await Promise.all(
-      RAZER_BUTTON_CONTROLS.map(async (control) => {
+      VIPER_MINI_BUTTON_CONTROLS.map(async (control) => {
         const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID).catch(() => null);
         if (!reply) return;
         const mapping = razerDecodeButtonMapping(reply);

@@ -124,6 +124,8 @@ function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: n
     [0x02, [0x01, 0x01, 0x02]],
     [0x04, [0x01, 0x01, 0x04]],
     [0x05, [0x01, 0x01, 0x05]],
+    // The real mouse's bottom button ships as F24, not as a mouse action.
+    [0x60, [0x02, 0x02, 0x00, 0x73]],
   ]);
   const device = {
     vendorId: 0x1532,
@@ -213,7 +215,20 @@ test("Viper Mini reports the four remappable controls in its status", async () =
     rightClick: "Right Click",
     mouse4: "Mouse Button 4",
     mouse5: "Mouse Button 5",
+    dpiButton: "F24",
   });
+  assert.ok(status.razerButtonOptions?.includes("Hypershift"));
+  assert.deepEqual(status.razerButtonOptions?.slice(0, 5), ["Left Click", "Right Click", "Mouse Button 4", "Mouse Button 5", "Disabled"]);
+});
+
+test("Viper Mini turns its bottom button into the Hypershift modifier", async () => {
+  // The reporter's original ask, and the write verified on hardware: `0c 01 01`
+  // on index 0x60 makes the button a layer modifier.
+  const { client, sent } = fakeViperMini();
+
+  assert.equal(await client.setButtonMapping("dpiButton", "Hypershift"), "Hypershift");
+  assert.deepEqual([...sent.at(-2)!.slice(8, 18)], [0x01, 0x60, 0x00, 0x0c, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00]);
+  assert.equal((await client.readStatus()).razerButtonMappings?.dpiButton, "Hypershift");
 });
 
 test("Viper Mini writes a mapping on 0x1f and confirms it by read-back", async () => {

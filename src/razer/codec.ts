@@ -884,29 +884,51 @@ export function decodeExtendedPollingRate(args: Uint8Array): number {
  * driver's own write to it has only been physically checked against the wrong
  * action, and Hypershift's read does not honour a requested layer at all.
  */
-export type RazerButtonControl = "leftClick" | "rightClick" | "mouse4" | "mouse5";
+export type RazerButtonControl = "leftClick" | "rightClick" | "mouse4" | "mouse5" | "dpiButton";
 
 export const RAZER_BUTTON_CONTROLS: readonly RazerButtonControl[] = ["leftClick", "rightClick", "mouse4", "mouse5"];
+
+/**
+ * The Viper Mini's bottom button is the same slot as the V3 Pro's toggle
+ * `sensitivityButton` (index `0x60`), but this firmware stores a plain
+ * keyboard action in it (`02 02 00 73`, F24) rather than `06 01 06`. That makes
+ * it an ordinary cross-assignable control here instead of a two-state toggle,
+ * so it is read and written through the button path — under its own name so no
+ * model ever shows two rows for one slot.
+ */
+export const VIPER_MINI_BUTTON_CONTROLS: readonly RazerButtonControl[] = [...RAZER_BUTTON_CONTROLS, "dpiButton"];
 
 const RAZER_BUTTON_CONTROL_INDEX: Record<RazerButtonControl, number> = {
   leftClick: 0x01,
   rightClick: 0x02,
   mouse4: 0x04,
   mouse5: 0x05,
+  dpiButton: 0x60,
 };
 
 /** Every mapping the panel can offer: each control's own action, plus Disabled. */
 export const RAZER_BUTTON_MAPPINGS = ["Left Click", "Right Click", "Mouse Button 4", "Mouse Button 5", "Disabled"] as const;
-export type RazerButtonMapping = (typeof RAZER_BUTTON_MAPPINGS)[number];
+export type RazerButtonMapping = (typeof RAZER_BUTTON_MAPPINGS)[number] | "Hypershift";
+
+/**
+ * The Viper Mini's option list. Hypershift is offered here because this
+ * firmware was checked with it: `0c 01 01` on the bottom button made it the
+ * layer modifier, confirmed by the other buttons changing what they send while
+ * it was held. The other shipped models have never been tried with it, so it
+ * stays out of `RAZER_BUTTON_MAPPINGS` and only this client advertises it.
+ */
+export const VIPER_MINI_BUTTON_MAPPINGS: readonly RazerButtonMapping[] = [...RAZER_BUTTON_MAPPINGS, "Hypershift"];
 
 // Each control's own label doubles as the mapping that plays its native
 // action, so the type carries that: "leftClick"'s label is also a valid
-// RazerButtonMapping, not just display text.
-export const RAZER_BUTTON_CONTROL_LABEL: Record<RazerButtonControl, RazerButtonMapping> = {
+// RazerButtonMapping, not just display text. `dpiButton` is display-only — its
+// factory action is a keyboard key, not one of the five mouse mappings.
+export const RAZER_BUTTON_CONTROL_LABEL: Record<RazerButtonControl, string> = {
   leftClick: "Left Click",
   rightClick: "Right Click",
   mouse4: "Mouse Button 4",
   mouse5: "Mouse Button 5",
+  dpiButton: "DPI Button",
 };
 
 const RAZER_MAPPING_CONTROL: Partial<Record<RazerButtonMapping, RazerButtonControl>> = Object.fromEntries(
@@ -922,6 +944,8 @@ const RAZER_MAPPING_CONTROL: Partial<Record<RazerButtonMapping, RazerButtonContr
  */
 function razerEncodeButtonMapping(mapping: RazerButtonMapping): readonly [number, number, number] {
   if (mapping === "Disabled") return [0x00, 0x00, 0x00];
+  // The layer modifier: `0c 01 01`, read off the Viper Mini's own firmware.
+  if (mapping === "Hypershift") return [0x0c, 0x01, 0x01];
   const control = RAZER_MAPPING_CONTROL[mapping];
   if (!control) throw new RazerProtocolError(`"${mapping}" is not a button mapping this driver can send.`);
   return [0x01, 0x01, RAZER_BUTTON_CONTROL_INDEX[control]];
@@ -935,11 +959,16 @@ function razerEncodeButtonMapping(mapping: RazerButtonMapping): readonly [number
  */
 export function razerDecodeButtonMapping(args: Uint8Array): RazerButtonMapping | null {
   const type = args[3];
+  const len = args[4];
   const value = args[5];
   if (type === 0x00) return "Disabled";
+  if (type === 0x0c && len === 0x01 && value === 0x01) return "Hypershift";
   if (type !== 0x01) return null;
   const control = RAZER_BUTTON_CONTROLS.find((candidate) => RAZER_BUTTON_CONTROL_INDEX[candidate] === value);
-  return control ? RAZER_BUTTON_CONTROL_LABEL[control] : null;
+  // Only the four cross-assignable controls are searched, and each of those
+  // labels is a real mapping, so the widening to `string` for `dpiButton`'s
+  // sake is safe to narrow back here.
+  return control ? (RAZER_BUTTON_CONTROL_LABEL[control] as RazerButtonMapping) : null;
 }
 
 /** Only the Standard layer is trusted for reads — see `RAZER_READ.buttonMapping`. */

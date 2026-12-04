@@ -495,6 +495,12 @@ export interface MouseStatus {
    * omitted rather than guessed at.
    */
   razerButtonMappings?: Record<string, string>;
+  /**
+   * The mappings this model's firmware has been checked with, in display order.
+   * Falls back to `RAZER_BUTTON_MAPPINGS` when absent; the Viper Mini adds
+   * Hypershift because that write was verified on it.
+   */
+  razerButtonOptions?: string[];
   /** Keychron Nape Pro user layer currently running on the device (1–8).
    * Matches firmware get/set. Undefined when the layer commands were not answered.
    */
