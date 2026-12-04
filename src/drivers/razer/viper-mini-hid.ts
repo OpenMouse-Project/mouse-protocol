@@ -78,6 +78,13 @@ const RESPONSE_ATTEMPTS = 6;
 const SEND_ATTEMPTS = 3;
 // Let the mouse finish one class `0x02` read before asking the next.
 const PROBE_GAP_MS = 20;
+// Keymap reads answer in a few milliseconds, so waiting the shared 100 ms and
+// giving up after six tries is what made a status read take seconds.
+const KEYMAP_POLL_MS = 25;
+const KEYMAP_ATTEMPTS = 14;
+// A write lands in flash before the next read reflects it; reading instantly
+// answers with the old action and reads as a refused change.
+const KEYMAP_SETTLE_MS = 60;
 
 const VIPER_MINI_LIGHTING_ZONE = "Logo";
 
@@ -159,6 +166,8 @@ export class RazerViperMiniHidClient {
    */
   private buttonMappings: Record<string, string> | null = null;
   private buttonMappingsKnown = false;
+  private hypershiftMappings: Record<string, string> | null = null;
+  private hypershiftKnown = false;
 
   readonly device: HIDDevice;
 
@@ -185,6 +194,8 @@ export class RazerViperMiniHidClient {
     this.staticReads.clear();
     this.buttonMappings = null;
     this.buttonMappingsKnown = false;
+    this.hypershiftMappings = null;
+    this.hypershiftKnown = false;
     if (this.device.opened) await this.device.close();
   }
 
@@ -340,12 +351,18 @@ export class RazerViperMiniHidClient {
     // The reply's second argument echoes the control that was asked for. Reads
     // are not re-sent while the mouse is still emptying its buffer — one send,
     // and every reply before ours is discarded.
-    return await this.request(
+    const accept = expected === undefined ? undefined : (packet: Uint8Array) => packet[9] === expected;
+    const fast = await this.request(
       command,
       VIPER_MINI_KEYMAP_TRANSACTION_ID,
       false,
-      expected === undefined ? undefined : (packet) => packet[9] === expected,
+      accept,
+      { delay: KEYMAP_POLL_MS, attempts: KEYMAP_ATTEMPTS },
     ).catch(() => null);
+    if (fast) return fast;
+    // Second chance on the slower budget: right after a write the mouse can be
+    // slower than the fast window, and giving up there reads as a timeout.
+    return await this.request(command, VIPER_MINI_KEYMAP_TRANSACTION_ID, false, accept).catch(() => null);
   }
 
   /**
@@ -356,10 +373,13 @@ export class RazerViperMiniHidClient {
    * caching the second case would hide a row for the rest of the session.
    */
   private async currentButtonMappings(): Promise<Record<string, string> | null> {
+    // A probe now costs a few hundred milliseconds at most, so an incomplete
+    // one is retried on the next status read rather than cached with rows
+    // missing. A complete probe is kept for the session.
     if (!this.buttonMappingsKnown) {
       const { mappings, complete } = await this.probeButtonMappings(RAZER_STANDARD_LAYER);
-      this.buttonMappings = mappings;
-      this.buttonMappingsKnown = complete;
+      this.buttonMappings = mappings ?? this.buttonMappings;
+      this.buttonMappingsKnown = complete || Object.keys(mappings ?? {}).length >= VIPER_MINI_BUTTON_CONTROLS.length;
     }
     return this.buttonMappings;
   }
@@ -370,7 +390,13 @@ export class RazerViperMiniHidClient {
    * only does something on this layer if the layer holds an action of its own.
    */
   async readHypershiftMappings(): Promise<Record<string, string> | null> {
-    return await this.readButtonMappings(RAZER_HYPERSHIFT_LAYER);
+    // Read once and kept, like the Standard layer: six more reads on every
+    // status refresh is what made the panel feel slow.
+    if (!this.hypershiftKnown) {
+      this.hypershiftMappings = await this.readButtonMappings(RAZER_HYPERSHIFT_LAYER);
+      this.hypershiftKnown = this.hypershiftMappings !== null;
+    }
+    return this.hypershiftMappings;
   }
 
   /**
@@ -389,8 +415,9 @@ export class RazerViperMiniHidClient {
     const known = this.buttonMappingsKnown;
     this.buttonMappingsKnown = false;
     await this.request(razerSetButtonMappingCommand(control, mapping, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
-    const reply = await this.request(razerReadButtonMappingCommand(control, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
-    const confirmed = razerDecodeButtonMapping(reply);
+    await this.delay(KEYMAP_SETTLE_MS);
+    const reply = await this.readControlMapping(control, layer);
+    const confirmed = reply ? razerDecodeButtonMapping(reply) : null;
     if (confirmed !== mapping) {
       throw new Error(
         `The mouse kept ${confirmed ?? "an unrecognised mapping"} for ${RAZER_BUTTON_CONTROL_LABEL[control]} instead of ${mapping}.`,
@@ -400,6 +427,7 @@ export class RazerViperMiniHidClient {
       this.buttonMappings = { ...this.buttonMappings, [control]: confirmed };
       this.buttonMappingsKnown = true;
     }
+    if (layer === RAZER_HYPERSHIFT_LAYER) this.hypershiftKnown = false;
     return confirmed;
   }
 
@@ -418,8 +446,9 @@ export class RazerViperMiniHidClient {
     const known = this.buttonMappingsKnown;
     this.buttonMappingsKnown = false;
     await this.request(razerSetKeyboardMappingCommand(control, key, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
-    const reply = await this.request(razerReadButtonMappingCommand(control, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
-    const confirmed = razerDecodeKeyboardMapping(reply);
+    await this.delay(KEYMAP_SETTLE_MS);
+    const reply = await this.readControlMapping(control, layer);
+    const confirmed = reply ? razerDecodeKeyboardMapping(reply) : null;
     const label = razerKeyLabel(key);
     if (!confirmed || confirmed.mods !== key.mods || confirmed.usage !== key.usage) {
       throw new Error(
@@ -430,6 +459,7 @@ export class RazerViperMiniHidClient {
       this.buttonMappings = { ...this.buttonMappings, [control]: label };
       this.buttonMappingsKnown = true;
     }
+    if (layer === RAZER_HYPERSHIFT_LAYER) this.hypershiftKnown = false;
     return label;
   }
 
@@ -489,10 +519,11 @@ export class RazerViperMiniHidClient {
     requireAck = false,
     /** Rejects a reply that answers this command but not the thing asked for. */
     accept?: (packet: Uint8Array) => boolean,
+    timing: { delay: number; attempts: number } = { delay: RESPONSE_DELAY_MS, attempts: RESPONSE_ATTEMPTS },
   ): Promise<Uint8Array> {
     const run = this.queue.then(
-      () => this.exchange(command, transactionId, requireAck, accept),
-      () => this.exchange(command, transactionId, requireAck, accept),
+      () => this.exchange(command, transactionId, requireAck, accept, timing),
+      () => this.exchange(command, transactionId, requireAck, accept, timing),
     );
     this.queue = run.catch(() => undefined);
     return await run;
@@ -514,6 +545,7 @@ export class RazerViperMiniHidClient {
     transactionId: number,
     requireAck: boolean,
     accept?: (packet: Uint8Array) => boolean,
+    timing: { delay: number; attempts: number } = { delay: RESPONSE_DELAY_MS, attempts: RESPONSE_ATTEMPTS },
   ): Promise<Uint8Array> {
     await this.open();
     const request = encodeRazerRequest(command, transactionId);
@@ -523,7 +555,7 @@ export class RazerViperMiniHidClient {
     const sends = getter ? SEND_ATTEMPTS : 1;
     for (let attempt = 0; attempt < sends; attempt += 1) {
       await this.device.sendFeatureReport(RAZER_REPORT_ID, request);
-      const reply = await this.awaitReply(command, accept);
+      const reply = await this.awaitReply(command, accept, timing);
       if (reply) return reply;
       // A lost acknowledgement is not a failed write: every setter on this
       // client confirms through a read of its own afterwards, so the ack is
@@ -546,9 +578,10 @@ export class RazerViperMiniHidClient {
   private async awaitReply(
     command: RazerCommand,
     accept?: (packet: Uint8Array) => boolean,
+    timing: { delay: number; attempts: number } = { delay: RESPONSE_DELAY_MS, attempts: RESPONSE_ATTEMPTS },
   ): Promise<Uint8Array | null> {
-    for (let attempt = 0; attempt < RESPONSE_ATTEMPTS; attempt += 1) {
-      await this.delay(RESPONSE_DELAY_MS);
+    for (let attempt = 0; attempt < timing.attempts; attempt += 1) {
+      await this.delay(timing.delay);
       const reply = this.copyDataView(await this.device.receiveFeatureReport(RAZER_REPORT_ID));
       try {
         const args = decodeRazerResponse(reply, command);
