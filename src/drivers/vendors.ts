@@ -856,6 +856,8 @@ export const LOGITECH_BLUETOOTH_FILTERS: HIDDeviceFilter[] = [
 export const LOGITECH_RECEIVER_FILTER: HIDDeviceFilter = LOGITECH_RECEIVER_FILTERS[0];
 
 export const WLMOUSE_PRODUCTS: ReadonlyMap<number, { name: string; wireless: boolean }> = new Map([
+  [0xa856, { name: "Beast X V2", wireless: true }],
+  [0xa857, { name: "Beast X V2", wireless: false }],
   [0xa860, { name: "Beast G", wireless: true }],
   [0xa861, { name: "Beast G", wireless: false }],
   [0xa863, { name: "Huan", wireless: true }],
