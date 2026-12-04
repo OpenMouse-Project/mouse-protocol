@@ -3,7 +3,7 @@
 The Angry Miao Infinity .97 (model AM35) and Infinity .100R2 (model AM30R2) are
 wireless mice built on MediaTek's Airoha chips (vendor ID 0x0E8D). They speak
 Airoha's RACE command protocol, not the Yichip protocol of the
-[Infinity .100](angry-miao-infinity.md).
+[Infinity .100](angry-miao-infinity-100.md).
 
 Nobody on the project has either mouse yet. The drivers copy what the vendor
 configurator at ammaster.angrymiao.com sends, from its bundle
@@ -16,7 +16,7 @@ owners confirm them with OpenMouse's Hardware test.
 - The codec is `src/angry-miao/am35.ts`. The settings the three Infinity models
   share (rates, debounce steps, lift-off levels, sleep presets, button actions)
   live in `src/angry-miao/shared.ts`.
-- `AngryMiaoClientBase` (`src/drivers/angry-miao/base.ts`) holds the setters,
+- `AngryMiaoHidClient` (`src/drivers/angry-miao/hid.ts`) holds the setters,
   their checks and the one-step-at-a-time rule for all three models. Each
   protocol client supplies only its reads and writes.
 

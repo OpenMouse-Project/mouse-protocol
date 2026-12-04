@@ -12,7 +12,7 @@ import {
   AM30_OPT0_SLEEP_24G as OPT0_SLEEP_24G,
 } from "@openmouse/protocol/angry-miao";
 import { DEVICE_DRIVERS } from "../registry.ts";
-import { AngryMiaoHidClient } from "./hid.ts";
+import { AngryMiaoAm30HidClient } from "./am30-hid.ts";
 
 /** Every registered driver that would take this device. */
 const claimants = (device: HIDDevice) => DEVICE_DRIVERS.filter((driver) => driver.supports(device)).map((driver) => driver.brand);
@@ -140,12 +140,12 @@ function holdWrites(device: HIDDevice, held: { dpi?: number[]; option0?: number[
   };
 }
 
-describe("AngryMiaoHidClient", () => {
+describe("AngryMiaoAm30HidClient", () => {
   it("reads and writes over Bluetooth in report 6, as captured", async () => {
     const { device, sent } = fakeBluetooth();
-    assert.equal(AngryMiaoHidClient.isSupported(device), true);
+    assert.equal(AngryMiaoAm30HidClient.isSupported(device), true);
     assert.deepEqual(claimants(device), ["Angry Miao"], "the AJ179 PRO driver shares 0x402C");
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     const status = await client.readStatus();
     assert.equal(status.name, "Angry Miao Infinity .100");
     assert.deepEqual([status.connectionType, status.connectionDetail], ["Wireless", "Bluetooth"]);
@@ -167,16 +167,16 @@ describe("AngryMiaoHidClient", () => {
   it("claims its cable and receiver by product id and name; the registry keeps the shared driver and Fantech off them", () => {
     for (const ids of [WIRED, RECEIVER]) {
       const { device } = fakeDevice({ ids });
-      assert.equal(AngryMiaoHidClient.isSupported(device), true);
+      assert.equal(AngryMiaoAm30HidClient.isSupported(device), true);
       assert.deepEqual(claimants(device), ["Angry Miao"]);
     }
-    assert.equal(AngryMiaoHidClient.isSupported(fakeDevice({ ids: { vendorId: 0x3151, productId: 0x402d } }).device), false);
+    assert.equal(AngryMiaoAm30HidClient.isSupported(fakeDevice({ ids: { vendorId: 0x3151, productId: 0x402d } }).device), false);
     // linux-hardware.org lists an AJAZZ receiver on 3151:5007.
     for (const productName of ["AJAZZ 2.4G 8K", ""]) {
-      assert.equal(AngryMiaoHidClient.isSupported(fakeDevice({ ids: RECEIVER, productName }).device), false, productName);
+      assert.equal(AngryMiaoAm30HidClient.isSupported(fakeDevice({ ids: RECEIVER, productName }).device), false, productName);
     }
-    assert.equal(new AngryMiaoHidClient(fakeDevice({ ids: WIRED }).device).transport, "direct");
-    assert.equal(new AngryMiaoHidClient(fakeDevice({ ids: RECEIVER }).device).transport, "dongle");
+    assert.equal(new AngryMiaoAm30HidClient(fakeDevice({ ids: WIRED }).device).transport, "direct");
+    assert.equal(new AngryMiaoAm30HidClient(fakeDevice({ ids: RECEIVER }).device).transport, "dongle");
   });
 
   it("identifies the Infinity by cable from captured replies", async () => {
@@ -196,7 +196,7 @@ describe("AngryMiaoHidClient", () => {
       // USB firmware read on the cable: 0x0101.
       [0xad]: [0xad, 0x01, 0x01, 0, 0, 0, 0, 0x52],
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     assert.equal(await client.getDeviceId(), 2222);
 
     const status = await client.readStatus();
@@ -258,7 +258,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_OPTIONPARAM0]: option0,
       [CMD.GET_KEYMATRIX]: bytes("keyMatrix"),
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     await client.readStatus();
     const lastWrite = () => sent.filter((report) => report[0] === CMD.SET_OPTIONPARAM0).at(-1)!;
     // The mouse keeps each write, so a change is measured against the block it held just before.
@@ -323,7 +323,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_OPTIONPARAM0]: option0,
       [CMD.GET_KEYMATRIX]: bytes(vendor.reads.keyMatrix),
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     await client.readStatus();
     const steps: Array<[string, () => Promise<unknown>]> = [
       ["polling rate 1000 -> 8000 Hz", () => client.setPollingRate(8000)],
@@ -355,7 +355,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_OPTIONPARAM0]: bytes("option0"),
       [CMD.GET_KEYMATRIX]: keyMatrix,
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     const status = await client.readStatus();
     assert.deepEqual(status.buttonOptions, [
       "Left Click", "Right Click", "Middle Click", "Back", "Forward", "Scroll Up", "Scroll Down",
@@ -396,7 +396,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_DPI]: bytes("dpi"),
       [CMD.GET_OPTIONPARAM0]: bytes("option0"),
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     await client.readStatus();
     const before = sent.length;
     assert.equal(await client.setDpi(1700), 1700);
@@ -415,7 +415,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_DPI]: dpi,
       [CMD.GET_OPTIONPARAM0]: bytes("option0"),
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     await client.readStatus();
     // The status read gets eight stages, then another D4 sees two before the status read finishes.
     const fake = device as unknown as { sendFeatureReport: (id: number, data: Uint8Array) => Promise<void> };
@@ -441,7 +441,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_DPI]: dpi,
       [CMD.GET_OPTIONPARAM0]: bytes("option0"),
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     await client.readStatus();
     const lastDpiWrite = () => sent.filter((report) => report[0] === CMD.SET_DPI).at(-1)!;
 
@@ -490,7 +490,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_KEYMATRIX]: bytes("keyMatrix"),
       [0x85]: profileReply,
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     const status = await client.readStatus();
     assert.equal(status.profileCount, 2);
     assert.equal(status.activeProfile, 2, "85 byte 1 = 1 is the second profile");
@@ -537,7 +537,7 @@ describe("AngryMiaoHidClient", () => {
       }
       return send(id, data);
     };
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     await client.readStatus();
     assert.equal(await client.setProfile(2), 2);
     assert.equal((await client.readStatus()).activeProfile, 2);
@@ -557,7 +557,7 @@ describe("AngryMiaoHidClient", () => {
       // An empty reply reads as 64 zeros, which the driver treats as unanswered.
       [0x85]: [],
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     const status = await client.readStatus();
     assert.equal(status.activeProfile, null);
     assert.equal(status.profileCount, undefined);
@@ -580,7 +580,7 @@ describe("AngryMiaoHidClient", () => {
     const idle = [0x01, 0, 0x59, 1, 0, 1, 2, 0, 0, 1];
     const spare = async (byte10: number) => {
       const { device } = fakeDevice({ ids: RECEIVER, replies, status: [...idle, byte10] });
-      return (await new AngryMiaoHidClient(device).readStatus()).spareBattery;
+      return (await new AngryMiaoAm30HidClient(device).readStatus()).spareBattery;
     };
     assert.deepEqual(await spare(0x5a), { percent: 90, state: "Charging" });
     assert.deepEqual(await spare(0x64), { percent: 100, state: "Full" });
@@ -589,14 +589,14 @@ describe("AngryMiaoHidClient", () => {
 
     const onHardware = async (status: number[]) => {
       const { device } = fakeDevice({ ids: RECEIVER, replies, status });
-      return (await new AngryMiaoHidClient(device).readStatus()).spareBattery;
+      return (await new AngryMiaoAm30HidClient(device).readStatus()).spareBattery;
     };
     assert.deepEqual(await onHardware(bytes(dongle.status.replyReady)), { percent: 99, state: "Charging" });
     const removed = capture("receiver-spare-removed.json");
     assert.equal(await onHardware(bytes(removed.status.replyReady)), undefined, "spare taken out of the dock");
 
     const { device } = fakeDevice({ ids: WIRED, replies });
-    assert.equal((await new AngryMiaoHidClient(device).readStatus()).spareBattery, undefined, "the cable has no receiver");
+    assert.equal((await new AngryMiaoAm30HidClient(device).readStatus()).spareBattery, undefined, "the cable has no receiver");
   });
 
   it("reads never-sleep and an off-table debounce byte", async () => {
@@ -610,7 +610,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
       [CMD.GET_OPTIONPARAM0]: option0,
     } });
-    const status = await new AngryMiaoHidClient(device).readStatus();
+    const status = await new AngryMiaoAm30HidClient(device).readStatus();
     assert.equal(status.sleepTimeout, 0);
     assert.equal(status.pollingRateHz, 8000);
     assert.equal(status.debounceMs, 10, "raw 16 at 8000 Hz is nearest to 15, the 10 ms stop");
@@ -634,7 +634,7 @@ describe("AngryMiaoHidClient", () => {
         [0xe2]: bytes(dongle.relayed.fpsMode),
       },
     });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     const status = await client.readStatus();
     assert.equal(status.name, "Angry Miao Infinity .100");
     assert.equal(status.connectionDetail, "2.4 GHz");
@@ -682,7 +682,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
       [CMD.GET_OPTIONPARAM0]: [...Buffer.from(reads.replies.option0, "hex")],
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     const status = await client.readStatus();
     assert.equal(status.ui?.settingsReady, false);
     assert.equal(status.ui?.receiverOnly, undefined, "the mouse answered; only its id is unknown");
@@ -706,7 +706,7 @@ describe("AngryMiaoHidClient", () => {
       [0x85]: profile,
     } });
     holdWrites(device, { dpi, option0, profile });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     await client.readStatus();
 
     // Two DPI table edits started together both stay on the mouse.
@@ -736,7 +736,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
       [CMD.GET_OPTIONPARAM0]: [...Buffer.from(reads.replies.option0, "hex")],
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     await client.readStatus();
     // The next status read finds another model, and a change starts before that read finishes.
     usbVersion.splice(1, 2, 1893 & 0xff, 1893 >> 8);
@@ -752,7 +752,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
       [CMD.GET_OPTIONPARAM0]: [...Buffer.from(reads.replies.option0, "hex")],
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     await client.readStatus();
     await assert.rejects(client.setMotionSync(true), /did not keep the change: options byte 63/);
     const heads = sent.map((report) => report[0]);
@@ -774,7 +774,7 @@ describe("AngryMiaoHidClient", () => {
       if (data[0] === CMD.SET_OPTIONPARAM0) option0.splice(8, 56, ...data.subarray(8));
       return send(id, data);
     };
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     assert.equal((await client.readStatus()).liftOffDistance, "Medium");
     // Neither call waits for the other, as when two controls change at once.
     await Promise.all([client.setLiftOffDistance("Low"), client.setMotionSync(true)]);
@@ -789,7 +789,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
       [CMD.GET_OPTIONPARAM0]: [...Buffer.from(reads.replies.option0, "hex")],
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     await client.readStatus();
     // A background poll starts, then the user changes a setting before it finishes.
     const poll = client.readStatus();
@@ -803,7 +803,7 @@ describe("AngryMiaoHidClient", () => {
     const { device, sent } = fakeDevice({ ids: WIRED, replies: {
       [CMD.GET_DPI]: [...Buffer.from(reads.replies.dpi, "hex")],
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     const busy = client.command([CMD.GET_DPI]);
     const request = [0x85];
     const queued = client.command(request);
@@ -814,7 +814,7 @@ describe("AngryMiaoHidClient", () => {
 
   it("retries an unanswered relayed command three times, then releases the receiver", async () => {
     const { device, sent } = fakeDevice({ ids: RECEIVER });
-    await assert.rejects(new AngryMiaoHidClient(device).command([0xd6]), /not answered/);
+    await assert.rejects(new AngryMiaoAm30HidClient(device).command([0xd6]), /not answered/);
     assert.equal(sent.filter((report) => report[0] === 0xd6).length, 3);
     assert.deepEqual([...sent.at(-1)!.subarray(0, 2)], [0xf6, 0x00], "F6 00 after the last try");
   });
@@ -826,7 +826,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_OPTIONPARAM0]: bytes(dongle.relayed.option0),
       [CMD.GET_DPI]: bytes(dongle.relayed.dpi),
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     await client.readStatus();
     const fake = device as unknown as { sendFeatureReport: (id: number, data: Uint8Array) => Promise<void> };
     const send = fake.sendFeatureReport;
@@ -856,7 +856,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_OPTIONPARAM0]: bytes(dongle.relayed.option0),
       [CMD.GET_DPI]: bytes(dongle.relayed.dpi),
     } });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     const receiverLabels = (firmware: string[]) => firmware.filter((label) => label.startsWith("Receiver"));
     assert.deepEqual(receiverLabels((await client.readStatus()).firmware), ["Receiver USB 0x0008", "Receiver LED 0x0109"]);
 
@@ -885,7 +885,7 @@ describe("AngryMiaoHidClient", () => {
       [CMD.GET_FIRMWARE]: [CMD.GET_FIRMWARE, 0x18, 0x03],
     };
     const { device, sent } = fakeDevice({ ids: RECEIVER, receiverReplies, replies });
-    const client = new AngryMiaoHidClient(device);
+    const client = new AngryMiaoAm30HidClient(device);
     const status = await client.readStatus();
     assert.deepEqual(status.firmware, [
       "Mouse SoC 0x0318", "Receiver USB 0x0008", "Receiver RF 0xf0", "Receiver LED 0x0109", "PixArt PAW3950",
@@ -897,7 +897,7 @@ describe("AngryMiaoHidClient", () => {
 
     // F7 byte 4 = 1: the mouse is asleep, off, or on another link; byte 10 is a spare at 90 %.
     const offline = fakeDevice({ ids: RECEIVER, receiverReplies, replies, status: [0, 0, 0, 1, 1, 1, 2, 0, 0, 1, 0x5a] });
-    const alone = await new AngryMiaoHidClient(offline.device).readStatus();
+    const alone = await new AngryMiaoAm30HidClient(offline.device).readStatus();
     assert.equal(alone.ui?.settingsReady, false);
     assert.equal(alone.ui?.receiverOnly, true);
     assert.equal(alone.name, "Angry Miao Receiver");

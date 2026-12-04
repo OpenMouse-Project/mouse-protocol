@@ -6,7 +6,7 @@
  *
  * Sources: replies read over the USB cable and the vendor configurator
  * (ammaster.angrymiao.com, model page am30). See
- * docs/angry-miao-infinity.md.
+ * docs/angry-miao-infinity-100.md.
  */
 
 import {

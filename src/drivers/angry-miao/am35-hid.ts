@@ -1,5 +1,5 @@
 import type { MouseLighting, MouseLightingMode, MouseStatus } from "../mouse-types.ts";
-import { AngryMiaoClientBase, type AngryMiaoLightingChange, type AngryMiaoSettingsChange } from "./base.ts";
+import { AngryMiaoHidClient, type AngryMiaoLightingChange, type AngryMiaoSettingsChange } from "./hid.ts";
 import {
   AM30R2_KEY_OFFSET,
   AM35_CMD,
@@ -110,7 +110,7 @@ function reportBytes(collections: readonly HIDCollectionInfo[], kind: "featureRe
  * refuses any command outside the ones used here, so reset, firmware update,
  * pairing and stored-data writes cannot be sent. Untested on hardware.
  */
-export class AngryMiaoAm35HidClient extends AngryMiaoClientBase {
+export class AngryMiaoAm35HidClient extends AngryMiaoHidClient {
   protected readonly product: Am35Product;
   readonly isReceiver: boolean;
   /** The mouse's device id behind the receiver, once the receiver has listed it. */
