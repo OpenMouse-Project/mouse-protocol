@@ -1144,6 +1144,24 @@ export function razerSetKeyboardMappingCommand(
 }
 
 /**
+ * DPI actions, type `0x06`: the bottom button's factory job on most of these
+ * mice is to step or cycle the sensitivity, not to send a key. Sub-operation
+ * ids are the ones the class `0x04` commands use (`01` up, `02` down, `06`
+ * cycle up with wraparound, `07` cycle down).
+ */
+const RAZER_DPI_ACTION_LABELS: Readonly<Record<number, string>> = {
+  0x01: "DPI Up",
+  0x02: "DPI Down",
+  0x06: "DPI Cycle Up",
+  0x07: "DPI Cycle Down",
+};
+
+export function razerDecodeDpiAction(args: Uint8Array): string | null {
+  if (args[3] !== 0x06) return null;
+  return RAZER_DPI_ACTION_LABELS[args[5] ?? -1] ?? null;
+}
+
+/**
  * The keyboard action in a button-mapping reply, or null when the reply is not
  * a keyboard action. `razerDecodeButtonMapping` deliberately returns null for
  * this type; callers that can carry keys read them through this instead.

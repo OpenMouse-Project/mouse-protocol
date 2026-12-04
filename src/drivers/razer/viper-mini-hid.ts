@@ -21,6 +21,7 @@ import {
   encodeRazerRequest,
   isRazerGetter,
   razerDecodeButtonMapping,
+  razerDecodeDpiAction,
   razerDecodeKeyboardMapping,
   razerKeyLabel,
   razerReadButtonMappingCommand,
@@ -341,8 +342,15 @@ export class RazerViperMiniHidClient {
         // decoder reports as unknown. Reading it here keeps the row in the
         // panel instead of silently dropping the control from the card.
         const key = reply ? razerDecodeKeyboardMapping(reply) : null;
-        if (key) mappings[control] = razerKeyLabel(key);
-        else complete = false;
+        if (key) {
+          mappings[control] = razerKeyLabel(key);
+        } else {
+          // The bottom button's factory job is a DPI step, not a key — that is
+          // why it reads as an unfamiliar type on a mouse nobody has remapped.
+          const dpi = reply ? razerDecodeDpiAction(reply) : null;
+          if (dpi) mappings[control] = dpi;
+          else complete = false;
+        }
       }
       await this.delay(PROBE_GAP_MS);
     }

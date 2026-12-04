@@ -138,8 +138,8 @@ function fakeViperMini(options: {
     ["0:2", [0x01, 0x01, 0x02]],
     ["0:4", [0x01, 0x01, 0x04]],
     ["0:5", [0x01, 0x01, 0x05]],
-    // The real mouse's bottom button ships as F24, not as a mouse action.
-    ["0:96", [0x02, 0x02, 0x00, 0x73]],
+    // A factory bottom button steps the sensitivity, not a mouse action.
+    ["0:96", [0x06, 0x01, 0x06]],
     // Hypershift layer starts empty on a factory mouse.
     ["1:4", [0x00, 0x00, 0x00]],
     ["1:5", [0x00, 0x00, 0x00]],
@@ -247,7 +247,7 @@ test("Viper Mini reports the four remappable controls in its status", async () =
     rightClick: "Right Click",
     mouse4: "Mouse Button 4",
     mouse5: "Mouse Button 5",
-    dpiButton: "F24",
+    dpiButton: "DPI Cycle Up",
   });
   assert.ok(status.razerButtonOptions?.includes("Hypershift"));
   assert.ok(status.razerButtonOptions?.includes("Middle Click"));
@@ -354,7 +354,7 @@ const ALL_DEFAULT_MAPPINGS = {
   rightClick: "Right Click",
   mouse4: "Mouse Button 4",
   mouse5: "Mouse Button 5",
-  dpiButton: "F24",
+  dpiButton: "DPI Cycle Up",
 };
 
 test("Viper Mini ignores a mapping reply that echoes another control", async () => {
@@ -438,4 +438,24 @@ test("Viper Mini reports every control when status is read twice at once", async
 
   assert.deepEqual(first.razerButtonMappings, ALL_DEFAULT_MAPPINGS);
   assert.deepEqual(second.razerButtonMappings, ALL_DEFAULT_MAPPINGS);
+});
+
+test("Viper Mini names the bottom button's factory DPI action", async () => {
+  // A mouse nobody has remapped reads its bottom button as a DPI step, which is
+  // a type the mouse-action decoder reports as unknown. Without this the row
+  // would vanish on exactly the mice that have never been touched.
+  const { client } = fakeViperMini();
+
+  const status = await client.readStatus();
+
+  assert.equal(status.razerButtonMappings?.dpiButton, "DPI Cycle Up");
+});
+
+test("Viper Mini still reports a keyboard key left on the bottom button", async () => {
+  const { client, actions } = fakeViperMini();
+  actions.set("0:96", [0x02, 0x02, 0x00, 0x73]);
+
+  const status = await client.readStatus();
+
+  assert.equal(status.razerButtonMappings?.dpiButton, "F24");
 });
