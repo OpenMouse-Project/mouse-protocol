@@ -179,6 +179,8 @@ export class RazerViperMiniHidClient {
 
   async close(): Promise<void> {
     this.staticReads.clear();
+    this.buttonMappings = null;
+    this.buttonMappingsKnown = false;
     if (this.device.opened) await this.device.close();
   }
 
@@ -286,10 +288,18 @@ export class RazerViperMiniHidClient {
    * it behaves like any other cross-assignable control here.
    */
   async readButtonMappings(): Promise<Record<string, string> | null> {
+    return (await this.probeButtonMappings()).mappings;
+  }
+
+  private async probeButtonMappings(): Promise<{ mappings: Record<string, string> | null; complete: boolean }> {
     const mappings: Record<string, string> = {};
+    let complete = true;
     await Promise.all(
       VIPER_MINI_BUTTON_CONTROLS.map(async (control) => {
-        const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID).catch(() => null);
+        const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID).catch((error: unknown) => {
+          if (!(error instanceof RazerProtocolError && error.status === RAZER_STATUS.unsupported)) complete = false;
+          return null;
+        });
         if (!reply) return;
         const mapping = razerDecodeButtonMapping(reply);
         if (mapping) {
@@ -303,14 +313,15 @@ export class RazerViperMiniHidClient {
         if (key) mappings[control] = razerKeyLabel(key);
       }),
     );
-    return Object.keys(mappings).length > 0 ? mappings : null;
+    return { mappings: Object.keys(mappings).length > 0 ? mappings : null, complete };
   }
 
   /** Probes once, then trusts what `setButtonMapping` leaves behind. */
   private async currentButtonMappings(): Promise<Record<string, string> | null> {
     if (!this.buttonMappingsKnown) {
-      this.buttonMappings = await this.readButtonMappings();
-      this.buttonMappingsKnown = true;
+      const { mappings, complete } = await this.probeButtonMappings();
+      this.buttonMappings = mappings;
+      this.buttonMappingsKnown = complete;
     }
     return this.buttonMappings;
   }
@@ -332,8 +343,7 @@ export class RazerViperMiniHidClient {
         `The mouse kept ${confirmed ?? "an unrecognised mapping"} for ${RAZER_BUTTON_CONTROL_LABEL[control]} instead of ${mapping}.`,
       );
     }
-    this.buttonMappings = { ...this.buttonMappings, [control]: confirmed };
-    this.buttonMappingsKnown = true;
+    if (this.buttonMappingsKnown) this.buttonMappings = { ...this.buttonMappings, [control]: confirmed };
     return confirmed;
   }
 
@@ -354,8 +364,7 @@ export class RazerViperMiniHidClient {
         `The mouse kept ${confirmed ? razerKeyLabel(confirmed) : "a mouse action"} for ${RAZER_BUTTON_CONTROL_LABEL[control]} instead of ${label}.`,
       );
     }
-    this.buttonMappings = { ...this.buttonMappings, [control]: label };
-    this.buttonMappingsKnown = true;
+    if (this.buttonMappingsKnown) this.buttonMappings = { ...this.buttonMappings, [control]: label };
     return label;
   }
 
@@ -378,7 +387,7 @@ export class RazerViperMiniHidClient {
     if (lighting.color !== null) options.color = lighting.color;
     if (lighting.color2 !== null) options.color2 = lighting.color2;
     if (lighting.speed !== null) options.speed = lighting.speed as RazerReactiveSpeed;
-    await this.request(razerSetExtendedEffectCommand(effect, options), VIPER_MINI_EFFECT_TRANSACTION_ID);
+    await this.request(razerSetExtendedEffectCommand(effect, options), VIPER_MINI_EFFECT_TRANSACTION_ID, true);
     this.lighting = { ...lighting };
     return this.lighting;
   }
@@ -412,10 +421,11 @@ export class RazerViperMiniHidClient {
   private async request(
     command: RazerCommand,
     transactionId: number = VIPER_MINI_TRANSACTION_ID,
+    requireAck = false,
   ): Promise<Uint8Array> {
     const run = this.queue.then(
-      () => this.exchange(command, transactionId),
-      () => this.exchange(command, transactionId),
+      () => this.exchange(command, transactionId, requireAck),
+      () => this.exchange(command, transactionId, requireAck),
     );
     this.queue = run.catch(() => undefined);
     return await run;
@@ -432,7 +442,7 @@ export class RazerViperMiniHidClient {
    * "Class 0x00 command 0x05 was answered by a different command" and failing a
    * write that had in fact landed.
    */
-  private async exchange(command: RazerCommand, transactionId: number): Promise<Uint8Array> {
+  private async exchange(command: RazerCommand, transactionId: number, requireAck: boolean): Promise<Uint8Array> {
     await this.open();
     const request = encodeRazerRequest(command, transactionId);
     const getter = isRazerGetter(command);
@@ -448,7 +458,10 @@ export class RazerViperMiniHidClient {
       // never what proves it. Reporting the lost ack here is what turned a
       // stored button mapping into "Class 0x02 command 0x0c was answered by a
       // different command".
-      if (!getter) return new Uint8Array(0);
+      if (!getter) {
+        if (requireAck) throw new Error("The mouse did not confirm the change. Try again.");
+        return new Uint8Array(0);
+      }
     }
     throw new Error("The mouse kept answering an earlier command — replug it and try again.");
   }
@@ -463,7 +476,9 @@ export class RazerViperMiniHidClient {
       await this.delay(RESPONSE_DELAY_MS);
       const reply = this.copyDataView(await this.device.receiveFeatureReport(RAZER_REPORT_ID));
       try {
-        return decodeRazerResponse(reply, command);
+        const args = decodeRazerResponse(reply, command);
+        if (this.isMappingRead(command) && command.args?.some((byte, i) => args[i] !== byte)) return null;
+        return args;
       } catch (error) {
         if (!(error instanceof RazerProtocolError)) throw error;
         if (error.status === RAZER_STATUS.busy) continue;
@@ -480,6 +495,10 @@ export class RazerViperMiniHidClient {
       }
     }
     return null;
+  }
+
+  private isMappingRead(command: RazerCommand): boolean {
+    return command.commandClass === RAZER_READ.buttonMapping.commandClass && command.commandId === RAZER_READ.buttonMapping.commandId;
   }
 
   private copyDataView(view: DataView): Uint8Array {

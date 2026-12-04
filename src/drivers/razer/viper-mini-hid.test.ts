@@ -114,11 +114,12 @@ function replyPacket(commandClass: number, commandId: number, dataSize: number, 
  * that acknowledges a write and keeps the old action — the case read-back
  * confirmation exists to catch.
  */
-function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: number; staleWriteAcks?: number } = {}) {
+function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: number; staleWriteAcks?: number; wrongControlReplies?: number } = {}) {
   const sent: Uint8Array[] = [];
   let pending = new Uint8Array(RAZER_PACKET_LENGTH);
   let staleLeft = options.staleReplies ?? 0;
   let staleAcks = options.staleWriteAcks ?? 0;
+  let wrongControls = options.wrongControlReplies ?? 0;
   const actions = new Map<number, number[]>([
     [0x01, [0x01, 0x01, 0x01]],
     [0x03, [0x01, 0x01, 0x03]],
@@ -181,6 +182,11 @@ function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: n
         if (write && staleAcks > 0) {
           staleAcks -= 1;
           pending = replyPacket(0x05, 0x81, 0x02, [0x01, 0x01], RAZER_STATUS.ok);
+          return;
+        }
+        if (read && wrongControls > 0) {
+          wrongControls -= 1;
+          pending = replyPacket(commandClass, commandId, data[5], [data[8], 0x05, data[10], ...actions.get(0x05)!], RAZER_STATUS.ok);
           return;
         }
         pending = replyPacket(commandClass, commandId, data[5], [data[8], control, data[10], ...action], RAZER_STATUS.ok);
@@ -316,4 +322,44 @@ test("Viper Mini keeps a write whose acknowledgement was lost", async () => {
 
   assert.equal(await client.setButtonMapping("mouse4", "Right Click"), "Right Click");
   assert.equal(sent.filter((packet) => packet[6] === 0x02 && packet[7] === 0x0c).length, 1);
+});
+
+const ALL_DEFAULT_MAPPINGS = {
+  leftClick: "Left Click",
+  scrollClick: "Middle Click",
+  rightClick: "Right Click",
+  mouse4: "Mouse Button 4",
+  mouse5: "Mouse Button 5",
+  dpiButton: "F24",
+};
+
+test("Viper Mini ignores a mapping reply that echoes another control", async () => {
+  const { client } = fakeViperMini({ wrongControlReplies: 1 });
+
+  assert.deepEqual(await client.readButtonMappings(), ALL_DEFAULT_MAPPINGS);
+});
+
+test("Viper Mini still reports every control after a write before the first status read", async () => {
+  const { client } = fakeViperMini();
+
+  await client.setButtonMapping("mouse4", "Right Click");
+  assert.deepEqual((await client.readStatus()).razerButtonMappings, { ...ALL_DEFAULT_MAPPINGS, mouse4: "Right Click" });
+});
+
+test("Viper Mini reads the mappings again after it is closed", async () => {
+  const { client, actions } = fakeViperMini();
+
+  await client.readStatus();
+  actions.set(0x04, [0x01, 0x01, 0x02]);
+  await client.close();
+  assert.equal((await client.readStatus()).razerButtonMappings?.mouse4, "Right Click");
+});
+
+test("Viper Mini reports a lighting write the mouse never acknowledged", async () => {
+  const { client } = fakeViperMini({ staleReplies: 1 });
+
+  await assert.rejects(
+    () => client.setLighting({ zone: "Logo", mode: "Static", color: "#00ff00", color2: null, speed: null } as never),
+    /did not confirm/,
+  );
 });
