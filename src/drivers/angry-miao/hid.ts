@@ -1,4 +1,5 @@
 import type { MouseLighting, MouseLightingMode, MouseStatus } from "../mouse-types.ts";
+import { AngryMiaoClientBase, type AngryMiaoLightingChange, type AngryMiaoSettingsChange } from "./base.ts";
 import {
   AM30_BUTTON_ACTIONS,
   AM30_CMD,
@@ -15,7 +16,6 @@ import {
   AM30_OPT0_SLEEP_24G,
   AM30_RATE_DECODE,
   AM30_RATE_ENCODE,
-  AM30_RATES,
   AM30_RELAY,
   AM30_RELAY_ATTEMPTS,
   AM30_RELAY_LENGTH,
@@ -33,7 +33,7 @@ import {
   ANGRY_MIAO_PRODUCT_NAME,
   am30EncodeCommand,
   ANGRY_MIAO_VENDOR_ID,
-  type Am30LiftOff,
+  type AngryMiaoModel,
   type AngryMiaoProfile,
   type AngryMiaoTransport,
   AM30_DEBOUNCE_GEARS_MS,
@@ -61,7 +61,6 @@ import {
   AM30_SET_BLAST_MODE,
   AM30_SET_PROFILE,
   AM30_SLEEP_NEVER,
-  AM30_SLEEP_OPTIONS,
   AM30_STATUS_MOUSE_OFFLINE,
   am30DebounceGear,
   am30DebounceRaw,
@@ -95,10 +94,10 @@ const RECEIVER_EFFECTS: readonly MouseLightingMode[] = [
  * Angry Miao Infinity .100 (AM30) on the Yichip protocol. This client owns its
  * whole stack: feature-report I/O, the receiver relay, the settings layout
  * (`@openmouse/protocol/angry-miao`), the battery, motion sync, Blast Mode and
- * both lights. Nothing is inherited from the other Yichip brands' driver.
+ * both lights. Nothing is inherited from the other Yichip brands' driver; the
+ * settings OpenMouse offers come from the shared Angry Miao base.
  */
-export class AngryMiaoHidClient {
-  device: HIDDevice;
+export class AngryMiaoHidClient extends AngryMiaoClientBase {
   currentProfile = 0;
 
   private readonly transportEntry: AngryMiaoTransport | undefined;
@@ -106,10 +105,6 @@ export class AngryMiaoHidClient {
   private profileConfirmed = false;
   /** The model for the last `8F` device id, or null when it is not one we know. */
   private resolvedProfile: AngryMiaoProfile | null = null;
-  /** The relay is stateful, so exchanges run one at a time. */
-  private queue: Promise<unknown> = Promise.resolve();
-  /** Setting changes and status reads, one whole step at a time (see `exclusive`). */
-  private settingsQueue: Promise<unknown> = Promise.resolve();
   /** Last Blast Mode write; on SoC firmware 1.1.1 `E2` does not reflect it. */
   private blastMode: boolean | null = null;
   /** `80` reply from the last status read. */
@@ -122,7 +117,7 @@ export class AngryMiaoHidClient {
   private deviceId: number | null = null;
 
   constructor(device: HIDDevice) {
-    this.device = device;
+    super(device);
     this.transportEntry = ANGRY_MIAO_PRODUCTS.get(device.productId);
   }
 
@@ -144,42 +139,11 @@ export class AngryMiaoHidClient {
     return this.resolvedProfile ?? ANGRY_MIAO_INFINITY_PROFILE;
   }
 
-  get supportedPollingRates(): number[] {
-    return AM30_RATES.filter((hz) => hz <= this.profile.maxPollingHz);
-  }
-
-  /** Every writable DPI step; the app validates typed stage values against it. */
-  getDpiOptions(): number[] {
-    const { minDpi, maxDpi, dpiStep } = this.profile;
-    return Array.from({ length: Math.floor((maxDpi - minDpi) / dpiStep) + 1 }, (_, i) => minDpi + i * dpiStep);
-  }
-
-  async open(): Promise<void> {
-    if (!this.device.opened) await this.device.open();
-  }
-
-  async close(): Promise<void> {
-    if (this.device.opened) await this.device.close();
+  protected get model(): AngryMiaoModel {
+    return this.profile;
   }
 
   // ── Feature-report I/O and the receiver relay ─────────────────────────────
-
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(task, task);
-    this.queue = run.catch(() => undefined);
-    return run;
-  }
-
-  /**
-   * Runs a whole setting change or status read before the next one starts, as the 8BitDo driver does.
-   * Reads, edits and writes inside it still go through `enqueue` one report at a time. Nothing else can
-   * change the device id or the profile mid-step, so a step checks them once, at its start.
-   */
-  private exclusive<T>(operation: () => Promise<T>): Promise<T> {
-    const run = this.settingsQueue.then(operation, operation);
-    this.settingsQueue = run.catch(() => undefined);
-    return run;
-  }
 
   private async rawSend(bytes: readonly number[] | Uint8Array): Promise<void> {
     const buf = new Uint8Array(AM30_REPORT_SIZE);
@@ -409,15 +373,8 @@ export class AngryMiaoHidClient {
 
   /**
    * Read-modify-write of the whole options block; bytes not overridden are written back as read.
-   * The read and the write run as one exclusive step, so another change cannot land between them.
+   * Call it only from inside `exclusive`, so another change cannot land between the read and the write.
    */
-  private patchOptionParam0(
-    overrides: Record<number, number | ((current: number, block: Uint8Array) => number)>,
-  ): Promise<void> {
-    return this.exclusive(() => this.patchOptions(overrides));
-  }
-
-  /** The body of `patchOptionParam0`. Call it only from inside `exclusive`. */
   private async patchOptions(
     overrides: Record<number, number | ((current: number, block: Uint8Array) => number)>,
   ): Promise<void> {
@@ -495,8 +452,8 @@ export class AngryMiaoHidClient {
   }
 
   /** The vendor app locks Left to Left Click so the mouse always keeps a primary click. */
-  setButtonMapping(button: string, action: string): Promise<void> {
-    return this.exclusive(() => this.writeButton(this.confirmedProfile(), button, action));
+  protected writeButtonMapping(button: string, action: string): Promise<void> {
+    return this.writeButton(this.confirmedProfile(), button, action);
   }
 
   private async writeButton(profile: number, button: string, action: string): Promise<void> {
@@ -510,19 +467,12 @@ export class AngryMiaoHidClient {
     await this.sendWrite(cmd);
   }
 
-  /** Rewrites each button that differs from its factory action, as the vendor's restore does. */
-  resetButtonMappings(): Promise<void> {
-    return this.exclusive(async () => {
-      // The comparison and every write use the one profile read here.
-      const profile = this.confirmedProfile();
-      const matrix = await this.getKeyMatrix(profile);
-      for (const { name, slot } of this.buttonSlots()) {
-        const action = AM30_DEFAULT_BUTTON_MAPPINGS[name];
-        if (am30DecodeButtonAction(matrix.subarray(slot * 4, slot * 4 + 4)) !== action) {
-          await this.writeButton(profile, name, action);
-        }
-      }
-    });
+  /** The confirmed profile's mappings; the base's reset compares them with the factory ones. */
+  protected async readButtonMappings(): Promise<Record<string, string>> {
+    const matrix = await this.getKeyMatrix(this.confirmedProfile());
+    return Object.fromEntries(this.buttonSlots().map(({ name, slot }) => [
+      name, am30DecodeButtonAction(matrix.subarray(slot * 4, slot * 4 + 4)),
+    ]));
   }
 
   /** All eight stage slots; stages past the count keep their values for when it grows again. */
@@ -555,32 +505,13 @@ export class AngryMiaoHidClient {
     await this.sendWrite(cmd);
   }
 
-  setDpiForStage(x: number, y: number, index: number): Promise<number> {
-    return this.exclusive(() => this.writeStageDpi(x, y, index));
-  }
-
   /** Reads the table, edits one stage and writes it back; out-of-range `index` means the active stage. */
-  private async writeStageDpi(x: number, y: number, index: number): Promise<number> {
-    const { minDpi, maxDpi, dpiStep } = this.profile;
-    if (![x, y].every((v) => Number.isInteger(v) && v >= minDpi && v <= maxDpi && (v - minDpi) % dpiStep === 0)) {
-      throw new Error(`DPI must be ${minDpi}..${maxDpi} in ${dpiStep} DPI steps.`);
-    }
+  protected async writeDpiStage(x: number, y: number, index: number): Promise<void> {
+    // `D4` runs once, so an out-of-range stage targets the active stage of the table it returns.
     const { stages, activeIndex, count } = await this.getDpi();
     const target = index >= 0 && index < count ? index : activeIndex;
     stages[target] = { ...stages[target], x, y };
     await this.writeStageTable(stages, activeIndex, count);
-    return x;
-  }
-
-  /** The stage editor's shared entry point; one value sets both axes. */
-  setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    return this.exclusive(() => this.writeStageDpi(dpi, dpi, stage));
-  }
-
-  async setDpi(dpi: number, dpiY = dpi): Promise<number> {
-    // An out-of-range stage targets the active stage of the table `writeStageDpi` reads, so `D4` runs once.
-    await this.exclusive(() => this.writeStageDpi(dpi, dpiY, -1));
-    return dpi;
   }
 
   setDpiStageColor(index: number, color: string): Promise<string> {
@@ -596,120 +527,61 @@ export class AngryMiaoHidClient {
     });
   }
 
-  setActiveDpiStage(index: number): Promise<number> {
-    return this.exclusive(async () => {
-      const { stages, count } = await this.getDpi();
-      const target = Math.max(0, Math.min(index, count - 1));
-      await this.writeStageTable(stages, target, count);
-      return target;
-    });
+  protected async writeActiveDpiStage(index: number): Promise<number> {
+    const { stages, count } = await this.getDpi();
+    const target = Math.max(0, Math.min(index, count - 1));
+    await this.writeStageTable(stages, target, count);
+    return target;
   }
 
-  /** The DPI button cycles through the first `count` stages; the active stage clamps to the last. */
-  setDpiStageCount(count: number): Promise<number> {
-    return this.exclusive(async () => {
-      if (!Number.isInteger(count) || count < 1 || count > AM30_MAX_DPI_STAGES) {
-        throw new Error(`The Angry Miao Infinity .100 holds 1 to ${AM30_MAX_DPI_STAGES} DPI stages.`);
-      }
-      const { stages, activeIndex } = await this.getDpi();
-      // The vendor app fills a slot it does not hold with 800 DPI, red.
-      const filled = stages.map((stage) => (stage.x === 0 ? { x: 800, y: 800, rgb: 0xff0000 } : stage));
-      await this.writeStageTable(filled, Math.min(activeIndex, count - 1), count);
-      return count;
-    });
+  /** The active stage clamps to the last one kept. */
+  protected async writeDpiStageCount(count: number): Promise<number> {
+    const { stages, activeIndex } = await this.getDpi();
+    // The vendor app fills a slot it does not hold with 800 DPI, red.
+    const filled = stages.map((stage) => (stage.x === 0 ? { x: 800, y: 800, rgb: 0xff0000 } : stage));
+    await this.writeStageTable(filled, Math.min(activeIndex, count - 1), count);
+    return count;
   }
 
-  async setReportRate(hz: number): Promise<number> {
-    const code = AM30_RATE_ENCODE[hz];
-    if (code === undefined || !this.supportedPollingRates.includes(hz)) {
-      throw new Error(`Unsupported rate ${hz} Hz. Supported: ${this.supportedPollingRates.join(", ")}`);
+  /** Every change is one patch of the options block, read back by `patchOptions`. */
+  protected async applySettings(change: AngryMiaoSettingsChange): Promise<void> {
+    const overrides: Record<number, number | ((current: number, block: Uint8Array) => number)> = {};
+    const { reportRateHz, debounceGear } = change;
+    if (reportRateHz !== undefined || debounceGear !== undefined) {
+      // Raw debounce bytes are per rate, so a rate change rewrites them for the step the block holds.
+      const raw = (block: Uint8Array) => {
+        const currentRate = AM30_RATE_DECODE[block[AM30_OPT0_REPORT_RATE]];
+        return am30DebounceRaw(
+          reportRateHz ?? currentRate,
+          debounceGear ?? am30DebounceGear(currentRate, block[AM30_OPT0_DEBOUNCE]),
+        );
+      };
+      if (reportRateHz !== undefined) overrides[AM30_OPT0_REPORT_RATE] = AM30_RATE_ENCODE[reportRateHz];
+      overrides[AM30_OPT0_DEBOUNCE] = (_, block) => raw(block).usb;
+      overrides[AM30_OPT0_DEBOUNCE_24G] = (_, block) => raw(block).rf;
+      overrides[AM30_OPT0_DEBOUNCE_BT] = (_, block) => raw(block).bt;
     }
-    // Keep the debounce stop, as the vendor app does: its raw bytes are per rate.
-    const raw = (block: Uint8Array) => am30DebounceRaw(
-      hz,
-      am30DebounceGear(AM30_RATE_DECODE[block[AM30_OPT0_REPORT_RATE]], block[AM30_OPT0_DEBOUNCE]),
-    );
-    await this.patchOptionParam0({
-      [AM30_OPT0_REPORT_RATE]: code,
-      [AM30_OPT0_DEBOUNCE]: (_, block) => raw(block).usb,
-      [AM30_OPT0_DEBOUNCE_24G]: (_, block) => raw(block).rf,
-      [AM30_OPT0_DEBOUNCE_BT]: (_, block) => raw(block).bt,
-    });
-    return hz;
-  }
-
-  async setPollingRate(rate: number): Promise<number> {
-    return this.setReportRate(rate);
-  }
-
-  async setLiftOffDistance(level: Am30LiftOff): Promise<Am30LiftOff> {
-    const index = AM30_LIFT_OFF_LEVELS.indexOf(level);
-    if (index < 0) throw new Error(`Lift-off level "${level}" is not available on this model.`);
-    await this.patchOptionParam0({ [AM30_OPT0_LIFT_OFF]: index });
-    return level;
-  }
-
-  async setAngleSnapping(enabled: boolean): Promise<boolean> {
-    await this.patchOptionParam0({ [AM30_OPT0_ANGLE_SNAP]: enabled ? 1 : 0 });
-    return enabled;
-  }
-
-  getDebounceMaxMs(): number {
-    return Math.max(...AM30_DEBOUNCE_GEARS_MS);
-  }
-
-  getDebounceOptions(): number[] {
-    return [...AM30_DEBOUNCE_GEARS_MS].sort((a, b) => a - b);
-  }
-
-  /** One slider sets all three links, as in the vendor app. */
-  async setDebounceTime(ms: number): Promise<number> {
-    const distance = AM30_DEBOUNCE_GEARS_MS.map((label) => Math.abs(label - ms));
-    const gear = distance.indexOf(Math.min(...distance));
-    const raw = (block: Uint8Array) => am30DebounceRaw(AM30_RATE_DECODE[block[AM30_OPT0_REPORT_RATE]], gear);
-    await this.patchOptionParam0({
-      [AM30_OPT0_DEBOUNCE]: (_, block) => raw(block).usb,
-      [AM30_OPT0_DEBOUNCE_24G]: (_, block) => raw(block).rf,
-      [AM30_OPT0_DEBOUNCE_BT]: (_, block) => raw(block).bt,
-    });
-    return AM30_DEBOUNCE_GEARS_MS[gear];
-  }
-
-  getSleepOptions(): number[] {
-    return [...AM30_SLEEP_OPTIONS];
-  }
-
-  /** The vendor app edits each link's timer on its own, so only the current link's is written. */
-  async setSleepTimeout(seconds: number): Promise<number> {
-    const s = Math.max(0, Math.min(0xffff, Math.round(seconds)));
-    const raw = s === 0 ? AM30_SLEEP_NEVER : s;
-    const offset = this.sleepOffset;
-    await this.patchOptionParam0({ [offset]: raw & 0xff, [offset + 1]: (raw >> 8) & 0xff });
-    return s;
+    if (change.liftOff !== undefined) overrides[AM30_OPT0_LIFT_OFF] = AM30_LIFT_OFF_LEVELS.indexOf(change.liftOff);
+    if (change.angleSnapping !== undefined) overrides[AM30_OPT0_ANGLE_SNAP] = change.angleSnapping ? 1 : 0;
+    if (change.rippleControl !== undefined) {
+      const on = change.rippleControl;
+      overrides[AM30_OPT0_FLAGS] = (current) => on ? current | AM30_OPT0_FLAG_RIPPLE : current & ~AM30_OPT0_FLAG_RIPPLE;
+    }
+    if (change.motionSync !== undefined) overrides[AM30_OPT0_MOTION_SYNC] = change.motionSync ? 1 : 0;
+    if (change.sleepSeconds !== undefined) {
+      // The vendor app edits each link's timer on its own, so only the current link's is written.
+      const raw = change.sleepSeconds === 0 ? AM30_SLEEP_NEVER : change.sleepSeconds;
+      overrides[this.sleepOffset] = raw & 0xff;
+      overrides[this.sleepOffset + 1] = (raw >> 8) & 0xff;
+    }
+    await this.patchOptions(overrides);
   }
 
   private get sleepOffset(): number {
     return this.transport === "bluetooth" ? AM30_OPT0_SLEEP_BT : AM30_OPT0_SLEEP_24G;
   }
 
-  async setRippleControl(enabled: boolean): Promise<boolean> {
-    await this.patchOptionParam0({
-      [AM30_OPT0_FLAGS]: (current) => enabled ? current | AM30_OPT0_FLAG_RIPPLE : current & ~AM30_OPT0_FLAG_RIPPLE,
-    });
-    return enabled;
-  }
-
-  async setMotionSync(enabled: boolean): Promise<boolean> {
-    await this.patchOptionParam0({ [AM30_OPT0_MOTION_SYNC]: enabled ? 1 : 0 });
-    return enabled;
-  }
-
-  /** Angry Miao's "Blast Mode". */
-  setTurboMode(enabled: boolean): Promise<boolean> {
-    return this.exclusive(() => this.writeBlastMode(enabled));
-  }
-
-  private async writeBlastMode(enabled: boolean): Promise<boolean> {
+  protected async writeBlastMode(enabled: boolean): Promise<boolean> {
     await this.sendWrite(Uint8Array.from([AM30_SET_BLAST_MODE, enabled ? 1 : 0]));
     this.blastMode = enabled;
     return enabled;
@@ -732,15 +604,11 @@ export class AngryMiaoHidClient {
   }
 
   /** The vendor's mouse light panel writes its one colour into both RGB slots. */
-  setLighting(
-    lighting: Pick<MouseLighting, "mode" | "color"> & Partial<Pick<MouseLighting, "zone" | "speed" | "brightness">>,
-  ): Promise<MouseLighting> {
+  setLighting(lighting: AngryMiaoLightingChange): Promise<MouseLighting> {
     return this.exclusive(() => this.writeLighting(lighting));
   }
 
-  private async writeLighting(
-    lighting: Pick<MouseLighting, "mode" | "color"> & Partial<Pick<MouseLighting, "zone" | "speed" | "brightness">>,
-  ): Promise<MouseLighting> {
+  private async writeLighting(lighting: AngryMiaoLightingChange): Promise<MouseLighting> {
     if (lighting.zone === "Receiver") return this.setReceiverLight(lighting);
     if (lighting.mode !== "Off" && lighting.mode !== "Static") {
       throw new Error(`Unsupported lighting mode: ${lighting.mode}.`);
