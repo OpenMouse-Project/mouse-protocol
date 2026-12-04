@@ -126,6 +126,9 @@ function fakeViperMini(options: {
   let staleLeft = options.staleReplies ?? 0;
   let staleAcks = options.staleWriteAcks ?? 0;
   let wrongControls = options.wrongControlReplies ?? 0;
+  // A reply the mouse is still holding from an earlier exchange: it comes out
+  // of the buffer first, then the answer to the command just sent.
+  let stalePending: Uint8Array | null = null;
   // Reads answered with "unsupported", the way a busy mouse drops a request.
   let droppedReads = options.droppedReads ?? 0;
   // Keyed by layer and control: the two layers store independent actions.
@@ -204,15 +207,18 @@ function fakeViperMini(options: {
         }
         if (read && wrongControls > 0) {
           wrongControls -= 1;
-          pending = replyPacket(commandClass, commandId, data[5], [data[8], 0x05, data[10], ...(actions.get(`${data[10]}:5`) ?? [0x00, 0x00, 0x00])], RAZER_STATUS.ok);
-          return;
+          stalePending = replyPacket(commandClass, commandId, data[5], [data[8], 0x05, data[10], ...(actions.get(`${data[10]}:5`) ?? [0x00, 0x00, 0x00])], RAZER_STATUS.ok);
         }
         pending = replyPacket(commandClass, commandId, data[5], [data[8], control, data[10], ...action], RAZER_STATUS.ok);
         return;
       }
       pending = replyPacket(commandClass, commandId, data[5], [], RAZER_STATUS.unsupported);
     },
-    receiveFeatureReport: async () => new DataView(pending.buffer.slice(0)),
+    receiveFeatureReport: async () => {
+      const out = stalePending ?? pending;
+      stalePending = null;
+      return new DataView(out.buffer.slice(0));
+    },
   } as unknown as HIDDevice;
   return { client: new RazerViperMiniHidClient(device), sent, actions };
 }

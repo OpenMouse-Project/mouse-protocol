@@ -337,11 +337,15 @@ export class RazerViperMiniHidClient {
   private async readControlMapping(control: RazerButtonControl, layer: number): Promise<Uint8Array | null> {
     const command = razerReadButtonMappingCommand(control, layer);
     const expected = command.args?.[1];
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const reply = await this.request(command, VIPER_MINI_KEYMAP_TRANSACTION_ID).catch(() => null);
-      if (reply && (expected === undefined || reply[1] === expected)) return reply;
-    }
-    return null;
+    // The reply's second argument echoes the control that was asked for. Reads
+    // are not re-sent while the mouse is still emptying its buffer — one send,
+    // and every reply before ours is discarded.
+    return await this.request(
+      command,
+      VIPER_MINI_KEYMAP_TRANSACTION_ID,
+      false,
+      expected === undefined ? undefined : (packet) => packet[9] === expected,
+    ).catch(() => null);
   }
 
   /**
@@ -483,10 +487,12 @@ export class RazerViperMiniHidClient {
     command: RazerCommand,
     transactionId: number = VIPER_MINI_TRANSACTION_ID,
     requireAck = false,
+    /** Rejects a reply that answers this command but not the thing asked for. */
+    accept?: (packet: Uint8Array) => boolean,
   ): Promise<Uint8Array> {
     const run = this.queue.then(
-      () => this.exchange(command, transactionId, requireAck),
-      () => this.exchange(command, transactionId, requireAck),
+      () => this.exchange(command, transactionId, requireAck, accept),
+      () => this.exchange(command, transactionId, requireAck, accept),
     );
     this.queue = run.catch(() => undefined);
     return await run;
@@ -503,7 +509,12 @@ export class RazerViperMiniHidClient {
    * "Class 0x00 command 0x05 was answered by a different command" and failing a
    * write that had in fact landed.
    */
-  private async exchange(command: RazerCommand, transactionId: number, requireAck: boolean): Promise<Uint8Array> {
+  private async exchange(
+    command: RazerCommand,
+    transactionId: number,
+    requireAck: boolean,
+    accept?: (packet: Uint8Array) => boolean,
+  ): Promise<Uint8Array> {
     await this.open();
     const request = encodeRazerRequest(command, transactionId);
     const getter = isRazerGetter(command);
@@ -512,7 +523,7 @@ export class RazerViperMiniHidClient {
     const sends = getter ? SEND_ATTEMPTS : 1;
     for (let attempt = 0; attempt < sends; attempt += 1) {
       await this.device.sendFeatureReport(RAZER_REPORT_ID, request);
-      const reply = await this.awaitReply(command);
+      const reply = await this.awaitReply(command, accept);
       if (reply) return reply;
       // A lost acknowledgement is not a failed write: every setter on this
       // client confirms through a read of its own afterwards, so the ack is
@@ -532,13 +543,21 @@ export class RazerViperMiniHidClient {
    * was corrupt, belonged to an earlier exchange, or the budget ran out on busy
    * statuses — all cases where the caller should send again rather than fail.
    */
-  private async awaitReply(command: RazerCommand): Promise<Uint8Array | null> {
+  private async awaitReply(
+    command: RazerCommand,
+    accept?: (packet: Uint8Array) => boolean,
+  ): Promise<Uint8Array | null> {
     for (let attempt = 0; attempt < RESPONSE_ATTEMPTS; attempt += 1) {
       await this.delay(RESPONSE_DELAY_MS);
       const reply = this.copyDataView(await this.device.receiveFeatureReport(RAZER_REPORT_ID));
       try {
         const args = decodeRazerResponse(reply, command);
-        if (this.isMappingRead(command) && command.args?.some((byte, i) => args[i] !== byte)) return null;
+        // The class answers for every control, so a reply addressed to this
+        // command can still be the previous control's answer. Keep reading the
+        // same send — ours is queued behind it — instead of dropping the reply
+        // and leaving that control out of the map.
+        if (accept && !accept(reply)) continue;
+        if (this.isMappingRead(command) && command.args?.some((byte, i) => args[i] !== byte)) continue;
         return args;
       } catch (error) {
         if (!(error instanceof RazerProtocolError)) throw error;
