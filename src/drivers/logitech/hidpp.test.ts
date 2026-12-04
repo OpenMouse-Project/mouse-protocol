@@ -853,3 +853,25 @@ test("receiver firmware register rejects the HID++ error promptly", async () => 
   const client = new LogitechHidppClient(device as unknown as HIDDevice);
   await assert.rejects(client.readReceiverFirmware(), /HID\+\+ error 0x3/);
 });
+
+test("a profile write on a fresh client reads the link identity once and keeps the profile format", async () => {
+  const client = new LogitechHidppClient({ productId: 0xc54f, collections: [] } as unknown as HIDDevice);
+  const inner = client as unknown as {
+    getFeature(id: number): Promise<{ index: number }>;
+    readIdentity(index: number): Promise<{ transportIds: Record<string, string> }>;
+    ensureProfileLinkContext(formatId: number): Promise<void>;
+    profileFormatId: number | null;
+    usbTransportId: string | null;
+  };
+  let reads = 0;
+  inner.getFeature = async () => ({ index: 3 });
+  inner.readIdentity = async () => {
+    reads += 1;
+    return { transportIds: { USB: "c0a9" } };
+  };
+  await inner.ensureProfileLinkContext(8);
+  await inner.ensureProfileLinkContext(8);
+  assert.equal(inner.profileFormatId, 8);
+  assert.equal(inner.usbTransportId, "c0a9");
+  assert.equal(reads, 1);
+});
