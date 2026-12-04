@@ -9,6 +9,7 @@ import {
   VIPER_MINI_BUTTON_MAPPINGS,
   RAZER_READ,
   RAZER_REPORT_ID,
+  RAZER_STORAGE,
   RAZER_STATUS,
   RAZER_TRANSACTION_ID_1F,
   RAZER_TRANSACTION_ID_3F,
@@ -24,7 +25,10 @@ import {
   razerDecodeDpiAction,
   razerDecodeKeyboardMapping,
   razerKeyLabel,
+  razerButtonControlIndex,
+  razerDecodeKeymapTable,
   razerReadButtonMappingCommand,
+  razerReadKeymapTableCommand,
   razerSetButtonMappingCommand,
   razerSetKeyboardMappingCommand,
   razerSetDpiCommand,
@@ -321,6 +325,21 @@ export class RazerViperMiniHidClient {
   }
 
   /**
+   * The whole keymap for one layer in a single reply, or null when the model
+   * does not answer `0x8e` or answers a shape this driver does not recognise.
+   */
+  private async readKeymapTable(layer: number): Promise<Map<number, string> | null> {
+    const reply = await this.request(
+      razerReadKeymapTableCommand(RAZER_STORAGE, layer),
+      VIPER_MINI_KEYMAP_TRANSACTION_ID,
+      false,
+      // The reply echoes profile, an unused byte and the layer.
+      (packet) => packet[8] === RAZER_STORAGE && packet[10] === layer,
+    ).catch(() => null);
+    return reply ? razerDecodeKeymapTable(reply, RAZER_STORAGE, layer) : null;
+  }
+
+  /**
    * Reads every control one at a time, with a short gap between them.
    *
    * Firing them together lost rows on hardware: the mouse needs a moment
@@ -330,6 +349,19 @@ export class RazerViperMiniHidClient {
    * map that is missing buttons.
    */
   private async probeButtonMappings(layer: number): Promise<{ mappings: Record<string, string> | null; complete: boolean }> {
+    // One read of the whole table when the firmware offers it; twelve one at a
+    // time only as a fallback, since that is what makes the card slow to fill.
+    const table = await this.readKeymapTable(layer);
+    if (table) {
+      const mappings: Record<string, string> = {};
+      let complete = true;
+      for (const control of VIPER_MINI_BUTTON_CONTROLS) {
+        const label = table.get(razerButtonControlIndex(control));
+        if (label) mappings[control] = label;
+        else complete = false;
+      }
+      if (complete || Object.keys(mappings).length > 0) return { mappings, complete };
+    }
     const mappings: Record<string, string> = {};
     let complete = true;
     for (const control of VIPER_MINI_BUTTON_CONTROLS) {

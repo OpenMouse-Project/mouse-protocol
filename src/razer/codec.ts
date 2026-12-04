@@ -911,6 +911,11 @@ export const VIPER_MINI_BUTTON_CONTROLS: readonly RazerButtonControl[] = [
   "dpiButton",
 ];
 
+/** The index a control occupies in the class `0x02` commands and the table. */
+export function razerButtonControlIndex(control: RazerButtonControl): number {
+  return RAZER_BUTTON_CONTROL_INDEX[control];
+}
+
 const RAZER_BUTTON_CONTROL_INDEX: Record<RazerButtonControl, number> = {
   leftClick: 0x01,
   scrollClick: 0x03,
@@ -1005,6 +1010,60 @@ export function razerDecodeButtonMapping(args: Uint8Array): RazerButtonMapping |
   const entry = (Object.entries(RAZER_CONTROL_MAPPING_LABEL) as Array<[RazerButtonControl, RazerButtonMapping]>)
     .find(([control]) => RAZER_BUTTON_CONTROL_INDEX[control] === value);
   return entry ? entry[1] : null;
+}
+
+/**
+ * Class `0x02`/`0x8e` answers with one profile's whole keymap in a single reply:
+ * the three request arguments, six header bytes, one 8-byte record per control,
+ * and a trailer. Records are `[control, type, control, a, b, 0, 0, 0]` — the
+ * third byte repeats the control, which is what tells a reader this is the
+ * layout it thinks it is.
+ *
+ * Captured on a Viper Mini with every slot set to a distinct, known action, then
+ * re-read after a single slot changed; only that record's `a` byte moved. Types:
+ * `0x00` disabled, `0x01` mouse button (value in `a`), `0x02` keyboard key (mod
+ * in `a`, usage in `b`), `0x0c` Hypershift (value in `a`, length implied).
+ *
+ * Null when the reply does not match that shape, so a caller can fall back to
+ * reading each control on its own rather than misreading a table.
+ */
+export function razerReadKeymapTableCommand(
+  profile: number = RAZER_STORAGE,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
+  return { commandClass: 0x02, commandId: 0x8e, dataSize: 0x50, args: [profile, 0x00, layer] };
+}
+
+export function razerDecodeKeymapTable(
+  args: Uint8Array,
+  profile: number = RAZER_STORAGE,
+  layer: number = RAZER_STANDARD_LAYER,
+): Map<number, string> | null {
+  const TABLE_START = 9;
+  const RECORD_LENGTH = 8;
+  if (args.length < TABLE_START + RECORD_LENGTH) return null;
+  const table = new Map<number, string>();
+  for (let at = TABLE_START; at + RECORD_LENGTH <= args.length - 1; at += RECORD_LENGTH) {
+    const control = args[at]!;
+    const type = args[at + 1]!;
+    const echo = args[at + 2]!;
+    if (echo !== control) return null;
+    const a = args[at + 3]!;
+    const b = args[at + 4]!;
+    const action = new Uint8Array(8);
+    action[0] = profile;
+    action[1] = control;
+    action[2] = layer;
+    action[3] = type;
+    action[4] = type === 0x02 ? 0x02 : type === 0x0c ? 0x01 : 0x01;
+    action[5] = a;
+    action[6] = b;
+    const mapping = razerDecodeButtonMapping(action);
+    const key = mapping ? null : razerDecodeKeyboardMapping(action);
+    const label = mapping ?? (key ? razerKeyLabel(key) : razerDecodeDpiAction(action));
+    if (label) table.set(control, label);
+  }
+  return table.size > 0 ? table : null;
 }
 
 /** Only the Standard layer is trusted for reads — see `RAZER_READ.buttonMapping`. */
