@@ -886,6 +886,10 @@ export function decodeExtendedPollingRate(args: Uint8Array): number {
  */
 export type RazerButtonControl = "leftClick" | "scrollClick" | "rightClick" | "mouse4" | "mouse5" | "dpiButton";
 
+/** Layer argument of the class `0x02` commands: 0 is Standard, 1 is Hypershift. */
+export const RAZER_STANDARD_LAYER = 0x00;
+export const RAZER_HYPERSHIFT_LAYER = 0x01;
+
 export const RAZER_BUTTON_CONTROLS: readonly RazerButtonControl[] = ["leftClick", "rightClick", "mouse4", "mouse5"];
 
 /**
@@ -1004,8 +1008,8 @@ export function razerDecodeButtonMapping(args: Uint8Array): RazerButtonMapping |
 }
 
 /** Only the Standard layer is trusted for reads — see `RAZER_READ.buttonMapping`. */
-export function razerReadButtonMappingCommand(control: RazerButtonControl): RazerCommand {
-  return { ...RAZER_READ.buttonMapping, args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00] };
+export function razerReadButtonMappingCommand(control: RazerButtonControl, layer: number = RAZER_STANDARD_LAYER): RazerCommand {
+  return { ...RAZER_READ.buttonMapping, args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], layer] };
 }
 
 /**
@@ -1017,7 +1021,11 @@ export function razerReadButtonMappingCommand(control: RazerButtonControl): Raze
  */
 export const RAZER_LOCKED_BUTTON_CONTROL: RazerButtonControl = "leftClick";
 
-export function razerSetButtonMappingCommand(control: RazerButtonControl, mapping: RazerButtonMapping): RazerCommand {
+export function razerSetButtonMappingCommand(
+  control: RazerButtonControl,
+  mapping: RazerButtonMapping,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
   if (control === RAZER_LOCKED_BUTTON_CONTROL && mapping !== RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]) {
     throw new RazerProtocolError(
       `${RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]} is fixed on the Standard layer and cannot be reassigned or disabled.`,
@@ -1026,7 +1034,7 @@ export function razerSetButtonMappingCommand(control: RazerButtonControl, mappin
   const [type, len, value] = razerEncodeButtonMapping(mapping);
   return {
     ...RAZER_WRITE.buttonMapping,
-    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00, type, len, value, 0x00, 0x00, 0x00, 0x00],
+    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], layer, type, len, value, 0x00, 0x00, 0x00, 0x00],
   };
 }
 
@@ -1119,7 +1127,11 @@ export function razerKeyLabel(key: RazerKeyAction): string {
   return parts.join("+");
 }
 
-export function razerSetKeyboardMappingCommand(control: RazerButtonControl, key: RazerKeyAction): RazerCommand {
+export function razerSetKeyboardMappingCommand(
+  control: RazerButtonControl,
+  key: RazerKeyAction,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
   if (control === RAZER_LOCKED_BUTTON_CONTROL) {
     throw new RazerProtocolError(
       `${RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]} is fixed on the Standard layer and cannot be reassigned or disabled.`,
@@ -1127,7 +1139,7 @@ export function razerSetKeyboardMappingCommand(control: RazerButtonControl, key:
   }
   return {
     ...RAZER_WRITE.buttonMapping,
-    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00, 0x02, 0x02, key.mods, key.usage, 0x00, 0x00, 0x00],
+    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], layer, 0x02, 0x02, key.mods, key.usage, 0x00, 0x00, 0x00],
   };
 }
 

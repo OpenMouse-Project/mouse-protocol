@@ -503,6 +503,12 @@ export interface MouseStatus {
    * Hypershift because that write was verified on it.
    */
   razerButtonOptions?: string[];
+  /**
+   * The Hypershift layer's own assignments, same shape as
+   * `razerButtonMappings`. Absent when the firmware does not answer for that
+   * layer, in which case the layer has nothing to show and nothing to edit.
+   */
+  razerHypershiftMappings?: Record<string, string>;
   /** Keychron Nape Pro user layer currently running on the device (1–8).
    * Matches firmware get/set. Undefined when the layer commands were not answered.
    */

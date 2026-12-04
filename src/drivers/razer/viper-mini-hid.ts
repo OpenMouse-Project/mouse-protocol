@@ -3,6 +3,8 @@ import { VENDOR_ID } from "../vendors.ts";
 import { openRazerDevice } from "./hid-open.ts";
 import {
   RAZER_BUTTON_CONTROL_LABEL,
+  RAZER_HYPERSHIFT_LAYER,
+  RAZER_STANDARD_LAYER,
   VIPER_MINI_BUTTON_CONTROLS,
   VIPER_MINI_BUTTON_MAPPINGS,
   RAZER_READ,
@@ -215,6 +217,7 @@ export class RazerViperMiniHidClient {
     const dpi = decodeDpi(await this.request(VIPER_MINI_DPI_READ));
     const pollingRateHz = decodeLegacyPollingRate(await this.request(RAZER_READ.pollingRate));
     const buttonMappings = await this.currentButtonMappings();
+    const hypershiftMappings = await this.readHypershiftMappings().catch(() => null);
     return {
       brand: "Razer",
       name: this.displayName(),
@@ -242,6 +245,7 @@ export class RazerViperMiniHidClient {
       connectionDetail: "Wired USB",
       unitId: serial ? decodeSerial(serial) : null,
       razerButtonMappings: buttonMappings ?? undefined,
+      razerHypershiftMappings: hypershiftMappings ?? undefined,
       // Hypershift is included here and only here — see VIPER_MINI_BUTTON_MAPPINGS.
       razerButtonOptions: [...VIPER_MINI_BUTTON_MAPPINGS],
       liftOffDistance: null,
@@ -287,16 +291,16 @@ export class RazerViperMiniHidClient {
    * (`02 02 00 73`, F24) rather than the sensitivity toggle the V3 Pro uses, so
    * it behaves like any other cross-assignable control here.
    */
-  async readButtonMappings(): Promise<Record<string, string> | null> {
-    return (await this.probeButtonMappings()).mappings;
+  async readButtonMappings(layer: number = RAZER_STANDARD_LAYER): Promise<Record<string, string> | null> {
+    return (await this.probeButtonMappings(layer)).mappings;
   }
 
-  private async probeButtonMappings(): Promise<{ mappings: Record<string, string> | null; complete: boolean }> {
+  private async probeButtonMappings(layer: number): Promise<{ mappings: Record<string, string> | null; complete: boolean }> {
     const mappings: Record<string, string> = {};
     let complete = true;
     await Promise.all(
       VIPER_MINI_BUTTON_CONTROLS.map(async (control) => {
-        const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID).catch((error: unknown) => {
+        const reply = await this.request(razerReadButtonMappingCommand(control, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID).catch((error: unknown) => {
           if (!(error instanceof RazerProtocolError && error.status === RAZER_STATUS.unsupported)) complete = false;
           return null;
         });
@@ -316,14 +320,29 @@ export class RazerViperMiniHidClient {
     return { mappings: Object.keys(mappings).length > 0 ? mappings : null, complete };
   }
 
-  /** Probes once, then trusts what `setButtonMapping` leaves behind. */
+  /**
+   * Probes once, then trusts what `setButtonMapping` leaves behind.
+   *
+   * A short map is read again before it is cached: a control whose action is
+   * genuinely unknown decodes to nothing, but so does one whose read failed, and
+   * caching the second case would hide a row for the rest of the session.
+   */
   private async currentButtonMappings(): Promise<Record<string, string> | null> {
     if (!this.buttonMappingsKnown) {
-      const { mappings, complete } = await this.probeButtonMappings();
+      const { mappings, complete } = await this.probeButtonMappings(RAZER_STANDARD_LAYER);
       this.buttonMappings = mappings;
       this.buttonMappingsKnown = complete;
     }
     return this.buttonMappings;
+  }
+
+  /**
+   * The Hypershift layer's own assignments, or null when the firmware does not
+   * answer for it. Read separately from the Standard layer because a binding
+   * only does something on this layer if the layer holds an action of its own.
+   */
+  async readHypershiftMappings(): Promise<Record<string, string> | null> {
+    return await this.readButtonMappings(RAZER_HYPERSHIFT_LAYER);
   }
 
   /**
@@ -332,20 +351,24 @@ export class RazerViperMiniHidClient {
    * it contains, so a status-only check would happily ship a mapping the buttons
    * do not follow.
    */
-  async setButtonMapping(control: RazerButtonControl, mapping: RazerButtonMapping): Promise<RazerButtonMapping> {
+  async setButtonMapping(
+    control: RazerButtonControl,
+    mapping: RazerButtonMapping,
+    layer: number = RAZER_STANDARD_LAYER,
+  ): Promise<RazerButtonMapping> {
     // The command object carries the V3 Pro's transaction id, but this client
     // passes its own to every exchange and that one wins on the wire.
     const known = this.buttonMappingsKnown;
     this.buttonMappingsKnown = false;
-    await this.request(razerSetButtonMappingCommand(control, mapping), VIPER_MINI_KEYMAP_TRANSACTION_ID);
-    const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID);
+    await this.request(razerSetButtonMappingCommand(control, mapping, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
+    const reply = await this.request(razerReadButtonMappingCommand(control, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
     const confirmed = razerDecodeButtonMapping(reply);
     if (confirmed !== mapping) {
       throw new Error(
         `The mouse kept ${confirmed ?? "an unrecognised mapping"} for ${RAZER_BUTTON_CONTROL_LABEL[control]} instead of ${mapping}.`,
       );
     }
-    if (known) {
+    if (known && layer === RAZER_STANDARD_LAYER) {
       this.buttonMappings = { ...this.buttonMappings, [control]: confirmed };
       this.buttonMappingsKnown = true;
     }
@@ -359,11 +382,15 @@ export class RazerViperMiniHidClient {
    *
    * Returns the label the panel shows for the assignment (`Ctrl+F13`).
    */
-  async setKeyboardMapping(control: RazerButtonControl, key: RazerKeyAction): Promise<string> {
+  async setKeyboardMapping(
+    control: RazerButtonControl,
+    key: RazerKeyAction,
+    layer: number = RAZER_STANDARD_LAYER,
+  ): Promise<string> {
     const known = this.buttonMappingsKnown;
     this.buttonMappingsKnown = false;
-    await this.request(razerSetKeyboardMappingCommand(control, key), VIPER_MINI_KEYMAP_TRANSACTION_ID);
-    const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID);
+    await this.request(razerSetKeyboardMappingCommand(control, key, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
+    const reply = await this.request(razerReadButtonMappingCommand(control, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
     const confirmed = razerDecodeKeyboardMapping(reply);
     const label = razerKeyLabel(key);
     if (!confirmed || confirmed.mods !== key.mods || confirmed.usage !== key.usage) {
@@ -371,7 +398,7 @@ export class RazerViperMiniHidClient {
         `The mouse kept ${confirmed ? razerKeyLabel(confirmed) : "a mouse action"} for ${RAZER_BUTTON_CONTROL_LABEL[control]} instead of ${label}.`,
       );
     }
-    if (known) {
+    if (known && layer === RAZER_STANDARD_LAYER) {
       this.buttonMappings = { ...this.buttonMappings, [control]: label };
       this.buttonMappingsKnown = true;
     }
