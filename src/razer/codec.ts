@@ -1034,36 +1034,47 @@ export function razerReadKeymapTableCommand(
   return { commandClass: 0x02, commandId: 0x8e, dataSize: 0x50, args: [profile, 0x00, layer] };
 }
 
+const KEYMAP_CONTROL_IDS: ReadonlySet<number> = new Set([0x01, 0x02, 0x03, 0x04, 0x05, 0x60, 0x09, 0x0a]);
+
+/**
+ * How far into the reply the records start, for the arguments this driver sends
+ * (`[profile, 0x00, layer]`). The preamble carries the echoed arguments plus
+ * padding the firmware sizes from those arguments, so it is not the same offset
+ * a different request gets — hence a parameter rather than a constant.
+ */
+export const RAZER_KEYMAP_TABLE_START = 11;
+
 export function razerDecodeKeymapTable(
   args: Uint8Array,
   profile: number = RAZER_STORAGE,
   layer: number = RAZER_STANDARD_LAYER,
+  tableStart: number = RAZER_KEYMAP_TABLE_START,
 ): Map<number, string> | null {
-  const TABLE_START = 9;
   const RECORD_LENGTH = 8;
-  if (args.length < TABLE_START + RECORD_LENGTH) return null;
+  if (args.length < tableStart + RECORD_LENGTH) return null;
   const table = new Map<number, string>();
-  for (let at = TABLE_START; at + RECORD_LENGTH <= args.length - 1; at += RECORD_LENGTH) {
+  let seen = 0;
+  for (let at = tableStart; at + RECORD_LENGTH <= args.length - 1; at += RECORD_LENGTH) {
     const control = args[at]!;
     const type = args[at + 1]!;
-    const echo = args[at + 2]!;
-    if (echo !== control) return null;
-    const a = args[at + 3]!;
-    const b = args[at + 4]!;
+    if (control === 0x00 && type === 0x00) break; // padding
+    if (!KEYMAP_CONTROL_IDS.has(control)) return null;
+    if (type !== 0x00 && type !== 0x01 && type !== 0x02 && type !== 0x06 && type !== 0x0c) return null;
     const action = new Uint8Array(8);
     action[0] = profile;
     action[1] = control;
     action[2] = layer;
     action[3] = type;
-    action[4] = type === 0x02 ? 0x02 : type === 0x0c ? 0x01 : 0x01;
-    action[5] = a;
-    action[6] = b;
+    action[4] = type === 0x02 ? 0x02 : 0x01;
+    action[5] = args[at + 3]!;
+    action[6] = args[at + 4]!;
     const mapping = razerDecodeButtonMapping(action);
     const key = mapping ? null : razerDecodeKeyboardMapping(action);
     const label = mapping ?? (key ? razerKeyLabel(key) : razerDecodeDpiAction(action));
-    if (label) table.set(control, label);
+    if (label && !table.has(control)) table.set(control, label);
+    seen += 1;
   }
-  return table.size > 0 ? table : null;
+  return seen >= 2 && table.size > 0 ? table : null;
 }
 
 /** Only the Standard layer is trusted for reads — see `RAZER_READ.buttonMapping`. */
