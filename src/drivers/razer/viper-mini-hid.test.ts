@@ -114,10 +114,11 @@ function replyPacket(commandClass: number, commandId: number, dataSize: number, 
  * that acknowledges a write and keeps the old action — the case read-back
  * confirmation exists to catch.
  */
-function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: number } = {}) {
+function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: number; staleWriteAcks?: number } = {}) {
   const sent: Uint8Array[] = [];
   let pending = new Uint8Array(RAZER_PACKET_LENGTH);
   let staleLeft = options.staleReplies ?? 0;
+  let staleAcks = options.staleWriteAcks ?? 0;
   const actions = new Map<number, number[]>([
     [0x01, [0x01, 0x01, 0x01]],
     [0x02, [0x01, 0x01, 0x02]],
@@ -171,6 +172,14 @@ function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: n
             : [data[11], data[12], data[13]]);
         }
         const action = actions.get(control) ?? [0x00, 0x00, 0x00];
+        // A write the mouse applied but acknowledged with an older reply, which
+        // is what the reporter's log showed as "answered by a different
+        // command" on a write that had in fact stored.
+        if (write && staleAcks > 0) {
+          staleAcks -= 1;
+          pending = replyPacket(0x05, 0x81, 0x02, [0x01, 0x01], RAZER_STATUS.ok);
+          return;
+        }
         pending = replyPacket(commandClass, commandId, data[5], [data[8], control, data[10], ...action], RAZER_STATUS.ok);
         return;
       }
@@ -269,3 +278,14 @@ test("Viper Mini reports a key already stored on the mouse instead of dropping t
   assert.equal(status.razerButtonMappings?.mouse4, "Mouse Button 4");
 });
 
+
+test("Viper Mini keeps a write whose acknowledgement was lost", async () => {
+  // The reporter hit this as "Class 0x02 command 0x0c was answered by a
+  // different command" on a binding that had actually stored. The ack is never
+  // what proves a write here — the read-back is — so it must not fail the write,
+  // and the write must not be sent twice.
+  const { client, sent } = fakeViperMini({ staleWriteAcks: 1 });
+
+  assert.equal(await client.setButtonMapping("mouse4", "Right Click"), "Right Click");
+  assert.equal(sent.filter((packet) => packet[6] === 0x02 && packet[7] === 0x0c).length, 1);
+});

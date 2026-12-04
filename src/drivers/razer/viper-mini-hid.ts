@@ -434,10 +434,20 @@ export class RazerViperMiniHidClient {
   private async exchange(command: RazerCommand, transactionId: number): Promise<Uint8Array> {
     await this.open();
     const request = encodeRazerRequest(command, transactionId);
-    for (let attempt = 0; attempt < SEND_ATTEMPTS; attempt += 1) {
+    const getter = isRazerGetter(command);
+    // A getter can be asked again for free; a setter cannot, because a second
+    // send could apply the write twice.
+    const sends = getter ? SEND_ATTEMPTS : 1;
+    for (let attempt = 0; attempt < sends; attempt += 1) {
       await this.device.sendFeatureReport(RAZER_REPORT_ID, request);
       const reply = await this.awaitReply(command);
       if (reply) return reply;
+      // A lost acknowledgement is not a failed write: every setter on this
+      // client confirms through a read of its own afterwards, so the ack is
+      // never what proves it. Reporting the lost ack here is what turned a
+      // stored button mapping into "Class 0x02 command 0x0c was answered by a
+      // different command".
+      if (!getter) return new Uint8Array(0);
     }
     throw new Error("The mouse kept answering an earlier command — replug it and try again.");
   }
@@ -460,8 +470,11 @@ export class RazerViperMiniHidClient {
         // corruption rather than an answer the mouse decided on.
         if (error.status === null) return null;
         // Repeating a getter is free. A setter is not: re-sending it could
-        // apply the write twice, so it confirms through a later read instead.
-        if (error.stale && isRazerGetter(command)) return null;
+        // apply the write twice, so it keeps reading for its own ack instead.
+        if (error.stale) {
+          if (isRazerGetter(command)) return null;
+          continue;
+        }
         throw error;
       }
     }
