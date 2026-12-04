@@ -1152,8 +1152,10 @@ export function razerSetKeyboardMappingCommand(
 const RAZER_DPI_ACTION_LABELS: Readonly<Record<number, string>> = {
   0x01: "DPI Up",
   0x02: "DPI Down",
-  0x06: "DPI Cycle Up",
-  0x07: "DPI Cycle Down",
+  // `06` is the wraparound step — the Viper Mini's factory job for its bottom
+  // button — and `07` its downward twin.
+  0x06: "DPI Up Wrap",
+  0x07: "DPI Down Wrap",
 };
 
 export function razerDecodeDpiAction(args: Uint8Array): string | null {

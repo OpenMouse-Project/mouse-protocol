@@ -247,7 +247,7 @@ test("Viper Mini reports the four remappable controls in its status", async () =
     rightClick: "Right Click",
     mouse4: "Mouse Button 4",
     mouse5: "Mouse Button 5",
-    dpiButton: "DPI Cycle Up",
+    dpiButton: "DPI Up Wrap",
   });
   assert.ok(status.razerButtonOptions?.includes("Hypershift"));
   assert.ok(status.razerButtonOptions?.includes("Middle Click"));
@@ -354,7 +354,7 @@ const ALL_DEFAULT_MAPPINGS = {
   rightClick: "Right Click",
   mouse4: "Mouse Button 4",
   mouse5: "Mouse Button 5",
-  dpiButton: "DPI Cycle Up",
+  dpiButton: "DPI Up Wrap",
 };
 
 test("Viper Mini ignores a mapping reply that echoes another control", async () => {
@@ -448,7 +448,7 @@ test("Viper Mini names the bottom button's factory DPI action", async () => {
 
   const status = await client.readStatus();
 
-  assert.equal(status.razerButtonMappings?.dpiButton, "DPI Cycle Up");
+  assert.equal(status.razerButtonMappings?.dpiButton, "DPI Up Wrap");
 });
 
 test("Viper Mini still reports a keyboard key left on the bottom button", async () => {
