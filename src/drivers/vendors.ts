@@ -37,7 +37,13 @@ import {
   GEARHUB_PRODUCTS,
   GEARHUB_VENDOR_ID,
 } from "@openmouse/protocol/gearhub";
-import { ANGRY_MIAO_PRODUCTS, ANGRY_MIAO_VENDOR_ID } from "@openmouse/protocol/angry-miao";
+import {
+  AM35_ALT_VENDOR_ID,
+  AM35_PRODUCT_IDS,
+  AM35_VENDOR_ID,
+  ANGRY_MIAO_PRODUCTS,
+  ANGRY_MIAO_VENDOR_ID,
+} from "@openmouse/protocol/angry-miao";
 import { GWOLVES_PRODUCTS } from "./gwolves/products.ts";
 import { LAMZU_INCA_PRODUCTS, LAMZU_INCA_VENDOR_ID } from "@openmouse/protocol/lamzu";
 import {
@@ -278,6 +284,9 @@ export const VENDOR_ID = {
   incott: INCOTT_VENDOR_ID,
   hyperxKingston: HYPERX_VENDOR_ID_KINGSTON,
   hyperxHp: HYPERX_VENDOR_ID_HP,
+  // Angry Miao Infinity .97 and .100R2 (MediaTek); the vendor app also routes 35A1:0035 to the .97.
+  angryMiaoMediatek: AM35_VENDOR_ID,
+  angryMiaoAlt: AM35_ALT_VENDOR_ID,
   hitscan: HITSCAN_VENDOR_ID,
   roccat: ROCCAT_VENDOR_ID,
   thermaltake: THERMALTAKE_VENDOR_ID,
@@ -930,6 +939,11 @@ export const ANGRY_MIAO_HID_FILTERS: HIDDeviceFilter[] = [...ANGRY_MIAO_PRODUCTS
   ([productId, { usagePage, usage }]) => ({ vendorId: ANGRY_MIAO_VENDOR_ID, productId, usagePage, usage }),
 );
 
+/** The .97 and .100R2 by id alone, as the vendor app asks for them; the drivers check the reports. */
+export const ANGRY_MIAO_AM35_HID_FILTERS: HIDDeviceFilter[] = AM35_PRODUCT_IDS.map(
+  ({ vendorId, productId }) => ({ vendorId, productId }),
+);
+
 // Corsair NXP-family mice answer on the interface whose collection is usage
 // page 0xffc2, usage 4 (64-byte feature reports on id 0). MI_00 also carries
 // an 0xffc2 collection (usage 3) that never answers, so the usage is required
@@ -1196,6 +1210,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...LOGITECH_BLUETOOTH_FILTERS,
   ...GEARHUB_HID_FILTERS,
   ...ANGRY_MIAO_HID_FILTERS,
+  ...ANGRY_MIAO_AM35_HID_FILTERS,
   // Fantech mice use vendor usage page 0xFFFF, usage 0x02 for configuration.
   { vendorId: VENDOR_ID.fantech, usagePage: 0xffff, usage: 0x02 },
   ...WALLHACK_HID_FILTERS,

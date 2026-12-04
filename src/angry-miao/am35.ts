@@ -165,6 +165,18 @@ export function am35IsVersionAck(reply: Am35Reply): boolean {
   return reply.command === AM35_CMD.GET_VERSION && reply.payload.length === 1 && reply.payload[0] === 0;
 }
 
+/** The receiver asks for mode 18, then link type 6, before it relays to the mouse (the vendor app's order). */
+export const AM35_DONGLE_MODE_QUERY = [18, 0];
+export const AM35_DONGLE_LINK_TYPE = [6];
+
+/** Receiver device and paired lists: 10-byte records of address (7), device id, group and role. */
+export function am35DecodeDeviceList(payload: readonly number[]): Array<{ deviceId: number }> {
+  if (payload.length < 1 || payload[0] !== 0) return [];
+  const devices: Array<{ deviceId: number }> = [];
+  for (let at = 1; at + 9 < payload.length; at += 10) devices.push({ deviceId: payload[at + 7] ?? 0 });
+  return devices;
+}
+
 const le16 = (bytes: readonly number[], at: number) => (bytes[at] ?? 0) | ((bytes[at + 1] ?? 0) << 8);
 const u16 = (value: number) => [value & 0xff, (value >> 8) & 0xff];
 
