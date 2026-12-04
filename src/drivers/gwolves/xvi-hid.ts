@@ -18,7 +18,10 @@ import { GWOLVES_PRODUCTS, GWOLVES_VENDOR_ID, type GWolvesProduct } from "./prod
 //   legacy: [0, length, command, wireless, data...]           (everything else)
 // The reply mirrors the request with a status byte in slot 0 (0xa1 = done,
 // 2 = mouse asleep), the command echoed in place and, for legacy replies, its
-// own data length in byte 1. Each read command is its write command | 0x80.
+// own data length in byte 1. A receiver whose mouse is asleep, off or out of
+// range answers for it with 0xa0 and the request echoed unchanged, no data
+// (seen on the HSK Pro's 4K receiver 0x5807, for frame and legacy commands
+// alike); it answers 0xa1 again once the mouse is moved. Each read command is its write command | 0x80.
 // Chrome returns the reply with or without a leading report-id byte depending
 // on platform; the web driver detects that per reply, and so does
 // gwolvesXviNormalize().
@@ -27,6 +30,7 @@ const REPORT_ID = 0;
 const PACKET_LENGTH = 64;
 const STATUS_OK = 0xa1;
 const STATUS_ASLEEP = 2;
+const STATUS_RECEIVER_ONLY = 0xa0;
 const MOUSE = 2;
 // The web driver only ever addresses profile "1".
 const PROFILE = 1;
@@ -345,6 +349,9 @@ export class GWolvesXviHidClient {
     // A frame keeps byte 1 zero and its command in byte 5; legacy puts the
     // length in byte 1 and the command in byte 2.
     const echoAt = request[1] === 0 ? 5 : 2;
+    // A wake-up can take a resend, so 0xa0 only decides the error once the
+    // budget is spent: the mouse is not answering, not the command unknown.
+    let receiverOnly = false;
     for (let send = 0; send < SENDS; send += 1) {
       await this.device.sendFeatureReport(REPORT_ID, request);
       for (let poll = 0; poll < POLLS_PER_SEND; poll += 1) {
@@ -352,11 +359,13 @@ export class GWolvesXviHidClient {
         const view = await this.device.receiveFeatureReport(REPORT_ID);
         const reply = gwolvesXviNormalize(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
         if (reply[echoAt] !== request[echoAt]) continue;
+        receiverOnly = reply[0] === STATUS_RECEIVER_ONLY;
         if (reply[0] === STATUS_OK) return reply;
         if (reply[0] === STATUS_ASLEEP) throw new Error(`The ${this.product.model} is asleep or out of range. Move it, then retry.`);
         if ((reply[0] ?? 0) > STATUS_OK) break;
       }
     }
+    if (receiverOnly) throw new Error(`The ${this.product.model} is asleep or out of range. Move it, then retry.`);
     throw new Error(`The ${this.product.model} did not answer command 0x${request[echoAt]!.toString(16)}.`);
   }
 }

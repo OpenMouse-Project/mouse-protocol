@@ -25,6 +25,7 @@ import {
 } from "../roccat/index.ts";
 import { GLORIOUS_CORE2_PRODUCTS, GLORIOUS_CORE2_USAGE_PAGE, GLORIOUS_CORE2_VENDOR_ID } from "../glorious-core2/index.ts";
 import { SC380_PRO_RECEIVER_ID, SC380_PRO_USAGE, SC380_PRO_USAGE_PAGE, SC380_PRO_VENDOR_ID } from "../aula/index.ts";
+import { SC590_PRO_RECEIVER_FILTER, SC590_PRO_WIRED_FILTER } from "./aula/sc590-pro-hid.js";
 import { GLORIOUS_SINOWEALTH_PRODUCTS } from "../glorious-sinowealth/index.ts";
 import { EGG_WE_HID_FILTERS } from "./endgame/egg-we-control.ts";
 import { HITSCAN_PRODUCTS, HITSCAN_VENDOR_ID, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
@@ -37,7 +38,13 @@ import {
   GEARHUB_PRODUCTS,
   GEARHUB_VENDOR_ID,
 } from "@openmouse/protocol/gearhub";
-import { ANGRY_MIAO_PRODUCTS, ANGRY_MIAO_VENDOR_ID } from "@openmouse/protocol/angry-miao";
+import {
+  AM35_ALT_VENDOR_ID,
+  AM35_PRODUCT_IDS,
+  AM35_VENDOR_ID,
+  ANGRY_MIAO_PRODUCTS,
+  ANGRY_MIAO_VENDOR_ID,
+} from "@openmouse/protocol/angry-miao";
 import { GWOLVES_PRODUCTS } from "./gwolves/products.ts";
 import { LAMZU_INCA_PRODUCTS, LAMZU_INCA_VENDOR_ID } from "@openmouse/protocol/lamzu";
 import {
@@ -202,6 +209,7 @@ import {
 import { AJ200P_PRODUCTS, AJ200P_USAGE, AJ200P_USAGE_PAGE, AJ200P_VENDOR_ID } from "../ajazz/aj200p.ts";
 
 export const VENDOR_ID = {
+  aulaSc590: SC590_PRO_WIRED_FILTER.vendorId,
   ajazzAj200p: AJ200P_VENDOR_ID,
   redgear: REDGEAR_X13_VENDOR_ID,
   sades: INSTANT_VENDOR_ID,
@@ -278,6 +286,9 @@ export const VENDOR_ID = {
   incott: INCOTT_VENDOR_ID,
   hyperxKingston: HYPERX_VENDOR_ID_KINGSTON,
   hyperxHp: HYPERX_VENDOR_ID_HP,
+  // Angry Miao Infinity .97 and .100R2 (MediaTek); the vendor app also routes 35A1:0035 to the .97.
+  angryMiaoMediatek: AM35_VENDOR_ID,
+  angryMiaoAlt: AM35_ALT_VENDOR_ID,
   hitscan: HITSCAN_VENDOR_ID,
   roccat: ROCCAT_VENDOR_ID,
   thermaltake: THERMALTAKE_VENDOR_ID,
@@ -930,6 +941,11 @@ export const ANGRY_MIAO_HID_FILTERS: HIDDeviceFilter[] = [...ANGRY_MIAO_PRODUCTS
   ([productId, { usagePage, usage }]) => ({ vendorId: ANGRY_MIAO_VENDOR_ID, productId, usagePage, usage }),
 );
 
+/** The .97 and .100R2 by id alone, as the vendor app asks for them; the drivers check the reports. */
+export const ANGRY_MIAO_AM35_HID_FILTERS: HIDDeviceFilter[] = AM35_PRODUCT_IDS.map(
+  ({ vendorId, productId }) => ({ vendorId, productId }),
+);
+
 // Corsair NXP-family mice answer on the interface whose collection is usage
 // page 0xffc2, usage 4 (64-byte feature reports on id 0). MI_00 also carries
 // an 0xffc2 collection (usage 3) that never answers, so the usage is required
@@ -1066,6 +1082,8 @@ export const A4TECH_HID_FILTERS: HIDDeviceFilter[] = [0xfa38].map((productId) =>
 }));
 
 export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
+  SC590_PRO_WIRED_FILTER,
+  SC590_PRO_RECEIVER_FILTER,
   {
     vendorId: SC380_PRO_VENDOR_ID,
     productId: SC380_PRO_RECEIVER_ID,
@@ -1196,6 +1214,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...LOGITECH_BLUETOOTH_FILTERS,
   ...GEARHUB_HID_FILTERS,
   ...ANGRY_MIAO_HID_FILTERS,
+  ...ANGRY_MIAO_AM35_HID_FILTERS,
   // Fantech mice use vendor usage page 0xFFFF, usage 0x02 for configuration.
   { vendorId: VENDOR_ID.fantech, usagePage: 0xffff, usage: 0x02 },
   ...WALLHACK_HID_FILTERS,
