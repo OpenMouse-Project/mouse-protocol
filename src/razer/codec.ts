@@ -884,33 +884,89 @@ export function decodeExtendedPollingRate(args: Uint8Array): number {
  * driver's own write to it has only been physically checked against the wrong
  * action, and Hypershift's read does not honour a requested layer at all.
  */
-export type RazerButtonControl = "leftClick" | "rightClick" | "mouse4" | "mouse5";
+export type RazerButtonControl = "leftClick" | "scrollClick" | "rightClick" | "mouse4" | "mouse5" | "dpiButton";
 
 export const RAZER_BUTTON_CONTROLS: readonly RazerButtonControl[] = ["leftClick", "rightClick", "mouse4", "mouse5"];
 
+/**
+ * The Viper Mini's whole button set, in the order the panel shows it.
+ *
+ * Two of these are model-specific. `scrollClick` (`0x03`) is the wheel press:
+ * the index is known everywhere, but this driver's own write to it on the V3
+ * Pro was only ever physically checked against the wrong action, so it is not
+ * in the shared list. `dpiButton` (`0x60`) is the V3 Pro's two-state
+ * `sensitivityButton`, where this firmware instead keeps a plain keyboard
+ * action (`02 02 00 73`, F24) — an ordinary cross-assignable control here.
+ */
+export const VIPER_MINI_BUTTON_CONTROLS: readonly RazerButtonControl[] = [
+  "leftClick",
+  "scrollClick",
+  "rightClick",
+  "mouse4",
+  "mouse5",
+  "dpiButton",
+];
+
 const RAZER_BUTTON_CONTROL_INDEX: Record<RazerButtonControl, number> = {
   leftClick: 0x01,
+  scrollClick: 0x03,
   rightClick: 0x02,
   mouse4: 0x04,
   mouse5: 0x05,
+  dpiButton: 0x60,
 };
 
 /** Every mapping the panel can offer: each control's own action, plus Disabled. */
 export const RAZER_BUTTON_MAPPINGS = ["Left Click", "Right Click", "Mouse Button 4", "Mouse Button 5", "Disabled"] as const;
-export type RazerButtonMapping = (typeof RAZER_BUTTON_MAPPINGS)[number];
+export type RazerButtonMapping = (typeof RAZER_BUTTON_MAPPINGS)[number] | "Middle Click" | "Hypershift";
+
+/**
+ * The Viper Mini's option list. Two entries are here and nowhere else:
+ *
+ * - `Middle Click` (`01 01 03`) — the mouse's own wheel-press action, so the
+ *   encoding is read straight off the device even though no other control has
+ *   been assigned it yet.
+ * - `Hypershift` (`0c 01 01`) — checked on this firmware: the bottom button
+ *   became the layer modifier and the other buttons changed what they send
+ *   while it was held.
+ */
+export const VIPER_MINI_BUTTON_MAPPINGS: readonly RazerButtonMapping[] = [
+  "Left Click",
+  "Middle Click",
+  "Right Click",
+  "Mouse Button 4",
+  "Mouse Button 5",
+  "Hypershift",
+  "Disabled",
+];
 
 // Each control's own label doubles as the mapping that plays its native
 // action, so the type carries that: "leftClick"'s label is also a valid
-// RazerButtonMapping, not just display text.
-export const RAZER_BUTTON_CONTROL_LABEL: Record<RazerButtonControl, RazerButtonMapping> = {
+// RazerButtonMapping, not just display text. `dpiButton` is display-only — its
+// factory action is a keyboard key, not one of the mouse mappings.
+export const RAZER_BUTTON_CONTROL_LABEL: Record<RazerButtonControl, string> = {
   leftClick: "Left Click",
+  scrollClick: "Middle Click",
+  rightClick: "Right Click",
+  mouse4: "Mouse Button 4",
+  mouse5: "Mouse Button 5",
+  dpiButton: "DPI Button",
+};
+
+/**
+ * Control index -> the mapping that replays it. `dpiButton` is absent because
+ * its factory action is a keyboard key, and a key is not one of the mappings.
+ */
+const RAZER_CONTROL_MAPPING_LABEL: Partial<Record<RazerButtonControl, RazerButtonMapping>> = {
+  leftClick: "Left Click",
+  scrollClick: "Middle Click",
   rightClick: "Right Click",
   mouse4: "Mouse Button 4",
   mouse5: "Mouse Button 5",
 };
 
 const RAZER_MAPPING_CONTROL: Partial<Record<RazerButtonMapping, RazerButtonControl>> = Object.fromEntries(
-  RAZER_BUTTON_CONTROLS.map((control) => [RAZER_BUTTON_CONTROL_LABEL[control], control]),
+  Object.entries(RAZER_CONTROL_MAPPING_LABEL).map(([control, label]) => [label, control]),
 );
 
 /**
@@ -922,6 +978,8 @@ const RAZER_MAPPING_CONTROL: Partial<Record<RazerButtonMapping, RazerButtonContr
  */
 function razerEncodeButtonMapping(mapping: RazerButtonMapping): readonly [number, number, number] {
   if (mapping === "Disabled") return [0x00, 0x00, 0x00];
+  // The layer modifier: `0c 01 01`, read off the Viper Mini's own firmware.
+  if (mapping === "Hypershift") return [0x0c, 0x01, 0x01];
   const control = RAZER_MAPPING_CONTROL[mapping];
   if (!control) throw new RazerProtocolError(`"${mapping}" is not a button mapping this driver can send.`);
   return [0x01, 0x01, RAZER_BUTTON_CONTROL_INDEX[control]];
@@ -935,11 +993,14 @@ function razerEncodeButtonMapping(mapping: RazerButtonMapping): readonly [number
  */
 export function razerDecodeButtonMapping(args: Uint8Array): RazerButtonMapping | null {
   const type = args[3];
+  const len = args[4];
   const value = args[5];
   if (type === 0x00) return "Disabled";
+  if (type === 0x0c && len === 0x01 && value === 0x01) return "Hypershift";
   if (type !== 0x01) return null;
-  const control = RAZER_BUTTON_CONTROLS.find((candidate) => RAZER_BUTTON_CONTROL_INDEX[candidate] === value);
-  return control ? RAZER_BUTTON_CONTROL_LABEL[control] : null;
+  const entry = (Object.entries(RAZER_CONTROL_MAPPING_LABEL) as Array<[RazerButtonControl, RazerButtonMapping]>)
+    .find(([control]) => RAZER_BUTTON_CONTROL_INDEX[control] === value);
+  return entry ? entry[1] : null;
 }
 
 /** Only the Standard layer is trusted for reads — see `RAZER_READ.buttonMapping`. */
@@ -967,6 +1028,119 @@ export function razerSetButtonMappingCommand(control: RazerButtonControl, mappin
     ...RAZER_WRITE.buttonMapping,
     args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00, type, len, value, 0x00, 0x00, 0x00, 0x00],
   };
+}
+
+/**
+ * A keyboard key a button sends instead of a mouse action.
+ *
+ * Verified on a Viper Mini (firmware v1.3) rather than inferred: its DPI button
+ * ships as `02 02 00 73` (F24), and writing the same shape to the side buttons
+ * on the Hypershift layer produced real F13/F14 key events, confirmed with
+ * `wev` and surviving a replug. The write layout mirrors the mouse actions —
+ * `[profile, control, layer, 0x02, 0x02, mods, usage]` — with the length byte
+ * counting the two bytes after it.
+ *
+ * `mods` is the same modifier bitfield the rest of the driver's keyboard
+ * payloads use; `usage` is a HID keyboard usage (0x04 = a, 0x68 = F13).
+ */
+export interface RazerKeyAction {
+  mods: number;
+  usage: number;
+}
+
+export const RAZER_KEY_MODIFIERS: Readonly<Record<string, number>> = {
+  ctrl: 0x01,
+  shift: 0x02,
+  alt: 0x04,
+  meta: 0x08,
+};
+
+const RAZER_KEY_NAMES: Readonly<Record<number, string>> = (() => {
+  const names: Record<number, string> = {};
+  for (let i = 0; i < 26; i += 1) names[0x04 + i] = String.fromCharCode(65 + i);
+  for (let i = 0; i < 10; i += 1) names[0x1e + i] = String((i + 1) % 10);
+  for (let i = 0; i < 12; i += 1) names[0x3a + i] = `F${i + 1}`;
+  for (let i = 0; i < 12; i += 1) names[0x68 + i] = `F${i + 13}`;
+  return Object.assign(names, {
+    0x28: "Enter",
+    0x29: "Esc",
+    0x2a: "Backspace",
+    0x2b: "Tab",
+    0x2c: "Space",
+    0x2d: "Minus",
+    0x2e: "Equals",
+    0x2f: "[",
+    0x30: "]",
+    0x31: "\\",
+    0x33: ";",
+    0x34: "'",
+    0x35: "`",
+    0x36: ",",
+    0x37: ".",
+    0x38: "/",
+    0x39: "Caps Lock",
+    0x46: "Print Screen",
+    0x47: "Scroll Lock",
+    0x48: "Pause",
+    0x49: "Insert",
+    0x4a: "Home",
+    0x4b: "Page Up",
+    0x4c: "Delete",
+    0x4d: "End",
+    0x4e: "Page Down",
+    0x4f: "Right",
+    0x50: "Left",
+    0x51: "Down",
+    0x52: "Up",
+    0x53: "Num Lock",
+    0x54: "Numpad /",
+    0x55: "Numpad *",
+    0x56: "Numpad -",
+    0x57: "Numpad +",
+    0x58: "Numpad Enter",
+    0x62: "Numpad 0",
+    0x63: "Numpad .",
+  });
+})();
+
+/**
+ * How a key reads in the panel, e.g. `Ctrl+Shift+F13`. Used as the mapping
+ * label so a button carrying a key is not mistaken for one the driver cannot
+ * name, which is what a `null` decode would look like.
+ */
+export function razerKeyLabel(key: RazerKeyAction): string {
+  const parts: string[] = [];
+  if (key.mods & RAZER_KEY_MODIFIERS.ctrl!) parts.push("Ctrl");
+  if (key.mods & RAZER_KEY_MODIFIERS.shift!) parts.push("Shift");
+  if (key.mods & RAZER_KEY_MODIFIERS.alt!) parts.push("Alt");
+  if (key.mods & RAZER_KEY_MODIFIERS.meta!) parts.push("Meta");
+  const name = RAZER_KEY_NAMES[key.usage] ?? `0x${key.usage.toString(16).padStart(2, "0")}`;
+  parts.push(key.usage >= 0x59 && key.usage <= 0x61 ? `Numpad ${key.usage - 0x59 + 1}` : name);
+  return parts.join("+");
+}
+
+export function razerSetKeyboardMappingCommand(control: RazerButtonControl, key: RazerKeyAction): RazerCommand {
+  if (control === RAZER_LOCKED_BUTTON_CONTROL) {
+    throw new RazerProtocolError(
+      `${RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]} is fixed on the Standard layer and cannot be reassigned or disabled.`,
+    );
+  }
+  return {
+    ...RAZER_WRITE.buttonMapping,
+    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00, 0x02, 0x02, key.mods, key.usage, 0x00, 0x00, 0x00],
+  };
+}
+
+/**
+ * The keyboard action in a button-mapping reply, or null when the reply is not
+ * a keyboard action. `razerDecodeButtonMapping` deliberately returns null for
+ * this type; callers that can carry keys read them through this instead.
+ */
+export function razerDecodeKeyboardMapping(args: Uint8Array): RazerKeyAction | null {
+  if (args[3] !== 0x02) return null;
+  // The reply echoes the three request args, so the action starts at index 3:
+  // type, length, modifier, usage.
+  return { mods: args[5] ?? 0, usage: args[6] ?? 0 };
 }
 
 /**
