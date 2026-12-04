@@ -16,6 +16,7 @@ import {
   decodeRazerResponse,
   decodeSerial,
   encodeRazerRequest,
+  isRazerGetter,
   razerDecodeButtonMapping,
   razerReadButtonMappingCommand,
   razerSetButtonMappingCommand,
@@ -65,6 +66,9 @@ const DPI_MIN = 100;
 const DPI_MAX = 8500;
 const RESPONSE_DELAY_MS = 100;
 const RESPONSE_ATTEMPTS = 6;
+// A stale reply has to be read out of the buffer before the right one arrives,
+// so each exchange gets this many sends before it gives up.
+const SEND_ATTEMPTS = 3;
 
 const VIPER_MINI_LIGHTING_ZONE = "Logo";
 
@@ -381,20 +385,52 @@ export class RazerViperMiniHidClient {
     return await run;
   }
 
+  /**
+   * One send, then reads until the reply for that command arrives.
+   *
+   * A stale reply is retried by sending again rather than thrown: this firmware
+   * leaves the answer to an earlier, timed-out exchange in the buffer, and a
+   * read that arrives after it belongs to the next command. Observed on a Viper
+   * Mini where a polling-rate write was answered with a `0x05`/`0x81` profile
+   * reply left over from a read the app had already given up on, reporting
+   * "Class 0x00 command 0x05 was answered by a different command" and failing a
+   * write that had in fact landed.
+   */
   private async exchange(command: RazerCommand, transactionId: number): Promise<Uint8Array> {
     await this.open();
-    await this.device.sendFeatureReport(RAZER_REPORT_ID, encodeRazerRequest(command, transactionId));
+    const request = encodeRazerRequest(command, transactionId);
+    for (let attempt = 0; attempt < SEND_ATTEMPTS; attempt += 1) {
+      await this.device.sendFeatureReport(RAZER_REPORT_ID, request);
+      const reply = await this.awaitReply(command);
+      if (reply) return reply;
+    }
+    throw new Error("The mouse kept answering an earlier command — replug it and try again.");
+  }
+
+  /**
+   * Reads up to the response budget for one send. Returns null when the reply
+   * was corrupt, belonged to an earlier exchange, or the budget ran out on busy
+   * statuses — all cases where the caller should send again rather than fail.
+   */
+  private async awaitReply(command: RazerCommand): Promise<Uint8Array | null> {
     for (let attempt = 0; attempt < RESPONSE_ATTEMPTS; attempt += 1) {
       await this.delay(RESPONSE_DELAY_MS);
       const reply = this.copyDataView(await this.device.receiveFeatureReport(RAZER_REPORT_ID));
       try {
         return decodeRazerResponse(reply, command);
       } catch (error) {
-        if (error instanceof RazerProtocolError && error.status === RAZER_STATUS.busy) continue;
+        if (!(error instanceof RazerProtocolError)) throw error;
+        if (error.status === RAZER_STATUS.busy) continue;
+        // A bad checksum or length carries no status, so it is transport
+        // corruption rather than an answer the mouse decided on.
+        if (error.status === null) return null;
+        // Repeating a getter is free. A setter is not: re-sending it could
+        // apply the write twice, so it confirms through a later read instead.
+        if (error.stale && isRazerGetter(command)) return null;
         throw error;
       }
     }
-    throw new Error("The mouse stayed busy — it may be asleep or out of range.");
+    return null;
   }
 
   private copyDataView(view: DataView): Uint8Array {

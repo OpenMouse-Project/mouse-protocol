@@ -95,7 +95,7 @@ test("Viper Mini accepts only its own PID on a single Generic Desktop Mouse coll
   assert.equal(RazerViperMiniHidClient.isSupported(extraCollection), false);
 });
 
-function replyPacket(commandClass: number, commandId: number, dataSize: number, args: number[], status: number): Uint8Array {
+function replyPacket(commandClass: number, commandId: number, dataSize: number, args: number[], status: number): Uint8Array<ArrayBuffer> {
   const packet = new Uint8Array(RAZER_PACKET_LENGTH);
   packet[0] = status;
   packet[1] = VIPER_MINI_TRANSACTION_ID;
@@ -114,9 +114,10 @@ function replyPacket(commandClass: number, commandId: number, dataSize: number, 
  * that acknowledges a write and keeps the old action — the case read-back
  * confirmation exists to catch.
  */
-function fakeViperMini(options: { ignoreButtonWrites?: boolean } = {}) {
+function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: number } = {}) {
   const sent: Uint8Array[] = [];
   let pending = new Uint8Array(RAZER_PACKET_LENGTH);
+  let staleLeft = options.staleReplies ?? 0;
   const actions = new Map<number, number[]>([
     [0x01, [0x01, 0x01, 0x01]],
     [0x02, [0x01, 0x01, 0x02]],
@@ -135,6 +136,13 @@ function fakeViperMini(options: { ignoreButtonWrites?: boolean } = {}) {
       sent.push(data);
       const commandClass = data[6];
       const commandId = data[7];
+      // The firmware can still hold the answer to an exchange the caller gave
+      // up on; the first read then returns that instead of its own reply.
+      if (staleLeft > 0) {
+        staleLeft -= 1;
+        pending = replyPacket(0x05, 0x81, 0x02, [0x01, 0x01], RAZER_STATUS.ok);
+        return;
+      }
       if (commandClass === 0x00 && commandId === 0x81) {
         pending = replyPacket(commandClass, commandId, data[5], [0x01, 0x03], RAZER_STATUS.ok);
         return;
@@ -217,5 +225,18 @@ test("Viper Mini cannot reassign Left Click, matching the shared restriction", a
   const { client } = fakeViperMini();
 
   await assert.rejects(() => client.setButtonMapping("leftClick", "Right Click"), /fixed on the Standard layer/);
+});
+
+test("Viper Mini resends after a reply left over from an earlier exchange", async () => {
+  // Reproduced on hardware: a polling-rate write was answered with a `0x05`/
+  // `0x81` profile reply the app had already given up on, which failed a write
+  // that had landed. A stale reply on a read costs one more send, nothing else.
+  const { client, sent } = fakeViperMini({ staleReplies: 1 });
+
+  const status = await client.readStatus();
+
+  assert.deepEqual(status.firmware, ["Mouse 1.3"]);
+  assert.equal(status.pollingRateHz, 125);
+  assert.equal(sent.filter((packet) => packet[6] === 0x00 && packet[7] === 0x81).length, 2);
 });
 
