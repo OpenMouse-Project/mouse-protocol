@@ -1,9 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { RAZER_READ, encodeRazerRequest, razerSetDpiCommand, razerSetExtendedEffectCommand, razerSetLegacyPollingCommand } from "@openmouse/protocol/razer";
+// The client schedules its inter-exchange delay through `window`, which node
+// does not provide. The global carries the same `setTimeout`.
+Object.assign(globalThis, { window: globalThis });
+
+import {
+  RAZER_PACKET_LENGTH,
+  RAZER_STATUS,
+  RAZER_READ,
+  encodeRazerRequest,
+  razerChecksum,
+  razerReadButtonMappingCommand,
+  razerSetDpiCommand,
+  razerSetExtendedEffectCommand,
+  razerSetLegacyPollingCommand,
+} from "@openmouse/protocol/razer";
 import {
   VIPER_MINI_DPI_READ,
+  VIPER_MINI_KEYMAP_TRANSACTION_ID,
   VIPER_MINI_PRODUCT_ID,
   VIPER_MINI_TRANSACTION_ID,
   RazerViperMiniHidClient,
@@ -79,3 +94,128 @@ test("Viper Mini accepts only its own PID on a single Generic Desktop Mouse coll
   assert.equal(RazerViperMiniHidClient.isSupported(wrongPid), false);
   assert.equal(RazerViperMiniHidClient.isSupported(extraCollection), false);
 });
+
+function replyPacket(commandClass: number, commandId: number, dataSize: number, args: number[], status: number): Uint8Array {
+  const packet = new Uint8Array(RAZER_PACKET_LENGTH);
+  packet[0] = status;
+  packet[1] = VIPER_MINI_TRANSACTION_ID;
+  packet[5] = dataSize;
+  packet[6] = commandClass;
+  packet[7] = commandId;
+  packet.set(args, 8);
+  packet[88] = razerChecksum(packet);
+  return packet;
+}
+
+/**
+ * A mouse that answers what `readStatus` asks for, plus class `0x02`: each
+ * control's stored action is read back and a write replaces it, the way the real
+ * firmware stores whatever the write carried. `ignoreButtonWrites` models a unit
+ * that acknowledges a write and keeps the old action — the case read-back
+ * confirmation exists to catch.
+ */
+function fakeViperMini(options: { ignoreButtonWrites?: boolean } = {}) {
+  const sent: Uint8Array[] = [];
+  let pending = new Uint8Array(RAZER_PACKET_LENGTH);
+  const actions = new Map<number, number[]>([
+    [0x01, [0x01, 0x01, 0x01]],
+    [0x02, [0x01, 0x01, 0x02]],
+    [0x04, [0x01, 0x01, 0x04]],
+    [0x05, [0x01, 0x01, 0x05]],
+  ]);
+  const device = {
+    vendorId: 0x1532,
+    productId: VIPER_MINI_PRODUCT_ID,
+    productName: "Razer Viper Mini",
+    opened: true,
+    collections: [{ usagePage: 0x01, usage: 0x02, children: [], featureReports: [], inputReports: [], outputReports: [] }],
+    open: async () => {},
+    close: async () => {},
+    sendFeatureReport: async (_reportId: number, data: Uint8Array) => {
+      sent.push(data);
+      const commandClass = data[6];
+      const commandId = data[7];
+      if (commandClass === 0x00 && commandId === 0x81) {
+        pending = replyPacket(commandClass, commandId, data[5], [0x01, 0x03], RAZER_STATUS.ok);
+        return;
+      }
+      if (commandClass === 0x00 && commandId === 0x82) {
+        pending = replyPacket(commandClass, commandId, data[5], [], RAZER_STATUS.unsupported);
+        return;
+      }
+      if (commandClass === 0x04 && commandId === 0x85) {
+        pending = replyPacket(commandClass, commandId, data[5], [data[8], 0x04, 0xb0, 0x04, 0xb0, 0x00, 0x00], RAZER_STATUS.ok);
+        return;
+      }
+      if (commandClass === 0x00 && commandId === 0x85) {
+        pending = replyPacket(commandClass, commandId, data[5], [8], RAZER_STATUS.ok);
+        return;
+      }
+      const control = data[9];
+      const read = commandClass === 0x02 && commandId === 0x8c;
+      const write = commandClass === 0x02 && commandId === 0x0c;
+      if (read || write) {
+        if (write && !options.ignoreButtonWrites) {
+          actions.set(control, [data[11], data[12], data[13]]);
+        }
+        const action = actions.get(control) ?? [0x00, 0x00, 0x00];
+        pending = replyPacket(commandClass, commandId, data[5], [data[8], control, data[10], ...action], RAZER_STATUS.ok);
+        return;
+      }
+      pending = replyPacket(commandClass, commandId, data[5], [], RAZER_STATUS.unsupported);
+    },
+    receiveFeatureReport: async () => new DataView(pending.buffer.slice(0)),
+  } as unknown as HIDDevice;
+  return { client: new RazerViperMiniHidClient(device), sent, actions };
+}
+
+test("Viper Mini keymap commands answer on 0x1f, not the legacy default", () => {
+  // Confirmed on hardware: class 0x02 is the one group on this firmware that
+  // does not reply under the client's 0xFF id.
+  const packet = encodeRazerRequest(razerReadButtonMappingCommand("mouse4"), VIPER_MINI_KEYMAP_TRANSACTION_ID);
+
+  assert.equal(VIPER_MINI_KEYMAP_TRANSACTION_ID, 0x1f);
+  assert.notEqual(VIPER_MINI_KEYMAP_TRANSACTION_ID, VIPER_MINI_TRANSACTION_ID);
+  assert.equal(packet[1], 0x1f);
+  assert.equal(packet[6], 0x02);
+  assert.equal(packet[7], 0x8c);
+  assert.deepEqual([...packet.slice(8, 11)], [0x01, 0x04, 0x00]);
+});
+
+test("Viper Mini reports the four remappable controls in its status", async () => {
+  const { client } = fakeViperMini();
+
+  const status = await client.readStatus();
+
+  assert.deepEqual(status.razerButtonMappings, {
+    leftClick: "Left Click",
+    rightClick: "Right Click",
+    mouse4: "Mouse Button 4",
+    mouse5: "Mouse Button 5",
+  });
+});
+
+test("Viper Mini writes a mapping on 0x1f and confirms it by read-back", async () => {
+  const { client, sent, actions } = fakeViperMini();
+
+  assert.equal(await client.setButtonMapping("mouse4", "Right Click"), "Right Click");
+  assert.deepEqual([...sent.at(-2)!.slice(8, 18)], [0x01, 0x04, 0x00, 0x01, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00]);
+  assert.equal(sent.at(-2)![1], 0x1f);
+  assert.deepEqual(actions.get(0x04), [0x01, 0x01, 0x02]);
+  assert.equal((await client.readStatus()).razerButtonMappings?.mouse4, "Right Click");
+});
+
+test("Viper Mini refuses a mapping the mouse did not keep", async () => {
+  // The firmware stores bytes without validating them, so a write can report
+  // success and leave the button dead. Only the read-back catches that.
+  const { client } = fakeViperMini({ ignoreButtonWrites: true });
+
+  await assert.rejects(() => client.setButtonMapping("mouse5", "Disabled"), /Mouse Button 5 instead of Disabled/);
+});
+
+test("Viper Mini cannot reassign Left Click, matching the shared restriction", async () => {
+  const { client } = fakeViperMini();
+
+  await assert.rejects(() => client.setButtonMapping("leftClick", "Right Click"), /fixed on the Standard layer/);
+});
+

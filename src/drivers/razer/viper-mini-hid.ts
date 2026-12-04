@@ -2,9 +2,12 @@ import type { MouseLighting, MouseStatus } from "../mouse-types.ts";
 import { VENDOR_ID } from "../vendors.ts";
 import { openRazerDevice } from "./hid-open.ts";
 import {
+  RAZER_BUTTON_CONTROLS,
+  RAZER_BUTTON_CONTROL_LABEL,
   RAZER_READ,
   RAZER_REPORT_ID,
   RAZER_STATUS,
+  RAZER_TRANSACTION_ID_1F,
   RAZER_TRANSACTION_ID_3F,
   RazerProtocolError,
   decodeDpi,
@@ -13,9 +16,14 @@ import {
   decodeRazerResponse,
   decodeSerial,
   encodeRazerRequest,
+  razerDecodeButtonMapping,
+  razerReadButtonMappingCommand,
+  razerSetButtonMappingCommand,
   razerSetDpiCommand,
   razerSetExtendedEffectCommand,
   razerSetLegacyPollingCommand,
+  type RazerButtonControl,
+  type RazerButtonMapping,
   type RazerCommand,
   type RazerExtendedEffect,
   type RazerReactiveSpeed,
@@ -28,6 +36,20 @@ export const VIPER_MINI_PRODUCT_ID = 0x008a;
  * kept separate from `0x1f`, verified on the newer Viper V3 Pro firmware.
  */
 export const VIPER_MINI_TRANSACTION_ID = 0xff;
+
+/**
+ * Class `0x02` is the exception to this model's legacy ids: its button-mapping
+ * commands only answer on `0x1f`, the id the Viper V3 Pro family uses.
+ *
+ * Verified on a Viper Mini on firmware v1.3. Reading the back button answered
+ * `01 01 04` (mouse button 4) under `0x1f`, and writing `0c 01 01` (Hypershift)
+ * to the DPI button plus keyboard actions to the side buttons under the same id
+ * changed what the hardware physically sent — confirmed with `wev`, not by
+ * read-back alone. Unlike the V3 Pro, whose class `0x02` write silently no-ops
+ * on `0x1f` and needs `RAZER_BUTTON_TRANSACTION_ID`, this firmware persists the
+ * write on `0x1f`, which is what this client sends every command with.
+ */
+export const VIPER_MINI_KEYMAP_TRANSACTION_ID = RAZER_TRANSACTION_ID_1F;
 
 // Openrazer reads DPI with the no-store byte and writes with the storage byte.
 export const VIPER_MINI_DPI_READ: RazerCommand = {
@@ -117,6 +139,14 @@ export class RazerViperMiniHidClient {
    */
   private lighting: MouseLighting | null = null;
 
+  /**
+   * Button mappings as last read or written. Read once per connection rather
+   * than on every status poll, the same way the Viper V3 Pro client caches
+   * them, and refreshed from each write it confirms.
+   */
+  private buttonMappings: Record<string, string> | null = null;
+  private buttonMappingsKnown = false;
+
   readonly device: HIDDevice;
 
   constructor(device: HIDDevice) {
@@ -173,6 +203,7 @@ export class RazerViperMiniHidClient {
     const serial = await this.once("serial", () => this.request(RAZER_READ.serial).catch(() => null));
     const dpi = decodeDpi(await this.request(VIPER_MINI_DPI_READ));
     const pollingRateHz = decodeLegacyPollingRate(await this.request(RAZER_READ.pollingRate));
+    const buttonMappings = await this.currentButtonMappings();
     return {
       brand: "Razer",
       name: this.displayName(),
@@ -199,6 +230,7 @@ export class RazerViperMiniHidClient {
       connectionType: "Wired",
       connectionDetail: "Wired USB",
       unitId: serial ? decodeSerial(serial) : null,
+      razerButtonMappings: buttonMappings ?? undefined,
       liftOffDistance: null,
       supportedLiftOffDistances: [],
       lighting: this.lightingFromCache(),
@@ -230,6 +262,60 @@ export class RazerViperMiniHidClient {
     if (confirmed !== pollingRateHz) {
       throw new Error(`The mouse kept ${confirmed.toLocaleString("en-US")} Hz instead of ${pollingRateHz.toLocaleString("en-US")} Hz.`);
     }
+    return confirmed;
+  }
+
+  /**
+   * Every shipped control's current mapping, keyed by control name. Null when
+   * the class refuses every read, so the Buttons card is hidden outright rather
+   * than rendered empty.
+   *
+   * The DPI button is a fifth remappable slot on this model (id `0x60`), but it
+   * ships as a keyboard action (`02 02 00 73`, F24) and nothing this driver can
+   * send targets it, so it is left alone rather than half-supported: reading it
+   * would report an encoding the panel cannot name, and writing it would mean
+   * inventing a mapping vocabulary no other model shares.
+   */
+  async readButtonMappings(): Promise<Record<string, string> | null> {
+    const mappings: Record<string, string> = {};
+    await Promise.all(
+      RAZER_BUTTON_CONTROLS.map(async (control) => {
+        const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID).catch(() => null);
+        const mapping = reply ? razerDecodeButtonMapping(reply) : null;
+        if (mapping) mappings[control] = mapping;
+      }),
+    );
+    return Object.keys(mappings).length > 0 ? mappings : null;
+  }
+
+  /** Probes once, then trusts what `setButtonMapping` leaves behind. */
+  private async currentButtonMappings(): Promise<Record<string, string> | null> {
+    if (!this.buttonMappingsKnown) {
+      this.buttonMappings = await this.readButtonMappings();
+      this.buttonMappingsKnown = true;
+    }
+    return this.buttonMappings;
+  }
+
+  /**
+   * Sets one control's mapping and confirms it by reading the same control back.
+   * The confirmation is the point: on this firmware a write is stored whatever
+   * it contains, so a status-only check would happily ship a mapping the buttons
+   * do not follow.
+   */
+  async setButtonMapping(control: RazerButtonControl, mapping: RazerButtonMapping): Promise<RazerButtonMapping> {
+    // The command object carries the V3 Pro's transaction id, but this client
+    // passes its own to every exchange and that one wins on the wire.
+    await this.request(razerSetButtonMappingCommand(control, mapping), VIPER_MINI_KEYMAP_TRANSACTION_ID);
+    const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID);
+    const confirmed = razerDecodeButtonMapping(reply);
+    if (confirmed !== mapping) {
+      throw new Error(
+        `The mouse kept ${confirmed ?? "an unrecognised mapping"} for ${RAZER_BUTTON_CONTROL_LABEL[control]} instead of ${mapping}.`,
+      );
+    }
+    this.buttonMappings = { ...this.buttonMappings, [control]: confirmed };
+    this.buttonMappingsKnown = true;
     return confirmed;
   }
 
