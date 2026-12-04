@@ -335,6 +335,8 @@ export class RazerViperMiniHidClient {
   async setButtonMapping(control: RazerButtonControl, mapping: RazerButtonMapping): Promise<RazerButtonMapping> {
     // The command object carries the V3 Pro's transaction id, but this client
     // passes its own to every exchange and that one wins on the wire.
+    const known = this.buttonMappingsKnown;
+    this.buttonMappingsKnown = false;
     await this.request(razerSetButtonMappingCommand(control, mapping), VIPER_MINI_KEYMAP_TRANSACTION_ID);
     const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID);
     const confirmed = razerDecodeButtonMapping(reply);
@@ -343,7 +345,10 @@ export class RazerViperMiniHidClient {
         `The mouse kept ${confirmed ?? "an unrecognised mapping"} for ${RAZER_BUTTON_CONTROL_LABEL[control]} instead of ${mapping}.`,
       );
     }
-    if (this.buttonMappingsKnown) this.buttonMappings = { ...this.buttonMappings, [control]: confirmed };
+    if (known) {
+      this.buttonMappings = { ...this.buttonMappings, [control]: confirmed };
+      this.buttonMappingsKnown = true;
+    }
     return confirmed;
   }
 
@@ -355,6 +360,8 @@ export class RazerViperMiniHidClient {
    * Returns the label the panel shows for the assignment (`Ctrl+F13`).
    */
   async setKeyboardMapping(control: RazerButtonControl, key: RazerKeyAction): Promise<string> {
+    const known = this.buttonMappingsKnown;
+    this.buttonMappingsKnown = false;
     await this.request(razerSetKeyboardMappingCommand(control, key), VIPER_MINI_KEYMAP_TRANSACTION_ID);
     const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID);
     const confirmed = razerDecodeKeyboardMapping(reply);
@@ -364,7 +371,10 @@ export class RazerViperMiniHidClient {
         `The mouse kept ${confirmed ? razerKeyLabel(confirmed) : "a mouse action"} for ${RAZER_BUTTON_CONTROL_LABEL[control]} instead of ${label}.`,
       );
     }
-    if (this.buttonMappingsKnown) this.buttonMappings = { ...this.buttonMappings, [control]: label };
+    if (known) {
+      this.buttonMappings = { ...this.buttonMappings, [control]: label };
+      this.buttonMappingsKnown = true;
+    }
     return label;
   }
 

@@ -363,3 +363,12 @@ test("Viper Mini reports a lighting write the mouse never acknowledged", async (
     /did not confirm/,
   );
 });
+
+test("Viper Mini reads the mappings again when a write's read-back is refused", async () => {
+  const { client, actions } = fakeViperMini({ ignoreButtonWrites: true });
+
+  await client.readStatus();
+  await assert.rejects(() => client.setButtonMapping("mouse4", "Right Click"));
+  actions.set(0x04, [0x01, 0x01, 0x02]);
+  assert.equal((await client.readStatus()).razerButtonMappings?.mouse4, "Right Click");
+});
