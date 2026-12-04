@@ -473,6 +473,7 @@ export class LogitechHidppClient {
   /** Last format read from 0x8100, so a refusal can name it. */
   private profileFormatId: number | null = null;
   private wiredConnection = false;
+  private linkIdentityRead = false;
   /** The mouse's own reported USB transport id; keys per-product cable limits. */
   private usbTransportId: string | null = null;
   /** Lift-off levels this device advertised; the single source of truth for both UI and validation. */
@@ -817,6 +818,7 @@ export class LogitechHidppClient {
     // before it asks, or a Lightspeed receiver is handed the wired 1 kHz list.
     this.wiredConnection = isWiredHidppConnection(this.device.productId, identity.transportIds, this.isDirectConnect);
     this.usbTransportId = identity.transportIds.USB ?? null;
+    this.linkIdentityRead = true;
     const battery = batteryFeature.index
       // Ordered by how directly each reports charge: 0x1004 and 0x1000 give a
       // percentage outright, while the voltage features only allow an estimate.
@@ -1748,6 +1750,20 @@ export class LogitechHidppClient {
    * cycle each, and each write would be built from a read the previous one had
    * already invalidated.
    */
+  private async ensureProfileLinkContext(formatId: number): Promise<void> {
+    if (this.profileFormatId === null) {
+      this.profileFormatId = formatId;
+      if (this.dpiOptionsCache?.length === 0) this.dpiOptionsCache = null;
+    }
+    if (this.linkIdentityRead) return;
+    const firmware = await this.getFeature(FEATURE.firmware);
+    if (!firmware.index) return;
+    const identity = await this.readIdentity(firmware.index);
+    this.wiredConnection = isWiredHidppConnection(this.device.productId, identity.transportIds, this.isDirectConnect);
+    this.usbTransportId = identity.transportIds.USB ?? null;
+    this.linkIdentityRead = true;
+  }
+
   async writeActiveProfile(values: {
     bunnyHoppingMs?: number | null;
     dpiStages?: DpiStagePlan | null;
@@ -1767,6 +1783,9 @@ export class LogitechHidppClient {
     sector?: number;
   }): Promise<void> {
     const { featureIndex, sector, sectorSize, formatId, profile } = await this.openActiveProfile(values.sector);
+    if (values.dpiStages || values.reportRateWirelessHz || values.reportRateWiredHz) {
+      await this.ensureProfileLinkContext(formatId);
+    }
     let updated: Uint8Array = profile.slice();
     const macroBackups: Array<{ sector: number; bytes: Uint8Array }> = [];
 
