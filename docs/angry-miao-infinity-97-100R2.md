@@ -5,7 +5,7 @@ wireless mice built on MediaTek's Airoha chips (vendor ID 0x0E8D). They speak
 Airoha's RACE command protocol, not the Yichip protocol of the
 [Infinity .100](angry-miao-infinity-100.md).
 
-Nobody on the project has either mouse yet. The drivers copy what the vendor
+Original contributor does not have the necessary hardward to test. The drivers copy what the vendor
 configurator at ammaster.angrymiao.com sends, from its bundle
 `index-9145eff3.js`. The supported list marks both models "Test Needed" until
 owners confirm them with OpenMouse's Hardware test.
