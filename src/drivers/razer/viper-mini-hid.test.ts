@@ -114,12 +114,20 @@ function replyPacket(commandClass: number, commandId: number, dataSize: number, 
  * that acknowledges a write and keeps the old action — the case read-back
  * confirmation exists to catch.
  */
-function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: number; staleWriteAcks?: number; wrongControlReplies?: number } = {}) {
+function fakeViperMini(options: {
+  ignoreButtonWrites?: boolean;
+  staleReplies?: number;
+  staleWriteAcks?: number;
+  wrongControlReplies?: number;
+  droppedReads?: number;
+} = {}) {
   const sent: Uint8Array[] = [];
   let pending = new Uint8Array(RAZER_PACKET_LENGTH);
   let staleLeft = options.staleReplies ?? 0;
   let staleAcks = options.staleWriteAcks ?? 0;
   let wrongControls = options.wrongControlReplies ?? 0;
+  // Reads answered with "unsupported", the way a busy mouse drops a request.
+  let droppedReads = options.droppedReads ?? 0;
   // Keyed by layer and control: the two layers store independent actions.
   const actions = new Map<string, number[]>([
     ["0:1", [0x01, 0x01, 0x01]],
@@ -187,6 +195,11 @@ function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: n
         if (write && staleAcks > 0) {
           staleAcks -= 1;
           pending = replyPacket(0x05, 0x81, 0x02, [0x01, 0x01], RAZER_STATUS.ok);
+          return;
+        }
+        if (read && droppedReads > 0) {
+          droppedReads -= 1;
+          pending = replyPacket(commandClass, commandId, data[5], [], RAZER_STATUS.unsupported);
           return;
         }
         if (read && wrongControls > 0) {
@@ -395,4 +408,16 @@ test("Viper Mini reports an empty Hypershift layer rather than hiding it", async
 
   assert.equal(status.razerHypershiftMappings?.mouse4, "Disabled");
   assert.equal(status.razerButtonMappings?.mouse4, "Mouse Button 4");
+});
+
+test("Viper Mini re-probes the controls a read missed", async () => {
+  // The card showed two rows on hardware because three reads were dropped and
+  // the short map was cached. An incomplete probe must not be cached.
+  const { client } = fakeViperMini({ droppedReads: 3 });
+
+  const first = await client.readStatus();
+  assert.ok(Object.keys(first.razerButtonMappings ?? {}).length < 6);
+
+  const second = await client.readStatus();
+  assert.deepEqual(second.razerButtonMappings, ALL_DEFAULT_MAPPINGS);
 });

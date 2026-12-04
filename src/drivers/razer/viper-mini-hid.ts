@@ -76,6 +76,8 @@ const RESPONSE_ATTEMPTS = 6;
 // A stale reply has to be read out of the buffer before the right one arrives,
 // so each exchange gets this many sends before it gives up.
 const SEND_ATTEMPTS = 3;
+// Let the mouse finish one class `0x02` read before asking the next.
+const PROBE_GAP_MS = 20;
 
 const VIPER_MINI_LIGHTING_ZONE = "Logo";
 
@@ -295,29 +297,51 @@ export class RazerViperMiniHidClient {
     return (await this.probeButtonMappings(layer)).mappings;
   }
 
+  /**
+   * Reads every control one at a time, with a short gap between them.
+   *
+   * Firing them together lost rows on hardware: the mouse needs a moment
+   * between feature reports, and the reads that lost that race came back as
+   * another control's reply. `complete` stays false when any control did not
+   * resolve, which makes the next status read probe again instead of caching a
+   * map that is missing buttons.
+   */
   private async probeButtonMappings(layer: number): Promise<{ mappings: Record<string, string> | null; complete: boolean }> {
     const mappings: Record<string, string> = {};
     let complete = true;
-    await Promise.all(
-      VIPER_MINI_BUTTON_CONTROLS.map(async (control) => {
-        const reply = await this.request(razerReadButtonMappingCommand(control, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID).catch((error: unknown) => {
-          if (!(error instanceof RazerProtocolError && error.status === RAZER_STATUS.unsupported)) complete = false;
-          return null;
-        });
-        if (!reply) return;
-        const mapping = razerDecodeButtonMapping(reply);
-        if (mapping) {
-          mappings[control] = mapping;
-          return;
-        }
+    for (const control of VIPER_MINI_BUTTON_CONTROLS) {
+      const reply = await this.readControlMapping(control, layer);
+      const mapping = reply ? razerDecodeButtonMapping(reply) : null;
+      if (mapping) {
+        mappings[control] = mapping;
+      } else {
         // A key assignment encodes as type 0x02, which the mouse-action
         // decoder reports as unknown. Reading it here keeps the row in the
         // panel instead of silently dropping the control from the card.
-        const key = razerDecodeKeyboardMapping(reply);
+        const key = reply ? razerDecodeKeyboardMapping(reply) : null;
         if (key) mappings[control] = razerKeyLabel(key);
-      }),
-    );
+        else complete = false;
+      }
+      await this.delay(PROBE_GAP_MS);
+    }
     return { mappings: Object.keys(mappings).length > 0 ? mappings : null, complete };
+  }
+
+  /**
+   * One control's reply, retried once.
+   *
+   * A reply is only accepted when it echoes the control that was asked for: the
+   * class answers whatever it is still holding, so a stale packet decodes as
+   * some other button's action and would otherwise be filed under the wrong row.
+   */
+  private async readControlMapping(control: RazerButtonControl, layer: number): Promise<Uint8Array | null> {
+    const command = razerReadButtonMappingCommand(control, layer);
+    const expected = command.args?.[1];
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const reply = await this.request(command, VIPER_MINI_KEYMAP_TRANSACTION_ID).catch(() => null);
+      if (reply && (expected === undefined || reply[1] === expected)) return reply;
+    }
+    return null;
   }
 
   /**
