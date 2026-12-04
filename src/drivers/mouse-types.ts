@@ -88,6 +88,8 @@ export interface MouseUiHints {
     stepDpi: number;
     /** Exact selectable values in ascending order. Takes precedence over the range and step. */
     dpiValues?: readonly number[];
+    /** Range and step overrides keyed by zero-based stage index. */
+    stageLimits?: Readonly<Partial<Record<number, { minDpi: number; maxDpi: number; stepDpi: number }>>>;
   };
   /** Simple DPI indicator modes normalized as 0 off, 1 steady, 2 breathing. */
   dpiLighting?: {

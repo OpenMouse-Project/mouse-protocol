@@ -14,6 +14,9 @@ function xviDevice(productId: number, { prefixReplies = false, pollingCode = 128
   const state = {
     pollingCode, lod, active: 2, stages: [[400, 400], [800, 800], [1600, 1600]],
     sleep: 60, debounce: [2, 5, 35, 10], motionSync: 0, angleSnap: 1,
+    // Polls the receiver answers alone (0xa0, request echoed, no data) before
+    // the mouse wakes; Infinity for a mouse that stays asleep.
+    asleepPolls: 0,
     // Left, Right, Middle, Back, Forward, DPI; Forward holds a macro.
     buttons: [1, 1, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0, 24, 3, 0, 1, 1, 0, 11, 1, 0, 0, 0, 0],
   };
@@ -79,7 +82,13 @@ function xviDevice(productId: number, { prefixReplies = false, pollingCode = 128
       reply = answer(new Uint8Array(data));
     },
     async receiveFeatureReport() {
-      const bytes = prefixReplies ? Uint8Array.of(0, ...reply) : reply;
+      let current = reply;
+      if (state.asleepPolls > 0) {
+        state.asleepPolls -= 1;
+        current = sent.at(-1)!.slice();
+        current[0] = 0xa0;
+      }
+      const bytes = prefixReplies ? Uint8Array.of(0, ...current) : current;
       return new DataView(bytes.buffer);
     },
   };
@@ -205,4 +214,17 @@ test("a 1K receiver stops at 1 kHz", async () => {
   const { device } = xviDevice(0x5803);
   const status = await new GWolvesXviHidClient(device).readStatus();
   assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000]);
+});
+
+test("a mouse the receiver answers for alone is reported asleep, not silent", async () => {
+  const { device, state } = xviDevice(0x5807);
+  state.asleepPolls = Infinity;
+  await assert.rejects(new GWolvesXviHidClient(device).readStatus(), /HSK Pro is asleep or out of range/);
+});
+
+test("a mouse that wakes while the receiver answers for it is read normally", async () => {
+  const { device, state } = xviDevice(0x5807);
+  // Past one send's 30 polls, so the wake also needs a resend.
+  state.asleepPolls = 40;
+  assert.deepEqual((await new GWolvesXviHidClient(device).readStatus()).firmware, ["Mouse 1.2.3.4"]);
 });
