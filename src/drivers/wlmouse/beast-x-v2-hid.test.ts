@@ -589,3 +589,40 @@ test("Beast X V2 dongle screen controls and image upload/read/delete use the 512
 
   await client.close();
 });
+
+test("review edge cases: 1.3mm LOD maps to Medium, UTF-8 names round-trip, over-limit names reject, dual receivers fall back to 64B, setProfile invalidates cache", async () => {
+  const first = createFakeBeastXV2(WLMOUSE_BEAST_X_V2_WIRELESS_PID);
+  const second = createFakeBeastXV2(WLMOUSE_BEAST_X_V2_WIRELESS_PID);
+  // Two matching 512-byte LCD interfaces authorized -> ambiguous, must fall back to 64B primary device
+  stubHidDevices([first.device64, first.device512, second.device512]);
+
+  const client = new WLMouseHidClient(first.device64);
+  const status = await client.readStatus();
+  assert.equal(status.wlmouse?.dongleScreen?.hasHighSpeedChannel, false);
+  assert.equal(first.sent512.length, 0);
+  assert.equal(second.sent512.length, 0);
+
+  // 1-DPI options include non-50-multiple values
+  const dpiOptions = client.getDpiOptions();
+  assert.ok(dpiOptions.includes(801));
+  assert.ok(dpiOptions.includes(50_000));
+
+  // 1.3 mm LOD -> coarse liftOffDistance is "Medium" (not "High")
+  await client.setLiftOffHeight(1.3, "precise");
+  const afterLod = await client.readStatus();
+  assert.equal(afterLod.liftOffDistance, "Medium");
+  assert.equal(afterLod.liftOffScale?.millimetres, 1.3);
+
+  // UTF-8 name round-trips and >56 byte names are rejected
+  assert.equal(await client.setProfileName(1, "Café"), "Café");
+  assert.equal((await client.readStatus()).profileNames?.[0], "Café");
+  await assert.rejects(() => client.setProfileName(1, "a".repeat(57)), /at most 56 UTF-8 bytes/);
+  await assert.rejects(() => client.setMacroName(1, "a".repeat(57)), /at most 56 UTF-8 bytes/);
+
+  // setProfile invalidates lastStatus so readStatus(true) reloads the new profile
+  await client.setProfile(2);
+  const liveAfterSwitch = await client.readStatus(true);
+  assert.equal(liveAfterSwitch.activeProfile, 2);
+
+  await client.close();
+});

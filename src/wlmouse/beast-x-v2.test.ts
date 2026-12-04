@@ -114,6 +114,9 @@ test("Button bindings round-trip mouse, keyboard, media, DPI lock, and macros", 
   const macroEnc = wlmouseEncodeButtonBinding({ type: "macro", mode: "times", macroId: 2, times: 3 });
   const macroDec = wlmouseDecodeButtonBinding(new Uint8Array([1, WLMOUSE_BUTTON_ID.Forward, 0, macroEnc.actionType, macroEnc.data.length, ...macroEnc.data]));
   assert.deepEqual(macroDec, { type: "macro", mode: "times", macroId: 2, times: 3 });
+
+  const clampedMacro = wlmouseEncodeButtonBinding({ type: "macro", mode: "times", macroId: 1, times: 300 });
+  assert.equal(clampedMacro.data[2], 255);
 });
 
 test("Macro events encode and decode keys, modifiers, mouse buttons, scroll, and delays", () => {

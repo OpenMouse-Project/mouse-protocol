@@ -451,7 +451,7 @@ export function wlmouseEncodeButtonBinding(binding: WLMouseButtonBinding): { act
       if (binding.mode === "times") {
         return {
           actionType: WLMOUSE_BUTTON_ACTION_TYPE.macroTimes,
-          data: [idHi, idLo, Math.max(1, binding.times ?? 1) & 0xff],
+          data: [idHi, idLo, Math.min(0xff, Math.max(1, Math.round(binding.times ?? 1)))],
         };
       }
       return {

@@ -392,9 +392,9 @@ export class WLMouseHidClient {
   }
 
   getDpiOptions(): number[] {
-    const { min, max } = this.dpiLimits();
+    const { min, max, step } = this.dpiLimits();
     const options: number[] = [];
-    for (let dpi = min; dpi <= max; dpi += DPI_STEP) options.push(dpi);
+    for (let dpi = min; dpi <= max; dpi += step) options.push(dpi);
     return options;
   }
 
@@ -764,7 +764,7 @@ export class WLMouseHidClient {
       throw new Error(`The mouse stayed on profile ${confirmed} instead of ${profile}.`);
     }
     this.activeProfile = confirmed;
-    this.patch({ activeProfile: confirmed });
+    this.lastStatus = null;
     return confirmed;
   }
 
@@ -773,7 +773,10 @@ export class WLMouseHidClient {
       throw new Error("Profile index must be an integer between 1 and 8.");
     }
     const trimmed = name.trim() || `Profile${profile}`;
-    const bytes = new TextEncoder().encode(trimmed).slice(0, 56);
+    const bytes = new TextEncoder().encode(trimmed);
+    if (bytes.length > 56) {
+      throw new Error("Profile name must be at most 56 UTF-8 bytes.");
+    }
     await this.request({
       target: TARGET.mouse,
       page: PAGE.device,
@@ -799,36 +802,33 @@ export class WLMouseHidClient {
       length: 1,
       args: [slot],
     });
+    this.lastStatus = null;
   }
 
-  /** Restores the mouse (and wireless receiver when connected wirelessly) to factory defaults. */
+  /**
+   * Restores the mouse (and wireless receiver when connected wirelessly) to
+   * factory defaults. The firmware reboots immediately without answering, so
+   * packets are sent write-only (matching WLMouse Hub's `defaultDevice`).
+   */
   async factoryReset(): Promise<void> {
-    await this.request({
-      target: TARGET.mouse,
+    await this.open();
+    await this.sendResetPacket(TARGET.mouse, [0xc0, 0x01]);
+    if (this.isWireless()) {
+      await this.sendResetPacket(TARGET.pairing, [0xc0, 0x02]);
+      await this.sendResetPacket(TARGET.pairing, [0xc0], 0);
+    }
+    this.lastStatus = null;
+  }
+
+  private async sendResetPacket(target: number, args: readonly number[], length = args.length): Promise<void> {
+    const packet = compaxEncodeRequest({
+      target,
       page: PAGE.device,
       command: WRITE.factoryReset,
-      length: 2,
-      args: [0xc0, 0x01],
-      attempts: 1,
-    }).catch(() => undefined);
-    if (this.isWireless()) {
-      await this.request({
-        target: TARGET.pairing,
-        page: PAGE.device,
-        command: WRITE.factoryReset,
-        length: 2,
-        args: [0xc0, 0x02],
-        attempts: 1,
-      }).catch(() => undefined);
-      await this.request({
-        target: TARGET.pairing,
-        page: PAGE.device,
-        command: WRITE.factoryReset,
-        length: 0,
-        args: [0xc0],
-        attempts: 1,
-      }).catch(() => undefined);
-    }
+      length,
+      args,
+    });
+    await this.device.sendFeatureReport(REPORT_ID, packet);
   }
 
   /** Sets the RGB color (#rrggbb) for one DPI stage (0-based). */
@@ -1020,7 +1020,10 @@ export class WLMouseHidClient {
       throw new Error(`Macro slot must be between 1 and ${WLMOUSE_BEAST_X_V2_MACRO_SLOTS}.`);
     }
     const trimmed = name.trim() || `Macro${slot}`;
-    const bytes = new TextEncoder().encode(trimmed).slice(0, 56);
+    const bytes = new TextEncoder().encode(trimmed);
+    if (bytes.length > 56) {
+      throw new Error("Macro name must be at most 56 UTF-8 bytes.");
+    }
     await this.request({
       target: TARGET.mouse,
       page: PAGE.macros,
@@ -1316,12 +1319,17 @@ export class WLMouseHidClient {
     let end = raw.length;
     while (end > 0 && raw[end - 1] === 0) end -= 1;
     if (end === 0) return null;
+    const slice = raw.subarray(0, end);
     try {
-      const text = new TextDecoder("gbk").decode(raw.subarray(0, end)).trim();
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(slice).trim();
       return text && !text.includes("\0") ? text : null;
     } catch {
-      const text = new TextDecoder("utf-8").decode(raw.subarray(0, end)).trim();
-      return text && !text.includes("\0") ? text : null;
+      try {
+        const text = new TextDecoder("gbk").decode(slice).trim();
+        return text && !text.includes("\0") ? text : null;
+      } catch {
+        return null;
+      }
     }
   }
 
@@ -1384,12 +1392,15 @@ export class WLMouseHidClient {
     if (this.lcd512Probed) return false;
     this.lcd512Probed = true;
     const devices = await navigator.hid?.getDevices() ?? [];
-    const sibling = devices.find((candidate) =>
+    const siblings = devices.filter((candidate) =>
       candidate !== this.device
       && candidate.vendorId === this.device.vendorId
       && candidate.productId === this.device.productId
       && WLMouseHidClient.hasFeatureReportSize(candidate, LCD_REPORT_LENGTH));
-    if (!sibling) return false;
+    // Require an unambiguous single 512-byte LCD sibling; if two matching
+    // receivers are authorized, fall back to this client's 64-byte channel.
+    if (siblings.length !== 1) return false;
+    const sibling = siblings[0]!;
     if (!sibling.opened) await sibling.open();
     this.lcdDevice = sibling;
     return true;
@@ -1475,6 +1486,10 @@ export class WLMouseHidClient {
   }
 
   private decodeLiftOffDistance(value: number): LiftOffDistance | null {
+    const millimetres = wlmouseDecodeLodMm(value);
+    if (millimetres !== null) {
+      return millimetres < 1 ? "Low" : millimetres < 2 ? "Medium" : "High";
+    }
     return compaxDecodeLiftOff(value);
   }
 
