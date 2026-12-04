@@ -976,6 +976,10 @@ export class WLMouseHidClient {
       throw new Error(`Macro slot must be between 1 and ${WLMOUSE_BEAST_X_V2_MACRO_SLOTS}.`);
     }
     if (events.length === 0) throw new Error("A macro must contain at least one event.");
+    const trimmedName = name.trim() || `Macro${slot}`;
+    if (new TextEncoder().encode(trimmedName).length > 56) {
+      throw new Error("Macro name must be at most 56 UTF-8 bytes.");
+    }
     const encoded = wlmouseEncodeMacroEvents(events);
     await this.request({
       target: TARGET.mouse,
