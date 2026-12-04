@@ -3,6 +3,8 @@ import {
   MCHOSE_CONFIG_USAGE,
   MCHOSE_CONFIG_USAGE_PAGE,
   MCHOSE_DPI_STAGES,
+  MCHOSE_L7_ULTRA_PRODUCT_ID,
+  MCHOSE_LINK_PRODUCT_IDS,
   MCHOSE_LONG_REPORT_ID,
   MCHOSE_LONG_TOKENS,
   MCHOSE_PRODUCTS,
@@ -21,9 +23,11 @@ import {
   mchoseDecodeVersion,
   mchoseEncodeCommand,
   mchoseEncodeConfigWrite,
+  mchoseEncodeDpiWrite,
   mchoseEncodeSetProfile,
   mchoseEncodeSleep,
   mchoseEncodePerformance,
+  type MchoseDpiEdit,
   type MchoseProcessing,
   mchoseLiftOffLabels,
   mchoseDecodeButtons,
@@ -74,9 +78,8 @@ const PERFORMANCE_SETTLE_MS = 2000;
 const PERFORMANCE_ATTEMPTS = 3;
 /** A button write is a standalone command and applies quickly. */
 const BUTTON_SETTLE_MS = 900;
-/** Bytes of the 0x67 reply that carry fields; past this is stale scratch. */
+/** Legacy 0x67 fields end at byte 20; only L7 Ultra verifies the Y table. */
 const CONFIG_MEANINGFUL_BYTES = 20;
-const BATTERY_MEANINGFUL_BYTES = 11;
 
 const DPI_MIN = 50;
 const DPI_STEP = 50;
@@ -87,11 +90,53 @@ export class MchoseHidClient {
   readonly device: HIDDevice;
 
   private queue: Promise<unknown> = Promise.resolve();
-  private cachedProduct: ReturnType<typeof mchoseFindProduct> = null;
+  private cachedProduct: ReturnType<typeof mchoseFindProduct>;
+  private receiverProductId: number | null = null;
   private readonly unansweredCommands = new Set<string>();
+
+  private get isL7Ultra(): boolean {
+    return this.cachedProduct?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID;
+  }
+
+  private get isUnidentifiedRealtekReceiver(): boolean {
+    return this.device.vendorId === VENDOR_ID.mchoseRealtek
+      && this.device.productId === MCHOSE_LINK_PRODUCT_IDS.receiver8k
+      && this.receiverProductId === null
+      && this.cachedProduct === null;
+  }
+
+  private commandBody(tokens: readonly number[], tokenCount: number): Uint8Array<ArrayBuffer> {
+    const body = mchoseEncodeCommand(tokens, tokenCount);
+    if (tokenCount !== MCHOSE_SHORT_TOKENS) return body;
+    const reportBytes = (collection: HIDCollectionInfo): number | null => {
+      const report = collection.featureReports?.find((item) => item.reportId === MCHOSE_SHORT_REPORT_ID);
+      if (report) {
+        const bits = report.items.reduce((sum, item) => sum + item.reportSize * item.reportCount, 0);
+        return Math.ceil(bits / 8);
+      }
+      for (const child of collection.children) {
+        const size = reportBytes(child);
+        if (size !== null) return size;
+      }
+      return null;
+    };
+    const declared = this.device.collections.map(reportBytes).find((bytes) => bytes !== null);
+    const product = this.cachedProduct ?? (this.receiverProductId === null
+      ? mchoseFindProduct(null, this.device.productName) : null);
+    const length = declared === MCHOSE_SHORT_TOKENS || ((declared == null || declared === 0) && product?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID)
+      ? MCHOSE_SHORT_TOKENS : MCHOSE_LONG_TOKENS;
+    return length === MCHOSE_SHORT_TOKENS ? body.slice(0, length) : body;
+  }
+
+  private enqueue<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(run, run);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
 
   constructor(device: HIDDevice) {
     this.device = device;
+    this.cachedProduct = mchoseFindProduct(device.productId);
   }
 
   static isSupported(device: HIDDevice): boolean {
@@ -155,53 +200,69 @@ export class MchoseHidClient {
    * reads as a valid one — which is exactly how a config read can hand back a
    * battery reply.
    */
+  private async requestNow(
+    reportId: number,
+    command: number,
+    tokenCount: number,
+    accept: (payload: Uint8Array) => boolean,
+    extraTokens: readonly number[] = [],
+    stableLength?: (payload: Uint8Array) => number,
+  ): Promise<Uint8Array | null> {
+    const key = [reportId, command, ...extraTokens].join(":");
+    const discovering = this.isUnidentifiedRealtekReceiver;
+    // Unknown receivers can be waiting for their first mouse reply. An L7
+    // Ultra can also leave battery and config empty while the mouse sleeps.
+    const retryEmpty = (discovering || this.isL7Ultra)
+      && (command === MCHOSE_COMMAND.battery || command === MCHOSE_COMMAND.config
+        || (discovering && command === MCHOSE_COMMAND.identity));
+    const suppressEmpty = this.device.vendorId === VENDOR_ID.mchoseRealtek && !retryEmpty;
+    if (suppressEmpty && this.unansweredCommands.has(key)) return null;
+    const body = this.commandBody([command, ...extraTokens], tokenCount);
+    let previous: Uint8Array | null = null;
+    let onlyEmptyEchoes = true;
+    for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
+      await this.device.sendFeatureReport(reportId, body);
+      await delay(POLL_DELAY_MS);
+      let raw: DataView;
+      try {
+        raw = await this.device.receiveFeatureReport(reportId);
+      } catch {
+        onlyEmptyEchoes = false;
+        continue;
+      }
+      const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+      // WebHID includes the report ID. The native Bridge adapter removes it
+      // before constructing its DataView, so accept that framing as well.
+      const framed = bytes[0] === reportId ? bytes : Uint8Array.of(reportId, ...bytes);
+      const reply = mchoseDecodeReply(framed);
+      const empty = reply?.command === command
+        && reply.payload.subarray(0, tokenCount - 1).every((byte) => byte === 0);
+      if (!empty) onlyEmptyEchoes = false;
+      if (!reply || reply.command !== command || !accept(reply.payload)) continue;
+      const length = stableLength?.(reply.payload) ?? reply.payload.length;
+      if (length < 1 || reply.payload.length < length) continue;
+      const meaningful = reply.payload.subarray(0, length);
+      if (command === MCHOSE_COMMAND.battery && mchoseDecodeBattery(reply.payload)?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID) return reply.payload;
+      if (previous && previous.length === length && meaningful.every((byte, index) => byte === previous![index])) {
+        return reply.payload;
+      }
+      previous = Uint8Array.from(meaningful);
+    }
+    if (onlyEmptyEchoes && suppressEmpty) {
+      this.unansweredCommands.add(key);
+    }
+    return null;
+  }
+
   private request(
     reportId: number,
     command: number,
     tokenCount: number,
     accept: (payload: Uint8Array) => boolean,
     extraTokens: readonly number[] = [],
+    stableLength?: (payload: Uint8Array) => number,
   ): Promise<Uint8Array | null> {
-    const key = [reportId, command, ...extraTokens].join(":");
-    const run = async (): Promise<Uint8Array | null> => {
-      if (this.unansweredCommands.has(key)) return null;
-      const body = mchoseEncodeCommand([command, ...extraTokens], tokenCount);
-      let previous: Uint8Array | null = null;
-      let onlyEmptyEchoes = true;
-      for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
-        await this.device.sendFeatureReport(reportId, body);
-        await delay(POLL_DELAY_MS);
-        let raw: DataView;
-        try {
-          raw = await this.device.receiveFeatureReport(reportId);
-        } catch {
-          onlyEmptyEchoes = false;
-          continue;
-        }
-        const reply = mchoseDecodeReply(new Uint8Array(raw.buffer));
-        const empty = reply?.command === command
-          && reply.payload.subarray(0, tokenCount - 1).every((byte) => byte === 0);
-        if (!empty) onlyEmptyEchoes = false;
-        if (!reply || reply.command !== command) continue;
-        if (!accept(reply.payload)) continue;
-        if (previous && reply.payload.every((byte, index) => byte === previous![index])) {
-          return reply.payload;
-        }
-        previous = Uint8Array.from(reply.payload);
-      }
-      // The A7 Ultra's 0x5253 receiver acknowledges some commands with an
-      // empty payload every time. Once it has done so for a whole poll, skip
-      // that command for the rest of the session instead of polling it again.
-      // The 0x3837 receivers answer empty while waiting on the RF link, so
-      // they keep the full poll every time.
-      if (onlyEmptyEchoes && this.device.vendorId === VENDOR_ID.mchoseRealtek) {
-        this.unansweredCommands.add(key);
-      }
-      return null;
-    };
-    const next = this.queue.then(run, run);
-    this.queue = next.catch(() => undefined);
-    return next;
+    return this.enqueue(() => this.requestNow(reportId, command, tokenCount, accept, extraTokens, stableLength));
   }
 
   private nonZero(length: number) {
@@ -217,11 +278,17 @@ export class MchoseHidClient {
   }
 
   private readConfigPayload(): Promise<Uint8Array | null> {
-    return this.request(
+    return this.enqueue(() => this.readConfigPayloadNow());
+  }
+
+  private readConfigPayloadNow(): Promise<Uint8Array | null> {
+    return this.requestNow(
       MCHOSE_LONG_REPORT_ID,
       MCHOSE_COMMAND.config,
       MCHOSE_LONG_TOKENS,
       MchoseHidClient.looksLikeConfig,
+      [],
+      this.isL7Ultra ? () => 63 : undefined,
     );
   }
 
@@ -231,26 +298,37 @@ export class MchoseHidClient {
    * and macros are preserved rather than zeroed by a partial write.
    */
   private async updateConfig(
-    changes: Parameters<typeof mchoseEncodeConfigWrite>[1],
+    changes: NonNullable<Parameters<typeof mchoseEncodeConfigWrite>[1]> | ((current: MchoseConfig) => MchoseDpiEdit),
   ): Promise<MchoseConfig> {
-    await this.open();
-    const before = await this.readConfigPayload();
-    if (!before) throw new Error("The mouse did not return its configuration.");
-
-    const tokens = mchoseEncodeConfigWrite(before, changes);
-    const body = mchoseEncodeCommand(tokens, MCHOSE_LONG_TOKENS);
-    const send = async (): Promise<void> => {
-      await this.device.sendFeatureReport(MCHOSE_LONG_REPORT_ID, body);
+    return this.enqueue(async () => {
+      await this.open();
+      const before = await this.readConfigPayloadNow();
+      if (!before) throw new Error("The mouse did not return its configuration.");
+      const dpiEdit = typeof changes === "function";
+      const edit = dpiEdit ? changes(mchoseDecodeConfig(before)!) : changes;
+      const extended = dpiEdit && this.isL7Ultra;
+      const tokens = extended ? mchoseEncodeDpiWrite(before, edit) : mchoseEncodeConfigWrite(before, edit);
+      await this.device.sendFeatureReport(MCHOSE_LONG_REPORT_ID, mchoseEncodeCommand(tokens, MCHOSE_LONG_TOKENS));
       await delay(WRITE_SETTLE_MS);
-    };
-    const queued = this.queue.then(send, send);
-    this.queue = queued.catch(() => undefined);
-    await queued;
 
-    const after = await this.readConfigPayload();
-    const decoded = after ? mchoseDecodeConfig(after) : null;
-    if (!decoded) throw new Error("The mouse did not confirm the new configuration.");
-    return decoded;
+      for (let attempt = 0; attempt < (extended ? 5 : 1); attempt += 1) {
+        const after = await this.readConfigPayloadNow();
+        const config = after && mchoseDecodeConfig(after);
+        if (config && (!extended || this.confirmsDpiWrite(config, tokens))) return config;
+        if (extended && attempt < 4) await delay(80 * (attempt + 1));
+      }
+      throw new Error("The mouse did not confirm the requested configuration change.");
+    });
+  }
+
+  private confirmsDpiWrite(config: MchoseConfig, tokens: number[]): boolean {
+    const matchesTable = (table: number[] | undefined, offset: number) =>
+      table?.every((dpi, stage) => dpi === (tokens[offset + stage * 2]! | (tokens[offset + stage * 2 + 1]! << 8)));
+    return config.wiredDpiIndex === tokens[1]
+      && config.wirelessDpiIndex === tokens[2]
+      && config.stageCount === tokens[16]
+      && matchesTable(config.dpiStages, 4) === true
+      && matchesTable(config.dpiStagesY, 18) === true;
   }
 
   private linkRates(product: ReturnType<typeof mchoseFindProduct>): readonly number[] {
@@ -264,32 +342,55 @@ export class MchoseHidClient {
   async readStatus(): Promise<MouseStatus> {
     await this.open();
 
-    // Identity and version answer from the receiver itself and are reliable;
-    // battery and config travel over the RF link, so a partial read degrades
-    // rather than breaking the connect flow.
-    const identity = mchoseDecodeIdentity(
-      (await this.request(MCHOSE_SHORT_REPORT_ID, MCHOSE_COMMAND.identity, MCHOSE_SHORT_TOKENS, this.nonZero(7))) ?? new Uint8Array(),
-    );
-    const version = mchoseDecodeVersion(
-      (await this.request(MCHOSE_SHORT_REPORT_ID, MCHOSE_COMMAND.version, MCHOSE_SHORT_TOKENS, this.nonZero(2))) ?? new Uint8Array(),
-    );
-
-    let battery: MchoseBattery | null = null;
-    const batteryPayload = await this.request(
-      MCHOSE_SHORT_REPORT_ID, MCHOSE_COMMAND.battery, MCHOSE_SHORT_TOKENS,
-      this.nonZero(BATTERY_MEANINGFUL_BYTES),
-    );
-    if (batteryPayload) battery = mchoseDecodeBattery(batteryPayload);
-
-    const configPayload = await this.readConfigPayload();
-    const config = configPayload ? mchoseDecodeConfig(configPayload) : null;
-
-    const product = mchoseFindProduct(battery?.productId ?? null, this.device.productName);
-    this.cachedProduct = product;
     const wired = this.isWired();
+    // Keep model selection and its config read together so writes cannot
+    // see a partially refreshed receiver identity.
+    const { identity, version, battery, product, configPayload } = await this.enqueue(async () => {
+      if (!wired && this.receiverProductId === null && this.cachedProduct === null) {
+        this.cachedProduct = mchoseFindProduct(null, this.device.productName);
+      }
+      const identityPayload = await this.requestNow(
+        MCHOSE_SHORT_REPORT_ID, MCHOSE_COMMAND.identity, MCHOSE_SHORT_TOKENS, this.nonZero(7), [], () => 7,
+      ).catch(() => null);
+      const identity = identityPayload ? mchoseDecodeIdentity(identityPayload) : null;
+      const versionPayload = await this.requestNow(
+        MCHOSE_SHORT_REPORT_ID, MCHOSE_COMMAND.version, MCHOSE_SHORT_TOKENS,
+        (payload) => mchoseDecodeVersion(payload) !== null, [], (payload) => 1 + (payload[0] ?? 0),
+      ).catch(() => null);
+      const version = versionPayload ? mchoseDecodeVersion(versionPayload) : null;
+      const batteryPayload = await this.requestNow(
+        MCHOSE_SHORT_REPORT_ID, MCHOSE_COMMAND.battery, MCHOSE_SHORT_TOKENS,
+        (payload) => {
+          const battery = mchoseDecodeBattery(payload);
+          return battery !== null && battery.productId !== 0 && battery.batteryPercent <= 100
+            && (battery.vendorId === VENDOR_ID.mchose || battery.vendorId === VENDOR_ID.mchoseRealtek);
+        },
+      ).catch(() => null);
+      const battery: MchoseBattery | null = batteryPayload ? mchoseDecodeBattery(batteryPayload) : null;
+
+      if (!wired) {
+        // 0x03 usually names the receiver. It can identify an L7 Ultra
+        // during discovery if it explicitly reports the linked mouse ID.
+        const linkedL7Ultra = this.isUnidentifiedRealtekReceiver && identity?.bonded && identity.connected
+          && identity.vendorId === VENDOR_ID.mchoseRealtek && identity.productId === MCHOSE_L7_ULTRA_PRODUCT_ID;
+        const newProductId = battery?.productId ?? (linkedL7Ultra ? MCHOSE_L7_ULTRA_PRODUCT_ID : undefined);
+        if (newProductId !== undefined && newProductId !== this.receiverProductId) {
+          this.receiverProductId = newProductId;
+          this.cachedProduct = mchoseFindProduct(newProductId);
+        }
+      }
+      const product = this.cachedProduct;
+      const configPayload = await this.readConfigPayloadNow();
+      return { identity, version, battery, product, configPayload };
+    });
+    const config = configPayload ? mchoseDecodeConfig(configPayload) : null;
     const stageIndex = config ? (wired ? config.wiredDpiIndex : config.wirelessDpiIndex) : 0;
     const rateIndex = config ? (wired ? config.wiredRateIndex : config.wirelessRateIndex) : -1;
     const stages = config?.dpiStages ?? [];
+    const enabledCount = config && config.stageCount >= 1 && config.stageCount <= MCHOSE_DPI_STAGES
+      ? config.stageCount : 0;
+    const separateAxes = product?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID;
+    const yStages = separateAxes ? config?.dpiStagesY : undefined;
     const rates = this.linkRates(product);
     const liftOffSteps = product?.liftOffDistances.length ?? 3;
     const liftOffBase = product?.liftOffIndexBase ?? 0;
@@ -298,16 +399,22 @@ export class MchoseHidClient {
     const profileNames = config ? await this.readProfileNames() : null;
 
     const firmware: string[] = [];
-    if (version) firmware.push(`Receiver ${version}`);
+    if (version) firmware.push(`${wired && separateAxes ? "Mouse" : "Receiver"} ${version}`);
+    const visibleBattery = battery && (!separateAxes || wired || battery.connected) ? battery : null;
 
     return {
       brand: "MCHOSE",
       name: product ? `MCHOSE ${product.name}` : this.displayName(),
-      batteryPercent: battery?.batteryPercent ?? null,
-      batteryState: battery?.charging ? "Charging" : battery ? "Discharging" : "Unknown",
+      batteryPercent: visibleBattery?.batteryPercent ?? null,
+      batteryState: visibleBattery?.charging ? "Charging" : visibleBattery ? "Discharging" : "Unknown",
       dpi: stages[stageIndex] ?? 0,
-      dpiStages: stages.length ? stages : undefined,
-      activeDpiStage: stages.length ? stageIndex : undefined,
+      dpiY: yStages?.[stageIndex],
+      supportsSeparateDpiAxes: separateAxes,
+      dpiStages: separateAxes ? (enabledCount ? stages.slice(0, enabledCount) : undefined) : (stages.length ? stages : undefined),
+      dpiStagesY: yStages && enabledCount ? yStages.slice(0, enabledCount) : undefined,
+      dpiStoredStages: yStages ? stages : undefined,
+      dpiStoredStagesY: yStages,
+      activeDpiStage: separateAxes && stageIndex >= enabledCount ? undefined : (stages.length ? stageIndex : undefined),
       pollingRateHz: rates[rateIndex] ?? 0,
       supportedPollingRates: rates.length ? [...rates] : undefined,
       // The wire index is 0-based; the shell shows profiles counting from one.
@@ -317,7 +424,7 @@ export class MchoseHidClient {
       debounceMs: config?.keyDebounce ?? null,
       sleepTimeout: config ? config.sleep * 60 : null,
       connectionType: wired ? "Wired" : "Wireless",
-      connectionDetail: identity && !identity.connected
+      connectionDetail: !(wired && separateAxes) && identity && !identity.connected
         ? "Receiver connected, mouse not linked"
         : undefined,
       liftOffDistance: config ? (mchoseLiftOffLabels(liftOffSteps)[config.liftOffIndex - liftOffBase] ?? null) : null,
@@ -359,7 +466,9 @@ export class MchoseHidClient {
 
   /** Called for every connected client; the stage editor drives DPI here. */
   getDpiOptions(): number[] {
-    return [];
+    if (!this.isL7Ultra) return [];
+    const max = this.cachedProduct!.dpiMax;
+    return Array.from({ length: Math.floor((max - DPI_MIN) / DPI_STEP) + 1 }, (_, index) => DPI_MIN + index * DPI_STEP);
   }
 
   // ── setters ──────────────────────────────────────────────────────────────
@@ -379,27 +488,43 @@ export class MchoseHidClient {
       throw new Error(`DPI stage must be 0-${MCHOSE_DPI_STAGES - 1}.`);
     }
     const key = this.isWired() ? "wiredDpiIndex" : "wirelessDpiIndex";
-    const after = await this.updateConfig({ [key]: stage });
+    const after = await this.updateConfig((current) => {
+      if (this.isL7Ultra && stage >= current.stageCount) throw new RangeError("DPI stage is not enabled.");
+      return { [key]: stage };
+    });
     const applied = this.isWired() ? after.wiredDpiIndex : after.wirelessDpiIndex;
     if (applied !== stage) throw new Error("The mouse did not accept the new DPI stage.");
   }
 
-  async setDpiStageValue(stage: number, dpi: number): Promise<void> {
-    if (!Number.isInteger(stage) || stage < 0 || stage >= MCHOSE_DPI_STAGES) {
-      throw new Error(`DPI stage must be 0-${MCHOSE_DPI_STAGES - 1}.`);
-    }
-    const max = this.cachedProduct?.dpiMax ?? 26000;
-    if (dpi < DPI_MIN || dpi > max) throw new Error(`DPI must be between ${DPI_MIN} and ${max}.`);
-    const rounded = Math.round(dpi / DPI_STEP) * DPI_STEP;
+  setDpiStageValue(stage: number, dpi: number): Promise<void> {
+    return this.setStageDpi(stage, dpi);
+  }
 
-    const before = await this.readConfigPayload();
-    const current = before ? mchoseDecodeConfig(before) : null;
-    if (!current) throw new Error("The mouse did not return its configuration.");
-    const stages = [...current.dpiStages];
-    stages[stage] = rounded;
+  get setDpiStageAxes(): ((stage: number, x: number, y: number) => Promise<void>) | undefined {
+    // Older consumers detect axis support by checking for a callable setter.
+    return this.isL7Ultra ? (stage, x, y) => this.setStageDpi(stage, x, y) : undefined;
+  }
 
-    const after = await this.updateConfig({ dpiStages: stages });
-    if (after.dpiStages[stage] !== rounded) {
+  private async setStageDpi(stage: number | null, x: number, y?: number): Promise<void> {
+    const after = await this.updateConfig((current) => {
+      if (y !== undefined && !this.isL7Ultra) throw new Error("Separate DPI axes are not verified for this model.");
+      stage ??= this.isWired() ? current.wiredDpiIndex : current.wirelessDpiIndex;
+      if (!Number.isInteger(stage) || stage < 0 || stage >= MCHOSE_DPI_STAGES) {
+        throw new RangeError(`DPI stage must be 0-${MCHOSE_DPI_STAGES - 1}.`);
+      }
+      if (this.isL7Ultra && stage >= current.stageCount) throw new RangeError("DPI stage is not enabled.");
+      const max = this.cachedProduct?.dpiMax ?? 26000;
+      for (const dpi of [x, y ?? x]) {
+        if (!Number.isFinite(dpi) || dpi < DPI_MIN || dpi > max) throw new RangeError(`DPI must be between ${DPI_MIN} and ${max}.`);
+      }
+      const dpiStages = [...current.dpiStages];
+      dpiStages[stage] = Math.round(x / DPI_STEP) * DPI_STEP;
+      if (!this.isL7Ultra) return { dpiStages };
+      const dpiStagesY = [...current.dpiStagesY!];
+      dpiStagesY[stage] = Math.round((y ?? x) / DPI_STEP) * DPI_STEP;
+      return { dpiStages, dpiStagesY };
+    });
+    if (after.dpiStages[stage!] !== Math.round(x / DPI_STEP) * DPI_STEP) {
       throw new Error("The mouse did not accept the new DPI value.");
     }
   }
@@ -561,7 +686,11 @@ export class MchoseHidClient {
     if (!Number.isInteger(count) || count < 1 || count > MCHOSE_DPI_STAGES) {
       throw new Error(`DPI stage count must be 1-${MCHOSE_DPI_STAGES}.`);
     }
-    const after = await this.updateConfig({ stageCount: count });
+    const after = await this.updateConfig((current) => ({
+      stageCount: count,
+      ...(this.isL7Ultra && current.wiredDpiIndex >= count ? { wiredDpiIndex: count - 1 } : {}),
+      ...(this.isL7Ultra && current.wirelessDpiIndex >= count ? { wirelessDpiIndex: count - 1 } : {}),
+    }));
     if (after.stageCount !== count) {
       throw new Error("The mouse did not accept the new DPI stage count.");
     }
@@ -689,13 +818,7 @@ export class MchoseHidClient {
   }
 
   /** Sets the DPI of whichever stage the live connection is using. */
-  async setDpi(dpi: number): Promise<void> {
-    const payload = await this.readConfigPayload();
-    const current = payload ? mchoseDecodeConfig(payload) : null;
-    if (!current) throw new Error("The mouse did not return its configuration.");
-    await this.setDpiStageValue(
-      this.isWired() ? current.wiredDpiIndex : current.wirelessDpiIndex,
-      dpi,
-    );
+  setDpi(dpi: number): Promise<void> {
+    return this.setStageDpi(null, dpi);
   }
 }

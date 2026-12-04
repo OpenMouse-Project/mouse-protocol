@@ -24,10 +24,11 @@ export const MCHOSE_VENDOR_ID = 0x3837;
  * MCHOSE's older id, manufacturer string "RealTek", still used by L7 and some
  * A7 units with the same configuration channel. Other MCHOSE product lines sit
  * under it too, so it is only ever matched together with these PIDs: the 8K
- * receiver and the A7 Ultra's cable link.
+ * receiver and the known A7 Ultra and L7 Ultra cable links.
  */
 export const MCHOSE_REALTEK_VENDOR_ID = 0x5253;
-export const MCHOSE_REALTEK_PRODUCT_IDS: readonly number[] = [0x1020, 0x1011];
+export const MCHOSE_L7_ULTRA_PRODUCT_ID = 0x00b1;
+export const MCHOSE_REALTEK_PRODUCT_IDS: readonly number[] = [0x1020, 0x1011, MCHOSE_L7_ULTRA_PRODUCT_ID];
 
 /** Vendor configuration collection. */
 export const MCHOSE_CONFIG_USAGE_PAGE = 0xff01;
@@ -53,6 +54,8 @@ export const MCHOSE_COMMAND = {
   config: 0x67,
   /** Writes the same blob back, one command byte in front of the same layout. */
   writeConfig: 0x57,
+  /** Applies DPI indices, stage count and both axis tables. */
+  writeDpi: 0x40,
   /** Switches the active onboard profile; takes a single 0-based index. */
   setProfile: 0x58,
   /** Reassigns one button: `[buttonIndex, reserved, type, value u24 BE]`. */
@@ -348,14 +351,15 @@ export interface MchoseBattery {
 
 export function mchoseDecodeBattery(payload: Uint8Array): MchoseBattery | null {
   if (payload.length < 11) return null;
-  // Bit fields are packed most-significant first: 3 bits mode, 1 bit status.
+  // The L7 Ultra uses the low nibble; older receivers use the high nibble.
   const flags = payload[8] ?? 0;
+  const l7Ultra = u16(payload, 2) === MCHOSE_L7_ULTRA_PRODUCT_ID;
   return {
     vendorId: u16(payload, 0),
     productId: u16(payload, 2),
     firmwareVersion: u16(payload, 4) | (u16(payload, 6) << 16),
-    connectMode: (flags >> 5) & 0x07,
-    connected: ((flags >> 4) & 0x01) !== 0,
+    connectMode: l7Ultra ? flags & 0x07 : (flags >> 5) & 0x07,
+    connected: l7Ultra ? (flags & 0x08) !== 0 : (flags & 0x10) !== 0,
     batteryPercent: payload[9] ?? 0,
     charging: (payload[10] ?? 0) !== 0,
   };
@@ -375,6 +379,8 @@ export interface MchoseConfig {
   wiredRateIndex: number;
   /** Six DPI stages, little-endian uint16 each. */
   dpiStages: number[];
+  /** Six stored Y-axis DPI stages, including inactive stages. */
+  dpiStagesY?: number[];
   stageCount: number;
   sensor: number;
   /** Lift-off step, decoded out of the low bits of `sensor`. */
@@ -410,8 +416,10 @@ export function mchoseDecodeConfig(payload: Uint8Array): MchoseConfig | null {
   const wired = payload[1] ?? 0;
   const wireless = payload[2] ?? 0;
   const dpiStages: number[] = [];
+  const dpiStagesY: number[] | undefined = payload.length >= 63 ? [] : undefined;
   for (let stage = 0; stage < MCHOSE_DPI_STAGES; stage += 1) {
     dpiStages.push(u16(payload, 4 + stage * 2));
+    dpiStagesY?.push(u16(payload, 51 + stage * 2));
   }
   return {
     profileIndex: payload[0] ?? 0,
@@ -420,6 +428,7 @@ export function mchoseDecodeConfig(payload: Uint8Array): MchoseConfig | null {
     wiredDpiIndex: wired & 0x0f,
     wiredRateIndex: (wired >> 4) & 0x0f,
     dpiStages,
+    ...(dpiStagesY ? { dpiStagesY } : {}),
     stageCount: payload[16] ?? 0,
     sensor: payload[17] ?? 0,
     liftOffIndex: mchoseDecodeLiftOffIndex(payload[17] ?? 0),
@@ -480,6 +489,36 @@ export function mchoseEncodeConfigWrite(
   return out;
 }
 
+/** Fields sent by the L7 Ultra DPI command. */
+export interface MchoseDpiEdit {
+  wiredDpiIndex?: number;
+  wirelessDpiIndex?: number;
+  dpiStages?: readonly number[];
+  dpiStagesY?: readonly number[];
+  stageCount?: number;
+}
+
+/** Build the L7 Ultra's `0x40` command, preserving unedited stages and link indices. */
+export function mchoseEncodeDpiWrite(readPayload: Uint8Array, changes: MchoseDpiEdit = {}): number[] {
+  const config = mchoseDecodeConfig(readPayload);
+  if (!config?.dpiStagesY) throw new RangeError("MCHOSE extended DPI write requires 63 configuration bytes.");
+  const wired = changes.wiredDpiIndex ?? config.wiredDpiIndex;
+  const wireless = changes.wirelessDpiIndex ?? config.wirelessDpiIndex;
+  const count = changes.stageCount ?? config.stageCount;
+  if (!Number.isInteger(count) || count < 1 || count > MCHOSE_DPI_STAGES
+    || [wired, wireless].some((index) => !Number.isInteger(index) || index < 0 || index >= count)) {
+    throw new RangeError("MCHOSE active DPI stage must be enabled.");
+  }
+  const axes = [changes.dpiStages ?? config.dpiStages, changes.dpiStagesY ?? config.dpiStagesY];
+  for (const table of axes) {
+    if (table.length !== MCHOSE_DPI_STAGES || table.some((value) => !Number.isInteger(value) || value < 0 || value > 0xffff)) {
+      throw new RangeError("MCHOSE DPI tables must contain six uint16 values.");
+    }
+  }
+  const [x, y] = axes.map((table) => table.flatMap((value) => [value & 0xff, value >> 8]));
+  return [MCHOSE_COMMAND.writeDpi, wired, wireless, readPayload[3]!, ...x!, count, 0xff, ...y!];
+}
+
 // ── model catalog ──────────────────────────────────────────────────────────
 
 /**
@@ -519,6 +558,7 @@ export const MCHOSE_PRODUCTS: readonly MchoseProduct[] = [
   { name: "L7 Pro", productId: 0x00b0, dpiMax: 26000, liftOffDistances: [1, 2], maxPollingRate: 8000 },
   // Firmware 5.32.5.0 reports 1 mm and 2 mm as lift-off indices 1 and 2.
   { name: "L7 Pro+", productId: 0x4015, dpiMax: 26000, liftOffDistances: [1, 2], liftOffIndexBase: 1, maxPollingRate: 8000 },
+  { name: "L7 Ultra", productId: MCHOSE_L7_ULTRA_PRODUCT_ID, dpiMax: 42000, liftOffDistances: [0.7, 1, 2], maxPollingRate: 8000 },
 ];
 
 /** Rate lists the firmware exposes, keyed by the model's maximum rate. */

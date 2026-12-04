@@ -12,6 +12,7 @@ import {
   mchoseDecodeVersion,
   mchoseEncodeCommand,
   mchoseEncodeConfigWrite,
+  mchoseEncodeDpiWrite,
   mchoseFindProduct,
   mchoseDecodeProfileName,
   mchosePackLinkByte,
@@ -58,6 +59,16 @@ test("long commands invert all 64 tokens", () => {
   const body = mchoseEncodeCommand([MCHOSE_COMMAND.config], MCHOSE_LONG_TOKENS);
   assert.equal(body[0], 0x98, "command 0x67 inverted");
   assert.equal(body[63], 0xff);
+});
+
+test("long DPI command carries independent Y values and rejects inactive indices", () => {
+  const before = Uint8Array.from([...CONFIG, ...new Array<number>(63 - CONFIG.length).fill(0)]);
+  const y = [2400, 800, 1600, 3200, 6400, 42000];
+  const command = mchoseEncodeDpiWrite(before, { dpiStagesY: y });
+  assert.equal(command[17], 0xff, "M HUB uses the same diff byte for both axis modes");
+  assert.deepEqual(command.slice(18, 22), [0x60, 0x09, 0x20, 0x03]);
+  assert.throws(() => mchoseEncodeDpiWrite(before, { wiredDpiIndex: 1 }), /must be enabled/);
+  assert.throws(() => mchoseEncodeDpiWrite(before.subarray(0, 62)), /requires 63/);
 });
 
 test("a reply is un-inverted behind its report-id byte", () => {
@@ -349,4 +360,12 @@ test("profile names decode as UTF-8 and translate the Chinese factory names", ()
   assert.equal(mchoseDecodeProfileName(reply(0, [...new TextEncoder().encode("Config 1")])), "Config 1");
   assert.equal(mchoseDecodeProfileName(reply(0, [...new TextEncoder().encode("配置")])), "配置");
   assert.equal(mchoseDecodeProfileName(reply(0, [])), null);
+});
+
+test("legacy config writes still accept a short payload and a partial X table", () => {
+  const before = CONFIG.subarray(0, 20);
+  const tokens = mchoseEncodeConfigWrite(before, { dpiStages: [2400] });
+  const expected = [MCHOSE_COMMAND.writeConfig, ...before];
+  expected.splice(5, 2, 0x60, 0x09);
+  assert.deepEqual(tokens, expected);
 });
