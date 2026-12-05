@@ -82,6 +82,7 @@ checklist.
 | SteelSeries Rival 3 (Gen 1) | `@openmouse/protocol/steelseries` |
 | Teevolution | `@openmouse/protocol/teevolution` |
 | VGN | `@openmouse/protocol/vgn` |
+| VAXEE / ZYGEN | `@openmouse/protocol/vaxee` |
 | WALLHACK | `@openmouse/protocol/wallhack` |
 | WLMouse | `@openmouse/protocol/wlmouse` |
 | Wooting | `@openmouse/protocol/wooting` |

@@ -3,10 +3,12 @@ import test from "node:test";
 import { VaxeeHidClient } from "./hid.ts";
 import { VAXEE_COMMAND, VAXEE_REPORT_ID } from "@openmouse/protocol/vaxee";
 
-function device(productId = 0x2002, options: { ignoreWrites?: boolean; standardMode?: boolean } = {}) {
+function device(productId = 0x2002, options: { ignoreWrites?: boolean; standardMode?: boolean; mousePid?: number; batterySteps?: number } = {}) {
   let dpi = 800;
   let rateCode = 2;
   let lod = 1;
+  const targetPid = options.mousePid ?? 0x1011;
+  const batterySteps = options.batterySteps ?? 13;
   let pending: Uint8Array | null = null;
   const writes: Uint8Array[] = [];
   const hid = {
@@ -34,17 +36,20 @@ function device(productId = 0x2002, options: { ignoreWrites?: boolean; standardM
       assert.equal(reportId, VAXEE_REPORT_ID);
       assert.ok(pending);
       const command = pending[1]!;
-      const reply = new Uint8Array(63);
-      const data = command === VAXEE_COMMAND.mousePid ? [0x11, 0x10]
+      const reply = new Uint8Array(64);
+      const data = command === VAXEE_COMMAND.mousePid ? [targetPid & 0xff, targetPid >> 8]
         : command === VAXEE_COMMAND.dpiStage ? [1]
         : command === VAXEE_COMMAND.dpiValue ? [1, dpi & 255, dpi >> 8]
         : command === VAXEE_COMMAND.polling ? [rateCode]
         : command === VAXEE_COMMAND.tracking ? [options.standardMode ? 0 : 1]
         : command === VAXEE_COMMAND.lod ? [lod]
-        : command === VAXEE_COMMAND.battery ? [13]
+        : command === VAXEE_COMMAND.battery ? [batterySteps]
         : command === VAXEE_COMMAND.charging ? [0]
         : command === VAXEE_COMMAND.firmware ? [1, 2] : [1];
-      reply.set([0xa5, command, 3, 1, data.length, ...data]);
+      // Windows WebHID keeps the report ID at byte 0. Read replies carry type
+      // 0x01 followed by the payload length; write acks carry 0x03 0x01 0x01.
+      if (pending[2] === 1) reply.set([0x0e, 0xa5, command, 1, data.length, ...data]);
+      else reply.set([0x0e, 0xa5, command, 3, 1, 1]);
       return new DataView(reply.buffer);
     },
   } as unknown as HIDDevice;
@@ -80,4 +85,15 @@ test("VAXEE status decodes battery steps and writes verify against read-back", a
   assert.ok(writes.some((report) => report[1] === VAXEE_COMMAND.dpiValue && report[2] === 2));
   await assert.rejects(() => client.setDpi(1651), RangeError);
   await assert.rejects(() => client.setPollingRate(125), RangeError);
+});
+
+test("VAXEE decodes the E1 Wireless behind the 4K receiver", async () => {
+  const { hid } = device(0x2001, { mousePid: 0x1010, batterySteps: 7 });
+  const status = await new VaxeeHidClient(hid).readStatus();
+  assert.equal(status.name, "VAXEE E1 Wireless");
+  assert.equal(status.batteryPercent, 35);
+  assert.equal(status.batteryState, "Discharging");
+  assert.equal(status.connectionType, "Wireless");
+  assert.equal(status.connectionDetail, "2.4 GHz receiver");
+  assert.deepEqual(status.supportedPollingRates, [500, 1000, 2000, 4000]);
 });
