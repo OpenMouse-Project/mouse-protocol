@@ -114,6 +114,21 @@ test("VAXEE retries a reply that answers another command", async () => {
   assert.equal(status.dpi, 800);
 });
 
+test("VAXEE reselects the active stage after a DPI write", async () => {
+  const { hid, writes } = device(0x2001, {
+    mousePid: 0x1010,
+    dpiStages: [400, 800, 1600, 3200], activeStage: 2,
+  });
+  const client = new VaxeeHidClient(hid);
+  writes.length = 0;
+  await client.setDpiStageValue(1, 900);
+  assert.equal(writes.some((report) => report[1] === VAXEE_COMMAND.dpiStage && report[2] === 2), false);
+  writes.length = 0;
+  await client.setDpiStageValue(2, 2000);
+  assert.ok(writes.some((report) => report[1] === VAXEE_COMMAND.dpiStage && report[2] === 2 && report[4] === 3));
+  assert.equal((await client.readStatus()).dpi, 2000);
+});
+
 test("VAXEE exposes the four DPI stages and writes them", async () => {
   const { hid } = device(0x2001, {
     mousePid: 0x1010, batterySteps: 7,

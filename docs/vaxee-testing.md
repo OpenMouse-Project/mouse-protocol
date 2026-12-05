@@ -37,7 +37,9 @@ firmware     0E A5 01 01 02 59 00
 ```
 
 A stage write is acknowledged with `0E A5 04 03 01 01` and read back as
-`0E A5 04 01 03 <stage> <DpiLow> <DpiHigh>`. Stage 3 was written to 800 DPI
-and read back as `0E A5 04 01 03 03 20 03`; polling and LOD writes were also
-acknowledged and read back. Persistence across a power cycle has not been
-tested.
+`0E A5 04 01 03 <stage> <DpiLow> <DpiHigh>`. When the edited stage is the
+active one, the driver selects that stage again with a `0x02` write so the
+firmware applies the new DPI to the sensor; the Control Center does the same.
+Stage 3 was written to 800 DPI and read back as
+`0E A5 04 01 03 03 20 03`; polling and LOD writes were also acknowledged and
+read back. Persistence across a power cycle has not been tested.

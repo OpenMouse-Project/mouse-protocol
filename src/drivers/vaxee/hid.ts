@@ -184,6 +184,12 @@ export class VaxeeHidClient {
 
   private async writeDpiStage(stage: number, dpi: number): Promise<number> {
     await this.write(VAXEE_COMMAND.dpiValue, 3, [stage + 1, dpi & 255, dpi >> 8]);
+    // The firmware applies a new value to the sensor only when the active
+    // stage is selected again. The Control Center does the same.
+    const active = (await this.exchange(VAXEE_COMMAND.dpiStage, 1, [], 1))[0]!;
+    if (active === stage + 1) {
+      await this.write(VAXEE_COMMAND.dpiStage, 1, [stage + 1]);
+    }
     const reply = await this.exchange(VAXEE_COMMAND.dpiValue, 3, [stage + 1], 3);
     if (reply[0] !== stage + 1) throw new Error(`Invalid VAXEE DPI stage ${reply[0]}.`);
     const confirmed = reply[1]! | (reply[2]! << 8);
