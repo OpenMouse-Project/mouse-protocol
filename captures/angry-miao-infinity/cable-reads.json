@@ -1,0 +1,29 @@
+{
+  "model": "Angry Miao Infinity .100 (AM30)",
+  "firmware": { "mouseUsb": "0x0101 (vendor 1.0.3)", "mouseSoc": "0x0318 (vendor 1.1.1)" },
+  "date": "2026-12-01",
+  "os": "Windows 11",
+  "transport": "USB cable",
+  "vendorId": 12625,
+  "productId": 16426,
+  "usagePage": 65535,
+  "usage": 2,
+  "featureReportLength": 65,
+  "notes": {
+    "usbVersion": "0x8F read. Device id 2222 (0x08AE) is bytes 1-4 little-endian; byte 5 (0x06) is unidentified. Re-read in full on macOS on 2026-12-03; the first 16 bytes match the 2026-12-01 read.",
+    "firmware": "0x80 read. Bytes 1-2 are the SoC code 0x0318, shown as Mouse SoC 0x0318. Re-read in full on macOS on 2026-12-03; the first 16 bytes match the 2026-12-01 read.",
+    "usbFirmware": "0xAD read, recorded on macOS on 2026-12-03. Bytes 1-2 are the USB code 0x0101, shown as Mouse USB 0x0101.",
+    "dpi": "Full 64-byte reply.",
+    "option0": "Full 64-byte reply.",
+    "keyMatrix": "Full 64-byte reply for profile 0. No command echo byte; sixteen 4-byte slots.",
+    "reportDescriptor": "Not captured; only the collection capabilities were queried."
+  },
+  "replies": {
+    "usbVersion": "8fae0800000600700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "firmware": "801803000000007f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "usbFirmware": "ad010100000000520000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "dpi": "d40003080000002b90012003b0044006800c00191027307590012003b0044006800c001910273075ff0000ff3200ffff0000ff0000ffff0000ffff00ffffffff",
+    "option0": "d30000000000002c0001030000000c01010000000000000000000000000000000000000000000000580200001e000000000064640100ffffffffffff00010100",
+    "keyMatrix": "0100f0000100f1000100f2000100f4000100f300140000000a05000000000000000000000000000000000000000000000100f9010100f9ff0100f5010100f5ff"
+  }
+}

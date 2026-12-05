@@ -206,7 +206,7 @@ export function steelseriesAerox5WirelessEncodeDpiPresets(
     const byte = TRUEMOVE_AIR_DPI_TO_BYTE.get(dpi);
     if (byte === undefined) {
       throw new Aerox5WirelessProtocolError(
-        `SteelSeries Aerox 5 Wireless DPI must be ${AEROX5_WIRELESS_DPI_MIN}–${AEROX5_WIRELESS_DPI_MAX.toLocaleString()} in ${AEROX5_WIRELESS_DPI_STEP} DPI steps.`,
+        `SteelSeries Aerox 5 Wireless DPI must be ${AEROX5_WIRELESS_DPI_MIN}–${AEROX5_WIRELESS_DPI_MAX.toLocaleString("en-US")} in ${AEROX5_WIRELESS_DPI_STEP} DPI steps.`,
       );
     }
     return byte;

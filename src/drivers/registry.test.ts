@@ -7,9 +7,11 @@ import { fileURLToPath } from "node:url";
 import { DEVICE_DRIVERS, createSupportedClient, deviceBrand } from "./registry.ts";
 import { UtechsmartVenusHidClient } from "./utechsmart/hid.ts";
 import { RedragonHidClient } from "./redragon/hid.ts";
+import { LamzuAtlantisHidClient } from "./lamzu-atlantis/hid.ts";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "./vendors.ts";
 import { LAMZU_ATLANTIS_PRODUCTS, LAMZU_PRODUCTS } from "@openmouse/protocol/lamzu";
 import { SCYROX_PRODUCTS } from "@openmouse/protocol/scyrox";
+import { ZAOPIN_PRODUCTS } from "@openmouse/protocol/zaopin";
 import { HITSCAN_PRODUCTS, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
 import { ORBITAL_DEVICES } from "@openmouse/protocol/orbital";
 import { MCHOSE_V3_PRODUCT_IDS } from "@openmouse/protocol/mchose";
@@ -22,6 +24,7 @@ import {
 } from "@openmouse/protocol/delux";
 import { COOLERMASTER_PRODUCT_IDS } from "@openmouse/protocol/coolermaster";
 import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
+import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
 import {
   REDGEAR_X13_VENDOR_ID,
   REDGEAR_X13_PRODUCT_ID,
@@ -52,6 +55,28 @@ test("Holtek Venus discovery is disjoint from Redragon and picker targets config
   }
 });
 
+test("a Lamzu Maya on its cable routes to the Atlantis client, not the Pulsar fallback", () => {
+  // The Atlantis collection shape Chrome reported on 3554:f50f (docs/lamzu-atlantis-testing.md),
+  // which node-hid also enumerated on this Maya (docs/lamzu-maya-testing.md).
+  const device = {
+    vendorId: 0x3554,
+    productId: 0xf50f,
+    productName: "LAMZU MAYA",
+    collections: [
+      collection(0xff05, 0, { input: [16] }),
+      collection(0xff03, 0, { input: [2] }),
+      collection(0x000c, 1, { input: [5] }),
+      collection(0x0001, 0x80),
+      collection(0xff02, 2, { input: [8], output: [8] }),
+      collection(0xff04, 2, { feature: [6] }),
+    ],
+  } as unknown as HIDDevice;
+  const client = createSupportedClient(device)!;
+  assert.ok(client instanceof LamzuAtlantisHidClient);
+  assert.equal(client.displayName(), "Lamzu Maya");
+  assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(device)).length, 1);
+});
+
 test("Kmart picker filters use the protocol identity constants", () => {
   assert.equal(VENDOR_ID.kmart, KMART_VENDOR_ID);
   assert.deepEqual(
@@ -62,10 +87,20 @@ test("Kmart picker filters use the protocol identity constants", () => {
   );
 });
 
+test("8BitDo picker filters ask for the receiver's vendor collection only", () => {
+  assert.equal(VENDOR_ID.eightBitDo, EIGHTBITDO_VENDOR_ID);
+  assert.deepEqual(
+    SUPPORTED_HID_FILTERS.filter((filter) => filter.vendorId === EIGHTBITDO_VENDOR_ID),
+    EIGHTBITDO_PRODUCT_IDS.map((productId) => ({
+      vendorId: EIGHTBITDO_VENDOR_ID, productId, usagePage: EIGHTBITDO_USAGE_PAGE, usage: EIGHTBITDO_USAGE,
+    })),
+  );
+});
+
 const DEVICES_DIR = dirname(fileURLToPath(import.meta.url));
 
 const REPORT_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0x09, 0x0e, 0x0f, 0x10, 0x11, 0x20, 0x51, 0xa1, 0xb3, 0xb4, 0xb5];
-const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff1c, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffc0, 0xffc1, 0xffc2, 0xffff];
+const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff1c, 0xff32, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffc0, 0xffc1, 0xffc2, 0xffff];
 // Usage 4 is the Corsair config collection; 0x61 is VIA raw HID; 0xc7 is
 // Ryunix telemetry; 0x0e is Rapoo's 0xBA configuration channel; 0x4b on the
 // LED page is the Thermaltake Iris config collection.
@@ -105,6 +140,7 @@ function collection(
  */
 function collectionShapes(): HIDCollectionInfo[][] {
   const shapes: HIDCollectionInfo[][] = [[]];
+  shapes.push([{ ...collection(0xff01, 1), featureReports: [report(6, 40)] }]);
   // Native descriptor of the X13 Pro: report 3, 39 payload bytes + report ID.
   shapes.push([{ ...collection(0xff00, 1), featureReports: [report(3, 39)] } as HIDCollectionInfo]);
   // Dareu's receiver exposes a service collection beside its report-8 command
@@ -159,6 +195,7 @@ function candidateProductIds(): number[] {
     // Scyrox's ids live in the codec package, not under src/drivers/, so the
     // source scan below would not find them.
     ...SCYROX_PRODUCTS.keys(),
+    ...ZAOPIN_PRODUCTS.keys(),
     // Likewise defined in src/hitscan/.
     ...HITSCAN_PRODUCTS.keys(),
     ...HITSCAN_XVI_PRODUCTS.keys(),
@@ -242,6 +279,10 @@ const NAMED_PROBES = [
     productName: "USB Gaming Mouse",
     collections: [collection(0x0b, 0, { feature: [4, 6] })],
   },
+  // Angry Miao is claimed by name: other brands reuse both product ids.
+  { vendorId: 0x3151, productId: 0x402a, productName: "Angry Miao Infinity", collections: [collection(0xffff, 0x02)] },
+  { vendorId: 0x3151, productId: 0x5007, productName: "AM INFINITY 8K MOUSE", collections: [collection(0xffff, 0x02)] },
+  { vendorId: 0x3151, productId: 0x402c, productName: "AM INFINITY BT MOUSE", collections: [collection(0xff55, 0x0202)] },
 ] as const;
 
 function claimsFor(
@@ -345,7 +386,9 @@ test("every product id offered in the picker has a driver", () => {
   for (const filter of SUPPORTED_HID_FILTERS) {
     const { vendorId, productId } = filter;
     if (vendorId === undefined || productId === undefined) continue;
-    const claimed = SHAPES.some((collections) => claimsFor(vendorId, productId, collections).length > 0);
+    const claimed = SHAPES.some((collections) => claimsFor(vendorId, productId, collections).length > 0)
+      || NAMED_PROBES.some((named) => named.vendorId === vendorId && named.productId === productId
+        && claimsFor(vendorId, productId, [...named.collections], named.productName).length > 0);
     if (!claimed) orphans.push(`vid 0x${vendorId.toString(16)} pid 0x${productId.toString(16)}`);
   }
   assert.deepEqual(

@@ -204,11 +204,11 @@ export class DareuHidClient {
     return await this.serialized(async () => {
       await this.ensureActive();
       const id = dareuPollingRateId(rate, this.transport());
-      if (id === null) throw new Error(`${rate.toLocaleString()} Hz is unavailable on this Dareu connection.`);
+      if (id === null) throw new Error(`${rate.toLocaleString("en-US")} Hz is unavailable on this Dareu connection.`);
       await this.readPollingRate();
       await this.writeBuffer(DAREU_MEMORY_ADDRESS.pollingRate, dareuWithMemoryChecksum(new Uint8Array([id])));
       const confirmed = await this.readPollingRate();
-      if (confirmed !== rate) throw new Error(`The mouse kept ${confirmed.toLocaleString()} Hz instead of ${rate.toLocaleString()} Hz.`);
+      if (confirmed !== rate) throw new Error(`The mouse kept ${confirmed.toLocaleString("en-US")} Hz instead of ${rate.toLocaleString("en-US")} Hz.`);
       return confirmed;
     });
   }
@@ -236,7 +236,7 @@ export class DareuHidClient {
       this.assertStage(config, stage);
       await this.writeDpiStage(config, stage, dpi);
       const confirmed = (await this.readDpiConfig()).stages[stage]!;
-      if (confirmed.x !== dpi) throw new Error(`The mouse kept ${confirmed.x.toLocaleString()} DPI instead of ${dpi.toLocaleString()} DPI.`);
+      if (confirmed.x !== dpi) throw new Error(`The mouse kept ${confirmed.x.toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")} DPI.`);
       return confirmed.x;
     });
   }
@@ -437,7 +437,7 @@ export class DareuHidClient {
   private async writeDpiStage(config: DpiConfig, stage: number, dpi: number): Promise<void> {
     this.assertStage(config, stage);
     const id = dareuDpiId(dpi);
-    if (id === null) throw new Error(`Dareu DPI must be ${DAREU_DPI_MIN}–${DAREU_DPI_MAX.toLocaleString()} in ${DAREU_DPI_STEP}-DPI steps.`);
+    if (id === null) throw new Error(`Dareu DPI must be ${DAREU_DPI_MIN}–${DAREU_DPI_MAX.toLocaleString("en-US")} in ${DAREU_DPI_STEP}-DPI steps.`);
     const data = new Uint8Array([id & 0xff, id & 0xff, id >> 8, 0]);
     data[3] = dareuChecksum(data);
     await this.writeBuffer(DAREU_MEMORY_ADDRESS.dpiLegacyStages + stage * 4, data);

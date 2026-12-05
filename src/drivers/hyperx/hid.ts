@@ -181,7 +181,7 @@ export class HyperXHidClient {
 
     const confirmed = await this.confirmDpi((settings) => settings !== null && settings.profiles[0] === dpi);
     if (confirmed && confirmed.profiles[0] !== dpi) {
-      throw new Error(`The mouse kept ${confirmed.profiles[0].toLocaleString()} DPI instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed.profiles[0].toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}.`);
     }
     return confirmed?.profiles[0] ?? dpi;
   }

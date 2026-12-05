@@ -201,7 +201,7 @@ export function steelseriesAerox9WirelessEncodeDpiPresets(
     const byte = TRUEMOVE_AIR_DPI_TO_BYTE.get(dpi);
     if (byte === undefined) {
       throw new Aerox9WirelessProtocolError(
-        `SteelSeries Aerox 9 Wireless DPI must be ${AEROX9_WIRELESS_DPI_MIN}–${AEROX9_WIRELESS_DPI_MAX.toLocaleString()} in ${AEROX9_WIRELESS_DPI_STEP} DPI steps.`,
+        `SteelSeries Aerox 9 Wireless DPI must be ${AEROX9_WIRELESS_DPI_MIN}–${AEROX9_WIRELESS_DPI_MAX.toLocaleString("en-US")} in ${AEROX9_WIRELESS_DPI_STEP} DPI steps.`,
       );
     }
     return byte;

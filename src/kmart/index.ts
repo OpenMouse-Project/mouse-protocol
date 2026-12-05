@@ -34,10 +34,24 @@ export const KMART_COMMAND = {
   pollingInterval: 0x07,
   /** Lighting effect block (25 bytes). Not driven yet. */
   lighting: 0x08,
+  /** Lift-off distance in millimetres: 1 (Low) or 2 (High) (1 byte, Delux M800 Pro M802). */
+  liftOff: 0x09,
+  /** Button debounce time in milliseconds: even 0–30 ms (1 byte, Delux M800 Pro M802). */
+  debounce: 0x0a,
+  /** Auto-sleep timer and light-off-while-moving flag: [minutes (3–10), flag (0|1)] (2 bytes, Delux M800 Pro M802). */
+  power: 0x0b,
+  /** Motion wakeup enable flag: 0 or 1 (1 byte, Delux M800 Pro M802). */
+  motionWakeup: 0x0c,
+  /** Multi-chunk macro definition (slot 1–15, up to 125 events, Delux M800 Pro M802). */
+  macro: 0x0e,
 } as const;
+
+/** 4-character model identifier returned in status bytes 7–10 by the Delux M800 Pro. */
+export const KMART_MODEL_DELUX_M800_PRO = "M802";
 
 /** Sensor codes the configurator recognises in status byte 14. */
 export const KMART_SENSOR_PMW3325 = 0x25;
+export const KMART_SENSOR_PAW3370 = 0x70;
 
 /**
  * PMW3325 DPI ladder from the configurator, in DPI. The wire code for a stage
@@ -48,7 +62,123 @@ export const KMART_PMW3325_DPI_VALUES: readonly number[] = [
   110 * 50, 120 * 50, 128 * 50, 140 * 50, 150 * 50, 160 * 50, 170 * 50, 180 * 50, 190 * 50, 200 * 50,
 ];
 
+/**
+ * PAW3370 / M802 DPI ladder (50–10,000 DPI in steps of 50, then 10,100–19,000
+ * DPI in steps of 100). The wire code is the 0-based index in this list
+ * (matching `DPI / 50 - 1` up to 10,000 DPI).
+ */
+export const KMART_PAW3370_DPI_VALUES: readonly number[] = [
+  ...Array.from({ length: 200 }, (_, index) => (index + 1) * 50),
+  ...Array.from({ length: 90 }, (_, index) => 10_100 + index * 100),
+];
+
 export const KMART_DPI_STAGE_COUNT = 6;
+export const KMART_M802_DEBOUNCE_OPTIONS: readonly number[] = Array.from({ length: 16 }, (_, index) => index * 2);
+export const KMART_M802_SLEEP_MINUTES_MIN = 3;
+export const KMART_M802_SLEEP_MINUTES_MAX = 10;
+export const KMART_M802_SLEEP_OPTIONS: readonly number[] = Array.from(
+  { length: KMART_M802_SLEEP_MINUTES_MAX - KMART_M802_SLEEP_MINUTES_MIN + 1 },
+  (_, index) => (KMART_M802_SLEEP_MINUTES_MIN + index) * 60,
+);
+export const KMART_M802_LIFT_OFF_LEVELS = ["Low", "High"] as const;
+export type KmartLiftOffLevel = (typeof KMART_M802_LIFT_OFF_LEVELS)[number];
+
+export const KMART_M802_LIGHTING_MODES = [
+  "Off",
+  "Static",
+  "Breathing single",
+  "Cycling",
+  "Neon",
+  "Wave",
+] as const;
+export type KmartLightingMode = (typeof KMART_M802_LIGHTING_MODES)[number];
+export const KMART_M802_LIGHTING_BRIGHTNESS_LEVELS = [25, 50, 75, 100] as const;
+export const KMART_M802_LIGHTING_SPEEDS = [1, 2, 3] as const;
+export const KMART_M802_DEFAULT_DPI_COLORS: readonly string[] = [
+  "#ff0000",
+  "#0000ff",
+  "#00ff00",
+  "#ffff00",
+  "#ff00ff",
+  "#00ffff",
+];
+
+export const KMART_M802_BUTTON_NAMES = [
+  "Left",
+  "Right",
+  "Middle",
+  "Back",
+  "Forward",
+  "DPI",
+] as const;
+export type KmartM802ButtonName = (typeof KMART_M802_BUTTON_NAMES)[number];
+
+export const KMART_M802_DEFAULT_BUTTONS: Readonly<Record<KmartM802ButtonName, string>> = {
+  Left: "Left click",
+  Right: "Right click",
+  Middle: "Middle click",
+  Back: "Back",
+  Forward: "Forward",
+  DPI: "DPI cycle",
+};
+
+/** `[type, b1, b2]` wire action codes for command 0x04 on Delux M800 Pro (M802). */
+export const KMART_M802_BUTTON_ACTIONS: ReadonlyArray<{ label: string; code: readonly [number, number, number] }> = [
+  { label: "Left click", code: [0x10, 0x01, 0x00] },
+  { label: "Right click", code: [0x10, 0x02, 0x00] },
+  { label: "Middle click", code: [0x10, 0x04, 0x00] },
+  { label: "Back", code: [0x10, 0x08, 0x00] },
+  { label: "Forward", code: [0x10, 0x10, 0x00] },
+  { label: "Triple click", code: [0x30, 0x32, 0x03] },
+  { label: "DPI cycle", code: [0x40, 0x01, 0x00] },
+  { label: "DPI +", code: [0x40, 0x02, 0x00] },
+  { label: "DPI -", code: [0x40, 0x03, 0x00] },
+  { label: "Lighting switch", code: [0x60, 0x04, 0x00] },
+  { label: "Play / Pause", code: [0x80, 0xcd, 0x00] },
+  { label: "Stop", code: [0x80, 0xb7, 0x00] },
+  { label: "Next track", code: [0x80, 0xb5, 0x00] },
+  { label: "Previous track", code: [0x80, 0xb6, 0x00] },
+  { label: "Mute", code: [0x80, 0xe2, 0x00] },
+  { label: "Volume +", code: [0x80, 0xe9, 0x00] },
+  { label: "Volume -", code: [0x80, 0xea, 0x00] },
+  { label: "Media player", code: [0x80, 0x83, 0x01] },
+  { label: "Mail", code: [0x80, 0x8a, 0x01] },
+  { label: "Calculator", code: [0x80, 0x92, 0x01] },
+  { label: "My Computer", code: [0x80, 0x94, 0x01] },
+  { label: "Copy (Ctrl+C)", code: [0x70, 0x01, 0x06] },
+  { label: "Paste (Ctrl+V)", code: [0x70, 0x01, 0x19] },
+  { label: "Cut (Ctrl+X)", code: [0x70, 0x01, 0x1b] },
+  { label: "Undo (Ctrl+Z)", code: [0x70, 0x01, 0x1d] },
+  { label: "Select all (Ctrl+A)", code: [0x70, 0x01, 0x04] },
+  { label: "Save (Ctrl+S)", code: [0x70, 0x01, 0x16] },
+  { label: "Close window (Alt+F4)", code: [0x70, 0x04, 0x3d] },
+  { label: "Desktop (Win+D)", code: [0x70, 0x08, 0x07] },
+  { label: "Explorer (Win+E)", code: [0x70, 0x08, 0x08] },
+  { label: "Disabled", code: [0x00, 0x00, 0x00] },
+];
+
+export const KMART_M802_MACRO_MAX_SLOTS = 15;
+export const KMART_M802_MACRO_MAX_EVENTS = 125;
+
+export interface KmartM802MacroEvent {
+  /** Event kind: 1 mouse button mask, 2 modifier mask, 3 HID keyboard usage. */
+  kind: 1 | 2 | 3;
+  /** True for release, false for press. */
+  release: boolean;
+  /** Delay in milliseconds after this event (0–4095 ms). */
+  delayMs: number;
+  /** Wire key/button/modifier code (0–255). */
+  code: number;
+}
+
+const M802_LIGHTING_MODE_CODE: Readonly<Record<KmartLightingMode, number>> = {
+  Off: 0,
+  Cycling: 1,
+  "Breathing single": 2,
+  Static: 3,
+  Neon: 4,
+  Wave: 9,
+};
 
 const POLLING_INTERVALS: Readonly<Record<number, number>> = { 125: 8, 250: 4, 500: 2, 1000: 1 };
 export const KMART_POLLING_RATES = [125, 250, 500, 1000] as const;
@@ -56,6 +186,8 @@ export const KMART_POLLING_RATES = [125, 250, 500, 1000] as const;
 export interface KmartStatus {
   /** False while the mouse sleeps or its radio link is idle (byte 2 is 0x02). */
   linked: boolean;
+  /** Four-character ASCII model identifier from status bytes 7–10 (e.g. "M361", "M802"). */
+  modelTag: string;
   firmwareTag: string;
   sensor: number;
   /** Zero-based active DPI stage. */
@@ -68,7 +200,13 @@ export interface KmartStatus {
 }
 
 /** Builds one request payload (report ID excluded). */
-export function kmartRequest(command: number, sequence: number, data: readonly number[] = [], write = false): Uint8Array<ArrayBuffer> {
+export function kmartRequest(
+  command: number,
+  sequence: number,
+  data: readonly number[] = [],
+  write = false,
+  chunk = 0x01,
+): Uint8Array<ArrayBuffer> {
   if (!Number.isInteger(command) || command < 1 || command > 255) throw new RangeError("Invalid Kmart command.");
   if (data.length > KMART_MAX_DATA) throw new RangeError("Kmart payload too long.");
   const bytes = new Uint8Array(KMART_REPORT_SIZE);
@@ -76,7 +214,7 @@ export function kmartRequest(command: number, sequence: number, data: readonly n
   bytes[1] = command;
   bytes[3] = sequence & 0xff;
   if (write) {
-    bytes[4] = 0x01;
+    bytes[4] = chunk & 0xff;
     bytes[5] = data.length;
     data.forEach((value, index) => {
       if (!Number.isInteger(value) || value < 0 || value > 255) throw new RangeError("Invalid Kmart payload byte.");
@@ -111,10 +249,17 @@ export function kmartDecodeStatus(source: DataView | Uint8Array): KmartStatus {
   const tag = String.fromCharCode(bytes[7]!, bytes[8]!, bytes[9]!, bytes[10]!);
   // Only the "M" prefix is checked so other firmware revisions still decode.
   if (tag[0] !== "M") throw new Error("Kmart status reply has an unknown signature.");
+  const extraByte = bytes[11]!;
+  const extraChar = (extraByte >= 0x30 && extraByte <= 0x39)
+    || (extraByte >= 0x41 && extraByte <= 0x5a)
+    || (extraByte >= 0x61 && extraByte <= 0x7a)
+    ? String.fromCharCode(extraByte)
+    : "";
   const stageByte = bytes[15]!;
   return {
     linked: bytes[2] === 0x00 && bytes[20] === 0x01,
-    firmwareTag: tag + String.fromCharCode(bytes[11]!),
+    modelTag: tag,
+    firmwareTag: tag + extraChar,
     sensor: bytes[14]!,
     activeStage: Math.max(0, (stageByte >> 4) - 1),
     enabledStageCount: stageByte & 0x0f,
@@ -131,12 +276,29 @@ export function kmartPmw3325DpiCode(dpi: number): number {
   return index + 1;
 }
 
+/** Wire code for a DPI on the PAW3370 / M802 ladder (0-based index). */
+export function kmartPaw3370DpiCode(dpi: number): number {
+  const index = KMART_PAW3370_DPI_VALUES.indexOf(dpi);
+  if (index < 0) throw new RangeError(`DPI ${dpi} is not on the PAW3370 / M802 ladder.`);
+  return index;
+}
+
+/** DPI ladder supported by a sensor code, or null when unverified. */
+export function kmartDpiValuesForSensor(sensor: number): readonly number[] | null {
+  if (sensor === KMART_SENSOR_PMW3325) return KMART_PMW3325_DPI_VALUES;
+  if (sensor === KMART_SENSOR_PAW3370) return KMART_PAW3370_DPI_VALUES;
+  return null;
+}
+
 /**
  * Data bytes for command 0x05: (active+1)<<4 | enabled count, enabled-stage
  * mask, then six little-endian stage codes and four zero bytes.
  */
 export function kmartDpiStagesData(
-  stagesDpi: readonly number[], activeStage: number, enabledCount = stagesDpi.length,
+  stagesDpi: readonly number[],
+  activeStage: number,
+  enabledCount = stagesDpi.length,
+  sensor = KMART_SENSOR_PMW3325,
 ): number[] {
   if (stagesDpi.length < 1 || stagesDpi.length > KMART_DPI_STAGE_COUNT) throw new RangeError("Kmart supports 1–6 DPI stages.");
   if (!Number.isInteger(enabledCount) || enabledCount < 1 || enabledCount > stagesDpi.length) {
@@ -145,13 +307,175 @@ export function kmartDpiStagesData(
   if (!Number.isInteger(activeStage) || activeStage < 0 || activeStage >= enabledCount) {
     throw new RangeError("Active DPI stage is out of range.");
   }
+  const encodeDpi = sensor === KMART_SENSOR_PAW3370
+    ? kmartPaw3370DpiCode
+    : sensor === KMART_SENSOR_PMW3325
+      ? kmartPmw3325DpiCode
+      : null;
+  if (!encodeDpi) throw new RangeError(`Unsupported sensor code 0x${sensor.toString(16)}.`);
   const data = new Array<number>(18).fill(0);
   data[0] = ((activeStage + 1) << 4) | enabledCount;
   data[1] = (1 << enabledCount) - 1;
   stagesDpi.forEach((dpi, index) => {
-    const code = kmartPmw3325DpiCode(dpi);
+    const code = encodeDpi(dpi);
     data[2 + index * 2] = code & 0xff;
     data[3 + index * 2] = code >> 8;
   });
   return data;
+}
+
+/** Data bytes for command 0x09 (LOD): 1 = 1 mm (Low), 2 = 2 mm (High). */
+export function kmartLiftOffData(level: KmartLiftOffLevel): number[] {
+  if (level === "Low") return [1];
+  if (level === "High") return [2];
+  throw new RangeError(`Unsupported M802 lift-off distance ${String(level)}.`);
+}
+
+/** Data bytes for command 0x0a (debounce): even integer 0–30 ms. */
+export function kmartDebounceData(ms: number): number[] {
+  if (!Number.isInteger(ms) || ms < 0 || ms > 30 || ms % 2 !== 0) {
+    throw new RangeError(`Unsupported M802 debounce time ${ms} ms (expected even 0–30 ms).`);
+  }
+  return [ms];
+}
+
+/** Data bytes for command 0x0b (power/sleep): [minutes (3–10), lightOffWhileMoving (0|1)]. */
+export function kmartSleepData(seconds: number, lightOffWhileMoving = false): number[] {
+  const minutes = seconds / 60;
+  if (
+    !Number.isInteger(minutes)
+    || minutes < KMART_M802_SLEEP_MINUTES_MIN
+    || minutes > KMART_M802_SLEEP_MINUTES_MAX
+  ) {
+    throw new RangeError(
+      `Unsupported M802 sleep timeout ${seconds} s (expected ${KMART_M802_SLEEP_MINUTES_MIN}–${KMART_M802_SLEEP_MINUTES_MAX} whole minutes).`,
+    );
+  }
+  return [minutes, lightOffWhileMoving ? 1 : 0];
+}
+
+/** Parses a `#rrggbb` colour string into `[r, g, b]` bytes. */
+export function kmartParseHexColor(hex: string): [number, number, number] {
+  const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!match) throw new RangeError(`Invalid RGB hex colour "${hex}".`);
+  const value = Number.parseInt(match[1]!, 16);
+  return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+}
+
+/** Data bytes for command 0x06 (DPI stage indicator colours): 8 × [R, G, B] (24 bytes). */
+export function kmartDpiColorsData(colorsHex: readonly string[]): number[] {
+  if (colorsHex.length < 1 || colorsHex.length > 8) {
+    throw new RangeError("M802 DPI colours accept 1–8 entries.");
+  }
+  const data = new Array<number>(24).fill(0xff);
+  colorsHex.forEach((hex, index) => {
+    const [r, g, b] = kmartParseHexColor(hex);
+    data[index * 3] = r;
+    data[index * 3 + 1] = g;
+    data[index * 3 + 2] = b;
+  });
+  return data;
+}
+
+/**
+ * Data bytes for command 0x08 (RGB lighting on Delux M800 Pro M802):
+ * `[modeCode, (brightnessLevel << 4) | speedLevel, ...modePayload]`.
+ */
+export function kmartLightingData(options: {
+  mode: KmartLightingMode;
+  color?: string | null;
+  brightness?: number | null;
+  speed?: number | null;
+}): number[] {
+  const code = M802_LIGHTING_MODE_CODE[options.mode];
+  if (code === undefined) {
+    throw new RangeError(`Unsupported M802 lighting mode "${String(options.mode)}".`);
+  }
+  const brightnessPct = options.brightness ?? 100;
+  const brightnessIndex = (KMART_M802_LIGHTING_BRIGHTNESS_LEVELS as readonly number[]).indexOf(brightnessPct);
+  if (brightnessIndex < 0) {
+    throw new RangeError(`Unsupported M802 lighting brightness ${brightnessPct}%.`);
+  }
+  const speed = options.speed ?? 2;
+  if (!(KMART_M802_LIGHTING_SPEEDS as readonly number[]).includes(speed)) {
+    throw new RangeError(`Unsupported M802 lighting speed ${speed}.`);
+  }
+  const levelByte = ((brightnessIndex + 1) << 4) | speed;
+  if (options.mode === "Cycling") return [code, levelByte, 0];
+  if (options.mode === "Static") {
+    const [r, g, b] = kmartParseHexColor(options.color ?? "#ff0000");
+    return [code, levelByte, r, g, b];
+  }
+  if (options.mode === "Breathing single") {
+    const [r, g, b] = kmartParseHexColor(options.color ?? "#ff0000");
+    return [code, levelByte, 1, r, g, b];
+  }
+  return [code, levelByte];
+}
+
+/** Looks up the 3-byte M802 button action code for a display label. */
+export function kmartM802ButtonActionCode(label: string): readonly [number, number, number] | null {
+  return KMART_M802_BUTTON_ACTIONS.find((entry) => entry.label === label)?.code ?? null;
+}
+
+/** Data bytes for command 0x04 (button remap): `[buttonIndex, type, b1, b2]`. */
+export function kmartButtonMappingData(buttonIndex: number, action: readonly [number, number, number]): number[] {
+  if (!Number.isInteger(buttonIndex) || buttonIndex < 0 || buttonIndex >= KMART_M802_BUTTON_NAMES.length) {
+    throw new RangeError(`Invalid M802 button index ${buttonIndex}.`);
+  }
+  return [buttonIndex, action[0], action[1], action[2]];
+}
+
+/**
+ * 3-byte button action code that triggers macro `slot` (1–15) `repeat` times
+ * (1–255). Always uses safe repeat mode `2` (finite repeats).
+ */
+export function kmartMacroButtonAction(slot: number, repeat = 1): [number, number, number] {
+  if (!Number.isInteger(slot) || slot < 1 || slot > KMART_M802_MACRO_MAX_SLOTS) {
+    throw new RangeError(`M802 macro slot must be 1–${KMART_M802_MACRO_MAX_SLOTS}.`);
+  }
+  if (!Number.isInteger(repeat) || repeat < 1 || repeat > 255) {
+    throw new RangeError("M802 macro repeat count must be 1–255.");
+  }
+  return [0x90, 0x20 | slot, repeat];
+}
+
+/** Encodes one 3-byte M802 macro event for command 0x0e. */
+export function kmartMacroEventBytes(event: KmartM802MacroEvent): [number, number, number] {
+  if (!Number.isInteger(event.delayMs) || event.delayMs < 0 || event.delayMs > 4095) {
+    throw new RangeError(`M802 macro delay ${event.delayMs} ms is out of range (0–4095).`);
+  }
+  if (!Number.isInteger(event.code) || event.code < 0 || event.code > 255) {
+    throw new RangeError(`M802 macro code ${event.code} is out of range (0–255).`);
+  }
+  const b0 = (event.release ? 0x80 : 0x00) | ((event.kind & 0x07) << 4) | ((event.delayMs >> 8) & 0x0f);
+  const b1 = event.delayMs & 0xff;
+  return [b0, b1, event.code];
+}
+
+/**
+ * Splits a macro for `slot` (1–15) into `{ chunk, data }` frames for command
+ * `0x0e`, matching the 25-byte event slice layout (`chunk = (index << 4) | total`).
+ */
+export function kmartMacroChunks(
+  slot: number,
+  events: readonly KmartM802MacroEvent[],
+): Array<{ chunk: number; data: number[] }> {
+  if (!Number.isInteger(slot) || slot < 1 || slot > KMART_M802_MACRO_MAX_SLOTS) {
+    throw new RangeError(`M802 macro slot must be 1–${KMART_M802_MACRO_MAX_SLOTS}.`);
+  }
+  if (events.length > KMART_M802_MACRO_MAX_EVENTS) {
+    throw new RangeError(`M802 supports at most ${KMART_M802_MACRO_MAX_EVENTS} macro events.`);
+  }
+  const raw: number[] = [];
+  for (const event of events) raw.push(...kmartMacroEventBytes(event));
+  const total = Math.max(1, Math.ceil(raw.length / 25));
+  const chunks: Array<{ chunk: number; data: number[] }> = [];
+  for (let index = 0; index < total; index += 1) {
+    chunks.push({
+      chunk: (index << 4) | total,
+      data: [slot, ...raw.slice(index * 25, (index + 1) * 25)],
+    });
+  }
+  return chunks;
 }

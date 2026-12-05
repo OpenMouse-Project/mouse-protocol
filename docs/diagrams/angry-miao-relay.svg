@@ -1,0 +1,79 @@
+<svg viewBox="0 0 960 632" width="960" height="632" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="angry-miao-relay-title angry-miao-relay-desc">
+<title id="angry-miao-relay-title">One mouse command through the 2.4 GHz receiver</title>
+<desc id="angry-miao-relay-desc">The driver selects the mouse with F6 05, waits for F7, sets the length with FE 40, sends the command, waits for F7 again and reads the reply with FC, up to three times, then sends F6 00 if every try failed.</desc>
+<defs>
+<marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#747572"/></marker>
+<marker id="arrow-open" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polyline points="0 0, 8 3, 0 6" fill="none" stroke="#747572" stroke-width="1.2"/></marker>
+<marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#FF5E00"/></marker>
+</defs>
+<text x="40" y="52" fill="#000000" font-size="20" font-weight="700" font-family="'Avenir Next', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif">One mouse command through the 2.4 GHz receiver</text>
+<text x="40" y="72" fill="#747572" font-size="11" font-family="'Avenir Next', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif">Every request is a 64-byte feature report on the receiver. The receiver forwards the command to the mouse.</text>
+
+<!-- 1. Lifelines and the loop fragment -->
+<line x1="200" y1="144" x2="200" y2="552" stroke="rgba(0,0,0,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="480" y1="144" x2="480" y2="552" stroke="rgba(0,0,0,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="760" y1="144" x2="760" y2="552" stroke="rgba(0,0,0,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+<rect x="120" y="168" width="720" height="328" rx="4" fill="rgba(0,0,0,0.02)" stroke="rgba(0,0,0,0.22)" stroke-width="1"/>
+<rect x="120" y="168" width="40" height="16" rx="2" fill="rgba(0,0,0,0.06)" stroke="rgba(0,0,0,0.22)" stroke-width="1"/>
+<text x="140" y="180" fill="#747572" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.12em">LOOP</text>
+<text x="132" y="200" fill="#747572" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" letter-spacing="0.04em">[≤ 3 tries]</text>
+
+<!-- 2. Messages -->
+<line x1="200" y1="224" x2="478" y2="224" stroke="#747572" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="200" y1="256" x2="478" y2="256" stroke="#747572" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="200" y1="288" x2="478" y2="288" stroke="#747572" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="200" y1="320" x2="478" y2="320" stroke="#747572" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="480" y1="352" x2="758" y2="352" stroke="#747572" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="760" y1="384" x2="482" y2="384" stroke="#747572" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+<line x1="200" y1="416" x2="478" y2="416" stroke="#747572" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="200" y1="448" x2="478" y2="448" stroke="#747572" stroke-width="1.2" marker-end="url(#arrow)"/>
+<line x1="480" y1="480" x2="202" y2="480" stroke="#FF5E00" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+<line x1="200" y1="528" x2="478" y2="528" stroke="#747572" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-open)"/>
+
+<!-- 3. Message labels -->
+<text x="340" y="214" fill="#696A67" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">F6 05 MOUSE</text>
+<text x="340" y="246" fill="#696A67" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">F7 SEND-READY</text>
+<text x="340" y="278" fill="#696A67" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">FE 40 LENGTH</text>
+<text x="340" y="310" fill="#696A67" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">COMMAND</text>
+<text x="620" y="342" fill="#696A67" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">2.4 GHZ</text>
+<text x="620" y="374" fill="#696A67" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">REPLY</text>
+<text x="340" y="406" fill="#696A67" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">F7 REPLY-READY</text>
+<text x="340" y="438" fill="#696A67" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">FC READ</text>
+<text x="340" y="470" fill="#BF4700" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">64-BYTE REPLY</text>
+<text x="340" y="518" fill="#696A67" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">F6 00 ON FAIL</text>
+
+<!-- 4. Actors -->
+<rect x="100" y="96" width="200" height="48" rx="6" fill="none" stroke="#000000" stroke-width="1"/>
+<rect x="108" y="102" width="28" height="12" rx="2" fill="none" stroke="rgba(0,0,0,0.30)" stroke-width="0.8" stroke-opacity="0.6"/>
+<text x="122" y="111" fill="#696A67" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">HOST</text>
+<text x="200" y="122" fill="#000000" font-size="12" font-weight="600" font-family="'Avenir Next', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif" text-anchor="middle">OpenMouse driver</text>
+<text x="200" y="138" fill="#747572" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle">AngryMiaoAm30HidClient</text>
+
+<rect x="380" y="96" width="200" height="48" rx="6" fill="rgba(0,0,0,0.03)" stroke="rgba(0,0,0,0.30)" stroke-width="1"/>
+<rect x="388" y="102" width="44" height="12" rx="2" fill="none" stroke="rgba(0,0,0,0.30)" stroke-width="0.8" stroke-opacity="0.6"/>
+<text x="410" y="111" fill="#696A67" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">2.4 GHZ</text>
+<text x="480" y="122" fill="#000000" font-size="12" font-weight="600" font-family="'Avenir Next', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif" text-anchor="middle">Receiver</text>
+<text x="480" y="138" fill="#747572" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle">3151:5007</text>
+
+<rect x="660" y="96" width="200" height="48" rx="6" fill="rgba(0,0,0,0.03)" stroke="rgba(0,0,0,0.30)" stroke-width="1"/>
+<rect x="668" y="102" width="36" height="12" rx="2" fill="none" stroke="rgba(0,0,0,0.30)" stroke-width="0.8" stroke-opacity="0.6"/>
+<text x="686" y="111" fill="#696A67" font-size="7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">MOUSE</text>
+<text x="760" y="122" fill="#000000" font-size="12" font-weight="600" font-family="'Avenir Next', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif" text-anchor="middle">Infinity .100</text>
+<text x="760" y="138" fill="#747572" font-size="9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" text-anchor="middle">AM30</text>
+
+<!-- 5. Legend -->
+<line x1="40" y1="568" x2="920" y2="568" stroke="rgba(0,0,0,0.10)" stroke-width="0.8"/>
+<text x="40" y="588" fill="#696A67" font-size="8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" letter-spacing="0.18em">LEGEND</text>
+<rect x="40" y="600" width="16" height="10" rx="2" fill="none" stroke="#000000" stroke-width="1"/>
+<text x="62" y="608" fill="#747572" font-size="9" font-family="'Avenir Next', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif">OpenMouse code</text>
+<rect x="160" y="600" width="16" height="10" rx="2" fill="rgba(0,0,0,0.03)" stroke="rgba(0,0,0,0.30)" stroke-width="1"/>
+<text x="182" y="608" fill="#747572" font-size="9" font-family="'Avenir Next', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif">Hardware</text>
+<line x1="260" y1="605" x2="284" y2="605" stroke="#747572" stroke-width="1.2" marker-end="url(#arrow)"/>
+<text x="292" y="608" fill="#747572" font-size="9" font-family="'Avenir Next', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif">Request</text>
+<line x1="360" y1="605" x2="384" y2="605" stroke="#747572" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+<text x="392" y="608" fill="#747572" font-size="9" font-family="'Avenir Next', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif">Reply</text>
+<line x1="440" y1="605" x2="464" y2="605" stroke="#747572" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-open)"/>
+<text x="472" y="608" fill="#747572" font-size="9" font-family="'Avenir Next', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif">Sent without waiting</text>
+<line x1="600" y1="605" x2="624" y2="605" stroke="#FF5E00" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+<text x="632" y="608" fill="#747572" font-size="9" font-family="'Avenir Next', -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif">Reply the driver returns</text>
+</svg>

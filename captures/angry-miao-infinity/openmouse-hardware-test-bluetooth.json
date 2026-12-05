@@ -1,0 +1,146 @@
+{
+  "device": {
+    "present": true,
+    "brand": "Angry Miao",
+    "name": "Angry Miao Infinity .100",
+    "vendorId": 12625,
+    "productId": 16428,
+    "productName": "Angry Miao Infinity .100",
+    "transport": "webhid",
+    "connectionType": "Wireless",
+    "pollingRateHz": 8000,
+    "supportedPollingRates": [
+      125,
+      250,
+      500,
+      1000,
+      2000,
+      4000,
+      8000
+    ],
+    "dpi": 1600,
+    "dpiStages": [
+      400,
+      800,
+      1200,
+      1600,
+      3200,
+      6400,
+      10000,
+      30000
+    ],
+    "activeDpiStage": 3,
+    "batteryPercent": 78,
+    "batteryState": "Discharging",
+    "firmware": [
+      "Mouse SoC 0x0318",
+      "PixArt PAW3950"
+    ],
+    "liftOffDistance": "Medium",
+    "driverFamily": "angry-miao",
+    "deviceMode": null,
+    "collectionsSummary": "interfaces 0x0001:0x0006, 0x000C:0x0001, 0x0001:0x0080, 0x0001:0x0002, 0xFF55:0x0202",
+    "signalStrength": null,
+    "receiverOnline": null,
+    "receiverRfId": null,
+    "pairingInProgress": false
+  },
+  "results": [
+    {
+      "key": "connection",
+      "label": "Device connected",
+      "status": "pass",
+      "detail": "Connected through WebHID"
+    },
+    {
+      "key": "interface",
+      "label": "Control interface",
+      "status": "pass",
+      "detail": "interfaces 0x0001:0x0006, 0x000C:0x0001, 0x0001:0x0080, 0x0001:0x0002, 0xFF55:0x0202"
+    },
+    {
+      "key": "identity",
+      "label": "Device identity",
+      "status": "pass",
+      "detail": "Angry Miao Angry Miao Infinity .100"
+    },
+    {
+      "key": "driver",
+      "label": "Driver identification",
+      "status": "pass",
+      "detail": "Angry Miao angry-miao"
+    },
+    {
+      "key": "dpi",
+      "label": "DPI read-back",
+      "status": "pass",
+      "detail": "1,600 DPI"
+    },
+    {
+      "key": "pollingRead",
+      "label": "Polling rate read-back",
+      "status": "pass",
+      "detail": "8000 Hz"
+    },
+    {
+      "key": "battery",
+      "label": "Battery read-back",
+      "status": "pass",
+      "detail": "78%"
+    },
+    {
+      "key": "firmware",
+      "label": "Firmware read-back",
+      "status": "pass",
+      "detail": "Mouse SoC 0x0318, PixArt PAW3950"
+    },
+    {
+      "key": "liftOff",
+      "label": "Lift-off read-back",
+      "status": "pass",
+      "detail": "Medium"
+    },
+    {
+      "key": "dpiStages",
+      "label": "DPI stages read-back",
+      "status": "pass",
+      "detail": "400, 800, 1,200, 1,600, 3,200, 6,400, 10,000, 30,000 DPI"
+    },
+    {
+      "key": "link",
+      "label": "Wireless link (receiver)",
+      "status": "pass",
+      "detail": "driver read the wireless connection over the RF link"
+    },
+    {
+      "key": "flashRead",
+      "label": "Flash / EEPROM read-back",
+      "status": "pass",
+      "detail": "decoded fields are in range (dpi, polling, lift-off, battery, dpi stages)"
+    },
+    {
+      "key": "sampling",
+      "label": "Polling rate sampling",
+      "status": "skip",
+      "detail": "Not enough movement captured (needed ≥ 40 samples) — inconclusive."
+    },
+    {
+      "key": "flashWrite",
+      "label": "Flash write round-trip",
+      "status": "pass",
+      "detail": "wrote 800 DPI → read back → restored 1,600 DPI · wrote 4,000 Hz → read back → restored 8,000 Hz · wrote Low → read back → restored Medium"
+    }
+  ],
+  "verdict": "pass",
+  "durationMs": 19573.600000023842,
+  "runAt": "2026-12-03T06:39:20.516Z",
+  "build": "BETA · v2.0.1471",
+  "supportedPage": {
+    "listed": false,
+    "status": null,
+    "label": null,
+    "matchedBy": null,
+    "pageModel": null,
+    "detail": "not listed on the supported-devices page"
+  }
+}
