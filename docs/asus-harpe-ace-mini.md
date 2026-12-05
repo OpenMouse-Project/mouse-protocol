@@ -38,7 +38,7 @@ showing none.
 
 ## Verification status
 
-Every value in this document was measured on hardware during bring-up, between
+Everything marked [verified] was measured on hardware during bring-up, between
 2026-11-30 and 2026-12-04, over both paths. The driver was **not** re-verified on
 hardware after the branch merged upstream `main`; that merge does not touch the
 wire. `payload()` and the input-report listener are unchanged from the version
@@ -46,13 +46,16 @@ these notes describe, and the `FF AA` retry under *Sleep and refusals* was added
 during bring-up, before the merge. Automated coverage, not a second hardware
 pass, is what guards the merged code.
 
+One entry does not reach that bar and says so: debounce is [assumed], inherited
+from the Aim Lab layout because the vendor tool never offers it on this model.
+
 ## Read commands [verified]
 
 | Request | Contents | Notes |
 | --- | --- | --- |
 | `12 00` | active profile (byte 10), active DPI stage (byte 11), firmware (14-16) | |
 | `12 03` | lighting: mode (byte 4), brightness (5), colour (6-8) | |
-| `12 04 00` | polling (12), debounce (14), angle snapping (16), angle tuning (18-19) | offsets assume 4 DPI stages: `4 + stages * 2 + field` |
+| `12 04 00` | polling (12), angle snapping (16), angle tuning (18-19); byte 14 is the inherited debounce slot | offsets assume 4 DPI stages: `4 + stages * 2 + field` |
 | `12 04 02` | DPI values, X at `4 + i * 4`, Y at `6 + i * 4` | |
 | `12 06` | lift-off distance (byte 7) and sensor block | |
 | `12 07` | battery (4), voltage (7-8), charging (9), power config (4-11) | |
@@ -80,19 +83,25 @@ battery `0x06`, off `0xF0`. `0x03` is unused by this firmware. Brightness is
 
 ### Performance [verified]
 
-The field selector is fixed: polling `04`, debounce `05`, angle snapping `06`.
-Angle tuning uses `0x0b` and is the only signed value here.
+The field selector is fixed: polling `04`, angle snapping `06`. Angle tuning
+uses `0x0b` and is the only signed value here.
 
 ```
 51 31 <stage> 00 <dpi LE16> <colour>         DPI stage value
 51 31 09 00 <stage+1>                        active stage
 51 31 04 00 <rate index>                     polling
-51 31 05 00 <ms/4-1>                         debounce
 51 31 06 00 <0|1>                            angle snapping
 51 31 0b 00 <int16 LE>                       angle tuning
 ```
 
 All of these are read back through `12 04` and survive a reconnect.
+
+Debounce (`51 31 05`, settings-block byte 14) is **[assumed]**. The vendor tool
+offers no debounce control for this model and its performance reset never writes
+the field, so nothing here was exercised; the selector and the offset come from
+the Aim Lab layout this model inherits. The decoder still returns a value when
+that byte holds `0x02`-`0x07` and `null` otherwise, which is why the absence of
+the setting does not produce a wrong number.
 
 ### Power [verified]
 
@@ -132,7 +141,7 @@ One button per frame. Ids:
 | Forward | `0x01E5` | yes |
 | Scroll up | `0x01E8` | yes |
 | Scroll down | `0x01E9` | yes |
-| Bottom DPI switch | `0x01E6` | yes |
+| Bottom DPI switch | `0x01E6` | yes; not listed in the vendor UI |
 
 Actions are the same numeric space: `0x01E3` double click, `0x01E4`/`0x01E5`
 backward/forward, `0x01E6` DPI switch, `0x01E7` sniper, `0x01E8`/`0x01E9` scroll,
@@ -140,6 +149,11 @@ backward/forward, `0x01E6` DPI switch, `0x01E7` sniper, `0x01E8`/`0x01E9` scroll
 `0x00xx` with the low byte as the HID usage (`A` = `0x0004`); multimedia uses
 `0x00F0`-`0x00F6` (play/pause, stop, previous, next, mute, volume down, volume
 up). "Restore default" writes `button == action` for every button.
+
+The vendor's own reset writes only the seven buttons it shows; ours adds the
+bottom DPI switch so all eight return to their identity action. That eighth frame
+is an addition, not a captured behaviour: the vendor tool has no row for that
+button and therefore no default to restore.
 
 **This frame carries a single usage and no modifier byte.** A button sends one
 key, never a combination. The vendor tool records `Ctrl+C` and friends through a
@@ -150,6 +164,10 @@ row, the numeric keypad, `PrtSc`/`ScrLk`/`Pause` and the navigation cluster. Tha
 rules out a fixed-function firmware table, so punctuation and function keys are
 storable usages rather than indexes into a preset list. Punctuation remaps were
 bound and observed to type the right character.
+
+The bottom DPI switch is the one button the vendor UI does not offer, and the
+only one with no mirrored default to copy. Its id comes from the action enum; it
+takes the same `51 21` frame as the other seven.
 
 **The mapping cannot be read back.** Neither the vendor tool nor Armoury Crate
 issues a read for it: on page load they push their own cached mapping to the
@@ -230,12 +248,14 @@ captured byte sequences, plus the button-reset default order.
 
 Hardware coverage is finer on some axes and coarser on others:
 
-- Every setting above was exercised on both the wired and the receiver path
-  during bring-up.
-- Button remaps were verified by action class (mouse actions, multimedia, a
-  keyboard letter, and punctuation), not by enumerating every button/action pair.
-  The forward button was the usual test position; the other six were exercised
-  with default, disabled and identity targets.
+- Every setting above except debounce was exercised on both the wired and the
+  receiver path during bring-up.
+- Button coverage has two axes and they were not crossed. By button: every
+  assignable button except scroll up and scroll down was given at least one
+  remap. By action: each class (mouse action, multimedia, a keyboard letter,
+  punctuation) was exercised on some button. The full button-by-action grid was
+  not walked, because the frame carries a single 16-bit value and nothing about
+  the button changes how that value is encoded.
 - The Omni simulator in the consuming repository models the wired path only
   (report 0, 64 bytes). The receiver path is covered by hardware, not by
   simulation.
