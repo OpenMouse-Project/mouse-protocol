@@ -231,6 +231,10 @@
       "types": "./dist/glorious-core2/index.d.ts",
       "import": "./dist/glorious-core2/index.js"
     },
+    "./glorious-model-i": {
+      "types": "./dist/glorious-model-i/index.d.ts",
+      "import": "./dist/glorious-model-i/index.js"
+    },
     "./ksnake": {
       "types": "./dist/ksnake/index.d.ts",
       "import": "./dist/ksnake/index.js"

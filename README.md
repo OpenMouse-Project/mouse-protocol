@@ -65,7 +65,8 @@ checklist.
 | G-Wolves | `@openmouse/protocol/gwolves` |
 | GearHub (AJAZZ / Attack Shark / Lingbao) | `@openmouse/protocol/gearhub` |
 | Glorious | `@openmouse/protocol/glorious` |
-| Glorious classic (Model O/D/I, Series One Pro) | `@openmouse/protocol/glorious-classic` |
+| Glorious classic (Model O/D, Series One Pro) | `@openmouse/protocol/glorious-classic` |
+| Glorious Model I (original, wired) | `@openmouse/protocol/glorious-model-i` |
 | Glorious core2 (O2/D2 Pro 4K/8K) | `@openmouse/protocol/glorious-core2` |
 | Hitscan (Hyperlight web control / native Utility) | `@openmouse/protocol/hitscan` |
 | HyperX | `@openmouse/protocol/hyperx` |
@@ -93,6 +94,7 @@ checklist.
 | SteelSeries Rival 3 (Gen 1) | `@openmouse/protocol/steelseries` |
 | Teevolution | `@openmouse/protocol/teevolution` |
 | VGN | `@openmouse/protocol/vgn` |
+| VAXEE / ZYGEN | `@openmouse/protocol/vaxee` |
 | WALLHACK | `@openmouse/protocol/wallhack` |
 | WLMouse | `@openmouse/protocol/wlmouse` |
 | Wooting | `@openmouse/protocol/wooting` |
@@ -144,6 +146,12 @@ polling, lift-off and debounce writes have not. See
 [docs/glorious-series-one-pro.md](docs/glorious-series-one-pro.md) for those
 replies and the resident Compx bootloader protocol (entry, read-back,
 erase/program behavior).
+
+The original wired Glorious Model I (`22d4:1503`) has its own driver. Polling
+rate, debounce, lift-off distance, the DPI stage table, lighting and profile
+selection were written, read back and restored on hardware. See
+[docs/glorious-model-i.md](docs/glorious-model-i.md) for the protocol and the
+firmware's write behaviour.
 
 ASUS ROG Harpe Ace Mini (`0b05:1b63` wired, `0b05:1b65` over the bundled Omni
 receiver) adds button remapping, surface calibration, power settings and a
