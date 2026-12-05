@@ -96,12 +96,14 @@ uses `0x0b` and is the only signed value here.
 
 All of these are read back through `12 04` and survive a reconnect.
 
-Debounce (`51 31 05`, settings-block byte 14) is **[assumed]**. The vendor tool
-offers no debounce control for this model and its performance reset never writes
-the field, so nothing here was exercised; the selector and the offset come from
-the Aim Lab layout this model inherits. The decoder still returns a value when
-that byte holds `0x02`-`0x07` and `null` otherwise, which is why the absence of
-the setting does not produce a wrong number.
+### Debounce [assumed]
+
+`51 31 05 00 <ms/4-1>`, read back at settings-block byte 14, is the layout this
+model inherits from the Aim Lab entry. Nothing exercised it here: Gear Link
+offers no debounce control on this model and its performance reset never writes
+the field. The decoder still returns a value when that byte holds `0x02`-`0x07`
+and `null` otherwise, so a byte that means something else at that offset does
+not turn into a debounce time.
 
 ### Power [verified]
 
