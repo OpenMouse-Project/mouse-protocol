@@ -3,7 +3,7 @@ import test from "node:test";
 import { VaxeeHidClient } from "./hid.ts";
 import { VAXEE_COMMAND, VAXEE_REPORT_ID } from "@openmouse/protocol/vaxee";
 
-function device(productId = 0x2002, options: { ignoreWrites?: boolean; standardMode?: boolean; mousePid?: number; batterySteps?: number; dpiStages?: number[]; activeStage?: number } = {}) {
+function device(productId = 0x2002, options: { ignoreWrites?: boolean; standardMode?: boolean; mousePid?: number; batterySteps?: number; dpiStages?: number[]; activeStage?: number; staleDpiStageOnce?: number } = {}) {
   let rateCode = 2;
   let lod = 1;
   const targetPid = options.mousePid ?? 0x1011;
@@ -11,6 +11,7 @@ function device(productId = 0x2002, options: { ignoreWrites?: boolean; standardM
   const dpiStages = [...(options.dpiStages ?? [800, 800, 800, 800])];
   let activeStage = options.activeStage ?? 0;
   let pending: Uint8Array | null = null;
+  let staleDpiStage = options.staleDpiStageOnce ?? null;
   const writes: Uint8Array[] = [];
   const hid = {
     vendorId: 0x3057,
@@ -54,6 +55,10 @@ function device(productId = 0x2002, options: { ignoreWrites?: boolean; standardM
         : command === VAXEE_COMMAND.battery ? [batterySteps]
         : command === VAXEE_COMMAND.charging ? [0]
         : command === VAXEE_COMMAND.firmware ? [1, 2] : [1];
+      if (command === VAXEE_COMMAND.dpiValue && requestedStage === staleDpiStage) {
+        staleDpiStage = null;
+        data[0] = requestedStage - 1;
+      }
       // Windows WebHID keeps the report ID at byte 0. Read replies carry type
       // 0x01 followed by the payload length; write acks carry 0x03 0x01 0x01.
       if (pending[2] === 1) reply.set([0x0e, 0xa5, command, 1, data.length, ...data]);
@@ -114,6 +119,28 @@ test("VAXEE retries a reply that answers another command", async () => {
   assert.equal(status.dpi, 800);
 });
 
+test("VAXEE retries a DPI reply that answers the previous stage", async () => {
+  const { hid } = device(0x2001, {
+    mousePid: 0x1010,
+    dpiStages: [400, 800, 1600, 3200], activeStage: 2,
+    staleDpiStageOnce: 2,
+  });
+  const status = await new VaxeeHidClient(hid).readStatus();
+  assert.deepEqual(status.dpiStages, [400, 800, 1600, 3200]);
+  assert.equal(status.dpi, 1600);
+  assert.equal(status.activeDpiStage, 2);
+});
+
+test("VAXEE retries a stale DPI read-back after a stage write", async () => {
+  const { hid } = device(0x2001, {
+    mousePid: 0x1010,
+    dpiStages: [400, 800, 1600, 3200], activeStage: 2,
+    staleDpiStageOnce: 3,
+  });
+  const client = new VaxeeHidClient(hid);
+  assert.equal(await client.setDpiStageValue(2, 2000), 2000);
+});
+
 test("VAXEE reselects the active stage after a DPI write", async () => {
   const { hid, writes } = device(0x2001, {
     mousePid: 0x1010,
@@ -158,6 +185,6 @@ test("VAXEE exposes the four DPI stages and writes them", async () => {
 
   assert.equal(await client.setDpi(1200), 1200);
   assert.equal((await client.readStatus()).dpi, 1200);
-  await assert.rejects(() => client.setDpiStageValue(4, 800), RangeError);
-  await assert.rejects(() => client.setActiveDpiStage(-1), RangeError);
+  await assert.rejects(() => client.setDpiStageValue(4, 800), /between 0 and 3/);
+  await assert.rejects(() => client.setActiveDpiStage(-1), /between 0 and 3/);
 });

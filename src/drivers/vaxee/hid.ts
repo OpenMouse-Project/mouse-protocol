@@ -19,7 +19,7 @@ function assertDpi(dpi: number): void {
 
 function assertStage(stage: number): void {
   if (!Number.isInteger(stage) || stage < 0 || stage >= VAXEE_DPI_STAGE_COUNT) {
-    throw new RangeError(`VAXEE DPI stage must be between 1 and ${VAXEE_DPI_STAGE_COUNT}.`);
+    throw new RangeError(`VAXEE DPI stage must be between 0 and ${VAXEE_DPI_STAGE_COUNT - 1}.`);
   }
 }
 
@@ -79,8 +79,9 @@ export class VaxeeHidClient {
       }
       const dpiStages: number[] = [];
       for (let stage = 1; stage <= VAXEE_DPI_STAGE_COUNT; stage += 1) {
-        const reply = await this.exchange(VAXEE_COMMAND.dpiValue, 3, [stage], 3);
-        if (reply[0] !== stage) throw new Error(`Invalid VAXEE DPI stage ${reply[0]}.`);
+        const reply = await this.exchange(VAXEE_COMMAND.dpiValue, 3, [stage], 3, (data) => {
+          if (data[0] !== stage) throw new Error(`Invalid VAXEE DPI stage ${data[0]}.`);
+        });
         dpiStages.push(reply[1]! | (reply[2]! << 8));
       }
       const activeDpiStage = activeStage - 1;
@@ -190,21 +191,30 @@ export class VaxeeHidClient {
     if (active === stage + 1) {
       await this.write(VAXEE_COMMAND.dpiStage, 1, [stage + 1]);
     }
-    const reply = await this.exchange(VAXEE_COMMAND.dpiValue, 3, [stage + 1], 3);
-    if (reply[0] !== stage + 1) throw new Error(`Invalid VAXEE DPI stage ${reply[0]}.`);
+    const reply = await this.exchange(VAXEE_COMMAND.dpiValue, 3, [stage + 1], 3, (data) => {
+      if (data[0] !== stage + 1) throw new Error(`Invalid VAXEE DPI stage ${data[0]}.`);
+    });
     const confirmed = reply[1]! | (reply[2]! << 8);
     if (confirmed !== dpi) throw new Error("VAXEE DPI write did not persist.");
     return confirmed;
   }
 
-  private async exchange(command: number, length: number, values: number[], responseLength: number): Promise<Uint8Array> {
+  private async exchange(
+    command: number,
+    length: number,
+    values: number[],
+    responseLength: number,
+    validate?: (data: Uint8Array) => void,
+  ): Promise<Uint8Array> {
     await this.open();
     let lastError: unknown;
     for (let attempt = 0; attempt < READ_ATTEMPTS; attempt += 1) {
       await this.device.sendFeatureReport(VAXEE_REPORT_ID, new Uint8Array(vaxeeRequest(command, length, values)).buffer);
       await new Promise<void>((resolve) => setTimeout(resolve, PAUSE_MS));
       try {
-        return vaxeeReplyData(await this.device.receiveFeatureReport(VAXEE_REPORT_ID), command, responseLength);
+        const data = vaxeeReplyData(await this.device.receiveFeatureReport(VAXEE_REPORT_ID), command, responseLength);
+        validate?.(data);
+        return data;
       } catch (error) {
         lastError = error;
         if (attempt + 1 < READ_ATTEMPTS) {
