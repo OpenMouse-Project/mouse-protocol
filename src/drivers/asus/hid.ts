@@ -735,10 +735,15 @@ export class AsusHidClient {
       throw new Error(`The ${this.model.name} has no button assignments.`);
     }
 
-    for (const button of ASUS_BUTTON_RESET_ORDER) {
-      await this.exchange(asusSetButtonMappingRequest(button, { type: "default" }), 6);
-    }
-    await this.save();
+    // One task for the whole sequence. A profile switch queued between two of
+    // these writes would land half the reset on one profile and the rest on
+    // another, and the caller would never see it: every write is acknowledged.
+    await this.run(async () => {
+      for (const button of ASUS_BUTTON_RESET_ORDER) {
+        await this.exchangeUnqueued(asusSetButtonMappingRequest(button, { type: "default" }), 6);
+      }
+      await this.saveUnqueued();
+    });
   }
 
   /**

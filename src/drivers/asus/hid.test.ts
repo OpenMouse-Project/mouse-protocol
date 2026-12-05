@@ -1098,6 +1098,27 @@ test("reset writes the official seven buttons plus the DPI switch, then saves on
   assert.deepEqual(fake.sent.at(-1)?.slice(0, 2), new Uint8Array([0x50, 0x03]));
 });
 
+test("a remap cannot land in the middle of the reset sequence", async () => {
+  const { fake, client } = connect(0x1b63);
+
+  // The reset is eight writes and one save on whichever profile is current. If
+  // another write queues between two of them it persists on that profile, so the
+  // caller ends up half-reset with no error to show for it.
+  await Promise.all([
+    client.resetButtonBindings(),
+    client.setButtonBinding("right", { type: "disabled" }),
+  ]);
+
+  const isResetWrite = (frame: Uint8Array) =>
+    frame[0] === 0x51 &&
+    frame[1] === 0x21 &&
+    (frame[6] | (frame[7] << 8)) === (frame[4] | (frame[5] << 8));
+  const firstSave = fake.sent.findIndex((frame) => frame[0] === 0x50 && frame[1] === 0x03);
+  assert.ok(firstSave > 0, "the reset never saved");
+  const writtenBeforeSaving = fake.sent.slice(0, firstSave).filter(isResetWrite).length;
+  assert.equal(writtenBeforeSaving, 8, "the reset was split by another write");
+});
+
 test("factory reset sends 50 04, restores the preset surface, then saves twice", async () => {
   const { fake, client } = connect(0x1b63);
 
