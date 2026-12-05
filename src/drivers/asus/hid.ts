@@ -82,9 +82,8 @@ const UNPAIR_TIMEOUT_MS = 10_000;
 const SURFACE_CALIBRATION_TIMEOUT_MS = 30_000;
 
 /**
- * After a calibration attempt times out, wait this long for a late reply to
- * arrive while nothing else is listening. Without it, a reply to the timed-out
- * attempt can be picked up as the retry's sample and misread as a failure.
+ * Before a calibration run, wait for this much silence so a late reply to an
+ * earlier timed-out run is dropped instead of being read as the new sample.
  */
 const SURFACE_CALIBRATION_DRAIN_MS = 200;
 
@@ -129,7 +128,6 @@ const ASUS_WAKE_RETRY_MS = 40;
 class AsusSleepError extends Error {}
 
 /** No reply arrived before the command's timeout. */
-class AsusTimeoutError extends Error {}
 
 function hexByte(value: number): string {
   return value.toString(16).padStart(2, "0");
@@ -287,7 +285,7 @@ export class AsusHidClient {
 
       const timer = setTimeout(() => {
         this.device.removeEventListener("inputreport", listener);
-        reject(new AsusTimeoutError(`${this.label} did not answer the HID request.`));
+        reject(new Error(`${this.label} did not answer the HID request.`));
       }, timeoutMs);
 
       this.device.addEventListener("inputreport", listener);
@@ -585,61 +583,59 @@ export class AsusHidClient {
    * while the user moves the mouse and only replies once it has enough data;
    * `save()` then commits the result. At offset 6 (the seventh byte) the reply
    * is `01` on a usable sample and `fa` when the firmware did not collect
-   * enough movement. Gear
-   * Link retries that once and never saves the failed sample, so this does the
-   * same instead of persisting a run the firmware rejected.
+   * enough movement. Gear Link retries a failed sample once and never saves
+   * it, so this does the same. A timeout is not retried: the reply carries no
+   * request id, so a late answer could not be told apart from the retry's own
+   * sample. Lift-off is set to Low for the run, as Gear Link does, and the
+   * user's setting is restored afterwards.
    */
   async calibrateSurface(): Promise<Uint8Array> {
     if (!this.model.surfaceCalibration) {
       throw new Error(`The ${this.model.name} has no surface calibration.`);
     }
 
-    // One task from the lift-off write to the commit. A LOD write arriving
-    // between the preparation and the sample would change the sensor state the
-    // sample is taken in, so the verified Low would no longer describe it.
+    // One task from the drain to the restored lift-off. A write landing in the
+    // middle would change the sensor state the sample is taken in, and a
+    // profile switch would move the saved result onto another profile.
     return this.run(async () => {
-      // Gear Link writes Low lift-off before every manual run, so start from the
-      // same sensor state instead of whatever LOD the user had selected.
-      if (this.model.liftOff) await this.setLiftOffDistanceUnqueued("Low");
+      await this.drainInputUnqueued(SURFACE_CALIBRATION_DRAIN_MS, this.mouseReportId);
 
-      // A timed-out attempt can still answer later; drain the channel before the
-      // retry so that frame is dropped instead of being read as the new sample.
-      let timedOut = false;
+      const previousLiftOff = this.model.liftOff
+        ? asusDecodeLiftOffDistance(await this.exchangeUnqueued(asusReadLiftOffRequest(), 2))
+        : null;
+      if (previousLiftOff) await this.setLiftOffDistanceUnqueued("Low");
 
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (timedOut) await this.drainInputUnqueued(SURFACE_CALIBRATION_DRAIN_MS, this.mouseReportId);
-        timedOut = false;
-
-        let response: Uint8Array;
-        try {
-          response = await this.exchangeUnqueued(
-            asusStartSurfaceCalibrationRequest(),
-            5,
-            this.mouseReportId,
-            SURFACE_CALIBRATION_TIMEOUT_MS,
-          );
-        } catch (error) {
-          if (error instanceof AsusTimeoutError && attempt === 0) {
-            timedOut = true;
-            continue;
-          }
-          throw error;
-        }
-
-        if (response[6] === 0x01) {
-          try {
-            await this.saveUnqueued();
-          } catch {
-            // The sample is good but the firmware never confirmed the save, so
-            // do not report this as a sampling failure.
-            throw new Error(`${this.model.name} sampled the surface but could not save the calibration.`);
-          }
-          return response;
-        }
+      try {
+        return await this.sampleSurfaceUnqueued();
+      } finally {
+        if (previousLiftOff && previousLiftOff !== "Low") await this.setLiftOffDistanceUnqueued(previousLiftOff);
       }
-
-      throw new Error(`${this.model.name} did not complete surface calibration. Keep moving the mouse and try again.`);
     });
+  }
+
+  /** Both sampling attempts. Only for callers already inside `run()`. */
+  private async sampleSurfaceUnqueued(): Promise<Uint8Array> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await this.exchangeUnqueued(
+        asusStartSurfaceCalibrationRequest(),
+        5,
+        this.mouseReportId,
+        SURFACE_CALIBRATION_TIMEOUT_MS,
+      );
+
+      if (response[6] === 0x01) {
+        try {
+          await this.saveUnqueued();
+        } catch {
+          // The sample is good but the firmware never confirmed the save, so
+          // do not report this as a sampling failure.
+          throw new Error(`${this.model.name} sampled the surface but could not save the calibration.`);
+        }
+        return response;
+      }
+    }
+
+    throw new Error(`${this.model.name} did not complete surface calibration. Keep moving the mouse and try again.`);
   }
 
   async setLiftOffDistance(value: "Low" | "Medium" | "High"): Promise<AsusLiftOffDistance> {

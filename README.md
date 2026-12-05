@@ -19,17 +19,6 @@ import {
 } from "@openmouse/protocol/drivers";
 ```
 
-## Interoperability
-
-This package is an independent, unofficial implementation for interoperability
-with supported hardware. It is not affiliated with, endorsed by, or sponsored
-by any manufacturer. Vendor protocols are implemented from public HID captures
-and observable device behavior. No vendor firmware is distributed, and no
-signature or authentication check is bypassed.
-
-Product names and marks belong to their respective owners and are used only to
-identify compatible devices.
-
 ## Development
 
 ```sh
@@ -147,12 +136,6 @@ polling, lift-off and debounce writes have not. See
 replies and the resident Compx bootloader protocol (entry, read-back,
 erase/program behavior).
 
-The original wired Glorious Model I (`22d4:1503`) has its own driver. Polling
-rate, debounce, lift-off distance, the DPI stage table, lighting and profile
-selection were written, read back and restored on hardware. See
-[docs/glorious-model-i.md](docs/glorious-model-i.md) for the protocol and the
-firmware's write behaviour.
-
 ASUS ROG Harpe Ace Mini (`0b05:1b63` wired, `0b05:1b65` over the bundled Omni
 receiver) adds button remapping, surface calibration, power settings and a
 factory reset to the ASUS driver, and marks both product ids verified after a
@@ -163,3 +146,9 @@ entry does not claim it. The bottom DPI button is absent from the vendor's own
 list; its action comes from the firmware action enum and is the only mapping
 inferred rather than observed. See
 [docs/asus-harpe-ace-mini.md](docs/asus-harpe-ace-mini.md) for the frames.
+
+The original wired Glorious Model I (`22d4:1503`) has its own driver. Polling
+rate, debounce, lift-off distance, the DPI stage table, lighting and profile
+selection were written, read back and restored on hardware. See
+[docs/glorious-model-i.md](docs/glorious-model-i.md) for the protocol and the
+firmware's write behaviour.
