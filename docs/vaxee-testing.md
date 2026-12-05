@@ -6,7 +6,7 @@ The site advertises USB VID `3057`, the `FF05:0001` control collection, feature 
 
 A receiver can answer the previous request when another application is polling the same collection. The Control Center retries a failed read; the driver does the same with a short pause before resending.
 
-OpenMouse exposes all four DPI stages, the active stage, polling rate, battery, and lift-off distance. DPI stage values, the active stage, polling, and LOD writes are followed by a read-back. The driver limits DPI writes to the common 100–26,000 range in steps of 50 and limits the polling choices to rates the current wired or receiver path can safely use. VAXEE's newer 3954 models expose additional DPI and 8 kHz options, while the Control Center also supports tracking modes, trajectory, click latency, profiles, and key remapping. Those need model-specific verification before they are exposed here.
+OpenMouse exposes all four DPI stages, the active stage, polling rate, battery, lift-off distance, click latency, Motion Sync, Competitive/Standard tracking mode, and trajectory. DPI stage values, the active stage, polling, LOD, click latency, Motion Sync, tracking mode, and trajectory writes are followed by a read-back. The driver limits DPI writes to the common 100–26,000 range in steps of 50 and limits the polling choices to rates the current wired or receiver path can safely use. VAXEE's newer 3954 models expose additional DPI and 8 kHz options, while the Control Center also supports click-latency presets, profiles, and key remapping. Those need model-specific verification before they are exposed here.
 
 No model or connection path had been exercised on physical hardware when the driver was added. To validate one, record the mouse and receiver USB IDs, firmware versions, control-collection descriptor, and sanitized replies for commands `01`, `02`, `04`, `07`, `09`, `0A`, `0B`, and `10`. Test read-back after each setting change and note which writes persist after reconnection. The receiver may report a mouse PID distinct from its own USB PID. Avoid sharing device serial numbers or raw captures with personal data.
 
@@ -17,7 +17,8 @@ A VAXEE E1 Wireless (mouse PID `0x1010`) behind the VXD02 4K receiver
 WebHID. The official Control Center and the driver both report four enabled
 stages: 400 / 800 / 800 / 3,200 DPI, with stage 3 active at 800 DPI and
 1,000 Hz polling. The mouse reported firmware `0x0059`, low LOD, tracking mode
-1, and a battery level of 7 steps (35%) while discharging.
+1 (Competitive, Motion Sync off), trajectory 0 (Smooth), click latency 0 ms,
+and a battery level of 7 steps (35%) while discharging.
 
 Measured replies (report ID included):
 
@@ -29,11 +30,14 @@ DPI stage 1  0E A5 04 01 03 01 90 01   (400 DPI)
 DPI stage 2  0E A5 04 01 03 02 20 03   (800 DPI)
 DPI stage 3  0E A5 04 01 03 03 20 03   (800 DPI)
 DPI stage 4  0E A5 04 01 03 04 80 0C   (3,200 DPI)
-polling      0E A5 07 01 01 02
-LOD          0E A5 09 01 01 01
-battery      0E A5 0B 01 01 07
-charging     0E A5 10 01 01 00
-firmware     0E A5 01 01 02 59 00
+click       0E A5 05 01 01 05           (index 5 = 0 ms)
+tracking    0E A5 08 01 01 01           (Competitive, Motion Sync off)
+trajectory  0E A5 13 01 01 00           (Smooth)
+polling     0E A5 07 01 01 02
+LOD         0E A5 09 01 01 01
+battery     0E A5 0B 01 01 07
+charging    0E A5 10 01 01 00
+firmware    0E A5 01 01 02 59 00
 ```
 
 A stage write is acknowledged with `0E A5 04 03 01 01` and read back as
@@ -41,5 +45,8 @@ A stage write is acknowledged with `0E A5 04 03 01 01` and read back as
 active one, the driver selects that stage again with a `0x02` write so the
 firmware applies the new DPI to the sensor; the Control Center does the same.
 Stage 3 was written to 800 DPI and read back as
-`0E A5 04 01 03 03 20 03`; polling and LOD writes were also acknowledged and
-read back. Persistence across a power cycle has not been tested.
+`0E A5 04 01 03 03 20 03`. Click latency 2 ms (index 1),
+Motion Sync on (value 3), Standard mode (value 2), and Stable trajectory
+(value 1) were also written and read back, then restored. Polling and LOD
+writes were acknowledged and read back. Persistence across a power cycle has
+not been tested.

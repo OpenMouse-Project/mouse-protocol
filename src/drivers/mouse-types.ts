@@ -567,6 +567,8 @@ export interface MouseStatus {
   /** How many Nape onboard layers VIA reported. Undefined when unread. */
   napeLayerCount?: number;
   performanceMode?: boolean | null;
+  /** VAXEE 0x13 trajectory mode: Smooth is the default, Stable is the alternative. */
+  trackingTrajectory?: "Smooth" | "Stable" | null;
   /**
    * Long-range / far-distance radio mode: trades battery for link range on
    * receivers that offer it (ATK calls it Ultra Long Range).
