@@ -1099,3 +1099,15 @@ test("reports the remap vocabulary only on models that accept it", async () => {
   const gladius = await connect(0x1845).client.readStatus();
   assert.equal(gladius.asusButtons, null);
 });
+
+test("reports the profile reset command only on models that accept it", async () => {
+  const mini = await connect(0x1b63).client.readStatus();
+  assert.equal(mini.asusFactoryReset, true);
+  const omni = await connect(0x1b65).client.readStatus();
+  assert.equal(omni.asusFactoryReset, true);
+
+  // The Gladius II shares the client class and the per-profile writes, so the
+  // panel must not read "has a client" as "accepts 50 04 + 51 36".
+  const gladius = await connect(0x1845).client.readStatus();
+  assert.equal(gladius.asusFactoryReset, false);
+});

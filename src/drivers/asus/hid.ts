@@ -913,6 +913,9 @@ export class AsusHidClient {
           multimediaActions: ASUS_MULTIMEDIA_ACTIONS,
         }
         : null,
+      // Gear Link's profile panel needs `factoryReset` on top of the per-profile
+      // writes every ASUS model shares, so the app gates the panel on this.
+      asusFactoryReset: model.factoryReset === true,
 
       // Mouse and receiver are separate entities: the card compares each one
       // against its own manifest entry instead of blaming the receiver.

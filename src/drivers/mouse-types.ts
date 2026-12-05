@@ -374,6 +374,12 @@ export interface MouseStatus {
     multimediaActions: readonly AsusMultimediaAction[];
   } | null;
   /**
+   * Firmware accepts Gear Link's "reset every profile" command (`50 04` plus
+   * `51 36`). Separate from `asusButtons`: a model can take button remaps
+   * without exposing the profile write, and the profile panel reads this flag.
+   */
+  asusFactoryReset?: boolean;
+  /**
    * F1 Ultimate sensor sampling-rate mode: 0 Basic, 1 Shard, 2 Shard MAX.
    * Null until read; drivers without the 0x00b5 row leave it undefined.
    */
