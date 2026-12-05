@@ -273,6 +273,8 @@ export interface MouseStatus {
   name: string;
   /** Optional LunaFury controls, populated only after successful device reads. */
   lunafury?: import("../lamzu/lunafury.js").LunaFurySettings;
+  /** Optional WLMouse Beast X V2 / newer-generation controls (LOD mode, BHop, sensor position, dynamic DPI, dongle screen). */
+  wlmouse?: import("../wlmouse/beast-x-v2.js").WLMouseStatusExtension;
   /** Driver-supplied UI policy (optional; keeps control.ts brand-agnostic). */
   ui?: MouseUiHints;
   batteryPercent: number | null;
