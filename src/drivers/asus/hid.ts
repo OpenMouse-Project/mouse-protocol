@@ -235,19 +235,25 @@ export class AsusHidClient {
 
   /** Sends `request` and resolves with the first reply echoing its first `matchLength` bytes. */
   private async exchange(request: Uint8Array, matchLength = 3, reportId = this.mouseReportId, timeoutMs = RESPONSE_TIMEOUT_MS): Promise<Uint8Array> {
-    return this.run(async () => {
-      await this.open();
-      try {
-        return await this.exchangeOnce(request, matchLength, reportId, timeoutMs);
-      } catch (error) {
-        if (!(error instanceof AsusSleepError)) throw error;
-        // The first command after an idle spell is often applied by the firmware but
-        // answered with FF AA while the mouse wakes up. One retry absorbs that; a
-        // second FF AA is a real refusal.
-        await wait(ASUS_WAKE_RETRY_MS);
-        return this.exchangeOnce(request, matchLength, reportId, timeoutMs);
-      }
-    });
+    return this.run(() => this.exchangeUnqueued(request, matchLength, reportId, timeoutMs));
+  }
+
+  /**
+   * The body of `exchange` without the queue. Only for tasks already running
+   * inside `run()`: taking the queue twice would wait on itself.
+   */
+  private async exchangeUnqueued(request: Uint8Array, matchLength = 3, reportId = this.mouseReportId, timeoutMs = RESPONSE_TIMEOUT_MS): Promise<Uint8Array> {
+    await this.open();
+    try {
+      return await this.exchangeOnce(request, matchLength, reportId, timeoutMs);
+    } catch (error) {
+      if (!(error instanceof AsusSleepError)) throw error;
+      // The first command after an idle spell is often applied by the firmware but
+      // answered with FF AA while the mouse wakes up. One retry absorbs that; a
+      // second FF AA is a real refusal.
+      await wait(ASUS_WAKE_RETRY_MS);
+      return this.exchangeOnce(request, matchLength, reportId, timeoutMs);
+    }
   }
 
   private exchangeOnce(request: Uint8Array, matchLength: number, reportId: number, timeoutMs: number): Promise<Uint8Array> {
@@ -362,6 +368,10 @@ export class AsusHidClient {
     await this.exchange(asusSaveRequest(), 2);
   }
 
+  private async saveUnqueued(): Promise<void> {
+    await this.exchangeUnqueued(asusSaveRequest(), 2);
+  }
+
   private async readSettings(): Promise<AsusSettings> {
     const settings = asusDecodeSettings(this.model, await this.exchange(asusReadSettingsRequest()), this.booster);
 
@@ -392,8 +402,9 @@ export class AsusHidClient {
     };
   }
 
-  private async readPowerInfo(): Promise<AsusPowerInfo> {
-    return asusDecodePowerInfo(await this.exchange(asusReadPowerInfoRequest(), 2));
+  /** Only called from inside the `setPowerConfig` task, which already holds the queue. */
+  private async readPowerInfoUnqueued(): Promise<AsusPowerInfo> {
+    return asusDecodePowerInfo(await this.exchangeUnqueued(asusReadPowerInfoRequest(), 2));
   }
 
   private async readLighting(): Promise<MouseLighting[]> {
@@ -649,33 +660,39 @@ export class AsusHidClient {
   /**
    * Writes Gear Link's power page. The firmware keeps one configuration block,
    * so any field left out of `change` keeps the value the mouse reports now.
+   *
+   * One queued task for the whole read-merge-write. Left as three separate
+   * waits, two callers would both start from the same block and the later
+   * write would restore the fields the earlier one had just changed.
    */
   async setPowerConfig(change: Partial<AsusPowerConfig>): Promise<AsusPowerInfo> {
     if (!this.model.powerConfig) {
       throw new Error(`The ${this.model.name} has no power settings.`);
     }
 
-    const current = await this.readPowerInfo();
-    const config: AsusPowerConfig = {
-      sleepMinutes: change.sleepMinutes === undefined ? current.sleepMinutes : change.sleepMinutes,
-      lowBatteryWarning: change.lowBatteryWarning ?? current.lowBatteryWarning,
-      batteryType: change.batteryType ?? current.batteryType,
-      fullChargeEffect: change.fullChargeEffect ?? current.fullChargeEffect,
-    };
+    return this.run(async () => {
+      const current = await this.readPowerInfoUnqueued();
+      const config: AsusPowerConfig = {
+        sleepMinutes: change.sleepMinutes === undefined ? current.sleepMinutes : change.sleepMinutes,
+        lowBatteryWarning: change.lowBatteryWarning ?? current.lowBatteryWarning,
+        batteryType: change.batteryType ?? current.batteryType,
+        fullChargeEffect: change.fullChargeEffect ?? current.fullChargeEffect,
+      };
 
-    await this.exchange(asusSetPowerConfigRequest(config));
-    await this.save();
+      await this.exchangeUnqueued(asusSetPowerConfigRequest(config));
+      await this.saveUnqueued();
 
-    const confirmed = await this.readPowerInfo();
-    if (
-      confirmed.sleepMinutes !== config.sleepMinutes ||
-      confirmed.lowBatteryWarning !== config.lowBatteryWarning ||
-      confirmed.fullChargeEffect !== config.fullChargeEffect
-    ) {
-      throw new Error(`${this.model.name} did not retain the power settings.`);
-    }
+      const confirmed = await this.readPowerInfoUnqueued();
+      if (
+        confirmed.sleepMinutes !== config.sleepMinutes ||
+        confirmed.lowBatteryWarning !== config.lowBatteryWarning ||
+        confirmed.fullChargeEffect !== config.fullChargeEffect
+      ) {
+        throw new Error(`${this.model.name} did not retain the power settings.`);
+      }
 
-    return confirmed;
+      return confirmed;
+    });
   }
 
   /** Hands the LEDs to Aura Sync / Windows Dynamic Lighting (true) or back to the onboard effect (false). */

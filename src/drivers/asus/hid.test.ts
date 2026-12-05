@@ -976,6 +976,24 @@ test("writes, saves and reads the power configuration back", async () => {
   assert.ok(saveIndex > writeIndex, "expected a save after the power write");
 });
 
+test("two concurrent power changes keep each other's fields", async () => {
+  const { fake, client } = connect(0x1b63);
+
+  const [first, second] = await Promise.all([
+    client.setPowerConfig({ sleepMinutes: 5 }),
+    client.setPowerConfig({ lowBatteryWarning: 30 }),
+  ]);
+
+  assert.equal(first.sleepMinutes, 5);
+  // The second change has to start from the block the first one wrote. Read,
+  // merge and write as three separate queue entries would let both start from
+  // the old block, and the later full-block write would restore the old sleep
+  // timeout the first call had just changed.
+  assert.equal(second.sleepMinutes, 5);
+  assert.equal(second.lowBatteryWarning, 30);
+  assert.equal(fake.warningPercent, 30);
+});
+
 test("the power page reports its current settings in the status", async () => {
   const { client } = connect(0x1b63);
   const status = await client.readStatus();
