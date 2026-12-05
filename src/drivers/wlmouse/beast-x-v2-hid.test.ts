@@ -626,3 +626,65 @@ test("review edge cases: 1.3mm LOD maps to Medium, UTF-8 names round-trip, over-
 
   await client.close();
 });
+
+test("merged 64B+512B HIDDevice (Desktop host), 0x02 status byte, and partial LCD read resilience", async () => {
+  stubHidDevices([]);
+  let lastReq = new Uint8Array(64);
+  const sentLengths: number[] = [];
+  const merged = {
+    vendorId: 0x36a7,
+    productId: WLMOUSE_BEAST_X_V2_WIRELESS_PID,
+    productName: "WLmouse Beast X V2 8K",
+    opened: false,
+    collections: [
+      {
+        usagePage: 0xff00,
+        usage: 1,
+        featureReports: [{ reportId: 0, items: [{ reportSize: 8, reportCount: 64 }] }],
+        inputReports: [],
+        outputReports: [],
+        children: [],
+      },
+      {
+        usagePage: 0xff01,
+        usage: 1,
+        featureReports: [{ reportId: 0, items: [{ reportSize: 8, reportCount: 512 }] }],
+        inputReports: [],
+        outputReports: [],
+        children: [],
+      },
+    ],
+    open: async function () { this.opened = true; },
+    close: async function () { this.opened = false; },
+    sendFeatureReport: async (_reportId: number, data: Uint8Array) => {
+      lastReq = new Uint8Array(data);
+      sentLengths.push(lastReq.length);
+    },
+    receiveFeatureReport: async () => {
+      const reply = new Uint8Array(lastReq.length);
+      const page = lastReq[4]!;
+      const cmd = lastReq[5]!;
+      reply[4] = page;
+      reply[5] = cmd;
+      if (page === 0x05 && cmd === 0x8c) {
+        // Simulate double-tap unsupported while other LCD getters answer with 0x02 OK
+        reply[0] = 0xa2;
+      } else {
+        reply[0] = 0x02;
+        reply[3] = 1;
+        reply[6] = cmd === 0x86 ? 1 : 2; // enabled=true, defaultScreen=time
+      }
+      return new DataView(reply.buffer);
+    },
+  } as unknown as HIDDevice;
+
+  assert.equal(WLMouseHidClient.isSupported(merged), true);
+  const client = new WLMouseHidClient(merged);
+  const screen = await client.readDongleScreen();
+  assert.equal(screen.hasHighSpeedChannel, true);
+  assert.equal(screen.enabled, true);
+  assert.equal(screen.defaultScreen, "usb-monitor");
+  assert.equal(screen.doubleTapEnabled, false);
+  assert.ok(sentLengths.every((len) => len === 512));
+  await client.close();
+});

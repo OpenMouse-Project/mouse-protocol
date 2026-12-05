@@ -310,7 +310,7 @@ export class WLMouseHidClient {
     this.notifier = null;
     this.notifyListener = null;
     if (this.lcdDevice) {
-      if (this.lcdDevice.opened) await this.lcdDevice.close();
+      if (this.lcdDevice !== this.device && this.lcdDevice.opened) await this.lcdDevice.close();
       this.lcdDevice = null;
     }
     this.lcd512Probed = false;
@@ -1057,13 +1057,16 @@ export class WLMouseHidClient {
 
   async readDongleScreen(): Promise<WLMouseDongleScreenStatus> {
     const has512 = await this.ensureLcd512Device();
-    const stateReply = await this.lcdRequest(LCD_CMD.getLcdState, 1, []);
-    const screenReply = await this.lcdRequest(LCD_CMD.getDefaultScreen, 1, []);
-    const doubleTapReply = await this.lcdRequest(LCD_CMD.getDoubleTap, 3, [0x00, 0x01]);
+    const stateReply = await this.lcdRequest(LCD_CMD.getLcdState, 1, []).catch(() => null);
+    const screenReply = await this.lcdRequest(LCD_CMD.getDefaultScreen, 1, []).catch(() => null);
+    const doubleTapReply = await this.lcdRequest(LCD_CMD.getDoubleTap, 3, [0x00, 0x01]).catch(() => null);
+    if (!stateReply && !screenReply && !doubleTapReply) {
+      throw new Error("The dongle did not answer any LCD screen status commands.");
+    }
     const status: WLMouseDongleScreenStatus = {
-      enabled: (stateReply[0] ?? 0) !== 0,
-      defaultScreen: wlmouseDecodeDongleDefaultScreen(screenReply[0] ?? 1),
-      doubleTapEnabled: (doubleTapReply[0] ?? 0) === 1,
+      enabled: stateReply ? (stateReply[0] ?? 0) !== 0 : true,
+      defaultScreen: wlmouseDecodeDongleDefaultScreen(screenReply?.[0] ?? 1),
+      doubleTapEnabled: doubleTapReply ? (doubleTapReply[0] ?? 0) === 1 : false,
       width: WLMOUSE_BEAST_X_V2_SCREEN.width,
       height: WLMOUSE_BEAST_X_V2_SCREEN.height,
       hasHighSpeedChannel: has512,
@@ -1395,6 +1398,13 @@ export class WLMouseHidClient {
     }
     if (this.lcd512Probed) return false;
     this.lcd512Probed = true;
+    // Native HID hosts (e.g. OpenMouse Desktop) merge all interfaces of a
+    // composite USB device into one HIDDevice whose collections declare both
+    // the 64-byte config report and the 512-byte LCD report.
+    if (WLMouseHidClient.hasFeatureReportSize(this.device, LCD_REPORT_LENGTH)) {
+      this.lcdDevice = this.device;
+      return true;
+    }
     const devices = await navigator.hid?.getDevices() ?? [];
     const siblings = devices.filter((candidate) =>
       candidate !== this.device
@@ -1463,7 +1473,9 @@ export class WLMouseHidClient {
         if (reply[offset] === STATUS.unsupported) {
           throw new Error(this.describe(page, command, "is not supported by this mouse"));
         }
-        if (reply[offset] !== STATUS.ok) continue;
+        // WLMouse firmware (including Beast X V2 dongle LCD replies) uses both
+        // 0xa1 (STATUS.ok) and 0x02 as successful response status bytes.
+        if (reply[offset] !== STATUS.ok && reply[offset] !== 0x02) continue;
         const start = HEADER_LENGTH + offset;
         const reportedLength = reply[3 + offset];
         const sliceLength = reportLimit > PACKET_LENGTH && reportedLength === 0xff
