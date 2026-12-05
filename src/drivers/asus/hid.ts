@@ -312,11 +312,10 @@ export class AsusHidClient {
   }
 
   /** For mouse commands Gear Link sends without waiting for an acknowledgement. */
-  private async sendToMouse(request: Uint8Array): Promise<void> {
-    await this.run(async () => {
-      await this.open();
-      await this.device.sendReport(this.mouseReportId, this.payload(request, this.mouseReportId));
-    });
+  /** Sends without waiting for a reply and without the queue; only for callers inside `run()`. */
+  private async sendToMouseUnqueued(request: Uint8Array): Promise<void> {
+    await this.open();
+    await this.device.sendReport(this.mouseReportId, this.payload(request, this.mouseReportId));
   }
 
   /** Reads the pair list and switches to whichever supported mouse it names. */
@@ -408,6 +407,11 @@ export class AsusHidClient {
   }
 
   private async readLighting(): Promise<MouseLighting[]> {
+    return this.run(() => this.readLightingUnqueued());
+  }
+
+  /** The body of `readLighting` without the queue, for callers already inside `run()`. */
+  private async readLightingUnqueued(): Promise<MouseLighting[]> {
     const { model } = this;
     const replies: Uint8Array[] = [];
 
@@ -415,7 +419,7 @@ export class AsusHidClient {
       replies.push(
         model.lightingAllZones && zone > 0
           ? replies[0]
-          : await this.exchange(asusReadLightingRequest(model, zone), 2),
+          : await this.exchangeUnqueued(asusReadLightingRequest(model, zone), 2),
       );
     }
 
@@ -554,27 +558,25 @@ export class AsusHidClient {
     return normalized;
   }
 
-  /** Resolves once no reply has arrived on `reportId` for `quietMs`. */
-  private async drainInput(quietMs: number, reportId: number): Promise<void> {
-    await this.run(async () => {
-      await this.open();
-      await new Promise<void>((resolve) => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const finish = (): void => {
-          if (timer !== undefined) clearTimeout(timer);
-          this.device.removeEventListener("inputreport", listener);
-          resolve();
-        };
-        const arm = (): void => {
-          if (timer !== undefined) clearTimeout(timer);
-          timer = setTimeout(finish, quietMs);
-        };
-        const listener = (event: HIDInputReportEvent): void => {
-          if (event.reportId === reportId) arm();
-        };
-        this.device.addEventListener("inputreport", listener);
-        arm();
-      });
+  /** Resolves once no reply has arrived on `reportId` for `quietMs`. Only for callers inside `run()`. */
+  private async drainInputUnqueued(quietMs: number, reportId: number): Promise<void> {
+    await this.open();
+    await new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (): void => {
+        if (timer !== undefined) clearTimeout(timer);
+        this.device.removeEventListener("inputreport", listener);
+        resolve();
+      };
+      const arm = (): void => {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(finish, quietMs);
+      };
+      const listener = (event: HIDInputReportEvent): void => {
+        if (event.reportId === reportId) arm();
+      };
+      this.device.addEventListener("inputreport", listener);
+      arm();
     });
   }
 
@@ -592,47 +594,52 @@ export class AsusHidClient {
       throw new Error(`The ${this.model.name} has no surface calibration.`);
     }
 
-    // Gear Link writes Low lift-off before every manual run, so start from the
-    // same sensor state instead of whatever LOD the user had selected.
-    if (this.model.liftOff) await this.setLiftOffDistance("Low");
+    // One task from the lift-off write to the commit. A LOD write arriving
+    // between the preparation and the sample would change the sensor state the
+    // sample is taken in, so the verified Low would no longer describe it.
+    return this.run(async () => {
+      // Gear Link writes Low lift-off before every manual run, so start from the
+      // same sensor state instead of whatever LOD the user had selected.
+      if (this.model.liftOff) await this.setLiftOffDistanceUnqueued("Low");
 
-    // A timed-out attempt can still answer later; drain the channel before the
-    // retry so that frame is dropped instead of being read as the new sample.
-    let timedOut = false;
+      // A timed-out attempt can still answer later; drain the channel before the
+      // retry so that frame is dropped instead of being read as the new sample.
+      let timedOut = false;
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (timedOut) await this.drainInput(SURFACE_CALIBRATION_DRAIN_MS, this.mouseReportId);
-      timedOut = false;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (timedOut) await this.drainInputUnqueued(SURFACE_CALIBRATION_DRAIN_MS, this.mouseReportId);
+        timedOut = false;
 
-      let response: Uint8Array;
-      try {
-        response = await this.exchange(
-          asusStartSurfaceCalibrationRequest(),
-          5,
-          this.mouseReportId,
-          SURFACE_CALIBRATION_TIMEOUT_MS,
-        );
-      } catch (error) {
-        if (error instanceof AsusTimeoutError && attempt === 0) {
-          timedOut = true;
-          continue;
-        }
-        throw error;
-      }
-
-      if (response[6] === 0x01) {
+        let response: Uint8Array;
         try {
-          await this.save();
-        } catch {
-          // The sample is good but the firmware never confirmed the save, so
-          // do not report this as a sampling failure.
-          throw new Error(`${this.model.name} sampled the surface but could not save the calibration.`);
+          response = await this.exchangeUnqueued(
+            asusStartSurfaceCalibrationRequest(),
+            5,
+            this.mouseReportId,
+            SURFACE_CALIBRATION_TIMEOUT_MS,
+          );
+        } catch (error) {
+          if (error instanceof AsusTimeoutError && attempt === 0) {
+            timedOut = true;
+            continue;
+          }
+          throw error;
         }
-        return response;
-      }
-    }
 
-    throw new Error(`${this.model.name} did not complete surface calibration. Keep moving the mouse and try again.`);
+        if (response[6] === 0x01) {
+          try {
+            await this.saveUnqueued();
+          } catch {
+            // The sample is good but the firmware never confirmed the save, so
+            // do not report this as a sampling failure.
+            throw new Error(`${this.model.name} sampled the surface but could not save the calibration.`);
+          }
+          return response;
+        }
+      }
+
+      throw new Error(`${this.model.name} did not complete surface calibration. Keep moving the mouse and try again.`);
+    });
   }
 
   async setLiftOffDistance(value: "Low" | "Medium" | "High"): Promise<AsusLiftOffDistance> {
@@ -650,6 +657,21 @@ export class AsusHidClient {
     await this.save();
 
     const confirmed = await this.readLiftOffDistance();
+    if (confirmed !== value) {
+      throw new Error(`${name} kept ${confirmed} lift-off instead of ${value}.`);
+    }
+
+    return confirmed;
+  }
+
+  /** The body of `setLiftOffDistance` without the queue, for callers already inside `run()`. */
+  private async setLiftOffDistanceUnqueued(value: "Low" | "High"): Promise<AsusLiftOffDistance> {
+    const { name } = this.model;
+
+    await this.exchangeUnqueued(asusSetLiftOffRequest(value), 2);
+    await this.saveUnqueued();
+
+    const confirmed = asusDecodeLiftOffDistance(await this.exchangeUnqueued(asusReadLiftOffRequest(), 2));
     if (confirmed !== value) {
       throw new Error(`${name} kept ${confirmed} lift-off instead of ${value}.`);
     }
@@ -701,9 +723,13 @@ export class AsusHidClient {
       throw new Error(`${this.model.name} has no lighting sync control.`);
     }
 
-    await this.exchange(asusSetLightingSyncRequest(enabled));
-    this.lightingSync = enabled;
-    await this.save();
+    // The write, the local flag and the commit are one visible state change:
+    // `setLighting` reads the flag to decide whether to send its own sync frame.
+    await this.run(async () => {
+      await this.exchangeUnqueued(asusSetLightingSyncRequest(enabled));
+      this.lightingSync = enabled;
+      await this.saveUnqueued();
+    });
     return enabled;
   }
 
@@ -756,14 +782,18 @@ export class AsusHidClient {
       throw new Error(`The ${this.model.name} has no factory reset command.`);
     }
 
-    await this.sendToMouse(asusFactoryResetRequest());
-    await this.sendToMouse(asusRestorePresetSurfaceRequest());
-    await this.save();
-    // The capture shows a second save ~47 ms later; keep it so the sequence
-    // matches Gear Link frame-for-frame.
-    await this.save();
-    // 50 04 restores the onboard effects, so Aura Sync is no longer in charge.
-    this.lightingSync = false;
+    await this.run(async () => {
+      await this.sendToMouseUnqueued(asusFactoryResetRequest());
+      await this.sendToMouseUnqueued(asusRestorePresetSurfaceRequest());
+      await this.saveUnqueued();
+      // The capture shows a second save ~47 ms later; keep it so the sequence
+      // matches Gear Link frame-for-frame.
+      await this.saveUnqueued();
+      // 50 04 restores the onboard effects, so Aura Sync is no longer in charge.
+      // Same task as the reset: otherwise a sync toggle can land in between and
+      // leave the device owning the LEDs while this flag says Aura Sync does.
+      this.lightingSync = false;
+    });
   }
 
   async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
@@ -803,16 +833,21 @@ export class AsusHidClient {
       speed = 0x64;
     }
 
-    // Only firmware with the sync control understands 51 42; older models
-    // would see it as an unknown command.
-    if (model.lightingSync) {
-      // With sync on the effect is still stored, but Aura Sync drives the LEDs.
-      await this.exchange(asusSetLightingSyncRequest(this.lightingSync));
-    }
-    await this.exchange(asusSetLightingRequest(model, zone, rawMode, brightness, red, green, blue, speed));
-    await this.save();
+    // One task for the whole write, sync decision included. `setLightingSync`
+    // flips the flag only after its own write lands, so reading it outside the
+    // queue could send a sync-off frame right behind a sync-on one.
+    return this.run(async () => {
+      // Only firmware with the sync control understands 51 42; older models
+      // would see it as an unknown command.
+      if (model.lightingSync) {
+        // With sync on the effect is still stored, but Aura Sync drives the LEDs.
+        await this.exchangeUnqueued(asusSetLightingSyncRequest(this.lightingSync));
+      }
+      await this.exchangeUnqueued(asusSetLightingRequest(model, zone, rawMode, brightness, red, green, blue, speed));
+      await this.saveUnqueued();
 
-    return (await this.readLighting())[zone];
+      return (await this.readLightingUnqueued())[zone];
+    });
   }
 
   /** An Omni receiver with no supported mouse: only the receiver card has anything to show. */

@@ -1119,6 +1119,22 @@ test("a remap cannot land in the middle of the reset sequence", async () => {
   assert.equal(writtenBeforeSaving, 8, "the reset was split by another write");
 });
 
+test("a lift-off change cannot land between the calibration prep and the sample", async () => {
+  const { fake, client } = connect(0x1b63);
+
+  // Calibration writes Low lift-off and then samples, because the result belongs
+  // to that sensor state. A High write squeezed in between would mean the sample
+  // was taken at a height the preparation did not verify.
+  await Promise.all([client.calibrateSurface(), client.setLiftOffDistance("High")]);
+
+  const isLiftOffWrite = (frame: Uint8Array) => frame[0] === 0x51 && frame[1] === 0x35 && frame[2] === 0xff;
+  const startAt = fake.sent.findIndex((frame) => frame[0] === 0x51 && frame[1] === 0x35 && frame[2] === 0x01);
+  assert.ok(startAt > 0, "calibration never started");
+  const lastLiftOff = fake.sent.slice(0, startAt).filter(isLiftOffWrite).at(-1);
+  assert.ok(lastLiftOff, "no lift-off was written before the sample");
+  assert.equal(lastLiftOff[5], 0, "the sample was taken with High lift-off");
+});
+
 test("factory reset sends 50 04, restores the preset surface, then saves twice", async () => {
   const { fake, client } = connect(0x1b63);
 
