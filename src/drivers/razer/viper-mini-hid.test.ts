@@ -114,20 +114,35 @@ function replyPacket(commandClass: number, commandId: number, dataSize: number, 
  * that acknowledges a write and keeps the old action — the case read-back
  * confirmation exists to catch.
  */
-function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: number; staleWriteAcks?: number; wrongControlReplies?: number } = {}) {
+function fakeViperMini(options: {
+  ignoreButtonWrites?: boolean;
+  staleReplies?: number;
+  staleWriteAcks?: number;
+  wrongControlReplies?: number;
+  droppedReads?: number;
+} = {}) {
   const sent: Uint8Array[] = [];
   let pending = new Uint8Array(RAZER_PACKET_LENGTH);
   let staleLeft = options.staleReplies ?? 0;
   let staleAcks = options.staleWriteAcks ?? 0;
   let wrongControls = options.wrongControlReplies ?? 0;
-  const actions = new Map<number, number[]>([
-    [0x01, [0x01, 0x01, 0x01]],
-    [0x03, [0x01, 0x01, 0x03]],
-    [0x02, [0x01, 0x01, 0x02]],
-    [0x04, [0x01, 0x01, 0x04]],
-    [0x05, [0x01, 0x01, 0x05]],
-    // The real mouse's bottom button ships as F24, not as a mouse action.
-    [0x60, [0x02, 0x02, 0x00, 0x73]],
+  // A reply the mouse is still holding from an earlier exchange: it comes out
+  // of the buffer first, then the answer to the command just sent.
+  let stalePending: Uint8Array | null = null;
+  // Reads answered with "unsupported", the way a busy mouse drops a request.
+  let droppedReads = options.droppedReads ?? 0;
+  // Keyed by layer and control: the two layers store independent actions.
+  const actions = new Map<string, number[]>([
+    ["0:1", [0x01, 0x01, 0x01]],
+    ["0:3", [0x01, 0x01, 0x03]],
+    ["0:2", [0x01, 0x01, 0x02]],
+    ["0:4", [0x01, 0x01, 0x04]],
+    ["0:5", [0x01, 0x01, 0x05]],
+    // A factory bottom button steps the sensitivity, not a mouse action.
+    ["0:96", [0x06, 0x01, 0x06]],
+    // Hypershift layer starts empty on a factory mouse.
+    ["1:4", [0x00, 0x00, 0x00]],
+    ["1:5", [0x00, 0x00, 0x00]],
   ]);
   const device = {
     vendorId: 0x1532,
@@ -165,17 +180,18 @@ function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: n
         return;
       }
       const control = data[9];
+      const slot = `${data[10]}:${data[9]}`;
       const read = commandClass === 0x02 && commandId === 0x8c;
       const write = commandClass === 0x02 && commandId === 0x0c;
       if (read || write) {
         if (write && !options.ignoreButtonWrites) {
           // A mouse action is three bytes, a keyboard key is four (type, len,
           // mods, usage) — the reply echoes whichever the write carried.
-          actions.set(control, data[11] === 0x02
+          actions.set(slot, data[11] === 0x02
             ? [data[11], data[12], data[13], data[14]]
             : [data[11], data[12], data[13]]);
         }
-        const action = actions.get(control) ?? [0x00, 0x00, 0x00];
+        const action = actions.get(slot) ?? [0x00, 0x00, 0x00];
         // A write the mouse applied but acknowledged with an older reply, which
         // is what the reporter's log showed as "answered by a different
         // command" on a write that had in fact stored.
@@ -184,17 +200,25 @@ function fakeViperMini(options: { ignoreButtonWrites?: boolean; staleReplies?: n
           pending = replyPacket(0x05, 0x81, 0x02, [0x01, 0x01], RAZER_STATUS.ok);
           return;
         }
+        if (read && droppedReads > 0) {
+          droppedReads -= 1;
+          pending = replyPacket(commandClass, commandId, data[5], [], RAZER_STATUS.unsupported);
+          return;
+        }
         if (read && wrongControls > 0) {
           wrongControls -= 1;
-          pending = replyPacket(commandClass, commandId, data[5], [data[8], 0x05, data[10], ...actions.get(0x05)!], RAZER_STATUS.ok);
-          return;
+          stalePending = replyPacket(commandClass, commandId, data[5], [data[8], 0x05, data[10], ...(actions.get(`${data[10]}:5`) ?? [0x00, 0x00, 0x00])], RAZER_STATUS.ok);
         }
         pending = replyPacket(commandClass, commandId, data[5], [data[8], control, data[10], ...action], RAZER_STATUS.ok);
         return;
       }
       pending = replyPacket(commandClass, commandId, data[5], [], RAZER_STATUS.unsupported);
     },
-    receiveFeatureReport: async () => new DataView(pending.buffer.slice(0)),
+    receiveFeatureReport: async () => {
+      const out = stalePending ?? pending;
+      stalePending = null;
+      return new DataView(out.buffer.slice(0));
+    },
   } as unknown as HIDDevice;
   return { client: new RazerViperMiniHidClient(device), sent, actions };
 }
@@ -223,7 +247,7 @@ test("Viper Mini reports the four remappable controls in its status", async () =
     rightClick: "Right Click",
     mouse4: "Mouse Button 4",
     mouse5: "Mouse Button 5",
-    dpiButton: "F24",
+    dpiButton: "DPI Up Wrap",
   });
   assert.ok(status.razerButtonOptions?.includes("Hypershift"));
   assert.ok(status.razerButtonOptions?.includes("Middle Click"));
@@ -256,7 +280,7 @@ test("Viper Mini writes a mapping on 0x1f and confirms it by read-back", async (
   assert.equal(await client.setButtonMapping("mouse4", "Right Click"), "Right Click");
   assert.deepEqual([...sent.at(-2)!.slice(8, 18)], [0x01, 0x04, 0x00, 0x01, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00]);
   assert.equal(sent.at(-2)![1], 0x1f);
-  assert.deepEqual(actions.get(0x04), [0x01, 0x01, 0x02]);
+  assert.deepEqual(actions.get("0:4"), [0x01, 0x01, 0x02]);
   assert.equal((await client.readStatus()).razerButtonMappings?.mouse4, "Right Click");
 });
 
@@ -304,7 +328,7 @@ test("Viper Mini reports a key already stored on the mouse instead of dropping t
   // as a mouse action returns null, so without the keyboard read the row would
   // vanish from the card.
   const { client, actions } = fakeViperMini();
-  actions.set(0x05, [0x02, 0x02, 0x01, 0x68]);
+  actions.set("0:5", [0x02, 0x02, 0x01, 0x68]);
 
   const status = await client.readStatus();
 
@@ -330,7 +354,7 @@ const ALL_DEFAULT_MAPPINGS = {
   rightClick: "Right Click",
   mouse4: "Mouse Button 4",
   mouse5: "Mouse Button 5",
-  dpiButton: "F24",
+  dpiButton: "DPI Up Wrap",
 };
 
 test("Viper Mini ignores a mapping reply that echoes another control", async () => {
@@ -350,7 +374,7 @@ test("Viper Mini reads the mappings again after it is closed", async () => {
   const { client, actions } = fakeViperMini();
 
   await client.readStatus();
-  actions.set(0x04, [0x01, 0x01, 0x02]);
+  actions.set("0:4", [0x01, 0x01, 0x02]);
   await client.close();
   assert.equal((await client.readStatus()).razerButtonMappings?.mouse4, "Right Click");
 });
@@ -369,6 +393,91 @@ test("Viper Mini reads the mappings again when a write's read-back is refused", 
 
   await client.readStatus();
   await assert.rejects(() => client.setButtonMapping("mouse4", "Right Click"));
-  actions.set(0x04, [0x01, 0x01, 0x02]);
+  actions.set("0:4", [0x01, 0x01, 0x02]);
   assert.equal((await client.readStatus()).razerButtonMappings?.mouse4, "Right Click");
+});
+
+test("Viper Mini writes and reads the Hypershift layer separately", async () => {
+  // The layer byte is the third argument: 0 Standard, 1 Hypershift. A binding
+  // on Hypershift only does something if that layer holds its own action.
+  const { client, sent } = fakeViperMini();
+
+  assert.equal(await client.setButtonMapping("mouse4", "Middle Click", 1), "Middle Click");
+  assert.deepEqual([...sent.at(-2)!.slice(8, 18)], [0x01, 0x04, 0x01, 0x01, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00]);
+  assert.equal((await client.readStatus()).razerHypershiftMappings?.mouse4, "Middle Click");
+});
+
+test("Viper Mini reports only what it wrote to the Hypershift layer", async () => {
+  // The class `0x02` read ignores the layer argument and answers with whichever
+  // layer was written last, so a read must never be presented as the Hypershift
+  // layer's contents.
+  const { client } = fakeViperMini();
+
+  const untouched = await client.readStatus();
+  assert.equal(untouched.razerHypershiftMappings, undefined);
+  assert.equal(untouched.razerHypershiftWritable, true);
+
+  await client.setButtonMapping("mouse4", "Middle Click", 1);
+  const written = await client.readStatus();
+  assert.equal(written.razerHypershiftMappings?.mouse4, "Middle Click");
+  assert.equal(written.razerHypershiftMappings?.mouse5, undefined);
+  assert.equal(written.razerButtonMappings?.mouse4, "Mouse Button 4");
+});
+
+test("Viper Mini keeps the Standard cache through a Hypershift write", async () => {
+  const { client, sent } = fakeViperMini();
+
+  await client.readStatus();
+  await client.setButtonMapping("mouse4", "Middle Click", 1);
+  const before = sent.length;
+  const status = await client.readStatus();
+
+  const keymapReads = sent.slice(before).filter((packet) => packet[6] === 0x02);
+  assert.equal(keymapReads.length, 0);
+  assert.equal(status.razerButtonMappings?.mouse4, "Mouse Button 4");
+  assert.equal(status.razerHypershiftMappings?.mouse4, "Middle Click");
+});
+
+test("Viper Mini re-probes the controls a read missed", async () => {
+  // The card showed two rows on hardware because three reads were dropped and
+  // the short map was cached. An incomplete probe must not be cached.
+  const { client } = fakeViperMini({ droppedReads: 3 });
+
+  const first = await client.readStatus();
+  assert.ok(Object.keys(first.razerButtonMappings ?? {}).length < 6);
+
+  const second = await client.readStatus();
+  assert.deepEqual(second.razerButtonMappings, ALL_DEFAULT_MAPPINGS);
+});
+
+test("Viper Mini reports every control when status is read twice at once", async () => {
+  // Two status reads used to interleave their probes and answer each other's
+  // reads, leaving one layer with the first few controls and the other with the
+  // rest. Only one probe may run at a time.
+  const { client } = fakeViperMini();
+
+  const [first, second] = await Promise.all([client.readStatus(), client.readStatus()]);
+
+  assert.deepEqual(first.razerButtonMappings, ALL_DEFAULT_MAPPINGS);
+  assert.deepEqual(second.razerButtonMappings, ALL_DEFAULT_MAPPINGS);
+});
+
+test("Viper Mini names the bottom button's factory DPI action", async () => {
+  // A mouse nobody has remapped reads its bottom button as a DPI step, which is
+  // a type the mouse-action decoder reports as unknown. Without this the row
+  // would vanish on exactly the mice that have never been touched.
+  const { client } = fakeViperMini();
+
+  const status = await client.readStatus();
+
+  assert.equal(status.razerButtonMappings?.dpiButton, "DPI Up Wrap");
+});
+
+test("Viper Mini still reports a keyboard key left on the bottom button", async () => {
+  const { client, actions } = fakeViperMini();
+  actions.set("0:96", [0x02, 0x02, 0x00, 0x73]);
+
+  const status = await client.readStatus();
+
+  assert.equal(status.razerButtonMappings?.dpiButton, "F24");
 });

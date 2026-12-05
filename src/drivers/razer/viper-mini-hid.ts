@@ -3,10 +3,13 @@ import { VENDOR_ID } from "../vendors.ts";
 import { openRazerDevice } from "./hid-open.ts";
 import {
   RAZER_BUTTON_CONTROL_LABEL,
+  RAZER_HYPERSHIFT_LAYER,
+  RAZER_STANDARD_LAYER,
   VIPER_MINI_BUTTON_CONTROLS,
   VIPER_MINI_BUTTON_MAPPINGS,
   RAZER_READ,
   RAZER_REPORT_ID,
+  RAZER_STORAGE,
   RAZER_STATUS,
   RAZER_TRANSACTION_ID_1F,
   RAZER_TRANSACTION_ID_3F,
@@ -19,9 +22,13 @@ import {
   encodeRazerRequest,
   isRazerGetter,
   razerDecodeButtonMapping,
+  razerDecodeDpiAction,
   razerDecodeKeyboardMapping,
   razerKeyLabel,
+  razerButtonControlIndex,
+  razerDecodeKeymapTable,
   razerReadButtonMappingCommand,
+  razerReadKeymapTableCommand,
   razerSetButtonMappingCommand,
   razerSetKeyboardMappingCommand,
   razerSetDpiCommand,
@@ -74,6 +81,19 @@ const RESPONSE_ATTEMPTS = 6;
 // A stale reply has to be read out of the buffer before the right one arrives,
 // so each exchange gets this many sends before it gives up.
 const SEND_ATTEMPTS = 3;
+// Let the mouse finish one class `0x02` read before asking the next.
+const PROBE_GAP_MS = 20;
+// Keymap reads are polled on the shared cadence: the mouse needs the same
+// settle between feature reports here as everywhere else, and asking faster
+// gets its previous answer back instead of the new one.
+const KEYMAP_POLL_MS = RESPONSE_DELAY_MS;
+const KEYMAP_ATTEMPTS = RESPONSE_ATTEMPTS;
+// Controls left unresolved by a probe are retried a couple at a time on later
+// status reads, so a stubborn one cannot stall every refresh.
+const PROBE_RETRY_LIMIT = 2;
+// A write lands in flash before the next read reflects it; reading instantly
+// answers with the old action and reads as a refused change.
+const KEYMAP_SETTLE_MS = 60;
 
 const VIPER_MINI_LIGHTING_ZONE = "Logo";
 
@@ -155,6 +175,14 @@ export class RazerViperMiniHidClient {
    */
   private buttonMappings: Record<string, string> | null = null;
   private buttonMappingsKnown = false;
+  private hypershiftMappings: Record<string, string> | null = null;
+  /**
+   * One probe at a time. The panel can ask for status while a previous read is
+   * still in flight, and two interleaved probes answer each other's reads —
+   * which is how one layer ends up holding the first few controls and the other
+   * the rest.
+   */
+  private probing: Promise<void> | null = null;
 
   readonly device: HIDDevice;
 
@@ -181,6 +209,7 @@ export class RazerViperMiniHidClient {
     this.staticReads.clear();
     this.buttonMappings = null;
     this.buttonMappingsKnown = false;
+    this.hypershiftMappings = null;
     if (this.device.opened) await this.device.close();
   }
 
@@ -215,6 +244,7 @@ export class RazerViperMiniHidClient {
     const dpi = decodeDpi(await this.request(VIPER_MINI_DPI_READ));
     const pollingRateHz = decodeLegacyPollingRate(await this.request(RAZER_READ.pollingRate));
     const buttonMappings = await this.currentButtonMappings();
+    const hypershiftMappings = this.hypershiftMappings;
     return {
       brand: "Razer",
       name: this.displayName(),
@@ -242,6 +272,8 @@ export class RazerViperMiniHidClient {
       connectionDetail: "Wired USB",
       unitId: serial ? decodeSerial(serial) : null,
       razerButtonMappings: buttonMappings ?? undefined,
+      razerHypershiftMappings: hypershiftMappings ?? undefined,
+      razerHypershiftWritable: true,
       // Hypershift is included here and only here — see VIPER_MINI_BUTTON_MAPPINGS.
       razerButtonOptions: [...VIPER_MINI_BUTTON_MAPPINGS],
       liftOffDistance: null,
@@ -287,43 +319,167 @@ export class RazerViperMiniHidClient {
    * (`02 02 00 73`, F24) rather than the sensitivity toggle the V3 Pro uses, so
    * it behaves like any other cross-assignable control here.
    */
-  async readButtonMappings(): Promise<Record<string, string> | null> {
-    return (await this.probeButtonMappings()).mappings;
+  async readButtonMappings(layer: number = RAZER_STANDARD_LAYER): Promise<Record<string, string> | null> {
+    return (await this.probeButtonMappings(layer)).mappings;
   }
 
-  private async probeButtonMappings(): Promise<{ mappings: Record<string, string> | null; complete: boolean }> {
+  /**
+   * The whole keymap for one layer in a single reply, or null when the model
+   * does not answer `0x8e` or answers a shape this driver does not recognise.
+   */
+  private async readKeymapTable(layer: number): Promise<Map<number, string> | null> {
+    const reply = await this.request(
+      razerReadKeymapTableCommand(RAZER_STORAGE, layer),
+      VIPER_MINI_KEYMAP_TRANSACTION_ID,
+      false,
+      // The reply echoes profile, an unused byte and the layer.
+      (packet) => packet[8] === RAZER_STORAGE && packet[10] === layer,
+    ).catch(() => null);
+    return reply ? razerDecodeKeymapTable(reply, RAZER_STORAGE, layer) : null;
+  }
+
+  /**
+   * Reads every control one at a time, with a short gap between them.
+   *
+   * Firing them together lost rows on hardware: the mouse needs a moment
+   * between feature reports, and the reads that lost that race came back as
+   * another control's reply. `complete` stays false when any control did not
+   * resolve, which makes the next status read probe again instead of caching a
+   * map that is missing buttons.
+   */
+  private async probeButtonMappings(layer: number): Promise<{ mappings: Record<string, string> | null; complete: boolean }> {
+    // One read of the whole table when the firmware offers it; twelve one at a
+    // time only as a fallback, since that is what makes the card slow to fill.
+    const table = await this.readKeymapTable(layer);
+    if (table) {
+      const mappings: Record<string, string> = {};
+      let complete = true;
+      for (const control of VIPER_MINI_BUTTON_CONTROLS) {
+        const label = table.get(razerButtonControlIndex(control));
+        if (label) mappings[control] = label;
+        else complete = false;
+      }
+      if (complete || Object.keys(mappings).length > 0) return { mappings, complete };
+    }
     const mappings: Record<string, string> = {};
     let complete = true;
-    await Promise.all(
-      VIPER_MINI_BUTTON_CONTROLS.map(async (control) => {
-        const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID).catch((error: unknown) => {
-          if (!(error instanceof RazerProtocolError && error.status === RAZER_STATUS.unsupported)) complete = false;
-          return null;
-        });
-        if (!reply) return;
-        const mapping = razerDecodeButtonMapping(reply);
-        if (mapping) {
-          mappings[control] = mapping;
-          return;
-        }
+    for (const control of VIPER_MINI_BUTTON_CONTROLS) {
+      const reply = await this.readControlMapping(control, layer);
+      const mapping = reply ? razerDecodeButtonMapping(reply) : null;
+      if (mapping) {
+        mappings[control] = mapping;
+      } else {
         // A key assignment encodes as type 0x02, which the mouse-action
         // decoder reports as unknown. Reading it here keeps the row in the
         // panel instead of silently dropping the control from the card.
-        const key = razerDecodeKeyboardMapping(reply);
-        if (key) mappings[control] = razerKeyLabel(key);
-      }),
-    );
+        const key = reply ? razerDecodeKeyboardMapping(reply) : null;
+        if (key) {
+          mappings[control] = razerKeyLabel(key);
+        } else {
+          // The bottom button's factory job is a DPI step, not a key — that is
+          // why it reads as an unfamiliar type on a mouse nobody has remapped.
+          const dpi = reply ? razerDecodeDpiAction(reply) : null;
+          if (dpi) mappings[control] = dpi;
+          else complete = false;
+        }
+      }
+      await this.delay(PROBE_GAP_MS);
+    }
     return { mappings: Object.keys(mappings).length > 0 ? mappings : null, complete };
   }
 
-  /** Probes once, then trusts what `setButtonMapping` leaves behind. */
+  /** Runs a probe, or waits for the one already running instead of starting a
+   *  second that would answer its own reads. */
+  private async probeOnce(probe: () => Promise<void>): Promise<void> {
+    if (!this.probing) {
+      this.probing = probe().finally(() => {
+        this.probing = null;
+      });
+    }
+    await this.probing;
+  }
+
+  /**
+   * One control's reply, retried once.
+   *
+   * A reply is only accepted when it echoes the control that was asked for: the
+   * class answers whatever it is still holding, so a stale packet decodes as
+   * some other button's action and would otherwise be filed under the wrong row.
+   */
+  private async readControlMapping(control: RazerButtonControl, layer: number): Promise<Uint8Array | null> {
+    const command = razerReadButtonMappingCommand(control, layer);
+    const expected = command.args?.[1];
+    // The reply's second argument echoes the control that was asked for. Reads
+    // are not re-sent while the mouse is still emptying its buffer — one send,
+    // and every reply before ours is discarded.
+    const accept = expected === undefined ? undefined : (packet: Uint8Array) => packet[9] === expected;
+    const fast = await this.request(
+      command,
+      VIPER_MINI_KEYMAP_TRANSACTION_ID,
+      false,
+      accept,
+      { delay: KEYMAP_POLL_MS, attempts: KEYMAP_ATTEMPTS },
+    ).catch(() => null);
+    if (fast) return fast;
+    // Second chance on the slower budget: right after a write the mouse can be
+    // slower than the fast window, and giving up there reads as a timeout.
+    return await this.request(command, VIPER_MINI_KEYMAP_TRANSACTION_ID, false, accept).catch(() => null);
+  }
+
+  /**
+   * Probes once, then trusts what `setButtonMapping` leaves behind.
+   *
+   * A short map is read again before it is cached: a control whose action is
+   * genuinely unknown decodes to nothing, but so does one whose read failed, and
+   * caching the second case would hide a row for the rest of the session.
+   */
   private async currentButtonMappings(): Promise<Record<string, string> | null> {
     if (!this.buttonMappingsKnown) {
-      const { mappings, complete } = await this.probeButtonMappings();
-      this.buttonMappings = mappings;
-      this.buttonMappingsKnown = complete;
+      await this.probeOnce(async () => {
+        const { mappings, complete } = await this.probeButtonMappings(RAZER_STANDARD_LAYER);
+        this.buttonMappings = mappings ?? this.buttonMappings;
+        this.buttonMappingsKnown = complete || Object.keys(mappings ?? {}).length >= VIPER_MINI_BUTTON_CONTROLS.length;
+      });
+      return this.buttonMappings;
+    }
+    // Nothing missing: nothing to do.
+    const missing = VIPER_MINI_BUTTON_CONTROLS.filter((control) => this.buttonMappings?.[control] === undefined);
+    if (missing.length === 0) return this.buttonMappings;
+    // Fill in a couple of the gaps per refresh. Reading the whole map again on
+    // every status poll is what made the panel crawl while one control stubbornly
+    // failed to answer.
+    for (const control of missing.slice(0, PROBE_RETRY_LIMIT)) {
+      const reply = await this.readControlMapping(control, RAZER_STANDARD_LAYER);
+      if (!reply) continue;
+      const mapping = razerDecodeButtonMapping(reply);
+      const key = mapping ? null : razerDecodeKeyboardMapping(reply);
+      if (mapping) this.buttonMappings = { ...this.buttonMappings, [control]: mapping };
+      else if (key) this.buttonMappings = { ...this.buttonMappings, [control]: razerKeyLabel(key) };
     }
     return this.buttonMappings;
+  }
+
+  /**
+   * What this session has written to the Hypershift layer — never a read.
+   *
+   * The class `0x02` read ignores the layer argument and answers with whichever
+   * layer was written last, so a read of Hypershift returns the Standard value
+   * and would misrepresent the layer as untouched. Only writes are known, and
+   * the behaviour itself (holding the modifier) is the proof.
+   */
+  async readHypershiftMappings(): Promise<Record<string, string> | null> {
+    return this.hypershiftMappings;
+  }
+
+  private forgetBeforeWrite(control: RazerButtonControl, layer: number): boolean {
+    const known = this.buttonMappingsKnown;
+    if (layer === RAZER_STANDARD_LAYER) {
+      this.buttonMappingsKnown = false;
+    } else if (this.hypershiftMappings) {
+      const { [control]: _dropped, ...rest } = this.hypershiftMappings;
+      this.hypershiftMappings = Object.keys(rest).length > 0 ? rest : null;
+    }
+    return known;
   }
 
   /**
@@ -332,22 +488,29 @@ export class RazerViperMiniHidClient {
    * it contains, so a status-only check would happily ship a mapping the buttons
    * do not follow.
    */
-  async setButtonMapping(control: RazerButtonControl, mapping: RazerButtonMapping): Promise<RazerButtonMapping> {
+  async setButtonMapping(
+    control: RazerButtonControl,
+    mapping: RazerButtonMapping,
+    layer: number = RAZER_STANDARD_LAYER,
+  ): Promise<RazerButtonMapping> {
     // The command object carries the V3 Pro's transaction id, but this client
     // passes its own to every exchange and that one wins on the wire.
-    const known = this.buttonMappingsKnown;
-    this.buttonMappingsKnown = false;
-    await this.request(razerSetButtonMappingCommand(control, mapping), VIPER_MINI_KEYMAP_TRANSACTION_ID);
-    const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID);
-    const confirmed = razerDecodeButtonMapping(reply);
+    const known = this.forgetBeforeWrite(control, layer);
+    await this.request(razerSetButtonMappingCommand(control, mapping, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
+    await this.delay(KEYMAP_SETTLE_MS);
+    const reply = await this.readControlMapping(control, layer);
+    const confirmed = reply ? razerDecodeButtonMapping(reply) : null;
     if (confirmed !== mapping) {
       throw new Error(
         `The mouse kept ${confirmed ?? "an unrecognised mapping"} for ${RAZER_BUTTON_CONTROL_LABEL[control]} instead of ${mapping}.`,
       );
     }
-    if (known) {
+    if (known && layer === RAZER_STANDARD_LAYER) {
       this.buttonMappings = { ...this.buttonMappings, [control]: confirmed };
       this.buttonMappingsKnown = true;
+    }
+    if (layer === RAZER_HYPERSHIFT_LAYER) {
+      this.hypershiftMappings = { ...this.hypershiftMappings, [control]: confirmed };
     }
     return confirmed;
   }
@@ -359,21 +522,28 @@ export class RazerViperMiniHidClient {
    *
    * Returns the label the panel shows for the assignment (`Ctrl+F13`).
    */
-  async setKeyboardMapping(control: RazerButtonControl, key: RazerKeyAction): Promise<string> {
-    const known = this.buttonMappingsKnown;
-    this.buttonMappingsKnown = false;
-    await this.request(razerSetKeyboardMappingCommand(control, key), VIPER_MINI_KEYMAP_TRANSACTION_ID);
-    const reply = await this.request(razerReadButtonMappingCommand(control), VIPER_MINI_KEYMAP_TRANSACTION_ID);
-    const confirmed = razerDecodeKeyboardMapping(reply);
+  async setKeyboardMapping(
+    control: RazerButtonControl,
+    key: RazerKeyAction,
+    layer: number = RAZER_STANDARD_LAYER,
+  ): Promise<string> {
+    const known = this.forgetBeforeWrite(control, layer);
+    await this.request(razerSetKeyboardMappingCommand(control, key, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
+    await this.delay(KEYMAP_SETTLE_MS);
+    const reply = await this.readControlMapping(control, layer);
+    const confirmed = reply ? razerDecodeKeyboardMapping(reply) : null;
     const label = razerKeyLabel(key);
     if (!confirmed || confirmed.mods !== key.mods || confirmed.usage !== key.usage) {
       throw new Error(
         `The mouse kept ${confirmed ? razerKeyLabel(confirmed) : "a mouse action"} for ${RAZER_BUTTON_CONTROL_LABEL[control]} instead of ${label}.`,
       );
     }
-    if (known) {
+    if (known && layer === RAZER_STANDARD_LAYER) {
       this.buttonMappings = { ...this.buttonMappings, [control]: label };
       this.buttonMappingsKnown = true;
+    }
+    if (layer === RAZER_HYPERSHIFT_LAYER) {
+      this.hypershiftMappings = { ...this.hypershiftMappings, [control]: label };
     }
     return label;
   }
@@ -432,10 +602,13 @@ export class RazerViperMiniHidClient {
     command: RazerCommand,
     transactionId: number = VIPER_MINI_TRANSACTION_ID,
     requireAck = false,
+    /** Rejects a reply that answers this command but not the thing asked for. */
+    accept?: (packet: Uint8Array) => boolean,
+    timing: { delay: number; attempts: number } = { delay: RESPONSE_DELAY_MS, attempts: RESPONSE_ATTEMPTS },
   ): Promise<Uint8Array> {
     const run = this.queue.then(
-      () => this.exchange(command, transactionId, requireAck),
-      () => this.exchange(command, transactionId, requireAck),
+      () => this.exchange(command, transactionId, requireAck, accept, timing),
+      () => this.exchange(command, transactionId, requireAck, accept, timing),
     );
     this.queue = run.catch(() => undefined);
     return await run;
@@ -452,7 +625,13 @@ export class RazerViperMiniHidClient {
    * "Class 0x00 command 0x05 was answered by a different command" and failing a
    * write that had in fact landed.
    */
-  private async exchange(command: RazerCommand, transactionId: number, requireAck: boolean): Promise<Uint8Array> {
+  private async exchange(
+    command: RazerCommand,
+    transactionId: number,
+    requireAck: boolean,
+    accept?: (packet: Uint8Array) => boolean,
+    timing: { delay: number; attempts: number } = { delay: RESPONSE_DELAY_MS, attempts: RESPONSE_ATTEMPTS },
+  ): Promise<Uint8Array> {
     await this.open();
     const request = encodeRazerRequest(command, transactionId);
     const getter = isRazerGetter(command);
@@ -461,7 +640,7 @@ export class RazerViperMiniHidClient {
     const sends = getter ? SEND_ATTEMPTS : 1;
     for (let attempt = 0; attempt < sends; attempt += 1) {
       await this.device.sendFeatureReport(RAZER_REPORT_ID, request);
-      const reply = await this.awaitReply(command);
+      const reply = await this.awaitReply(command, accept, timing);
       if (reply) return reply;
       // A lost acknowledgement is not a failed write: every setter on this
       // client confirms through a read of its own afterwards, so the ack is
@@ -481,12 +660,22 @@ export class RazerViperMiniHidClient {
    * was corrupt, belonged to an earlier exchange, or the budget ran out on busy
    * statuses — all cases where the caller should send again rather than fail.
    */
-  private async awaitReply(command: RazerCommand): Promise<Uint8Array | null> {
-    for (let attempt = 0; attempt < RESPONSE_ATTEMPTS; attempt += 1) {
-      await this.delay(RESPONSE_DELAY_MS);
+  private async awaitReply(
+    command: RazerCommand,
+    accept?: (packet: Uint8Array) => boolean,
+    timing: { delay: number; attempts: number } = { delay: RESPONSE_DELAY_MS, attempts: RESPONSE_ATTEMPTS },
+  ): Promise<Uint8Array | null> {
+    for (let attempt = 0; attempt < timing.attempts; attempt += 1) {
+      await this.delay(timing.delay);
       const reply = this.copyDataView(await this.device.receiveFeatureReport(RAZER_REPORT_ID));
       try {
         const args = decodeRazerResponse(reply, command);
+        // The class answers for every control, so a reply addressed to this
+        // command can still be the previous control's answer. Polling again
+        // only returns that same packet, so hand back null and let the caller
+        // send again — the re-send is what makes the mouse flush its queue and
+        // answer the command we actually asked.
+        if (accept && !accept(reply)) return null;
         if (this.isMappingRead(command) && command.args?.some((byte, i) => args[i] !== byte)) return null;
         return args;
       } catch (error) {

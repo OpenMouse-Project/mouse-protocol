@@ -886,6 +886,10 @@ export function decodeExtendedPollingRate(args: Uint8Array): number {
  */
 export type RazerButtonControl = "leftClick" | "scrollClick" | "rightClick" | "mouse4" | "mouse5" | "dpiButton";
 
+/** Layer argument of the class `0x02` commands: 0 is Standard, 1 is Hypershift. */
+export const RAZER_STANDARD_LAYER = 0x00;
+export const RAZER_HYPERSHIFT_LAYER = 0x01;
+
 export const RAZER_BUTTON_CONTROLS: readonly RazerButtonControl[] = ["leftClick", "rightClick", "mouse4", "mouse5"];
 
 /**
@@ -906,6 +910,11 @@ export const VIPER_MINI_BUTTON_CONTROLS: readonly RazerButtonControl[] = [
   "mouse5",
   "dpiButton",
 ];
+
+/** The index a control occupies in the class `0x02` commands and the table. */
+export function razerButtonControlIndex(control: RazerButtonControl): number {
+  return RAZER_BUTTON_CONTROL_INDEX[control];
+}
 
 const RAZER_BUTTON_CONTROL_INDEX: Record<RazerButtonControl, number> = {
   leftClick: 0x01,
@@ -1003,9 +1012,74 @@ export function razerDecodeButtonMapping(args: Uint8Array): RazerButtonMapping |
   return entry ? entry[1] : null;
 }
 
+/**
+ * Class `0x02`/`0x8e` answers with one profile's whole keymap in a single reply:
+ * the three request arguments, six header bytes, one 8-byte record per control,
+ * and a trailer. Records are `[control, type, control, a, b, 0, 0, 0]` — the
+ * third byte repeats the control, which is what tells a reader this is the
+ * layout it thinks it is.
+ *
+ * Captured on a Viper Mini with every slot set to a distinct, known action, then
+ * re-read after a single slot changed; only that record's `a` byte moved. Types:
+ * `0x00` disabled, `0x01` mouse button (value in `a`), `0x02` keyboard key (mod
+ * in `a`, usage in `b`), `0x0c` Hypershift (value in `a`, length implied).
+ *
+ * Null when the reply does not match that shape, so a caller can fall back to
+ * reading each control on its own rather than misreading a table.
+ */
+export function razerReadKeymapTableCommand(
+  profile: number = RAZER_STORAGE,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
+  return { commandClass: 0x02, commandId: 0x8e, dataSize: 0x50, args: [profile, 0x00, layer] };
+}
+
+const KEYMAP_CONTROL_IDS: ReadonlySet<number> = new Set([0x01, 0x02, 0x03, 0x04, 0x05, 0x60, 0x09, 0x0a]);
+
+/**
+ * How far into the reply the records start, for the arguments this driver sends
+ * (`[profile, 0x00, layer]`). The preamble carries the echoed arguments plus
+ * padding the firmware sizes from those arguments, so it is not the same offset
+ * a different request gets — hence a parameter rather than a constant.
+ */
+export const RAZER_KEYMAP_TABLE_START = 11;
+
+export function razerDecodeKeymapTable(
+  args: Uint8Array,
+  profile: number = RAZER_STORAGE,
+  layer: number = RAZER_STANDARD_LAYER,
+  tableStart: number = RAZER_KEYMAP_TABLE_START,
+): Map<number, string> | null {
+  const RECORD_LENGTH = 8;
+  if (args.length < tableStart + RECORD_LENGTH) return null;
+  const table = new Map<number, string>();
+  let seen = 0;
+  for (let at = tableStart; at + RECORD_LENGTH <= args.length - 1; at += RECORD_LENGTH) {
+    const control = args[at]!;
+    const type = args[at + 1]!;
+    if (control === 0x00 && type === 0x00) break; // padding
+    if (!KEYMAP_CONTROL_IDS.has(control)) return null;
+    if (type !== 0x00 && type !== 0x01 && type !== 0x02 && type !== 0x06 && type !== 0x0c) return null;
+    const action = new Uint8Array(8);
+    action[0] = profile;
+    action[1] = control;
+    action[2] = layer;
+    action[3] = type;
+    action[4] = type === 0x02 ? 0x02 : 0x01;
+    action[5] = args[at + 3]!;
+    action[6] = args[at + 4]!;
+    const mapping = razerDecodeButtonMapping(action);
+    const key = mapping ? null : razerDecodeKeyboardMapping(action);
+    const label = mapping ?? (key ? razerKeyLabel(key) : razerDecodeDpiAction(action));
+    if (label && !table.has(control)) table.set(control, label);
+    seen += 1;
+  }
+  return seen >= 2 && table.size > 0 ? table : null;
+}
+
 /** Only the Standard layer is trusted for reads — see `RAZER_READ.buttonMapping`. */
-export function razerReadButtonMappingCommand(control: RazerButtonControl): RazerCommand {
-  return { ...RAZER_READ.buttonMapping, args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00] };
+export function razerReadButtonMappingCommand(control: RazerButtonControl, layer: number = RAZER_STANDARD_LAYER): RazerCommand {
+  return { ...RAZER_READ.buttonMapping, args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], layer] };
 }
 
 /**
@@ -1017,7 +1091,11 @@ export function razerReadButtonMappingCommand(control: RazerButtonControl): Raze
  */
 export const RAZER_LOCKED_BUTTON_CONTROL: RazerButtonControl = "leftClick";
 
-export function razerSetButtonMappingCommand(control: RazerButtonControl, mapping: RazerButtonMapping): RazerCommand {
+export function razerSetButtonMappingCommand(
+  control: RazerButtonControl,
+  mapping: RazerButtonMapping,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
   if (control === RAZER_LOCKED_BUTTON_CONTROL && mapping !== RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]) {
     throw new RazerProtocolError(
       `${RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]} is fixed on the Standard layer and cannot be reassigned or disabled.`,
@@ -1026,7 +1104,7 @@ export function razerSetButtonMappingCommand(control: RazerButtonControl, mappin
   const [type, len, value] = razerEncodeButtonMapping(mapping);
   return {
     ...RAZER_WRITE.buttonMapping,
-    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00, type, len, value, 0x00, 0x00, 0x00, 0x00],
+    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], layer, type, len, value, 0x00, 0x00, 0x00, 0x00],
   };
 }
 
@@ -1119,7 +1197,11 @@ export function razerKeyLabel(key: RazerKeyAction): string {
   return parts.join("+");
 }
 
-export function razerSetKeyboardMappingCommand(control: RazerButtonControl, key: RazerKeyAction): RazerCommand {
+export function razerSetKeyboardMappingCommand(
+  control: RazerButtonControl,
+  key: RazerKeyAction,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
   if (control === RAZER_LOCKED_BUTTON_CONTROL) {
     throw new RazerProtocolError(
       `${RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]} is fixed on the Standard layer and cannot be reassigned or disabled.`,
@@ -1127,8 +1209,28 @@ export function razerSetKeyboardMappingCommand(control: RazerButtonControl, key:
   }
   return {
     ...RAZER_WRITE.buttonMapping,
-    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00, 0x02, 0x02, key.mods, key.usage, 0x00, 0x00, 0x00],
+    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], layer, 0x02, 0x02, key.mods, key.usage, 0x00, 0x00, 0x00],
   };
+}
+
+/**
+ * DPI actions, type `0x06`: the bottom button's factory job on most of these
+ * mice is to step or cycle the sensitivity, not to send a key. Sub-operation
+ * ids are the ones the class `0x04` commands use (`01` up, `02` down, `06`
+ * cycle up with wraparound, `07` cycle down).
+ */
+const RAZER_DPI_ACTION_LABELS: Readonly<Record<number, string>> = {
+  0x01: "DPI Up",
+  0x02: "DPI Down",
+  // `06` is the wraparound step — the Viper Mini's factory job for its bottom
+  // button — and `07` its downward twin.
+  0x06: "DPI Up Wrap",
+  0x07: "DPI Down Wrap",
+};
+
+export function razerDecodeDpiAction(args: Uint8Array): string | null {
+  if (args[3] !== 0x06) return null;
+  return RAZER_DPI_ACTION_LABELS[args[5] ?? -1] ?? null;
 }
 
 /**
