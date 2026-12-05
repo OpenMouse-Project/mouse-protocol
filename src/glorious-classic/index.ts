@@ -1,10 +1,12 @@
 /**
  * Pure encoding rules for Glorious's "classic" HID feature-report protocol,
- * used by the pre-Pixart Model O / Model D / Model I lines (VIDs 0x258a,
- * 0x22d4, 0x320f, 0x3794) — the same wire format the official Windows
+ * used by the pre-Pixart Model O / Model D lines (VIDs 0x258a, 0x320f,
+ * 0x3794) — the same wire format the official Windows
  * software, and community tools glorious-ctl and mxw, use. Distinct from the
  * Pixart Model O 2 / I 2 protocol in ../glorious/index.ts, which is
- * write-only in a different way and has a different report layout.
+ * write-only in a different way and has a different report layout, and from
+ * the original Model I's (22d4:1503) numbered A1/A0 reports in
+ * ../glorious-model-i/.
  *
  * RGB, debounce, and battery are reverse-engineered from
  * https://github.com/louis4craft/glorious-ctl (mouse.py). DPI, polling rate,
