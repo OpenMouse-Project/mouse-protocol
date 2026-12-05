@@ -1,8 +1,13 @@
 import type { AsusOmniDevice, AsusOmniInfo, MouseLighting, MouseLightingMode, MouseStatus } from "../mouse-types.js";
 
 import {
+  ASUS_BUTTON_RESET_ORDER,
+  ASUS_BUTTONS,
   ASUS_DEBOUNCE_MS,
+  ASUS_LOW_BATTERY_WARNINGS,
   ASUS_MICE,
+  ASUS_MOUSE_ACTIONS,
+  ASUS_MULTIMEDIA_ACTIONS,
   ASUS_OMNI_KEYBOARDS,
   ASUS_OMNI_PRODUCT_ID,
   ASUS_OMNI_REPORT_ID,
@@ -11,6 +16,7 @@ import {
   ASUS_POLLING_RATES,
   ASUS_REPORT_ID,
   ASUS_REPORT_SIZE,
+  ASUS_SLEEP_MINUTES,
   ASUS_USAGE,
   ASUS_USAGE_PAGE,
   ASUS_VENDOR_ID,
@@ -24,13 +30,15 @@ import {
   asusOmniRebootRequest,
   asusOmniUnpairRequest,
   asusDecodeBattery,
+  asusDecodePowerInfo,
   asusDecodeDpiColors,
   asusDecodeDpiXY,
   asusDecodeLighting,
   asusDecodeLiftOffDistance,
   asusDecodeProfile,
   asusDecodeSettings,
-  asusReadBatteryRequest,
+  asusFactoryResetRequest,
+  asusReadPowerInfoRequest,
   asusReadDpiColorsRequest,
   asusReadDpiXYRequest,
   asusReadLiftOffRequest,
@@ -40,17 +48,26 @@ import {
   asusSaveRequest,
   asusSetActiveDpiStageRequest,
   asusSetAngleSnappingRequest,
+  asusSetAngleTuningRequest,
+  asusSetButtonMappingRequest,
   asusSetDebounceRequest,
   asusSetDpiRequest,
   asusSetLiftOffRequest,
+  asusStartSurfaceCalibrationRequest,
   asusSetLightingRequest,
+  asusSetLightingSyncRequest,
   asusSetPollingRateRequest,
+  asusSetPowerConfigRequest,
   asusSetProfileRequest,
-  type AsusBattery,
+  asusRestorePresetSurfaceRequest,
+  type AsusButtonAction,
+  type AsusButtonName,
   type AsusLightingEffect,
   type AsusLiftOffDistance,
   type AsusMouseModel,
   type AsusOmniSlot,
+  type AsusPowerConfig,
+  type AsusPowerInfo,
   type AsusProfile,
   type AsusRawLightingZone,
   type AsusRgb,
@@ -60,6 +77,15 @@ import {
 const RESPONSE_TIMEOUT_MS = 1000;
 
 const UNPAIR_TIMEOUT_MS = 10_000;
+
+/** Manual surface calibration only answers after the firmware has sampled enough movement. */
+const SURFACE_CALIBRATION_TIMEOUT_MS = 30_000;
+
+/**
+ * Before a calibration run, wait for this much silence so a late reply to an
+ * earlier timed-out run is dropped instead of being read as the new sample.
+ */
+const SURFACE_CALIBRATION_DRAIN_MS = 200;
 
 const UNPAIR_POLL_MS = 500;
 
@@ -95,6 +121,14 @@ function wait(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
+/** Delay before re-sending a command the firmware answered with `FF AA`. */
+const ASUS_WAKE_RETRY_MS = 40;
+
+/** `FF AA`: the mouse is asleep, out of range, or refused the request. */
+class AsusSleepError extends Error {}
+
+/** No reply arrived before the command's timeout. */
+
 function hexByte(value: number): string {
   return value.toString(16).padStart(2, "0");
 }
@@ -122,6 +156,10 @@ export class AsusHidClient {
   private mouseProductId: number | null = null;
 
   private booster = false;
+
+  /** False keeps the LEDs on the onboard effect; true hands them to Aura Sync.
+   *  Firmware has no read-back, so this is session state only. */
+  private lightingSync = false;
 
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -194,50 +232,67 @@ export class AsusHidClient {
   }
 
   /** Sends `request` and resolves with the first reply echoing its first `matchLength` bytes. */
-  private async exchange(request: Uint8Array, matchLength = 3, reportId = this.mouseReportId): Promise<Uint8Array> {
-    return this.run(async () => {
-      await this.open();
+  private async exchange(request: Uint8Array, matchLength = 3, reportId = this.mouseReportId, timeoutMs = RESPONSE_TIMEOUT_MS): Promise<Uint8Array> {
+    return this.run(() => this.exchangeUnqueued(request, matchLength, reportId, timeoutMs));
+  }
 
-      const payload = this.payload(request, reportId);
+  /**
+   * The body of `exchange` without the queue. Only for tasks already running
+   * inside `run()`: taking the queue twice would wait on itself.
+   */
+  private async exchangeUnqueued(request: Uint8Array, matchLength = 3, reportId = this.mouseReportId, timeoutMs = RESPONSE_TIMEOUT_MS): Promise<Uint8Array> {
+    await this.open();
+    try {
+      return await this.exchangeOnce(request, matchLength, reportId, timeoutMs);
+    } catch (error) {
+      if (!(error instanceof AsusSleepError)) throw error;
+      // The first command after an idle spell is often applied by the firmware but
+      // answered with FF AA while the mouse wakes up. One retry absorbs that; a
+      // second FF AA is a real refusal.
+      await wait(ASUS_WAKE_RETRY_MS);
+      return this.exchangeOnce(request, matchLength, reportId, timeoutMs);
+    }
+  }
 
-      return new Promise<Uint8Array>((resolve, reject) => {
-        const cleanup = (): void => {
-          clearTimeout(timer);
-          this.device.removeEventListener("inputreport", listener);
-        };
+  private exchangeOnce(request: Uint8Array, matchLength: number, reportId: number, timeoutMs: number): Promise<Uint8Array> {
+    const payload = this.payload(request, reportId);
 
-        const listener = (event: HIDInputReportEvent): void => {
-          if (event.reportId !== reportId) return;
+    return new Promise<Uint8Array>((resolve, reject) => {
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        this.device.removeEventListener("inputreport", listener);
+      };
 
-          const data = copyDataView(event.data);
-          if (data.length < payload.byteLength) return;
+      const listener = (event: HIDInputReportEvent): void => {
+        if (event.reportId !== reportId) return;
 
-          // `FF AA` is the firmware's reply while asleep, out of range, or refusing a request.
-          if (data[0] === 0xff && data[1] === 0xaa) {
-            cleanup();
-            reject(new Error(`${this.label} is asleep or refused the request.`));
-            return;
-          }
+        const data = copyDataView(event.data);
+        if (data.length < payload.byteLength) return;
 
-          for (let i = 0; i < matchLength; i++) {
-            if (data[i] !== request[i]) return;
-          }
-
+        if (data[0] === 0xff && data[1] === 0xaa) {
           cleanup();
-          resolve(data.subarray(0, payload.byteLength));
-        };
+          reject(new AsusSleepError(`${this.label} is asleep or refused the request.`));
+          return;
+        }
 
-        const timer = setTimeout(() => {
-          this.device.removeEventListener("inputreport", listener);
-          reject(new Error(`${this.label} did not answer the HID request.`));
-        }, RESPONSE_TIMEOUT_MS);
+        for (let i = 0; i < matchLength; i++) {
+          if (data[i] !== request[i]) return;
+        }
 
-        this.device.addEventListener("inputreport", listener);
+        cleanup();
+        resolve(data.subarray(0, payload.byteLength));
+      };
 
-        this.device.sendReport(reportId, payload).catch((error: unknown) => {
-          cleanup();
-          reject(error);
-        });
+      const timer = setTimeout(() => {
+        this.device.removeEventListener("inputreport", listener);
+        reject(new Error(`${this.label} did not answer the HID request.`));
+      }, timeoutMs);
+
+      this.device.addEventListener("inputreport", listener);
+
+      this.device.sendReport(reportId, payload).catch((error: unknown) => {
+        cleanup();
+        reject(error);
       });
     });
   }
@@ -252,6 +307,13 @@ export class AsusHidClient {
       await this.open();
       await this.device.sendReport(ASUS_OMNI_REPORT_ID, this.payload(request, ASUS_OMNI_REPORT_ID));
     });
+  }
+
+  /** For mouse commands Gear Link sends without waiting for an acknowledgement. */
+  /** Sends without waiting for a reply and without the queue; only for callers inside `run()`. */
+  private async sendToMouseUnqueued(request: Uint8Array): Promise<void> {
+    await this.open();
+    await this.device.sendReport(this.mouseReportId, this.payload(request, this.mouseReportId));
   }
 
   /** Reads the pair list and switches to whichever supported mouse it names. */
@@ -303,6 +365,10 @@ export class AsusHidClient {
     await this.exchange(asusSaveRequest(), 2);
   }
 
+  private async saveUnqueued(): Promise<void> {
+    await this.exchangeUnqueued(asusSaveRequest(), 2);
+  }
+
   private async readSettings(): Promise<AsusSettings> {
     const settings = asusDecodeSettings(this.model, await this.exchange(asusReadSettingsRequest()), this.booster);
 
@@ -313,7 +379,7 @@ export class AsusHidClient {
     return settings;
   }
 
-  private async readDpiColors(): Promise<AsusRgb[]> {
+  async readDpiColors(): Promise<AsusRgb[]> {
     return asusDecodeDpiColors(this.model, await this.exchange(asusReadDpiColorsRequest()));
   }
 
@@ -325,11 +391,25 @@ export class AsusHidClient {
     return asusDecodeLiftOffDistance(await this.exchange(asusReadLiftOffRequest(), 2));
   }
 
-  private async readBattery(): Promise<AsusBattery> {
-    return asusDecodeBattery(await this.exchange(asusReadBatteryRequest(), 2));
+  private async readBattery(): Promise<{ percent: number; charging: boolean; power: AsusPowerInfo | null }> {
+    const reply = await this.exchange(asusReadPowerInfoRequest(), 2);
+    return {
+      ...asusDecodeBattery(reply),
+      power: this.model.powerConfig ? asusDecodePowerInfo(reply) : null,
+    };
+  }
+
+  /** Only called from inside the `setPowerConfig` task, which already holds the queue. */
+  private async readPowerInfoUnqueued(): Promise<AsusPowerInfo> {
+    return asusDecodePowerInfo(await this.exchangeUnqueued(asusReadPowerInfoRequest(), 2));
   }
 
   private async readLighting(): Promise<MouseLighting[]> {
+    return this.run(() => this.readLightingUnqueued());
+  }
+
+  /** The body of `readLighting` without the queue, for callers already inside `run()`. */
+  private async readLightingUnqueued(): Promise<MouseLighting[]> {
     const { model } = this;
     const replies: Uint8Array[] = [];
 
@@ -337,7 +417,7 @@ export class AsusHidClient {
       replies.push(
         model.lightingAllZones && zone > 0
           ? replies[0]
-          : await this.exchange(asusReadLightingRequest(model, zone), 2),
+          : await this.exchangeUnqueued(asusReadLightingRequest(model, zone), 2),
       );
     }
 
@@ -361,6 +441,7 @@ export class AsusHidClient {
       speed: null,
       brightness: Math.max(0, Math.min(100, Math.round((raw.brightness * 100) / brightnessMax))),
       brightnessLevels: BRIGHTNESS_LEVELS,
+      sync: this.model.lightingSync ? this.lightingSync : undefined,
     };
   }
 
@@ -369,16 +450,16 @@ export class AsusHidClient {
     return this.setDpiStageValue(profile.activeDpiStage, dpi);
   }
 
-  async setDpiStageValue(stage: number, dpi: number): Promise<number> {
+  async setDpiStageValue(stage: number, dpi: number, color?: AsusRgb): Promise<number> {
     const { name } = this.model;
 
     if (!this.getDpiOptions().includes(dpi)) {
       throw new Error(`${dpi} DPI is not supported by the ${name}.`);
     }
 
-    const color = this.model.dpiColors ? (await this.readDpiColors())[stage] : undefined;
+    const rgb = color ?? (this.model.dpiColors ? (await this.readDpiColors())[stage] : undefined);
 
-    await this.exchange(asusSetDpiRequest(this.model, stage, dpi, color));
+    await this.exchange(asusSetDpiRequest(this.model, stage, dpi, rgb));
     await this.save();
 
     const stored = (await this.readSettings()).dpiStages[stage];
@@ -438,6 +519,22 @@ export class AsusHidClient {
     return enabled;
   }
 
+  async setAngleTuning(degrees: number): Promise<number> {
+    if (!this.model.angleTuning) {
+      throw new Error(`The ${this.model.name} has no angle tuning setting.`);
+    }
+
+    await this.exchange(asusSetAngleTuningRequest(degrees));
+    await this.save();
+
+    const confirmed = (await this.readSettings()).angleTuning;
+    if (confirmed !== degrees) {
+      throw new Error(`${this.model.name} did not retain the angle tuning setting.`);
+    }
+
+    return confirmed;
+  }
+
   async setDebounceTime(milliseconds: number): Promise<number> {
     if (!this.model.debounce) {
       throw new Error(`The ${this.model.name} has no debounce setting.`);
@@ -457,6 +554,88 @@ export class AsusHidClient {
     }
 
     return normalized;
+  }
+
+  /** Resolves once no reply has arrived on `reportId` for `quietMs`. Only for callers inside `run()`. */
+  private async drainInputUnqueued(quietMs: number, reportId: number): Promise<void> {
+    await this.open();
+    await new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (): void => {
+        if (timer !== undefined) clearTimeout(timer);
+        this.device.removeEventListener("inputreport", listener);
+        resolve();
+      };
+      const arm = (): void => {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(finish, quietMs);
+      };
+      const listener = (event: HIDInputReportEvent): void => {
+        if (event.reportId === reportId) arm();
+      };
+      this.device.addEventListener("inputreport", listener);
+      arm();
+    });
+  }
+
+  /**
+   * Gear Link's manual surface calibration. The firmware samples the surface
+   * while the user moves the mouse and only replies once it has enough data;
+   * `save()` then commits the result. At offset 6 (the seventh byte) the reply
+   * is `01` on a usable sample and `fa` when the firmware did not collect
+   * enough movement. Gear Link retries a failed sample once and never saves
+   * it, so this does the same. A timeout is not retried: the reply carries no
+   * request id, so a late answer could not be told apart from the retry's own
+   * sample. Lift-off is set to Low for the run, as Gear Link does, and the
+   * user's setting is restored afterwards.
+   */
+  async calibrateSurface(): Promise<Uint8Array> {
+    if (!this.model.surfaceCalibration) {
+      throw new Error(`The ${this.model.name} has no surface calibration.`);
+    }
+
+    // One task from the drain to the restored lift-off. A write landing in the
+    // middle would change the sensor state the sample is taken in, and a
+    // profile switch would move the saved result onto another profile.
+    return this.run(async () => {
+      await this.drainInputUnqueued(SURFACE_CALIBRATION_DRAIN_MS, this.mouseReportId);
+
+      const previousLiftOff = this.model.liftOff
+        ? asusDecodeLiftOffDistance(await this.exchangeUnqueued(asusReadLiftOffRequest(), 2))
+        : null;
+      if (previousLiftOff) await this.setLiftOffDistanceUnqueued("Low");
+
+      try {
+        return await this.sampleSurfaceUnqueued();
+      } finally {
+        if (previousLiftOff && previousLiftOff !== "Low") await this.setLiftOffDistanceUnqueued(previousLiftOff);
+      }
+    });
+  }
+
+  /** Both sampling attempts. Only for callers already inside `run()`. */
+  private async sampleSurfaceUnqueued(): Promise<Uint8Array> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await this.exchangeUnqueued(
+        asusStartSurfaceCalibrationRequest(),
+        5,
+        this.mouseReportId,
+        SURFACE_CALIBRATION_TIMEOUT_MS,
+      );
+
+      if (response[6] === 0x01) {
+        try {
+          await this.saveUnqueued();
+        } catch {
+          // The sample is good but the firmware never confirmed the save, so
+          // do not report this as a sampling failure.
+          throw new Error(`${this.model.name} sampled the surface but could not save the calibration.`);
+        }
+        return response;
+      }
+    }
+
+    throw new Error(`${this.model.name} did not complete surface calibration. Keep moving the mouse and try again.`);
   }
 
   async setLiftOffDistance(value: "Low" | "Medium" | "High"): Promise<AsusLiftOffDistance> {
@@ -481,6 +660,138 @@ export class AsusHidClient {
     return confirmed;
   }
 
+  /** The body of `setLiftOffDistance` without the queue, for callers already inside `run()`. */
+  private async setLiftOffDistanceUnqueued(value: "Low" | "High"): Promise<AsusLiftOffDistance> {
+    const { name } = this.model;
+
+    await this.exchangeUnqueued(asusSetLiftOffRequest(value), 2);
+    await this.saveUnqueued();
+
+    const confirmed = asusDecodeLiftOffDistance(await this.exchangeUnqueued(asusReadLiftOffRequest(), 2));
+    if (confirmed !== value) {
+      throw new Error(`${name} kept ${confirmed} lift-off instead of ${value}.`);
+    }
+
+    return confirmed;
+  }
+
+  /**
+   * Writes Gear Link's power page. The firmware keeps one configuration block,
+   * so any field left out of `change` keeps the value the mouse reports now.
+   *
+   * One queued task for the whole read-merge-write. Left as three separate
+   * waits, two callers would both start from the same block and the later
+   * write would restore the fields the earlier one had just changed.
+   */
+  async setPowerConfig(change: Partial<AsusPowerConfig>): Promise<AsusPowerInfo> {
+    if (!this.model.powerConfig) {
+      throw new Error(`The ${this.model.name} has no power settings.`);
+    }
+
+    return this.run(async () => {
+      const current = await this.readPowerInfoUnqueued();
+      const config: AsusPowerConfig = {
+        sleepMinutes: change.sleepMinutes === undefined ? current.sleepMinutes : change.sleepMinutes,
+        lowBatteryWarning: change.lowBatteryWarning ?? current.lowBatteryWarning,
+        batteryType: change.batteryType ?? current.batteryType,
+        fullChargeEffect: change.fullChargeEffect ?? current.fullChargeEffect,
+      };
+
+      await this.exchangeUnqueued(asusSetPowerConfigRequest(config));
+      await this.saveUnqueued();
+
+      const confirmed = await this.readPowerInfoUnqueued();
+      if (
+        confirmed.sleepMinutes !== config.sleepMinutes ||
+        confirmed.lowBatteryWarning !== config.lowBatteryWarning ||
+        confirmed.fullChargeEffect !== config.fullChargeEffect
+      ) {
+        throw new Error(`${this.model.name} did not retain the power settings.`);
+      }
+
+      return confirmed;
+    });
+  }
+
+  /** Hands the LEDs to Aura Sync / Windows Dynamic Lighting (true) or back to the onboard effect (false). */
+  async setLightingSync(enabled: boolean): Promise<boolean> {
+    if (!this.model.lightingSync) {
+      throw new Error(`${this.model.name} has no lighting sync control.`);
+    }
+
+    // The write, the local flag and the commit are one visible state change:
+    // `setLighting` reads the flag to decide whether to send its own sync frame.
+    await this.run(async () => {
+      await this.exchangeUnqueued(asusSetLightingSyncRequest(enabled));
+      this.lightingSync = enabled;
+      await this.saveUnqueued();
+    });
+    return enabled;
+  }
+
+  /**
+   * Writes one button assignment and saves it with `50 03`, matching Gear Link.
+   * The mouse echoes `51 21` and the mapping is write-only, so this confirms the
+   * write was accepted but never reads the assignment back.
+   */
+  async setButtonBinding(button: AsusButtonName, action: AsusButtonAction): Promise<AsusButtonAction> {
+    if (!this.model.buttonMapping) {
+      throw new Error(`The ${this.model.name} has no button assignments.`);
+    }
+
+    if (button === "left") {
+      throw new Error(`The ${this.model.name} keeps left click fixed.`);
+    }
+
+    await this.exchange(asusSetButtonMappingRequest(button, action), 6);
+    await this.save();
+    return action;
+  }
+
+  /**
+   * Restores every button to its own factory action. Armoury Crate writes all
+   * seven, including the locked left click, then saves once.
+   */
+  async resetButtonBindings(): Promise<void> {
+    if (!this.model.buttonMapping) {
+      throw new Error(`The ${this.model.name} has no button assignments.`);
+    }
+
+    // One task for the whole sequence. A profile switch queued between two of
+    // these writes would land half the reset on one profile and the rest on
+    // another, and the caller would never see it: every write is acknowledged.
+    await this.run(async () => {
+      for (const button of ASUS_BUTTON_RESET_ORDER) {
+        await this.exchangeUnqueued(asusSetButtonMappingRequest(button, { type: "default" }), 6);
+      }
+      await this.saveUnqueued();
+    });
+  }
+
+  /**
+   * Gear Link's "reset all profiles": `50 04` + `51 36 00 00 01` + two `50 03`.
+   * Neither write carries a per-profile acknowledgement in the capture, so
+   * both are sent without waiting and the save confirms the commit.
+   */
+  async factoryReset(): Promise<void> {
+    if (!this.model.factoryReset) {
+      throw new Error(`The ${this.model.name} has no factory reset command.`);
+    }
+
+    await this.run(async () => {
+      await this.sendToMouseUnqueued(asusFactoryResetRequest());
+      await this.sendToMouseUnqueued(asusRestorePresetSurfaceRequest());
+      await this.saveUnqueued();
+      // The capture shows a second save ~47 ms later; keep it so the sequence
+      // matches Gear Link frame-for-frame.
+      await this.saveUnqueued();
+      // 50 04 restores the onboard effects, so Aura Sync is no longer in charge.
+      // Same task as the reset: otherwise a sync toggle can land in between and
+      // leave the device owning the LEDs while this flag says Aura Sync does.
+      this.lightingSync = false;
+    });
+  }
+
   async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
     const { model } = this;
     const zone = model.zones.indexOf(lighting.zone);
@@ -500,10 +811,16 @@ export class AsusHidClient {
 
     let [red, green, blue] = parseHexColor(lighting.color);
 
-    const brightness = Math.max(
+    let brightness = Math.max(
       0,
       Math.min(model.brightnessMax, Math.round(((lighting.brightness ?? 100) * model.brightnessMax) / 100)),
     );
+
+    // Gear Link's lighting master switch stores mode 0xF0 with no brightness or colour.
+    if (lighting.mode === "Off") {
+      brightness = 0;
+      [red, green, blue] = [0, 0, 0];
+    }
 
     // Gladius II Spectrum takes fixed red bytes plus its own speed code (0x64 is medium).
     let speed = 0;
@@ -512,10 +829,21 @@ export class AsusHidClient {
       speed = 0x64;
     }
 
-    await this.exchange(asusSetLightingRequest(model, zone, rawMode, brightness, red, green, blue, speed));
-    await this.save();
+    // One task for the whole write, sync decision included. `setLightingSync`
+    // flips the flag only after its own write lands, so reading it outside the
+    // queue could send a sync-off frame right behind a sync-on one.
+    return this.run(async () => {
+      // Only firmware with the sync control understands 51 42; older models
+      // would see it as an unknown command.
+      if (model.lightingSync) {
+        // With sync on the effect is still stored, but Aura Sync drives the LEDs.
+        await this.exchangeUnqueued(asusSetLightingSyncRequest(this.lightingSync));
+      }
+      await this.exchangeUnqueued(asusSetLightingRequest(model, zone, rawMode, brightness, red, green, blue, speed));
+      await this.saveUnqueued();
 
-    return (await this.readLighting())[zone];
+      return (await this.readLightingUnqueued())[zone];
+    });
   }
 
   /** An Omni receiver with no supported mouse: only the receiver card has anything to show. */
@@ -555,9 +883,11 @@ export class AsusHidClient {
     const liftOffDistance = model.liftOff ? await this.readLiftOffDistance() : null;
     const lightingZones = await this.readLighting();
     const battery = model.battery ? await this.readBattery() : null;
+    const power = battery?.power ?? null;
 
     // The battery read answers 0% while the mouse is asleep.
     const batteryPercent = battery && battery.percent > 0 ? battery.percent : null;
+    const sleepTimeout = power ? (power.sleepMinutes === null ? 0 : power.sleepMinutes * 60) : null;
 
     return {
       brand: "ASUS",
@@ -573,6 +903,16 @@ export class AsusHidClient {
         hideSleepCard: true,
         hideMotionSync: true,
         hideRippleControl: true,
+        surfaceCalibration: model.surfaceCalibration ? true : undefined,
+        powerSettings: model.powerConfig
+          ? {
+            sleepMinutes: ASUS_SLEEP_MINUTES,
+            lowBatteryWarnings: ASUS_LOW_BATTERY_WARNINGS,
+          }
+          : undefined,
+        angleTuningRange: model.angleTuning ? { min: -20, max: 20 } : undefined,
+        angleTuningOnPerformance: model.angleTuning ? true : undefined,
+        hideAdvancedAngleTuning: model.angleTuning ? true : undefined,
         dpiStageEditor: {
           maxStages: model.dpiStages,
           countEditable: false,
@@ -587,7 +927,11 @@ export class AsusHidClient {
       },
 
       batteryPercent,
+      batteryVoltageMv: power?.voltageMv ?? null,
       batteryState: battery?.charging ? "Charging" : batteryPercent !== null ? "Discharging" : "Unknown",
+      sleepTimeout,
+      lowBatteryWarning: power?.lowBatteryWarning ?? null,
+      fullChargeEffect: power?.fullChargeEffect ?? null,
 
       dpi: settings.dpiStages[profile.activeDpiStage],
       dpiStages: settings.dpiStages,
@@ -604,6 +948,7 @@ export class AsusHidClient {
 
       debounceMs: model.debounce ? settings.debounceMs : null,
       angleSnapping: settings.angleSnapping,
+      angleTuning: model.angleTuning ? settings.angleTuning : null,
 
       liftOffDistance,
       supportedLiftOffDistances: model.liftOff ? ["Low", "High"] : [],
@@ -611,7 +956,26 @@ export class AsusHidClient {
       lighting: lightingZones[0],
       lightingZones,
 
-      firmware: omni ? [`Receiver ${omni.firmware}`] : [],
+      // Gear Link's remap page. The mapping is write-only, so only the button
+      // and action vocabulary ships in the status; the app keeps the last write.
+      asusButtons: model.buttonMapping
+        ? {
+          buttons: ASUS_BUTTONS,
+          fixedButtons: ["left"],
+          mouseActions: ASUS_MOUSE_ACTIONS,
+          multimediaActions: ASUS_MULTIMEDIA_ACTIONS,
+        }
+        : null,
+      // Gear Link's profile panel needs `factoryReset` on top of the per-profile
+      // writes every ASUS model shares, so the app gates the panel on this.
+      asusFactoryReset: model.factoryReset === true,
+
+      // Mouse and receiver are separate entities: the card compares each one
+      // against its own manifest entry instead of blaming the receiver.
+      firmware: [
+        profile.firmware ? `Mouse ${profile.firmware}` : null,
+        omni ? `Receiver ${omni.firmware}` : null,
+      ].filter((entry): entry is string => entry !== null),
       asusOmni: omni,
     };
   }

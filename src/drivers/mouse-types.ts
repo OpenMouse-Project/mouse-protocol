@@ -6,6 +6,9 @@
 import type { AtkDeviceFeatures } from "./atk/device-catalog.generated.js";
 import type { LeobogGm3Macro } from "../leobog/index.js";
 import type { Rival650ButtonMappings } from "../steelseries/rival650.js";
+import type { AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
+
+export type { AsusButtonAction, AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
 
 export interface MouseUiHints {
   /** This connection is carried by a receiver with its own configurable controls. */
@@ -29,6 +32,8 @@ export interface MouseUiHints {
   valuesVerified?: boolean;
   /** Hide the Low LOD option. */
   hideLodLow?: boolean;
+  /** Firmware exposes Gear Link's manual surface calibration; the UI moves LOD into that card. */
+  surfaceCalibration?: boolean;
   /** Disable LOD controls while gamingSurfaceMode is "Off". */
   lodRequiresSurface?: boolean;
   /** Hide poll rates not listed in supportedPollingRates. */
@@ -47,6 +52,12 @@ export interface MouseUiHints {
   hideSignalCard?: boolean;
   /** Hide auto-sleep when this protocol generation does not expose it. */
   hideSleepCard?: boolean;
+  /** Allowed angle tuning range in degrees; defaults to -30..30 in the UI. */
+  angleTuningRange?: { min: number; max: number };
+  /** Render angle tuning on the performance tab instead of the advanced card. */
+  angleTuningOnPerformance?: boolean;
+  /** Hide the advanced angle tuning row when it moved to performance. */
+  hideAdvancedAngleTuning?: boolean;
   /**
    * Render the advanced settings section for a driver outside the brands that
    * open it by default. The section is the only place the signal, debounce,
@@ -62,6 +73,15 @@ export interface MouseUiHints {
   forceShowBattery?: boolean;
   /** Group the device's battery, DPI-indicator, and sleep controls on Overview. */
   powerOverview?: boolean;
+  /**
+   * Gear Link-style power page controls: the battery warning levels and the
+   * sleep idle times (minutes) this firmware accepts. The presence of this
+   * object is what makes the power card render.
+   */
+  powerSettings?: {
+    sleepMinutes: readonly number[];
+    lowBatteryWarnings: readonly number[];
+  };
   /**
    * Extra sentence appended to the connected status line, for drivers whose
    * connection is deliberately limited (e.g. why settings are unavailable).
@@ -151,10 +171,14 @@ export interface MouseLighting {
   hardwareZoneId?: number;
   /** Lets the UI group individually painted cells into one physical surface. */
   group?: string;
+  /** True when Aura Sync / Windows Dynamic Lighting owns the LEDs; undefined when unsupported.
+   *  This is the app's selected owner, not a firmware read-back. */
+  sync?: boolean;
 }
 
 export type MouseLightingMode =
   | "Off"
+  | "Battery"
   | "Static"
   | "Cycling"
   | "Wave"
@@ -337,6 +361,24 @@ export interface MouseStatus {
   atkReceiver?: AtkReceiverInfo;
   /** ROG Omni receiver firmware and paired devices. */
   asusOmni?: AsusOmniInfo;
+  /**
+   * Gear Link's button remap page, present only on firmware that accepts
+   * `51 21` writes. The mapping itself is write-only: this lists the buttons
+   * and actions the app may write, and the app keeps whatever it last wrote.
+   */
+  asusButtons?: {
+    buttons: readonly AsusButtonName[];
+    /** Buttons shown but never editable (left click). A reset still writes them. */
+    fixedButtons: readonly AsusButtonName[];
+    mouseActions: readonly AsusMouseAction[];
+    multimediaActions: readonly AsusMultimediaAction[];
+  } | null;
+  /**
+   * Firmware accepts Gear Link's "reset every profile" command (`50 04` plus
+   * `51 36`). Separate from `asusButtons`: a model can take button remaps
+   * without exposing the profile write, and the profile panel reads this flag.
+   */
+  asusFactoryReset?: boolean;
   /**
    * F1 Ultimate sensor sampling-rate mode: 0 Basic, 1 Shard, 2 Shard MAX.
    * Null until read; drivers without the 0x00b5 row leave it undefined.
@@ -576,6 +618,8 @@ export interface MouseStatus {
   angleTuning?: number | null;
   wheelAcceleration?: boolean | null;
   lowBatteryWarning?: number | null;
+  /** Keep the LEDs lit once the battery finishes charging. */
+  fullChargeEffect?: boolean | null;
   remoteLedMode1?: number | null;
   remoteLedMode2?: number | null;
   dpiLedMode?: number | null;

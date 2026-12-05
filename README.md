@@ -136,6 +136,17 @@ polling, lift-off and debounce writes have not. See
 replies and the resident Compx bootloader protocol (entry, read-back,
 erase/program behavior).
 
+ASUS ROG Harpe Ace Mini (`0b05:1b63` wired, `0b05:1b65` over the bundled Omni
+receiver) adds button remapping, surface calibration, power settings and a
+factory reset to the ASUS driver, and marks both product ids verified after a
+hardware pass over both paths. Button mappings, the lighting-sync flag and the
+calibration result have no readback on this model, so the application keeps
+them locally and labels the record as local. Debounce is not exposed and the
+entry does not claim it. The bottom DPI button is absent from the vendor's own
+list; its action comes from the firmware action enum and is the only mapping
+inferred rather than observed. See
+[docs/asus-harpe-ace-mini.md](docs/asus-harpe-ace-mini.md) for the frames.
+
 The original wired Glorious Model I (`22d4:1503`) has its own driver. Polling
 rate, debounce, lift-off distance, the DPI stage table, lighting and profile
 selection were written, read back and restored on hardware. See
