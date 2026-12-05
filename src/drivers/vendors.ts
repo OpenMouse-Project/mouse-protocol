@@ -27,6 +27,12 @@ import { GLORIOUS_CORE2_PRODUCTS, GLORIOUS_CORE2_USAGE_PAGE, GLORIOUS_CORE2_VEND
 import { SC380_PRO_RECEIVER_ID, SC380_PRO_USAGE, SC380_PRO_USAGE_PAGE, SC380_PRO_VENDOR_ID } from "../aula/index.ts";
 import { SC590_PRO_RECEIVER_FILTER, SC590_PRO_WIRED_FILTER } from "./aula/sc590-pro-hid.js";
 import { GLORIOUS_SINOWEALTH_PRODUCTS } from "../glorious-sinowealth/index.ts";
+import {
+  GLORIOUS_MODEL_I_PRODUCT_ID,
+  GLORIOUS_MODEL_I_USAGE,
+  GLORIOUS_MODEL_I_USAGE_PAGE,
+  GLORIOUS_MODEL_I_VENDOR_ID,
+} from "../glorious-model-i/index.ts";
 import { EGG_WE_HID_FILTERS } from "./endgame/egg-we-control.ts";
 import { HITSCAN_PRODUCTS, HITSCAN_VENDOR_ID, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
 import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
@@ -261,7 +267,7 @@ export const VENDOR_ID = {
   // Pre-Pixart "classic" Glorious line (Model O/O-, Model D/D-, Model O V2).
   // Shares 0x258a with several other Sonix-based OEM mice.
   gloriousClassic: 0x258a,
-  gloriousClassicI: 0x22d4, // original Model I
+  gloriousClassicI: GLORIOUS_MODEL_I_VENDOR_ID, // original Model I; driven by GloriousModelIHidClient
   gloriousClassicIWired: 0x320f, // Model O V2 / Model I 2 wired
   gloriousO3: 0x3794, // Model O3 Wireless / receiver (newer CORE-v2 generation)
   mchose: 0x3837,
@@ -534,7 +540,8 @@ export const GLORIOUS_CLASSIC_PRODUCTS: ReadonlyMap<number, { name: string; wire
   [0x2031, { name: "Series One Pro Wireless receiver", wireless: true, generation: "core1" }],
   [0x201a, { name: "Model D 2 PRO", wireless: false, generation: "core1" }],
   [0x2034, { name: "Model D 2 PRO Wireless receiver", wireless: true, generation: "core1" }],
-  [0x1503, { name: "Model I", wireless: false, generation: "core1" }],
+  // The original Model I (22d4:1503) is not a classic-protocol mouse: it has
+  // its own driver, GloriousModelIHidClient (see GLORIOUS_MODEL_I_HID_FILTERS).
   [0x821a, { name: "Model I 2 Wireless", wireless: false, generation: "core1" }], // unconfirmed - see the note on 0x823a above
   [0x831a, { name: "Model I 2 Wired", wireless: false, generation: "core1" }], // unconfirmed - see the note on 0x823a above
   // core2 — RGB/debounce/battery only, see the doc comment above.
@@ -568,10 +575,20 @@ export const GLORIOUS_SINOWEALTH_HID_FILTERS: HIDDeviceFilter[] = GLORIOUS_SINOW
   productId,
 }));
 
+/**
+ * Original wired Model I (22d4:1503): its configuration collection is the
+ * top-level vendor page 0xff01, usage 2, carrying feature reports 0xA1 and 0xA0.
+ */
+export const GLORIOUS_MODEL_I_HID_FILTERS: HIDDeviceFilter[] = [{
+  vendorId: GLORIOUS_MODEL_I_VENDOR_ID,
+  productId: GLORIOUS_MODEL_I_PRODUCT_ID,
+  usagePage: GLORIOUS_MODEL_I_USAGE_PAGE,
+  usage: GLORIOUS_MODEL_I_USAGE,
+}];
+
 export const GLORIOUS_CLASSIC_HID_FILTERS: HIDDeviceFilter[] = [...GLORIOUS_CLASSIC_PRODUCTS.keys()].flatMap(
   (productId) => [
     { vendorId: VENDOR_ID.gloriousClassic, productId },
-    { vendorId: VENDOR_ID.gloriousClassicI, productId },
     { vendorId: VENDOR_ID.gloriousClassicIWired, productId },
     { vendorId: VENDOR_ID.gloriousO3, productId },
   ],
@@ -1229,6 +1246,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   { vendorId: VENDOR_ID.glorious },
   ...GLORIOUS_CLASSIC_HID_FILTERS,
   ...GLORIOUS_SINOWEALTH_HID_FILTERS,
+  ...GLORIOUS_MODEL_I_HID_FILTERS,
   ...GLORIOUS_CORE2_HID_FILTERS,
   // K-snake X11 exposes its 0x55-framed control channel on 0xFF01:0x10 for
   // both the wired USB VID and the 2.4 GHz dongle VID.

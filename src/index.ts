@@ -30,6 +30,7 @@ export * as gwolves from "./gwolves/index.js";
 export * as glorious from "./glorious/index.js";
 export * as gloriousClassic from "./glorious-classic/index.js";
 export * as gloriousCore2 from "./glorious-core2/index.js";
+export * as gloriousModelI from "./glorious-model-i/index.js";
 export * as gloriousSinowealth from "./glorious-sinowealth/index.js";
 export * as ksnake from "./ksnake/index.js";
 export * as hyperx from "./hyperx/index.js";
