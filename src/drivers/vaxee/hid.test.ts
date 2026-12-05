@@ -95,6 +95,25 @@ test("VAXEE status decodes battery steps and writes verify against read-back", a
   await assert.rejects(() => client.setPollingRate(125), RangeError);
 });
 
+test("VAXEE retries a reply that answers another command", async () => {
+  const { hid } = device();
+  const receive = hid.receiveFeatureReport.bind(hid);
+  let first = true;
+  hid.receiveFeatureReport = async (reportId: number) => {
+    if (first) {
+      first = false;
+      const reply = new Uint8Array(64);
+      reply.set([0x0e, 0xa5, VAXEE_COMMAND.polling, 1, 1, 2]);
+      return new DataView(reply.buffer);
+    }
+    return receive(reportId);
+  };
+  const status = await new VaxeeHidClient(hid).readStatus();
+  assert.equal(first, false);
+  assert.equal(status.name, "VAXEE NP-01S V2 Wireless");
+  assert.equal(status.dpi, 800);
+});
+
 test("VAXEE exposes the four DPI stages and writes them", async () => {
   const { hid } = device(0x2001, {
     mousePid: 0x1010, batterySteps: 7,

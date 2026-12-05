@@ -8,6 +8,8 @@ import {
 
 const PRODUCT_IDS = new Set<number>(VAXEE_PRODUCT_IDS);
 const PAUSE_MS = 100; // Vendor panel waits 100 ms between send and receive.
+const READ_ATTEMPTS = 3; // The receiver can answer the previous request when another app is polling.
+const RETRY_MS = 150;
 
 function assertDpi(dpi: number): void {
   if (!Number.isInteger(dpi) || dpi < VAXEE_DPI_MIN || dpi > VAXEE_DPI_MAX || dpi % VAXEE_DPI_STEP !== 0) {
@@ -191,9 +193,20 @@ export class VaxeeHidClient {
 
   private async exchange(command: number, length: number, values: number[], responseLength: number): Promise<Uint8Array> {
     await this.open();
-    await this.device.sendFeatureReport(VAXEE_REPORT_ID, new Uint8Array(vaxeeRequest(command, length, values)).buffer);
-    await new Promise<void>((resolve) => setTimeout(resolve, PAUSE_MS));
-    return vaxeeReplyData(await this.device.receiveFeatureReport(VAXEE_REPORT_ID), command, responseLength);
+    let lastError: unknown;
+    for (let attempt = 0; attempt < READ_ATTEMPTS; attempt += 1) {
+      await this.device.sendFeatureReport(VAXEE_REPORT_ID, new Uint8Array(vaxeeRequest(command, length, values)).buffer);
+      await new Promise<void>((resolve) => setTimeout(resolve, PAUSE_MS));
+      try {
+        return vaxeeReplyData(await this.device.receiveFeatureReport(VAXEE_REPORT_ID), command, responseLength);
+      } catch (error) {
+        lastError = error;
+        if (attempt + 1 < READ_ATTEMPTS) {
+          await new Promise<void>((resolve) => setTimeout(resolve, RETRY_MS));
+        }
+      }
+    }
+    throw lastError;
   }
 
   private async write(command: number, length: number, values: number[]): Promise<void> {
