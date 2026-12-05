@@ -460,11 +460,6 @@ export class RazerViperMiniHidClient {
   }
 
   /**
-   * The Hypershift layer's own assignments, or null when the firmware does not
-   * answer for it. Read separately from the Standard layer because a binding
-   * only does something on this layer if the layer holds an action of its own.
-   */
-  /**
    * What this session has written to the Hypershift layer — never a read.
    *
    * The class `0x02` read ignores the layer argument and answers with whichever
@@ -474,6 +469,17 @@ export class RazerViperMiniHidClient {
    */
   async readHypershiftMappings(): Promise<Record<string, string> | null> {
     return this.hypershiftMappings;
+  }
+
+  private forgetBeforeWrite(control: RazerButtonControl, layer: number): boolean {
+    const known = this.buttonMappingsKnown;
+    if (layer === RAZER_STANDARD_LAYER) {
+      this.buttonMappingsKnown = false;
+    } else if (this.hypershiftMappings) {
+      const { [control]: _dropped, ...rest } = this.hypershiftMappings;
+      this.hypershiftMappings = Object.keys(rest).length > 0 ? rest : null;
+    }
+    return known;
   }
 
   /**
@@ -489,8 +495,7 @@ export class RazerViperMiniHidClient {
   ): Promise<RazerButtonMapping> {
     // The command object carries the V3 Pro's transaction id, but this client
     // passes its own to every exchange and that one wins on the wire.
-    const known = this.buttonMappingsKnown;
-    this.buttonMappingsKnown = false;
+    const known = this.forgetBeforeWrite(control, layer);
     await this.request(razerSetButtonMappingCommand(control, mapping, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
     await this.delay(KEYMAP_SETTLE_MS);
     const reply = await this.readControlMapping(control, layer);
@@ -522,8 +527,7 @@ export class RazerViperMiniHidClient {
     key: RazerKeyAction,
     layer: number = RAZER_STANDARD_LAYER,
   ): Promise<string> {
-    const known = this.buttonMappingsKnown;
-    this.buttonMappingsKnown = false;
+    const known = this.forgetBeforeWrite(control, layer);
     await this.request(razerSetKeyboardMappingCommand(control, key, layer), VIPER_MINI_KEYMAP_TRANSACTION_ID);
     await this.delay(KEYMAP_SETTLE_MS);
     const reply = await this.readControlMapping(control, layer);

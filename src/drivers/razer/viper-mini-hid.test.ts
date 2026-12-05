@@ -424,6 +424,20 @@ test("Viper Mini reports only what it wrote to the Hypershift layer", async () =
   assert.equal(written.razerButtonMappings?.mouse4, "Mouse Button 4");
 });
 
+test("Viper Mini keeps the Standard cache through a Hypershift write", async () => {
+  const { client, sent } = fakeViperMini();
+
+  await client.readStatus();
+  await client.setButtonMapping("mouse4", "Middle Click", 1);
+  const before = sent.length;
+  const status = await client.readStatus();
+
+  const keymapReads = sent.slice(before).filter((packet) => packet[6] === 0x02);
+  assert.equal(keymapReads.length, 0);
+  assert.equal(status.razerButtonMappings?.mouse4, "Mouse Button 4");
+  assert.equal(status.razerHypershiftMappings?.mouse4, "Middle Click");
+});
+
 test("Viper Mini re-probes the controls a read missed", async () => {
   // The card showed two rows on hardware because three reads were dropped and
   // the short map was cached. An incomplete probe must not be cached.
