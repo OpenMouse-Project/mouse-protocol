@@ -72,8 +72,13 @@ export function hitscanDecode3395Dpi(bytes: Uint8Array | readonly number[]): num
   return canonical.subarray(0, 3).every((byte, index) => byte === bytes[index]) ? dpi : null;
 }
 
-/** Exact dropdown-index mapping; physical duration units remain unverified. */
-export const HITSCAN_SLEEP_SELECTION_VALUES = [3, 6, 30, 60, 90, 120, 150, 180, 210, 240] as const;
+/**
+ * 0xB7 counts 10-second units: Hyperlight captures write 12 for 2 min and 30
+ * for 5 min. The utility's 45 min entry would be 270 units, which does not fit
+ * the one-byte record, so the list stops at 30 min.
+ */
+export const HITSCAN_SLEEP_UNIT_SECONDS = 10;
+export const HITSCAN_SLEEP_SECONDS = [10, 30, 60, 120, 300, 600, 900, 1800] as const;
 
 /** Menu handlers write 0..8 ms; see HID-SETTINGS.md. Spinbox variants are not modelled. */
 export const HITSCAN_DEBOUNCE_MAX_MS = 8;

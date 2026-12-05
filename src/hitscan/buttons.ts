@@ -62,10 +62,10 @@ export function hitscanDecodeButton(values: ArrayLike<number>): HitscanButtonAct
 
 /**
  * Physical buttons, in key-record order (`0x60 + 4*i`). `KeyNumber=6` in the
- * shipped Config.ini. The order follows the CompX key table this layout shares
- * with Teevolution; shipped defaults corroborate Left, Right and Back.
+ * shipped Config.ini. A Hyperlight's factory flash holds Forward (`01 10 00`)
+ * at 0x6c and Back (`01 08 00`) at 0x70, so Forward comes before Back.
  */
-export const HITSCAN_BUTTON_NAMES = ["Left", "Right", "Middle", "Back", "Forward", "DPI"] as const;
+export const HITSCAN_BUTTON_NAMES = ["Left", "Right", "Middle", "Forward", "Back", "DPI"] as const;
 
 /** UI labels for the named actions, in display order. Shortcut and macro stay read-only. */
 export const HITSCAN_BUTTON_OPTIONS: ReadonlyArray<readonly [string, HitscanButtonAction]> = [
