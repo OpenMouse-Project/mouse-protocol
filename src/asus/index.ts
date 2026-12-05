@@ -372,7 +372,7 @@ export function asusDecodeSettings(model: AsusMouseModel, data: Uint8Array, boos
   return {
     dpiStages: Array.from({ length: model.dpiStages }, (_, i) => decodeDpi(model, readUint16LE(data, 4 + i * 2))),
     pollingRateHz,
-    debounceMs: debounceRaw >= 0x02 && debounceRaw <= 0x07 ? debounceRaw * 4 + 4 : null,
+    debounceMs: model.debounce && debounceRaw >= 0x02 && debounceRaw <= 0x07 ? debounceRaw * 4 + 4 : null,
     angleSnapping: data[settingOffset(model, FIELD_SNAPPING)] === 0x01,
     ...(model.angleTuning ? { angleTuning: readInt16LE(data, angleOffset) } : {}),
   };

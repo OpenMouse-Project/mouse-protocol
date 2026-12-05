@@ -143,11 +143,11 @@ const HARPE_ACE_MINI = {
   firmwareVersion: true,
   // Captured from Gear Link's "reset all profiles": 50 04 + 51 36 00 00 01 + 50 03.
   factoryReset: true,
-  // `debounce` is inherited from the Aim Lab entry, not measured here: Gear Link
-  // exposes no debounce control on this model and its performance reset never
-  // writes the field, so `51 31 05` and settings byte 14 were never exercised.
-  // asusDecodeSettings only reports 0x02-0x07, so a byte that carries something
-  // else at that offset does not turn into a debounce time.
+  // The vendor tool has no debounce control for this model and no read path for
+  // one, so the field stays off even though the Aim Lab entry declares it. The
+  // setting is not reachable from any user-visible surface, which is why the
+  // settings block gives no evidence either way.
+  debounce: false,
 } as const;
 
 const TUF_M5 = {

@@ -263,6 +263,15 @@ test("decodes the Mini angle tuning from the settings block", () => {
   assert.equal(asusDecodeSettings(mini, positive).angleTuning, 20);
 });
 
+test("the Mini reports no debounce time even when byte 14 looks like one", () => {
+  const mini = ASUS_MICE.get(0x1b63)!;
+  // 0x02 at byte 14 would decode as 12 ms on a model that declares the setting.
+  const block = packet("12 04 00 00 ff ff ff ff ff ff ff ff 03 00 02 00 00 00 00 00");
+
+  assert.equal(mini.debounce, false);
+  assert.equal(asusDecodeSettings(mini, block).debounceMs, null);
+});
+
 test("builds the captured angle tuning requests", () => {
   assert.deepEqual([...asusSetAngleTuningRequest(-20).subarray(0, 6)], [0x51, 0x31, 0x0b, 0x00, 0xec, 0xff]);
   assert.deepEqual([...asusSetAngleTuningRequest(20).subarray(0, 6)], [0x51, 0x31, 0x0b, 0x00, 0x14, 0x00]);

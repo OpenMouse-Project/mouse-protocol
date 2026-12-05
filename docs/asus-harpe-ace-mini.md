@@ -46,8 +46,9 @@ these notes describe, and the `FF AA` retry under *Sleep and refusals* was added
 during bring-up, before the merge. Automated coverage, not a second hardware
 pass, is what guards the merged code.
 
-One entry does not reach that bar and says so: debounce is [assumed], inherited
-from the Aim Lab layout because the vendor tool never offers it on this model.
+One setting is absent rather than unverified: debounce. The vendor tool has no
+debounce control for this model, so the notes below carry no frame for it and
+the driver does not declare the capability.
 
 ## Read commands [verified]
 
@@ -55,7 +56,7 @@ from the Aim Lab layout because the vendor tool never offers it on this model.
 | --- | --- | --- |
 | `12 00` | active profile (byte 10), active DPI stage (byte 11), firmware (14-16) | |
 | `12 03` | lighting: mode (byte 4), brightness (5), colour (6-8) | |
-| `12 04 00` | polling (12), angle snapping (16), angle tuning (18-19); byte 14 is the inherited debounce slot | offsets assume 4 DPI stages: `4 + stages * 2 + field` |
+| `12 04 00` | polling (12), angle snapping (16), angle tuning (18-19); byte 14 is left alone by the vendor tool | offsets assume 4 DPI stages: `4 + stages * 2 + field` |
 | `12 04 02` | DPI values, X at `4 + i * 4`, Y at `6 + i * 4` | |
 | `12 06` | lift-off distance (byte 7) and sensor block | |
 | `12 07` | battery (4), voltage (7-8), charging (9), power config (4-11) | |
@@ -95,15 +96,6 @@ uses `0x0b` and is the only signed value here.
 ```
 
 All of these are read back through `12 04` and survive a reconnect.
-
-### Debounce [assumed]
-
-`51 31 05 00 <ms/4-1>`, read back at settings-block byte 14, is the layout this
-model inherits from the Aim Lab entry. Nothing exercised it here: Gear Link
-offers no debounce control on this model and its performance reset never writes
-the field. The decoder still returns a value when that byte holds `0x02`-`0x07`
-and `null` otherwise, so a byte that means something else at that offset does
-not turn into a debounce time.
 
 ### Power [verified]
 
@@ -234,6 +226,11 @@ switching, sync and reset, off mode, and the factory values of all five slots.
   forward, not side keys 1 and 2.
 - **8 kHz polling.** Needs the ROG Polling Rate Booster, which was not available.
   The driver reads the booster byte and does not raise the 1000 Hz cap without it.
+- **Debounce.** Gear Link has no debounce control on this model and no read path
+  for one, so `51 31 05` is not implemented and the model does not declare the
+  capability. Its performance reset leaves settings-block byte 14 untouched,
+  which is the only hint that the firmware may keep a value there; nothing a
+  user can reach exposes it.
 
 ## Sleep and refusals [captured]
 
@@ -250,8 +247,8 @@ captured byte sequences, plus the button-reset default order.
 
 Hardware coverage is finer on some axes and coarser on others:
 
-- Every setting above except debounce was exercised on both the wired and the
-  receiver path during bring-up.
+- Every setting above was exercised on both the wired and the receiver path
+  during bring-up.
 - Button coverage has two axes and they were not crossed. By button: every
   assignable button except scroll up and scroll down was given at least one
   remap. By action: each class (mouse action, multimedia, a keyboard letter,
