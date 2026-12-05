@@ -273,6 +273,8 @@ export interface MouseStatus {
   name: string;
   /** Optional LunaFury controls, populated only after successful device reads. */
   lunafury?: import("../lamzu/lunafury.js").LunaFurySettings;
+  /** Optional WLMouse Beast X V2 / newer-generation controls (LOD mode, BHop, sensor position, dynamic DPI, dongle screen). */
+  wlmouse?: import("../wlmouse/beast-x-v2.js").WLMouseStatusExtension;
   /** Driver-supplied UI policy (optional; keeps control.ts brand-agnostic). */
   ui?: MouseUiHints;
   batteryPercent: number | null;
@@ -458,6 +460,9 @@ export interface MouseStatus {
   motionSync?: boolean | null;
   /** On-device DPI stages, where supported (Teevolution, Ninjutso, …). */
   dpiStages?: number[];
+  /** Full stored table when fewer stages are enabled; inactive values survive count changes. */
+  dpiStoredStages?: number[];
+  dpiStoredStagesY?: number[];
   /** Per-stage Y DPI on devices that support independently stored axes. */
   dpiStagesY?: number[];
   /** RGB colour for each DPI stage, as lowercase #rrggbb. */

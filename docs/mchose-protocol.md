@@ -222,6 +222,7 @@ used directly when the mouse is on a cable:
 | A7 V2 Ultra | `0x4019` | 42000 | 0.7 mm, 1 mm, 2 mm |
 | A7 V2 Ultra+ | `0x4021` | 42000 | 0.7 mm, 1 mm, 2 mm |
 | L7 Pro+ | `0x4015` | 26000 | 1 mm, 2 mm (indices 1 and 2) |
+| L7 Ultra | `0x00b1` | 42000 | 0.7 mm, 1 mm, 2 mm |
 
 MCHOSE's own firmware-version table cross-checks this: the Ultra reports
 `5.44.2.4` and the Ultra+ `5.46.2.4`. The test hardware reported `5.46.2.4`.
@@ -261,7 +262,28 @@ Observed on an 8K receiver (macOS, `node-hid`):
   byte-identical config.
 
 Because other MCHOSE product lines share `0x5253`, the picker filter and the
-driver match it only together with these two PIDs.
+driver match it only together with these known PIDs.
+
+## L7 Ultra
+
+Firmware 5.14.5.0 uses wired ID `5253:00b1` and an 8K receiver at `5253:1020`.
+The feature report bodies are 20 bytes for `0x11` and 64 bytes for `0x12`.
+The receiver can answer `0x06` with zeros before reporting the mouse's ID
+and battery. Its connection flag is bit 3 of battery payload byte 8. An
+unidentified `5253:1020` receiver keeps trying identity, battery and config
+on later reads. A connected `0x03` reply that explicitly names the L7 Ultra
+can also complete discovery when battery telemetry is unavailable.
+
+Once identified, the L7 Ultra keeps its model through empty replies. Battery
+(`0x06`) and config (`0x67`) stay retryable on later reads so the mouse can
+recover after sleep. Identified legacy models retain empty-response suppression.
+
+The 63-byte `0x67` payload stores the X table at offsets 4–15, the enabled
+stage count at offset 16, and the Y table at offsets 51–62. The L7 Ultra
+uses `0x40` to apply both DPI tables, the stage count and the active indices.
+The packet carries the reserved byte at config offset 3 and the observed
+`diff` value of `0xff`. Post-cleanup physical testing was reported successful.
+The L7 Pro+ retains the previously hardware-tested `0x57` write path.
 
 ## L7 Pro+
 

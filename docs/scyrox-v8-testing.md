@@ -99,6 +99,24 @@ build of `ScyroxHidClient` that refuses every command but 0x01, 0x03, 0x04,
   and 183, performance `01 54` at 181. The 3955 region at 6912 reads `ff`, as
   on the V8, confirming the legacy layout.
 
+A second V6 on the same dongle (`0x3554:0xf5f7`, release `0x0216`) was read
+on macOS through hidapi with a standalone script that sends only 0x01, 0x03,
+0x04 and 0x12, framed and checksummed as the configurator does. hidapi lists
+the configuration collection as `0xff02:2` on interface 1, the same layout as
+on Windows. Mouse sleep was 30 minutes and it was in use during the read.
+
+- Handshake reply `01 00 00 00 08 3f 77 37 bb 3e 02 05 00 00 00 57`: CID
+  `0x3e`, MID 2 (V6), type 5 (wireless 8K).
+- Online (0x03) `03 00 00 00 01 01 42 d8 cf ...`: awake.
+- Battery (0x04) `04 00 00 00 02 5a 00 0f e8 ...`: 90%, discharging,
+  4,072 mV. The reply declares 2 bytes but carries 4, as the decoder expects.
+- Firmware (0x12) `02 24`, v2.24.
+- Every reply's checksum held.
+- The first two runs read online `00` (and so got no battery or version
+  reply) while the mouse was in use. A third run a minute later read `01`
+  straight away. This is consistent with the dongle reporting a mouse that
+  has just dropped into a low-power state as asleep until it next wakes.
+
 ## Protocol family
 
 The V8 speaks the same CompX report-8 flash protocol as the V8S, and every

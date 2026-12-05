@@ -25,6 +25,8 @@ export const CORSAIR_CONFIG_USAGE = 4;
 export const CORSAIR_REPORT_ID = 0;
 export const CORSAIR_PACKET_SIZE = 64;
 export const CORSAIR_NIGHTSWORD_PRODUCT_ID = 0x1b5c;
+/** The wired IRONCLAW RGB. The wireless model (0x1b4c) speaks Bragi instead. */
+export const CORSAIR_IRONCLAW_PRODUCT_ID = 0x1b5d;
 
 export interface CorsairDeviceDefinition {
   name: string;
@@ -43,6 +45,14 @@ export const CORSAIR_PRODUCTS: ReadonlyMap<number, CorsairDeviceDefinition> = ne
     dpiStep: 1,
     stages: 6,
     verifiedFirmware: "3.41",
+  }],
+  [CORSAIR_IRONCLAW_PRODUCT_ID, {
+    name: "IRONCLAW RGB",
+    dpiMax: 18_000,
+    dpiStep: 1,
+    // d4 and d5 answer reads and can be enabled, but never keep a DPI value.
+    stages: 4,
+    verifiedFirmware: "3.24",
   }],
 ]);
 
