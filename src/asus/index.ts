@@ -234,10 +234,6 @@ const ASUS_MULTIMEDIA_ACTION_CODES: Readonly<Record<AsusMultimediaAction, number
 /** Gear Link's "Disabled". */
 const ASUS_DISABLED_ACTION = 0x01ff;
 
-export function asusButtonCode(button: AsusButtonName): number {
-  return ASUS_BUTTON_CODES[button];
-}
-
 /**
  * `51 21 00 00 <button LE16> <action LE16>` — one button per frame, followed by
  * `50 03` from the caller. The mouse echoes the frame, which the driver uses as

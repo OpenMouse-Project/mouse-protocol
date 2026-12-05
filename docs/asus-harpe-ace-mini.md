@@ -70,8 +70,9 @@ record, see *Write-only settings*.
 
 Every write is followed by `50 03`, which commits the change to device memory.
 Omitting it leaves the value live but not stored. Gear Link waits about half a
-second before the commit; this driver sends it back to back and the values still
-survive a reconnect.
+second before the commit; this driver sends it back to back, and every setting
+that can be read back does survive a reconnect. The three write-only settings
+cannot be checked that way, only by using them.
 
 ### Lighting [verified]
 
