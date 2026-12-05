@@ -460,6 +460,9 @@ export interface MouseStatus {
   motionSync?: boolean | null;
   /** On-device DPI stages, where supported (Teevolution, Ninjutso, …). */
   dpiStages?: number[];
+  /** Full stored table when fewer stages are enabled; inactive values survive count changes. */
+  dpiStoredStages?: number[];
+  dpiStoredStagesY?: number[];
   /** Per-stage Y DPI on devices that support independently stored axes. */
   dpiStagesY?: number[];
   /** RGB colour for each DPI stage, as lowercase #rrggbb. */
