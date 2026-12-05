@@ -566,7 +566,13 @@ export function asusSetAngleSnappingRequest(model: AsusMouseModel, enabled: bool
   return request(0x51, 0x31, settingField(model, FIELD_SNAPPING), 0x00, enabled ? 0x01 : 0x00);
 }
 
-/** Gear Link writes signed int16 degrees (-20..20) and saves with 50 03. */
+/**
+ * Gear Link writes signed int16 degrees (-20..20) and saves with 50 03.
+ *
+ * The selector is the constant `0x0b`, not `settingField(model, FIELD_ANGLE)`:
+ * angle tuning does not shift with the DPI-stage count the way rate, debounce
+ * and snapping do. `FIELD_ANGLE` only feeds `settingOffset` for the read.
+ */
 export function asusSetAngleTuningRequest(degrees: number): Uint8Array {
   if (!Number.isInteger(degrees) || degrees < -20 || degrees > 20) {
     throw new Error("ASUS angle tuning must be an integer from -20 to 20 degrees.");

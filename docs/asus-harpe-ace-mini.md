@@ -60,7 +60,7 @@ the driver does not declare the capability.
 | `12 04 02` | DPI values, X at `4 + i * 4`, Y at `6 + i * 4` | |
 | `12 06` | lift-off distance (byte 7) and sensor block | |
 | `12 07` | battery (4), voltage (7-8), charging (9), power config (4-11) | |
-| `12 12 02` | serial number, e.g. `B24091070464` | **[captured]**; `12 12 00` answers all zeroes |
+| `12 12 02` | serial number, 12 ASCII characters | **[captured]**; not read by this driver, and no unit's serial is recorded here. `12 12 00` answers all zeroes |
 
 There is no read command for button mappings, lighting sync or surface
 calibration. Those three are write-only and the application keeps its own
@@ -68,8 +68,10 @@ record, see *Write-only settings*.
 
 ## Write commands
 
-Every write is followed by `50 03` about half a second later, which commits the
-change to device memory. Omitting it leaves the value live but not stored.
+Every write is followed by `50 03`, which commits the change to device memory.
+Omitting it leaves the value live but not stored. Gear Link waits about half a
+second before the commit; this driver sends it back to back and the values still
+survive a reconnect.
 
 ### Lighting [verified]
 
@@ -117,6 +119,11 @@ reset writes 1 explicitly.
 The mouse has no readback for the result, so the application stores the outcome
 locally and labels it as a local record. A failed attempt is retried once before
 reporting failure.
+
+Gear Link sets the lift-off distance to Low before every manual run and saves
+it, so the sample is taken from a known sensor state. This driver does the same,
+which means **running a calibration overwrites the user's lift-off setting**.
+That side effect is not visible in the calibration card.
 
 ### Buttons [captured]
 
@@ -220,7 +227,8 @@ switching, sync and reset, off mode, and the factory values of all five slots.
 - **Windows shortcuts, text input, stealth mode, Copilot, microphone mute.** All
   Companion-carried; the device receives `0x01FF` for every one of them.
 - **DPI up/down (`0x01F3`/`0x01F4`).** Present in the vendor enum, absent from
-  this model's action list. Writing them is acknowledged but changes nothing:/n  ten to twenty consecutive presses left `12 04` unchanged.
+  this model's action list. Writing them is acknowledged but changes nothing:
+  ten to twenty consecutive presses left `12 04` unchanged.
 - **Side keys 1-6 (`0x01EA`-`0x01EF`) and profile action (`0x01E0`).** In the
   enum, not in this model's list. The two physical side buttons are backward and
   forward, not side keys 1 and 2.
@@ -241,9 +249,10 @@ treats a second one as a real refusal.
 
 ## Automated coverage versus hardware coverage
 
-The frame-parity suite pins the ops that the vendor tool produces (copying a
-profile, resetting the active profile, and resetting every profile) against
-captured byte sequences, plus the button-reset default order.
+The automated suite pins exact request bytes for every setter and the reply
+parsing for every getter, plus two frame orders that carry meaning: the
+factory-reset sequence (`50 04`, `51 36`, then two `50 03`) and the order the
+button reset writes its defaults in.
 
 Hardware coverage is finer on some axes and coarser on others:
 
@@ -261,7 +270,7 @@ Hardware coverage is finer on some axes and coarser on others:
 
 ## Validation
 
-- `npm run check` passes; the ASUS driver suite is 60/60 and the full package
-  suite passes.
+- `npm run check` passes: 3,732 tests in the package, 62 of them for the ASUS
+  driver.
 - The paired application passes its build, test, bundle-size and audit gates
   against the local package.
