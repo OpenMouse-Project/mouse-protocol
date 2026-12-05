@@ -19,17 +19,6 @@ import {
 } from "@openmouse/protocol/drivers";
 ```
 
-## Interoperability
-
-This package is an independent, unofficial implementation for interoperability
-with supported hardware. It is not affiliated with, endorsed by, or sponsored
-by any manufacturer. Vendor protocols are implemented from public HID captures
-and observable device behavior. No vendor firmware is distributed, and no
-signature or authentication check is bypassed.
-
-Product names and marks belong to their respective owners and are used only to
-identify compatible devices.
-
 ## Development
 
 ```sh

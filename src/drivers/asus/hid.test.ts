@@ -851,12 +851,13 @@ test("rejects surface calibration after two failed samples without saving", asyn
   assert.equal(sentWith(fake, 0x50, 0x03).length, 1);
 });
 
-test("drops a timed-out attempt's late reply before retrying calibration", async () => {
+test("does not retry a timed-out calibration and drops its late reply on the next run", async () => {
   const { fake, client } = connect(0x1b63);
-  // The first attempt answers with the failed sample byte, but only after its
-  // timeout; the retry must not read that late frame as its own sample.
   fake.calibrationFailures = 1;
   fake.calibrationReplyDelays.push(1);
+
+  await assert.rejects(client.calibrateSurface(), /did not answer the HID request/);
+  assert.equal(sentWith(fake, 0x51, 0x35, 0x01).length, 1);
 
   const reply = await client.calibrateSurface();
 
@@ -865,18 +866,32 @@ test("drops a timed-out attempt's late reply before retrying calibration", async
     [0x51, 0x35, 0x01, 0x00, 0xff, 0x00, 0x01],
   );
   assert.equal(sentWith(fake, 0x51, 0x35, 0x01).length, 2);
-  // Low lift-off plus the saved sample, never the late failed frame.
-  assert.equal(sentWith(fake, 0x50, 0x03).length, 2);
+  assert.equal(sentWith(fake, 0x50, 0x03).length, 3);
 });
 
 test("times out a silent calibration and never saves the sample", async () => {
   const { fake, client } = connect(0x1b63);
-  fake.calibrationSilences = 2;
+  fake.calibrationSilences = 1;
 
   await assert.rejects(client.calibrateSurface(), /did not answer the HID request/);
-  assert.equal(sentWith(fake, 0x51, 0x35, 0x01).length, 2);
-  // Only the Low lift-off save.
+  assert.equal(sentWith(fake, 0x51, 0x35, 0x01).length, 1);
   assert.equal(sentWith(fake, 0x50, 0x03).length, 1);
+});
+
+test("restores the user's lift-off after calibration, even when it fails", async () => {
+  for (const failures of [0, 2]) {
+    const { fake, client } = connect(0x1b63);
+    fake.liftOff = 1;
+    fake.calibrationFailures = failures;
+
+    const run = client.calibrateSurface();
+    if (failures) await assert.rejects(run, /did not complete surface calibration/);
+    else await run;
+
+    assert.equal(sentWith(fake, 0x51, 0x35, 0xff, 0x00, 0xff, 0x00).length, 1);
+    assert.equal(sentWith(fake, 0x51, 0x35, 0xff, 0x00, 0xff, 0x01).length, 1);
+    assert.equal(fake.liftOff, 1);
+  }
 });
 
 test("reports a failed save after a good sample as a save failure", async () => {

@@ -118,22 +118,19 @@ reset writes 1 explicitly.
 ```
 
 The mouse has no readback for the result, so the application stores the outcome
-locally and labels it as a local record. A failed attempt is retried once before
-reporting failure.
+locally and labels it as a local record. A failed sample (`fa`) is retried once
+before reporting failure, as the vendor tool does.
 
-Both attempts send the same five bytes and the reply carries no request
-identifier, so a first attempt that times out and answers very late cannot be
-told apart from the second attempt's own sample by content. The driver waits for
-200 ms of silence on the channel before the retry, which absorbs an ordinary
-late reply, but a reply that arrives after that window and during the second
-sample would be read as the second attempt's result. Removing the retry would
-remove the ambiguity at the cost of making the user press the button again after
-a slow sample; the retry is what the vendor tool does, so it is kept.
+A timeout is not retried. Every attempt sends the same five bytes and the reply
+carries no request identifier, so a late answer to a timed-out attempt could not
+be told apart from a retry's own sample, and a late success would be saved. The
+driver also waits for 200 ms of silence on the channel before each run, so a
+late reply to an earlier run is dropped.
 
 Gear Link sets the lift-off distance to Low before every manual run and saves
 it, so the sample is taken from a known sensor state. This driver does the same,
-which means **running a calibration overwrites the user's lift-off setting**.
-That side effect is not visible in the calibration card.
+then writes the user's previous lift-off back once the run ends, whether the
+sample succeeded or not.
 
 ### Buttons [captured]
 
