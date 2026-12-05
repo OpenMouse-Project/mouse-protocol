@@ -3,12 +3,13 @@ import test from "node:test";
 import { VaxeeHidClient } from "./hid.ts";
 import { VAXEE_COMMAND, VAXEE_REPORT_ID } from "@openmouse/protocol/vaxee";
 
-function device(productId = 0x2002, options: { ignoreWrites?: boolean; standardMode?: boolean; mousePid?: number; batterySteps?: number } = {}) {
-  let dpi = 800;
+function device(productId = 0x2002, options: { ignoreWrites?: boolean; standardMode?: boolean; mousePid?: number; batterySteps?: number; dpiStages?: number[]; activeStage?: number } = {}) {
   let rateCode = 2;
   let lod = 1;
   const targetPid = options.mousePid ?? 0x1011;
   const batterySteps = options.batterySteps ?? 13;
+  const dpiStages = [...(options.dpiStages ?? [800, 800, 800, 800])];
+  let activeStage = options.activeStage ?? 0;
   let pending: Uint8Array | null = null;
   const writes: Uint8Array[] = [];
   const hid = {
@@ -27,7 +28,11 @@ function device(productId = 0x2002, options: { ignoreWrites?: boolean; standardM
       pending = new Uint8Array(buffer as ArrayBuffer);
       writes.push(pending);
       if (pending[2] === 2 && !options.ignoreWrites) {
-        if (pending[1] === VAXEE_COMMAND.dpiValue) dpi = pending[5]! | (pending[6]! << 8);
+        if (pending[1] === VAXEE_COMMAND.dpiStage) activeStage = pending[4]! - 1;
+        if (pending[1] === VAXEE_COMMAND.dpiValue) {
+          const stage = pending[4]! - 1;
+          dpiStages[stage] = pending[5]! | (pending[6]! << 8);
+        }
         if (pending[1] === VAXEE_COMMAND.polling) rateCode = pending[4]!;
         if (pending[1] === VAXEE_COMMAND.lod) lod = pending[4]!;
       }
@@ -37,9 +42,12 @@ function device(productId = 0x2002, options: { ignoreWrites?: boolean; standardM
       assert.ok(pending);
       const command = pending[1]!;
       const reply = new Uint8Array(64);
+      const requestedStage = pending[4]!;
+      const stageDpi = dpiStages[requestedStage - 1] ?? 800;
       const data = command === VAXEE_COMMAND.mousePid ? [targetPid & 0xff, targetPid >> 8]
-        : command === VAXEE_COMMAND.dpiStage ? [1]
-        : command === VAXEE_COMMAND.dpiValue ? [1, dpi & 255, dpi >> 8]
+        : command === VAXEE_COMMAND.dpiStage ? [activeStage + 1]
+        : command === VAXEE_COMMAND.dpiEnabled ? [1, 1, 1, 1]
+        : command === VAXEE_COMMAND.dpiValue ? [requestedStage, stageDpi & 255, stageDpi >> 8]
         : command === VAXEE_COMMAND.polling ? [rateCode]
         : command === VAXEE_COMMAND.tracking ? [options.standardMode ? 0 : 1]
         : command === VAXEE_COMMAND.lod ? [lod]
@@ -87,13 +95,35 @@ test("VAXEE status decodes battery steps and writes verify against read-back", a
   await assert.rejects(() => client.setPollingRate(125), RangeError);
 });
 
-test("VAXEE decodes the E1 Wireless behind the 4K receiver", async () => {
-  const { hid } = device(0x2001, { mousePid: 0x1010, batterySteps: 7 });
-  const status = await new VaxeeHidClient(hid).readStatus();
+test("VAXEE exposes the four DPI stages and writes them", async () => {
+  const { hid } = device(0x2001, {
+    mousePid: 0x1010, batterySteps: 7,
+    dpiStages: [400, 800, 800, 3200], activeStage: 2,
+  });
+  const client = new VaxeeHidClient(hid);
+  const status = await client.readStatus();
   assert.equal(status.name, "VAXEE E1 Wireless");
   assert.equal(status.batteryPercent, 35);
   assert.equal(status.batteryState, "Discharging");
   assert.equal(status.connectionType, "Wireless");
   assert.equal(status.connectionDetail, "2.4 GHz receiver");
   assert.deepEqual(status.supportedPollingRates, [500, 1000, 2000, 4000]);
+  assert.deepEqual(status.dpiStages, [400, 800, 800, 3200]);
+  assert.equal(status.activeDpiStage, 2);
+  assert.equal(status.dpi, 800);
+  assert.deepEqual(status.ui?.dpiStageEditor, {
+    maxStages: 4, countEditable: false, minDpi: 100, maxDpi: 26000, stepDpi: 50,
+  });
+
+  assert.equal(await client.setDpiStageValue(0, 1600), 1600);
+  assert.equal(await client.setActiveDpiStage(0), 0);
+  const afterStageWrite = await client.readStatus();
+  assert.deepEqual(afterStageWrite.dpiStages, [1600, 800, 800, 3200]);
+  assert.equal(afterStageWrite.activeDpiStage, 0);
+  assert.equal(afterStageWrite.dpi, 1600);
+
+  assert.equal(await client.setDpi(1200), 1200);
+  assert.equal((await client.readStatus()).dpi, 1200);
+  await assert.rejects(() => client.setDpiStageValue(4, 800), RangeError);
+  await assert.rejects(() => client.setActiveDpiStage(-1), RangeError);
 });

@@ -1,12 +1,25 @@
 import type { MouseStatus } from "../mouse-types.ts";
 import {
-  VAXEE_COMMAND, VAXEE_MOUSE_NAMES, VAXEE_PRODUCT_IDS, VAXEE_RECEIVER_IDS,
+  VAXEE_COMMAND, VAXEE_DPI_MAX, VAXEE_DPI_MIN, VAXEE_DPI_STAGE_COUNT, VAXEE_DPI_STEP,
+  VAXEE_MOUSE_NAMES, VAXEE_PRODUCT_IDS, VAXEE_RECEIVER_IDS,
   VAXEE_REPORT_ID, VAXEE_USAGE, VAXEE_USAGE_PAGE, VAXEE_VENDOR_ID,
   vaxeePollingCode, vaxeePollingRate, vaxeeReplyData, vaxeeRequest,
 } from "@openmouse/protocol/vaxee";
 
 const PRODUCT_IDS = new Set<number>(VAXEE_PRODUCT_IDS);
 const PAUSE_MS = 100; // Vendor panel waits 100 ms between send and receive.
+
+function assertDpi(dpi: number): void {
+  if (!Number.isInteger(dpi) || dpi < VAXEE_DPI_MIN || dpi > VAXEE_DPI_MAX || dpi % VAXEE_DPI_STEP !== 0) {
+    throw new RangeError(`VAXEE DPI must be ${VAXEE_DPI_MIN}–${VAXEE_DPI_MAX.toLocaleString("en-US")} in steps of ${VAXEE_DPI_STEP}.`);
+  }
+}
+
+function assertStage(stage: number): void {
+  if (!Number.isInteger(stage) || stage < 0 || stage >= VAXEE_DPI_STAGE_COUNT) {
+    throw new RangeError(`VAXEE DPI stage must be between 1 and ${VAXEE_DPI_STAGE_COUNT}.`);
+  }
+}
 
 function hasControlCollection(collections: readonly HIDCollectionInfo[]): boolean {
   return collections.some((collection) =>
@@ -33,7 +46,10 @@ export class VaxeeHidClient {
   getDpiOptions(): number[] {
     // The Control Center uses one-DPI steps on the 3954 generation, but the
     // current model may be behind a receiver. A 50-DPI grid is common to both.
-    return Array.from({ length: 519 }, (_, index) => 100 + index * 50);
+    return Array.from(
+      { length: (VAXEE_DPI_MAX - VAXEE_DPI_MIN) / VAXEE_DPI_STEP + 1 },
+      (_, index) => VAXEE_DPI_MIN + index * VAXEE_DPI_STEP,
+    );
   }
 
   getSupportedPollingRates(): number[] {
@@ -55,10 +71,18 @@ export class VaxeeHidClient {
       const receiver = VAXEE_RECEIVER_IDS.has(this.device.productId);
       const model = await this.exchange(VAXEE_COMMAND.mousePid, 2, [], 2);
       const mousePid = model[0]! | (model[1]! << 8);
-      const stage = (await this.exchange(VAXEE_COMMAND.dpiStage, 1, [], 1))[0]!;
-      if (stage < 1 || stage > 4) throw new Error(`Invalid VAXEE DPI stage ${stage}.`);
-      const dpiReply = await this.exchange(VAXEE_COMMAND.dpiValue, 3, [stage], 3);
-      const dpi = dpiReply[1]! | (dpiReply[2]! << 8);
+      const activeStage = (await this.exchange(VAXEE_COMMAND.dpiStage, 1, [], 1))[0]!;
+      if (activeStage < 1 || activeStage > VAXEE_DPI_STAGE_COUNT) {
+        throw new Error(`Invalid VAXEE DPI stage ${activeStage}.`);
+      }
+      const dpiStages: number[] = [];
+      for (let stage = 1; stage <= VAXEE_DPI_STAGE_COUNT; stage += 1) {
+        const reply = await this.exchange(VAXEE_COMMAND.dpiValue, 3, [stage], 3);
+        if (reply[0] !== stage) throw new Error(`Invalid VAXEE DPI stage ${reply[0]}.`);
+        dpiStages.push(reply[1]! | (reply[2]! << 8));
+      }
+      const activeDpiStage = activeStage - 1;
+      const dpi = dpiStages[activeDpiStage]!;
       const pollingRateHz = vaxeePollingRate((await this.exchange(VAXEE_COMMAND.polling, 1, [], 1))[0]!);
       const lodCode = (await this.exchange(VAXEE_COMMAND.lod, 1, [], 1))[0]!;
       if (lodCode !== 1 && lodCode !== 2) throw new Error(`Invalid VAXEE LOD code ${lodCode}.`);
@@ -72,6 +96,8 @@ export class VaxeeHidClient {
         batteryPercent: batterySteps <= 20 ? batterySteps * 5 : null,
         batteryState: charging ? "Charging" : "Discharging",
         dpi,
+        dpiStages,
+        activeDpiStage,
         pollingRateHz,
         supportedPollingRates: this.getSupportedPollingRates(),
         activeProfile: null,
@@ -87,23 +113,40 @@ export class VaxeeHidClient {
           hideSignalCard: true,
           hideSleepCard: true,
           defaultDisplayName: "VAXEE mouse",
+          dpiStageEditor: {
+            maxStages: VAXEE_DPI_STAGE_COUNT,
+            countEditable: false,
+            minDpi: VAXEE_DPI_MIN,
+            maxDpi: VAXEE_DPI_MAX,
+            stepDpi: VAXEE_DPI_STEP,
+          },
         },
       };
     });
   }
 
   async setDpi(dpi: number): Promise<number> {
-    if (!Number.isInteger(dpi) || dpi < 100 || dpi > 26000 || dpi % 50 !== 0) {
-      throw new RangeError("VAXEE DPI must be 100–26,000 in steps of 50.");
-    }
+    assertDpi(dpi);
     return this.run(async () => {
       const stage = (await this.exchange(VAXEE_COMMAND.dpiStage, 1, [], 1))[0]!;
-      if (stage < 1 || stage > 4) throw new Error(`Invalid VAXEE DPI stage ${stage}.`);
-      await this.write(VAXEE_COMMAND.dpiValue, 3, [stage, dpi & 255, dpi >> 8]);
-      const confirmedReply = await this.exchange(VAXEE_COMMAND.dpiValue, 3, [stage], 3);
-      const confirmed = confirmedReply[1]! | (confirmedReply[2]! << 8);
-      if (confirmed !== dpi) throw new Error("VAXEE DPI write did not persist.");
-      return confirmed;
+      if (stage < 1 || stage > VAXEE_DPI_STAGE_COUNT) throw new Error(`Invalid VAXEE DPI stage ${stage}.`);
+      return this.writeDpiStage(stage - 1, dpi);
+    });
+  }
+
+  async setDpiStageValue(stage: number, dpi: number): Promise<number> {
+    assertStage(stage);
+    assertDpi(dpi);
+    return this.run(() => this.writeDpiStage(stage, dpi));
+  }
+
+  async setActiveDpiStage(stage: number): Promise<number> {
+    assertStage(stage);
+    return this.run(async () => {
+      await this.write(VAXEE_COMMAND.dpiStage, 1, [stage + 1]);
+      const confirmed = (await this.exchange(VAXEE_COMMAND.dpiStage, 1, [], 1))[0]!;
+      if (confirmed !== stage + 1) throw new Error("VAXEE DPI stage write did not persist.");
+      return stage;
     });
   }
 
@@ -135,6 +178,15 @@ export class VaxeeHidClient {
       if (confirmed !== code) throw new Error("VAXEE LOD write did not persist.");
       return value;
     });
+  }
+
+  private async writeDpiStage(stage: number, dpi: number): Promise<number> {
+    await this.write(VAXEE_COMMAND.dpiValue, 3, [stage + 1, dpi & 255, dpi >> 8]);
+    const reply = await this.exchange(VAXEE_COMMAND.dpiValue, 3, [stage + 1], 3);
+    if (reply[0] !== stage + 1) throw new Error(`Invalid VAXEE DPI stage ${reply[0]}.`);
+    const confirmed = reply[1]! | (reply[2]! << 8);
+    if (confirmed !== dpi) throw new Error("VAXEE DPI write did not persist.");
+    return confirmed;
   }
 
   private async exchange(command: number, length: number, values: number[], responseLength: number): Promise<Uint8Array> {

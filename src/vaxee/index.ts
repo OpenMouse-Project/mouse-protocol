@@ -5,6 +5,12 @@ export const VAXEE_USAGE = 0x01;
 export const VAXEE_REPORT_ID = 0x0e;
 export const VAXEE_REPORT_SIZE = 63;
 
+/** Four DPI stages, each 100–26,000 in 50-DPI steps. */
+export const VAXEE_DPI_STAGE_COUNT = 4;
+export const VAXEE_DPI_MIN = 100;
+export const VAXEE_DPI_MAX = 26000;
+export const VAXEE_DPI_STEP = 50;
+
 /** USB product IDs advertised by the official VAXEE Control Center. */
 export const VAXEE_PRODUCT_IDS = [
   0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1006, 0x1007, 0x1008,
