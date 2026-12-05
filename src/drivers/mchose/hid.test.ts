@@ -213,7 +213,7 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
   return { device, state };
 }
 
-/** Sanitized L7 Ultra configuration: one enabled stage, six stored X/Y stages. */
+/** Synthetic L7 Ultra configuration using observed DPI tables: one enabled stage, six stored X/Y stages. */
 function l7UltraDevice(wired = false) {
   const fake = fakeDevice({
     vendorId: 0x5253,
@@ -334,12 +334,60 @@ describe("MchoseHidClient", () => {
     assert.equal(state.writes.at(-1)?.[0], MCHOSE_COMMAND.writeDpi);
     assert.deepEqual((await client.readStatus()).dpiStages, [4000, 40000, 2000, 3200, 6400, 42000]);
     await client.setActiveDpiStage(5);
+    // Exercise the inactive link too, not just the wireless setter above.
+    state.config[1] = (state.config[1]! & 0xf0) | 4;
     await client.setDpiStageCount(1);
     const status = await client.readStatus();
     assert.deepEqual(status.dpiStages, [4000]);
     assert.equal(status.activeDpiStage, 0);
+    assert.equal(state.config[1]! & 0x0f, 0);
     assert.equal(state.config[2]! & 0x0f, 0);
     assert.deepEqual(status.dpiStoredStages, [4000, 40000, 2000, 3200, 6400, 42000]);
+  });
+
+  it("rejects DPI writes on an unidentified shared receiver until discovery", async () => {
+    const { device, state } = l7UltraDevice();
+    const client = new MchoseHidClient(device);
+    await assert.rejects(() => client.setDpiStageValue(0, 2400), /Identify the mouse/);
+    await assert.rejects(() => client.setDpi(2400), /Identify the mouse/);
+    await assert.rejects(() => client.setDpiStageCount(2), /Identify the mouse/);
+    await assert.rejects(() => client.setActiveDpiStage(0), /Identify the mouse/);
+    assert.equal(state.writes.length, 0);
+    await client.readStatus();
+    await client.setDpiStageValue(0, 2400);
+    assert.equal(state.writes.at(-1)?.[0], MCHOSE_COMMAND.writeDpi);
+  });
+
+  it("keeps the name fallback for an unlisted battery PID", async () => {
+    const { device, state } = fakeDevice({
+      vendorId: 0x5253, productId: 0x1020, productName: "MCHOSE A7 V2 Ultra+",
+    } as Partial<HIDDevice>);
+    state.mouseProductId = 0x7fff;
+    const client = new MchoseHidClient(device);
+    const status = await client.readStatus();
+    assert.equal(status.name, "MCHOSE A7 V2 Ultra+");
+    assert.ok(status.supportedPollingRates?.includes(1000));
+    await client.setPollingRate(1000);
+    assert.equal(state.writes.at(-1)?.[0], MCHOSE_COMMAND.writeConfig);
+  });
+
+  it("sizes short setter reports for L7 Ultra and retains the legacy fallback", async () => {
+    for (const ultra of [true, false]) {
+      const { device } = ultra ? l7UltraDevice() : fakeDevice();
+      if (ultra) {
+        device.collections[0]!.featureReports = [{ reportId: MCHOSE_SHORT_REPORT_ID, items: [{ reportCount: 20, reportSize: 8 }] }] as HIDReportInfo[];
+      }
+      const send = device.sendFeatureReport;
+      device.sendFeatureReport = async (id, body) => {
+        if (id === MCHOSE_SHORT_REPORT_ID) assert.equal(body.byteLength, ultra ? 20 : 64);
+        return send(id, body);
+      };
+      const client = new MchoseHidClient(device);
+      await client.readStatus();
+      await client.setMotionSync(true);
+      await client.setSleepTimeout(120);
+      await client.setProfile(3);
+    }
   });
 
   it("matches an MCHOSE device exposing the 0xff01 config collection", () => {

@@ -98,9 +98,13 @@ export class MchoseHidClient {
     return this.cachedProduct?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID;
   }
 
-  private get isUnidentifiedRealtekReceiver(): boolean {
+  private get isSharedRealtekReceiver(): boolean {
     return this.device.vendorId === VENDOR_ID.mchoseRealtek
-      && this.device.productId === MCHOSE_LINK_PRODUCT_IDS.receiver8k
+      && this.device.productId === MCHOSE_LINK_PRODUCT_IDS.receiver8k;
+  }
+
+  private get isUnidentifiedRealtekReceiver(): boolean {
+    return this.isSharedRealtekReceiver
       && this.receiverProductId === null
       && this.cachedProduct === null;
   }
@@ -302,10 +306,23 @@ export class MchoseHidClient {
   ): Promise<MchoseConfig> {
     return this.enqueue(async () => {
       await this.open();
+      const dpiEdit = typeof changes === "function";
+      if (dpiEdit && this.isSharedRealtekReceiver && this.cachedProduct === null) {
+        // Preserve the name fallback for known legacy receivers, but never
+        // guess the DPI write layout for an unidentified shared receiver.
+        if (this.receiverProductId === null) {
+          this.cachedProduct = mchoseFindProduct(null, this.device.productName);
+        }
+        if (this.cachedProduct === null) {
+          throw new Error("Identify the mouse with readStatus() before changing DPI.");
+        }
+      }
+      const layout = this.isL7Ultra ? "l7-ultra" : "legacy";
       const before = await this.readConfigPayloadNow();
       if (!before) throw new Error("The mouse did not return its configuration.");
-      const dpiEdit = typeof changes === "function";
-      const edit = dpiEdit ? changes(mchoseDecodeConfig(before)!) : changes;
+      const current = mchoseDecodeConfig(before, layout);
+      if (!current) throw new Error("The mouse did not return its configuration.");
+      const edit = dpiEdit ? changes(current) : changes;
       const extended = dpiEdit && this.isL7Ultra;
       const tokens = extended ? mchoseEncodeDpiWrite(before, edit) : mchoseEncodeConfigWrite(before, edit);
       await this.device.sendFeatureReport(MCHOSE_LONG_REPORT_ID, mchoseEncodeCommand(tokens, MCHOSE_LONG_TOKENS));
@@ -313,7 +330,7 @@ export class MchoseHidClient {
 
       for (let attempt = 0; attempt < (extended ? 5 : 1); attempt += 1) {
         const after = await this.readConfigPayloadNow();
-        const config = after && mchoseDecodeConfig(after);
+        const config = after && mchoseDecodeConfig(after, layout);
         if (config && (!extended || this.confirmsDpiWrite(config, tokens))) return config;
         if (extended && attempt < 4) await delay(80 * (attempt + 1));
       }
@@ -376,14 +393,16 @@ export class MchoseHidClient {
         const newProductId = battery?.productId ?? (linkedL7Ultra ? MCHOSE_L7_ULTRA_PRODUCT_ID : undefined);
         if (newProductId !== undefined && newProductId !== this.receiverProductId) {
           this.receiverProductId = newProductId;
-          this.cachedProduct = mchoseFindProduct(newProductId);
+          this.cachedProduct = mchoseFindProduct(newProductId, this.device.productName);
         }
       }
       const product = this.cachedProduct;
       const configPayload = await this.readConfigPayloadNow();
       return { identity, version, battery, product, configPayload };
     });
-    const config = configPayload ? mchoseDecodeConfig(configPayload) : null;
+    const config = configPayload
+      ? mchoseDecodeConfig(configPayload, product?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID ? "l7-ultra" : "legacy")
+      : null;
     const stageIndex = config ? (wired ? config.wiredDpiIndex : config.wirelessDpiIndex) : 0;
     const rateIndex = config ? (wired ? config.wiredRateIndex : config.wirelessRateIndex) : -1;
     const stages = config?.dpiStages ?? [];
@@ -543,7 +562,7 @@ export class MchoseHidClient {
       throw new Error(`Profile must be 1-${MCHOSE_PROFILE_COUNT}.`);
     }
     await this.open();
-    const body = mchoseEncodeCommand(mchoseEncodeSetProfile(profile - 1), MCHOSE_SHORT_TOKENS);
+    const body = this.commandBody(mchoseEncodeSetProfile(profile - 1), MCHOSE_SHORT_TOKENS);
     const send = async (): Promise<void> => {
       await this.device.sendFeatureReport(MCHOSE_SHORT_REPORT_ID, body);
       await delay(PROFILE_SETTLE_MS);
@@ -571,7 +590,7 @@ export class MchoseHidClient {
     applied: (config: MchoseConfig) => boolean,
   ): Promise<MchoseConfig> {
     await this.open();
-    const body = mchoseEncodeCommand(
+    const body = this.commandBody(
       mchoseEncodePerformance(liftOffIndex, changes),
       MCHOSE_SHORT_TOKENS,
     );
@@ -791,7 +810,7 @@ export class MchoseHidClient {
   async setSleepTimeout(seconds: number): Promise<void> {
     const minutes = Math.round(Math.max(0, seconds) / 60);
     await this.open();
-    const body = mchoseEncodeCommand(mchoseEncodeSleep(minutes), MCHOSE_SHORT_TOKENS);
+    const body = this.commandBody(mchoseEncodeSleep(minutes), MCHOSE_SHORT_TOKENS);
     const send = async (): Promise<void> => {
       await this.device.sendFeatureReport(MCHOSE_SHORT_REPORT_ID, body);
       await delay(SLEEP_SETTLE_MS);

@@ -64,11 +64,18 @@ test("long commands invert all 64 tokens", () => {
 test("long DPI command carries independent Y values and rejects inactive indices", () => {
   const before = Uint8Array.from([...CONFIG, ...new Array<number>(63 - CONFIG.length).fill(0)]);
   const y = [2400, 800, 1600, 3200, 6400, 42000];
+  assert.equal(mchoseDecodeConfig(before)?.dpiStagesY, undefined, "legacy payloads do not advertise Y DPI");
+  assert.deepEqual(mchoseDecodeConfig(before, "l7-ultra")?.dpiStagesY, [0, 0, 0, 0, 0, 0]);
+  assert.equal(mchoseDecodeConfig(before.subarray(0, 62), "l7-ultra"), null);
   const command = mchoseEncodeDpiWrite(before, { dpiStagesY: y });
   assert.equal(command[17], 0xff, "M HUB uses the same diff byte for both axis modes");
   assert.deepEqual(command.slice(18, 22), [0x60, 0x09, 0x20, 0x03]);
   assert.throws(() => mchoseEncodeDpiWrite(before, { wiredDpiIndex: 1 }), /must be enabled/);
   assert.throws(() => mchoseEncodeDpiWrite(before.subarray(0, 62)), /requires 63/);
+  const sparse = [...y];
+  delete sparse[1];
+  assert.throws(() => mchoseEncodeDpiWrite(before, { dpiStages: sparse }), /six uint16/);
+  assert.throws(() => mchoseEncodeDpiWrite(before, { dpiStagesY: sparse }), /six uint16/);
 });
 
 test("a reply is un-inverted behind its report-id byte", () => {

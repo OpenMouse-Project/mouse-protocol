@@ -411,12 +411,13 @@ export interface MchoseConfig {
  * matches the vendor's write schema; its read schema has both the byte order
  * and the nibble order backwards. Do not "correct" this to match the latter.
  */
-export function mchoseDecodeConfig(payload: Uint8Array): MchoseConfig | null {
+export function mchoseDecodeConfig(payload: Uint8Array, layout: "legacy" | "l7-ultra" = "legacy"): MchoseConfig | null {
   if (payload.length < 4 + MCHOSE_DPI_STAGES * 2) return null;
+  if (layout === "l7-ultra" && payload.length < 63) return null;
   const wired = payload[1] ?? 0;
   const wireless = payload[2] ?? 0;
   const dpiStages: number[] = [];
-  const dpiStagesY: number[] | undefined = payload.length >= 63 ? [] : undefined;
+  const dpiStagesY: number[] | undefined = layout === "l7-ultra" ? [] : undefined;
   for (let stage = 0; stage < MCHOSE_DPI_STAGES; stage += 1) {
     dpiStages.push(u16(payload, 4 + stage * 2));
     dpiStagesY?.push(u16(payload, 51 + stage * 2));
@@ -500,7 +501,7 @@ export interface MchoseDpiEdit {
 
 /** Build the L7 Ultra's `0x40` command, preserving unedited stages and link indices. */
 export function mchoseEncodeDpiWrite(readPayload: Uint8Array, changes: MchoseDpiEdit = {}): number[] {
-  const config = mchoseDecodeConfig(readPayload);
+  const config = mchoseDecodeConfig(readPayload, "l7-ultra");
   if (!config?.dpiStagesY) throw new RangeError("MCHOSE extended DPI write requires 63 configuration bytes.");
   const wired = changes.wiredDpiIndex ?? config.wiredDpiIndex;
   const wireless = changes.wirelessDpiIndex ?? config.wirelessDpiIndex;
@@ -510,12 +511,20 @@ export function mchoseEncodeDpiWrite(readPayload: Uint8Array, changes: MchoseDpi
     throw new RangeError("MCHOSE active DPI stage must be enabled.");
   }
   const axes = [changes.dpiStages ?? config.dpiStages, changes.dpiStagesY ?? config.dpiStagesY];
-  for (const table of axes) {
-    if (table.length !== MCHOSE_DPI_STAGES || table.some((value) => !Number.isInteger(value) || value < 0 || value > 0xffff)) {
+  const [x, y] = axes.map((table) => {
+    if (table.length !== MCHOSE_DPI_STAGES) {
       throw new RangeError("MCHOSE DPI tables must contain six uint16 values.");
     }
-  }
-  const [x, y] = axes.map((table) => table.flatMap((value) => [value & 0xff, value >> 8]));
+    const bytes: number[] = [];
+    for (let stage = 0; stage < MCHOSE_DPI_STAGES; stage += 1) {
+      const value = table[stage];
+      if (value === undefined || !Number.isInteger(value) || value < 0 || value > 0xffff) {
+        throw new RangeError("MCHOSE DPI tables must contain six uint16 values.");
+      }
+      bytes.push(value & 0xff, value >> 8);
+    }
+    return bytes;
+  });
   return [MCHOSE_COMMAND.writeDpi, wired, wireless, readPayload[3]!, ...x!, count, 0xff, ...y!];
 }
 
