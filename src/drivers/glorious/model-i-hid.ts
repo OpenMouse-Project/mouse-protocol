@@ -364,7 +364,8 @@ export class GloriousModelIHidClient {
   }
 
   private uiHints(profile: GloriousModelIProfile): MouseUiHints {
-    const notes = ["Changes go to the onboard profile the mouse is running and are read back from it."];
+    // OpenMouse shows a status note as a device notice, so only real caveats go here.
+    const notes: string[] = [];
     if (profile.activeStage === null) notes.push("The mouse does not report an active DPI stage yet: pick one before changing DPI.");
     if (profile.stages.some((stage) => stage.x !== stage.y)) notes.push("Some stages have separate X and Y DPI; changing a stage here sets both axes.");
     if (!profile.lighting) notes.push("Its stored lighting is in a layout OpenMouse does not know, so lighting is left alone.");
@@ -379,7 +380,7 @@ export class GloriousModelIHidClient {
       hideSleepCard: true,
       hideSignalCard: true,
       defaultDisplayName: NAME,
-      statusNote: notes.join(" "),
+      ...(notes.length > 0 ? { statusNote: notes.join(" ") } : {}),
       dpiStageEditor: {
         maxStages: GLORIOUS_MODEL_I_MAX_DPI_STAGES,
         countEditable: true,

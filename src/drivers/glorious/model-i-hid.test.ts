@@ -346,6 +346,7 @@ test("reads the active profile", async () => {
   assert.equal(head(sent[0]!), "a1 0b 03 00 00 00 00 00");
   assert.equal(head(sent[1]!), "a1 0b 07 00 00 01 00 00");
   assert.equal(status.ui?.settingsReady, true);
+  assert.equal(status.ui?.statusNote, undefined, "no device notice when nothing needs saying");
   assert.deepEqual(status.dpiStages, [400, 800, 1600, 3200]);
   assert.deepEqual(status.dpiStageColors, ["#ffff00", "#0000ff", "#ff0000", "#00ff00"]);
   assert.equal(status.activeDpiStage, 1);
