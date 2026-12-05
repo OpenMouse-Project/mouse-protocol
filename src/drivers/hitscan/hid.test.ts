@@ -20,6 +20,7 @@ class FakeDevice implements HIDDevice {
   sent: Uint8Array[] = [];
   flash = new Uint8Array(0x1b00);
   respond = true;
+  silent = new Set<number>();
   corruptReadback = false;
   beforeReply?: (request: Uint8Array) => void;
   /** Data bytes (payload[5..]) answered for non-flash commands, keyed by opcode. */
@@ -39,7 +40,7 @@ class FakeDevice implements HIDDevice {
     const request = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     this.sent.push(request.slice());
     this.beforeReply?.(request);
-    if (!this.respond) return;
+    if (!this.respond || this.silent.has(request[0]!)) return;
     const reply = request.slice();
     const address = (request[2]! << 8) | request[3]!;
     const length = request[4]!;
@@ -124,7 +125,7 @@ test("closing a client rejects an active waiter and removes its listener", async
   assert.equal(device.listeners.size, 0);
 });
 
-/** A plausible flash image: 1000 Hz, three stages on stage 2, 2 mm LOD, shortcut on Forward. */
+/** A plausible flash image: 1000 Hz, three stages on stage 2, 2 mm LOD, shortcut on Back, 2 min sleep. */
 function seeded(productId = 0x0200): FakeDevice {
   const device = new FakeDevice();
   device.productId = productId;
@@ -135,9 +136,11 @@ function seeded(productId = 0x0200): FakeDevice {
   put(0x0a, hitscanEncodeScalar(2));
   [400, 800, 6000].forEach((dpi, stage) => put(0x0c + stage * 4, hitscanEncode3395Dpi(dpi).record));
   [[255, 0, 0], [0, 255, 0], [0, 0, 255]].forEach((rgb, stage) => put(0x2c + stage * 4, hitscanEncodeRecord(rgb)));
-  [[1, 1, 0], [1, 2, 0], [1, 4, 0], [1, 8, 0], [5, 0, 0], [2, 1, 0]]
+  [[1, 1, 0], [1, 2, 0], [1, 4, 0], [1, 0x10, 0], [5, 0, 0], [2, 1, 0]]
     .forEach((action, index) => put(0x60 + index * 4, hitscanEncodeRecord(action)));
   put(0xa9, hitscanEncodeScalar(4));
+  put(0xb5, hitscanEncodeScalar(1));
+  put(0xb7, hitscanEncodeScalar(12));
   put(0xab, hitscanEncodeScalar(1));
   put(0xaf, hitscanEncodeScalar(0));
   put(0xb1, hitscanEncodeScalar(1));
@@ -174,21 +177,51 @@ test("status decodes the config block, battery and firmware", async () => {
   assert.equal(status.connectionType, "Wireless");
   assert.deepEqual(status.firmware, ["Mouse v1.05"]);
   assert.deepEqual(status.buttonMappings, {
-    Left: "Left Click", Right: "Right Click", Middle: "Middle Click", Back: "Backward", Forward: "Shortcut", DPI: "DPI Loop",
+    Left: "Left Click", Right: "Right Click", Middle: "Middle Click", Forward: "Forward", Back: "Shortcut", DPI: "DPI Loop",
   });
-  assert.deepEqual(status.fixedButtons, ["Left", "Forward"]);
-  assert.equal(status.ui?.hideSleepCard, true);
+  assert.deepEqual(status.fixedButtons, ["Left", "Back"]);
+  assert.equal(status.ui?.hideSleepCard, undefined);
+  assert.equal(status.ui?.statusNote, undefined);
+  assert.equal(status.sleepTimeout, 120);
   await client.close();
 });
 
-test("a wired mouse is not asked for its battery", async () => {
-  const device = seeded(0x0100);
-  const client = new HitscanHidClient(device);
-  const status = await client.readStatus();
-  assert.equal(status.batteryPercent, null);
-  assert.equal(status.connectionType, "Wired");
-  assert.ok(!device.sent.some(request => request[0] === 0x04));
+test("only the untested 8K receiver carries the not-tested note", async () => {
+  const client = new HitscanHidClient(seeded(0x0300));
+  assert.match((await client.readStatus()).ui?.statusNote ?? "", /not been tested/);
   await client.close();
+});
+
+test("auto sleep is written in 10-second units and refuses values off the menu", async () => {
+  const device = seeded();
+  const client = new HitscanHidClient(device);
+  await client.readStatus();
+  assert.deepEqual(client.getSleepOptions(), [10, 30, 60, 120, 300, 600, 900, 1800]);
+  assert.equal(await client.setSleepTimeout(300), 300);
+  assert.deepEqual([...device.flash.subarray(0xb7, 0xb9)], [...hitscanEncodeScalar(30)]);
+  await assert.rejects(client.setSleepTimeout(2700), /one of/);
+  assert.equal((await client.readStatus()).sleepTimeout, 300);
+  await client.close();
+});
+
+test("a wired mouse reports its battery on the cable, and one that never answers is not asked again", async () => {
+  const answering = seeded(0x0100);
+  answering.replies.set(0x04, [0x3c, 0x01, 0x0f, 0xa3]);
+  const client = new HitscanHidClient(answering);
+  const status = await client.readStatus();
+  assert.equal(status.connectionType, "Wired");
+  assert.equal(status.batteryPercent, 60);
+  assert.equal(status.batteryState, "Charging");
+  await client.close();
+
+  const silent = seeded(0x0100);
+  silent.silent.add(0x04);
+  const quiet = new HitscanHidClient(silent);
+  assert.equal((await quiet.readStatus()).batteryPercent, null);
+  const asked = silent.sent.filter(request => request[0] === 0x04).length;
+  await quiet.readStatus(true);
+  assert.equal(silent.sent.filter(request => request[0] === 0x04).length, asked);
+  await quiet.close();
 });
 
 test("a corrupt DPI stage fails the read instead of inventing a value", async () => {
