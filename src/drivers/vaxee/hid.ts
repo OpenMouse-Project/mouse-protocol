@@ -212,6 +212,9 @@ export class VaxeeHidClient {
   }
 
   async setPerformanceMode(enabled: boolean): Promise<boolean> {
+    if (!enabled && !VAXEE_RECEIVER_IDS.has(this.device.productId)) {
+      throw new RangeError("VAXEE Standard tracking mode is unavailable over USB.");
+    }
     return this.run(async () => {
       const current = await this.readTracking();
       await this.writeTracking(enabled, current.motionSync);

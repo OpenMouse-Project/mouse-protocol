@@ -6,7 +6,7 @@ The site advertises USB VID `3057`, the `FF05:0001` control collection, feature 
 
 A receiver can answer the previous request when another application is polling the same collection. The Control Center retries a failed read; the driver does the same with a short pause before resending.
 
-OpenMouse exposes all four DPI stages, the active stage, polling rate, battery, lift-off distance, click latency, Motion Sync, Competitive/Standard tracking mode, and trajectory. DPI stage values, the active stage, polling, LOD, click latency, Motion Sync, tracking mode, and trajectory writes are followed by a read-back. The driver limits DPI writes to the common 100–26,000 range in steps of 50 and limits the polling choices to rates the current wired or receiver path can safely use. VAXEE's newer 3954 models expose additional DPI and 8 kHz options, while the Control Center also supports click-latency presets, profiles, and key remapping. Those need model-specific verification before they are exposed here.
+OpenMouse exposes all four DPI stages, the active stage, polling rate, battery, lift-off distance, click latency, Motion Sync, Competitive/Standard tracking mode, and trajectory. DPI stage values, the active stage, polling, LOD, click latency, Motion Sync, tracking mode, and trajectory writes are followed by a read-back. Over USB the firmware disables Standard tracking mode, so the driver refuses that write and the app disables the switch. The driver limits DPI writes to the common 100–26,000 range in steps of 50 and limits the polling choices to rates the current wired or receiver path can safely use. VAXEE's newer 3954 models expose additional DPI and 8 kHz options, while the Control Center also supports click-latency presets, profiles, and key remapping. Those need model-specific verification before they are exposed here.
 
 No model or connection path had been exercised on physical hardware when the driver was added. To validate one, record the mouse and receiver USB IDs, firmware versions, control-collection descriptor, and sanitized replies for commands `01`, `02`, `04`, `07`, `09`, `0A`, `0B`, and `10`. Test read-back after each setting change and note which writes persist after reconnection. The receiver may report a mouse PID distinct from its own USB PID. Avoid sharing device serial numbers or raw captures with personal data.
 
@@ -50,3 +50,10 @@ Motion Sync on (value 3), Standard mode (value 2), and Stable trajectory
 (value 1) were also written and read back, then restored. Polling and LOD
 writes were acknowledged and read back. Persistence across a power cycle has
 not been tested.
+
+The same E1 was tested over USB (`3057:1010`, product name `VAXEE E1
+Wireless`). It exposed the same `FF05` collection and the same four stages and
+active stage. Motion Sync, click latency, Stable trajectory, 500/1,000 Hz
+polling, stage values and the active stage were written and read back, then
+restored. The wired firmware refuses Standard tracking mode; the driver
+rejects that write while Competitive mode and Motion Sync remain available.

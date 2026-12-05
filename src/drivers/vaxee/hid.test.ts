@@ -182,6 +182,20 @@ test("VAXEE reselects the active stage after a DPI write", async () => {
   assert.equal((await client.readStatus()).dpi, 2000);
 });
 
+test("VAXEE refuses Standard tracking mode over USB", async () => {
+  const { hid } = device(0x1010, {
+    mousePid: 0x1010,
+    dpiStages: [400, 800, 1600, 3200], activeStage: 2,
+  });
+  const client = new VaxeeHidClient(hid);
+  const status = await client.readStatus();
+  assert.equal(status.connectionType, "Wired");
+  assert.deepEqual(status.supportedPollingRates, [500, 1000]);
+  await assert.rejects(() => client.setPerformanceMode(false), /USB/);
+  assert.equal(await client.setMotionSync(true), true);
+  assert.equal(await client.setMotionSync(false), false);
+});
+
 test("VAXEE exposes the four DPI stages and writes them", async () => {
   const { hid } = device(0x2001, {
     mousePid: 0x1010, batterySteps: 7,
