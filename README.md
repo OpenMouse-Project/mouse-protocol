@@ -75,7 +75,7 @@ checklist.
 | RAWM | `@openmouse/protocol/rawm` |
 | Pulsar / GravaStar | `@openmouse/protocol/pulsar` |
 | Razer legacy/current | `@openmouse/protocol/razer` |
-| Rapoo VT9 Pro | `@openmouse/protocol/rapoo` |
+| Rapoo VT9 Pro, VT2 | `@openmouse/protocol/rapoo` |
 | Razer V4 | `@openmouse/protocol/razer-v4` |
 | Redragon (M612 / M724 / M690 PRO / M719RGB-PRO / M991) | `@openmouse/protocol/redragon` |
 | Ryunix | `@openmouse/protocol/ryunix` |

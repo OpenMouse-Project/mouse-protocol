@@ -52,6 +52,8 @@
 
 export const RAPOO_VENDOR_ID = 0x24ae;
 
+export * from "./vt2.js";
+
 /** The 2.4 GHz receiver's configuration interface. */
 export const RAPOO_WIRELESS_PRODUCT_ID = 0x1205;
 
@@ -142,9 +144,7 @@ export const RAPOO_POLLING_RATES: Readonly<Record<number, number>> = {
   0x01: 1000,
   0x84: 2000,
   0x82: 4000,
-  // Decoded so an 8K model reads correctly, but deliberately not offered as an
-  // option anywhere: the VT3 PRO profile has support8k = false and the VT9 Pro
-  // has never been seen on 8000 Hz.
+  // The VT2 offers this value. The VT9 Pro driver only reads the rate.
   0x81: 8000,
 };
 
