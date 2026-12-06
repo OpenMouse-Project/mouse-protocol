@@ -554,7 +554,8 @@ describe("MchoseHidClient", () => {
     assert.equal(status.name, "MCHOSE A7 V2 Ultra+", "identified by the mouse id in the battery reply");
     assert.equal(status.batteryPercent, 41);
     assert.equal(status.batteryState, "Discharging");
-    assert.deepEqual(status.dpiStages, [1600, 800, 1600, 3200, 6400, 42000]);
+    assert.deepEqual(status.dpiStages, [1600]);
+    assert.deepEqual(status.dpiStoredStages, [1600, 800, 1600, 3200, 6400, 42000]);
     assert.equal(status.activeDpiStage, 0);
     assert.equal(status.dpi, 1600, "the wireless link is on stage 0");
     assert.equal(status.pollingRateHz, 1000, "wireless byte 0x20 -> rate index 2");
@@ -615,7 +616,37 @@ describe("MchoseHidClient", () => {
     await client.readStatus();
     await client.setDpiStageValue(1, 12000);
     const status = await client.readStatus();
-    assert.deepEqual(status.dpiStages, [1600, 12000, 1600, 3200, 6400, 42000]);
+    assert.deepEqual(status.dpiStoredStages, [1600, 12000, 1600, 3200, 6400, 42000]);
+  });
+
+  it("shows only the stages the DPI button cycles, keeping the rest stored", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    state.config[16] = 4;
+    const status = await new MchoseHidClient(device).readStatus();
+    assert.deepEqual(status.dpiStages, [1600, 800, 1600, 3200]);
+    assert.deepEqual(status.dpiStoredStages, [1600, 800, 1600, 3200, 6400, 42000]);
+    assert.equal(status.activeDpiStage, 0);
+  });
+
+  it("adding a stage to the cycle and setting its DPI both stick", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    state.config[16] = 4;
+    const client = new MchoseHidClient(device);
+    await client.readStatus();
+    await client.setDpiStageCount(5);
+    await client.setDpiStageValue(4, 12000);
+    const status = await client.readStatus();
+    assert.deepEqual(status.dpiStages, [1600, 800, 1600, 3200, 12000]);
+  });
+
+  it("shows the whole table when the active stage is past the stored count", async () => {
+    const { device, state } = fakeDevice();
+    state.config[2] = (state.config[2]! & 0xf0) | 2;
+    const status = await new MchoseHidClient(device).readStatus();
+    assert.equal(status.dpiStages?.length, 6);
+    assert.equal(status.activeDpiStage, 2);
   });
 
   it("setDpiStageValue refuses a DPI above the model's ceiling", async () => {
@@ -737,6 +768,21 @@ describe("MchoseHidClient", () => {
     assert.equal(state.config[1], CONFIG[1], "wired link byte untouched");
     assert.equal(state.config[2], CONFIG[2], "wireless link byte untouched");
     assert.equal(state.config[4], CONFIG[4], "stage 0 untouched");
+  });
+
+  it("an A7 V2 Pro numbers its lift-off steps from 1, not 0", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    state.config[17] = (state.config[17]! & ~0x03) | 1;
+    const client = new MchoseHidClient(device);
+    assert.equal((await client.readStatus()).liftOffDistance, "Low");
+
+    await client.setLiftOffDistance("High");
+    assert.equal(state.config[17]! & 0x03, 2, "High is sent as index 2");
+    assert.equal((await client.readStatus()).liftOffDistance, "High");
+
+    await client.setLiftOffDistance("Low");
+    assert.equal(state.config[17]! & 0x03, 1, "Low is sent as index 1");
   });
 
   it("a two-step model rejects the middle lift-off step", async () => {
@@ -993,5 +1039,16 @@ describe("MchoseHidClient", () => {
 
   it("getDpiOptions is callable, as the app calls it for every client", () => {
     assert.deepEqual(new MchoseHidClient(fakeDevice().device).getDpiOptions(), []);
+  });
+
+  it("offers the model's DPI grid once identified, so the app accepts stage values", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    const client = new MchoseHidClient(device);
+    await client.readStatus();
+    const options = client.getDpiOptions();
+    assert.equal(options[0], 50);
+    assert.equal(options.at(-1), 26000);
+    assert.ok(options.includes(12000));
   });
 });
