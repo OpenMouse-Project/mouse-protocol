@@ -57,6 +57,7 @@ checklist.
 | Glorious classic (Model O/D, Series One Pro) | `@openmouse/protocol/glorious-classic` |
 | Glorious Model I (original, wired) | `@openmouse/protocol/glorious-model-i` |
 | Glorious core2 (O2/D2 Pro 4K/8K) | `@openmouse/protocol/glorious-core2` |
+| [HECATE G3M Pro (USB-C and 2.4 GHz receiver)](docs/hecate-g3m-pro.md) | `@openmouse/protocol/hecate` |
 | Hitscan (Hyperlight web control / native Utility) | `@openmouse/protocol/hitscan` |
 | HyperX | `@openmouse/protocol/hyperx` |
 | Incott | `@openmouse/protocol/incott` |

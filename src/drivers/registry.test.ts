@@ -173,6 +173,8 @@ function collectionShapes(): HIDCollectionInfo[][] {
   // Endgame Gear OT mice are claimed only on the vendor's 0xffa1:0x00a5
   // interface, whose usage is not in USAGES.
   shapes.push([collection(0xffa1, 0x00a5, { feature: [0] })]);
+  // The G3M Pro uses 63 payload bytes on report 4 on the FF1C:0092 collection.
+  shapes.push([{ ...collection(0xff1c, 0x92), inputReports: [report(4, 63)], outputReports: [report(4, 63)] }]);
   return shapes;
 }
 

@@ -19,6 +19,10 @@
     "CONTRIBUTING.md"
   ],
   "exports": {
+    "./hecate": {
+      "types": "./dist/hecate/index.d.ts",
+      "import": "./dist/hecate/index.js"
+    },
     "./a4tech": {
       "types": "./dist/a4tech/index.d.ts",
       "import": "./dist/a4tech/index.js"
