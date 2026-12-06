@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import {
+  decodeHecateG3mProReply,
+  decodeHecateG3mProSettings,
+  editHecateG3mProProfile,
+  encodeHecateG3mProRead,
+  HECATE_G3M_PRO_READ_COMMAND,
+} from "@openmouse/protocol/hecate";
 import type {} from "../webhid.js";
 import { createSupportedClient } from "../registry.js";
 import { SUPPORTED_HID_FILTERS } from "../vendors.js";
@@ -20,6 +27,7 @@ const transcript = [
   ["0420001a06000000", "4d01000000000000"],
   ["0402000200000000", ""],
 ];
+const profileHex = transcript.slice(5, 9).map(([, data]) => data).join("");
 
 const configCollection: HIDCollectionInfo = {
   usagePage: 0xff1c,
@@ -43,7 +51,7 @@ class CapturedReceiver implements HIDDevice {
   listeners = new Set<(event: HIDInputReportEvent) => void>();
   sent: string[] = [];
   ignoreFirstHeader = false;
-  profile = Buffer.from(transcript.slice(5, 9).map(([, data]) => data).join(""), "hex");
+  profile = Buffer.from(profileHex, "hex");
   ignoreWrites = false;
 
   get stage() { return this.profile[12]; }
@@ -126,6 +134,71 @@ class CapturedReceiver implements HIDDevice {
       return;
     }
     this.emit(4, reply.subarray(1));
+  }
+}
+
+for (const status of [0xfe, 0xff]) {
+  const statusHex = `0x${status.toString(16)}`;
+  for (const [field, length, offset] of [
+    ["length", 12, 24],
+    ["offset", 24, 48],
+  ] as const) {
+    test(`ignores a G3M Pro command error ${statusHex} with a stale ${field}`, () => {
+      const request = encodeHecateG3mProRead(HECATE_G3M_PRO_READ_COMMAND.profile, 24, 24);
+      const reply = encodeHecateG3mProRead(HECATE_G3M_PRO_READ_COMMAND.profile, length, offset);
+      reply[6] = status;
+      assert.equal(decodeHecateG3mProReply(new DataView(reply.buffer), request), null);
+    });
+  }
+
+  test(`throws for a matching G3M Pro command error ${statusHex}`, () => {
+    const request = encodeHecateG3mProRead(HECATE_G3M_PRO_READ_COMMAND.profile, 24, 24);
+    const reply = request.slice();
+    reply[6] = status;
+    assert.throws(
+        () => decodeHecateG3mProReply(new DataView(reply.buffer), request),
+        /G3M Pro reported a command error/,
+    );
+  });
+}
+
+test("throws for the standalone G3M Pro rejection opcode", () => {
+  const request = encodeHecateG3mProRead(HECATE_G3M_PRO_READ_COMMAND.profile, 24, 24);
+  const reply = new Uint8Array(request.length);
+  reply[2] = 0xff;
+  assert.throws(
+      () => decodeHecateG3mProReply(new DataView(reply.buffer), request),
+      /G3M Pro rejected the request/,
+  );
+});
+
+for (const [type, allocate] of [
+  ["Buffer", Buffer.alloc],
+  ["Uint8Array", (length: number) => new Uint8Array(length)],
+] as const) {
+  for (const { setting, edit, offset, bytes } of [
+    { setting: "DPI", edit: { kind: "dpi", dpi: 13_200 }, offset: 25, bytes: [7, 1] },
+    { setting: "polling rate", edit: { kind: "rate", rate: 500 }, offset: 11, bytes: [2] },
+  ] as const) {
+    test(`edits ${setting} in a copy of a nonzero-offset ${type} profile`, () => {
+      const header = Buffer.from(transcript.slice(2, 4).map(([, data]) => data).join(""), "hex");
+      const original = Uint8Array.from(Buffer.from(profileHex, "hex"));
+      const storage = allocate(original.length + 8).fill(0xa5);
+      const profile = storage.subarray(4, 4 + original.length);
+      profile.set(original);
+      const originalStorage = Uint8Array.from(storage);
+      const current = decodeHecateG3mProSettings(header, profile);
+
+      const { profile: updated } = editHecateG3mProProfile(profile, current, edit);
+
+      assert.deepEqual(Uint8Array.from(profile), original);
+      assert.deepEqual(Uint8Array.from(storage), originalStorage);
+      assert.notEqual(updated.buffer, profile.buffer);
+      assert.equal(updated.byteOffset, 0);
+      const expected = original.slice();
+      expected.set(bytes, offset);
+      assert.deepEqual(updated, expected);
+    });
   }
 }
 

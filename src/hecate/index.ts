@@ -109,16 +109,17 @@ export function decodeHecateG3mProReply(
   if (reply.getUint8(2) === 0xff)
     throw new Error("The G3M Pro rejected the request.");
   if (reply.getUint8(2) !== request[2]) return null;
-  if (reply.getUint8(6) === 0xfe || reply.getUint8(6) === 0xff) {
-    throw new Error("The G3M Pro reported a command error.");
-  }
   if (
       reply.getUint8(3) !== request[3] ||
       reply.getUint16(4, true) !== (request[4] | (request[5] << 8))
   ) {
     return null;
   }
-  if (reply.getUint8(6) !== 0) return null;
+  const status = reply.getUint8(6);
+  if (status === 0xfe || status === 0xff) {
+    throw new Error("The G3M Pro reported a command error.");
+  }
+  if (status !== 0) return null;
 
   const bytes = new Uint8Array(
       reply.buffer,
@@ -270,7 +271,7 @@ export function editHecateG3mProProfile(
     current: ReturnType<typeof decodeHecateG3mProSettings>,
     edit: HecateG3mProEdit,
 ) {
-  const updated = profile.slice();
+  const updated = Uint8Array.from(profile);
   let runtime: { command: HecateWriteCommand; value: number } | undefined;
 
   if (edit.kind === "dpi" || edit.kind === "color" || edit.kind === "stage") {
