@@ -163,7 +163,14 @@ export function roccatKoneXpNormaliseFeature(reportId: number, bytes: Uint8Array
       throw new Error(`Kone XP: report 0x${hex(reportId)} came back as 0x${hex(bytes[0]!)}`);
     }
     const full = Uint8Array.from(bytes.subarray(0, total));
-    if (bytes.length > total && LENGTH_BYTE_REPORTS.has(reportId)) full[1] = total;
+    if (bytes.length > total && LENGTH_BYTE_REPORTS.has(reportId)) {
+      // Only the two values seen on hardware are repaired: the report's own
+      // length, or the low byte of the requested buffer length.
+      if (full[1] !== total && full[1] !== (bytes.length & 0xff)) {
+        throw new Error(`Kone XP: report 0x${hex(reportId)} came back with length byte 0x${hex(full[1]!)}`);
+      }
+      full[1] = total;
+    }
     return full;
   }
   if (bytes.length === total - 1) {
@@ -364,10 +371,10 @@ export function roccatKoneXpStagePatchIsNoop(settings: RoccatKoneXpSettings, pat
 /**
  * Builds the full 174-byte 0x06 block (id at byte 0) to write back: a copy of
  * `current` (a validated read of the same profile) with byte 0x05 (mask),
- * byte 0x06 (active stage) and the X words at 0x07 replaced, and every Y word
- * at 0x11 set to its stage's X. konexp sets Y with X; Swarm writes X only,
- * which leaves factory Y values (400/800/…) behind X values it changed, so
- * every write puts the two axes back in step instead of keeping a stale Y.
+ * byte 0x06 (active stage) and the X words at 0x07 replaced. A stage whose X
+ * changes gets the same value in its Y word at 0x11, as konexp does; the Y
+ * words of unchanged stages are kept, since whether the firmware applies Y on
+ * its own is not established (Swarm writes X only and leaves Y behind).
  * Every other byte is kept and the checksum at 0xac is recomputed.
  */
 export function roccatKoneXpPatchSettings(current: Uint8Array, patch: RoccatKoneXpStagePatch): Uint8Array<ArrayBuffer> {
@@ -378,6 +385,8 @@ export function roccatKoneXpPatchSettings(current: Uint8Array, patch: RoccatKone
   next[at.activeStage] = patch.activeStage;
   patch.dpiX.forEach((dpi, stage) => {
     const word = dpi / ROCCAT_KONE_XP_DPI_STEP;
+    const stored = next[at.dpiX + stage * 2]! | (next[at.dpiX + stage * 2 + 1]! << 8);
+    if (stored === word) return;
     for (const base of [at.dpiX, at.dpiY]) {
       next[base + stage * 2] = word & 0xff;
       next[base + stage * 2 + 1] = word >> 8;

@@ -97,6 +97,16 @@ test("feature reads are normalised by length, a short or foreign read throws", (
   assert.throws(() => roccatKoneXpNormaliseFeature(0x09 + 1, new Uint8Array(4)), /not read/);
 });
 
+test("an oversized read repairs byte 1 only from the length or the requested size", () => {
+  const chrome = new Uint8Array(1043).fill(0xa5);
+  chrome.set([0x05, 0x13, 0x01, 0x02]);
+  assert.deepEqual([...roccatKoneXpNormaliseFeature(ROCCAT_KONE_XP_REPORT.activeProfile, chrome)], [0x05, 0x04, 0x01, 0x02]);
+  chrome[1] = 0x04;
+  assert.deepEqual([...roccatKoneXpNormaliseFeature(ROCCAT_KONE_XP_REPORT.activeProfile, chrome)], [0x05, 0x04, 0x01, 0x02]);
+  chrome[1] = 0xff;
+  assert.throws(() => roccatKoneXpNormaliseFeature(ROCCAT_KONE_XP_REPORT.activeProfile, chrome), /length byte 0xff/);
+});
+
 test("the active profile and the firmware decode from the capture", () => {
   assert.equal(roccatKoneXpDecodeActiveProfile(bytes(capture.featureReports["05"])), 1);
   assert.equal(roccatKoneXpDecodeActiveProfile(bytes(capture.featureReports["05"]).subarray(1)), 1);
@@ -232,7 +242,7 @@ test("a stage patch changes only the mask, the active stage, the X/Y words and t
   assert.equal(after.dpiX[1], 1550);
   assert.equal(after.dpiY[1], 1550, "a written X sets the same Y");
   assert.equal(before.dpiY[0], 400, "the capture has a stale factory Y behind X 1800");
-  assert.deepEqual(after.dpiY, after.dpiX, "every Y is put back in step with its X");
+  assert.equal(after.dpiY[0], 400, "the Y of an unchanged stage is kept");
   assert.equal(after.pollingCode, before.pollingCode);
 });
 

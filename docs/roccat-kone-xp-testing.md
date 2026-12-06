@@ -73,10 +73,11 @@ either.
 
 Byte 0x05 is the stage enable mask, 0x06 the active stage, 0x07 five X words
 and 0x11 five Y words (DPI / 50). Values are 50..19000 in steps of 50. Swarm
-writes X only, so stored Y values can be stale (factory Y 400/800/1200/...);
-every write sets all five Y words equal to X. A request that changes nothing
-in the mask, the active stage or X sends no write, so Y is never rewritten on
-its own.
+writes X only, so stored Y values can be stale (factory Y 400/800/1200/...).
+A stage whose X changes gets the same Y, as konexp does; the Y words of the
+other stages are kept, because whether the firmware applies Y on its own is
+not established. A request that changes nothing in the mask, the active stage
+or X sends no write, so Y is never rewritten on its own.
 
 Stage positions follow OpenMouse's stage editor: `dpiStages` lists the
 enabled slots in slot order. The count control adds the next disabled slots

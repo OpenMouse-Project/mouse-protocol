@@ -350,14 +350,14 @@ test("a stage value write sends the patched block: X and Y words, checksum, ever
   const original = P1();
   const expected = original.slice();
   expected.set([0x25, 0x00], 0x07);
-  // Y follows X for every stage: 400/800 -> 1850/1500, the rest already match.
-  expected.set([0x25, 0x00, 0x1e, 0x00], 0x11);
+  // Y follows X only for the stage that changed; the stale Y of stage 2 (800) is kept.
+  expected.set([0x25, 0x00], 0x11);
   fixChecksum(expected);
   const writes = sets06(sent);
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0]!.data, [...expected.subarray(1)]);
   const changed = [...expected].flatMap((value, index) => (value !== original[index] ? [index] : []));
-  assert.ok(changed.every((index) => [0x07, 0x08, 0x11, 0x12, 0x13, 0x14, 0xac, 0xad].includes(index)), `changed ${changed}`);
+  assert.ok(changed.every((index) => [0x07, 0x08, 0x11, 0x12, 0xac, 0xad].includes(index)), `changed ${changed}`);
   assert.deepEqual(sent.map((frame) => frame.reportId), [0x04, 0x06, 0x04], "fresh select+read, write, select+read back");
   assert.equal(client.cachedSettings()?.dpiX[0], 1850);
   assert.equal((await client.readStatus()).dpi, 1850);
@@ -483,7 +483,8 @@ test("the 5 Dec browser edit (3 stages: 1800/1200/800) ends in the intended bloc
   assert.equal(block[0x05], 0x07);
   assert.equal(block[0x06], 0x00);
   assert.deepEqual([0, 1, 2, 3, 4].map((stage) => word(0x07 + stage * 2)), [1800, 1200, 800, 1600, 3200]);
-  assert.deepEqual([0, 1, 2, 3, 4].map((stage) => word(0x11 + stage * 2)), [1800, 1200, 800, 1600, 3200]);
+  // Y follows X on the two edited stages; stage 1 keeps its stored Y.
+  assert.deepEqual([0, 1, 2, 3, 4].map((stage) => word(0x11 + stage * 2)), [400, 1200, 800, 1600, 3200]);
   const status = await client.readStatus();
   assert.deepEqual(status.dpiStages, [1800, 1200, 800]);
 });
