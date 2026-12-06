@@ -90,7 +90,6 @@ describe("MCHOSE L7 Pro+ captures", () => {
   it("reads DPI, polling, mode, debounce and profile names", async () => {
     const { device } = replayDevice("00-connect", 0x4015);
     const status = await new MchoseHidClient(device).readStatus();
-    // Captured with a one-stage cycle; the full table stays stored.
     assert.deepEqual(status.dpiStages, [800]);
     assert.deepEqual(status.dpiStoredStages, [800, 800, 1600, 3200, 6400, 26000]);
     assert.equal(status.dpi, 800);

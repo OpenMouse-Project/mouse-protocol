@@ -552,7 +552,6 @@ describe("MchoseHidClient", () => {
     assert.equal(status.name, "MCHOSE A7 V2 Ultra+", "identified by the mouse id in the battery reply");
     assert.equal(status.batteryPercent, 41);
     assert.equal(status.batteryState, "Discharging");
-    // Byte 16 says the button cycles one stage; the other five stay stored.
     assert.deepEqual(status.dpiStages, [1600]);
     assert.deepEqual(status.dpiStoredStages, [1600, 800, 1600, 3200, 6400, 42000]);
     assert.equal(status.activeDpiStage, 0);
@@ -619,7 +618,6 @@ describe("MchoseHidClient", () => {
   });
 
   it("shows only the stages the DPI button cycles, keeping the rest stored", async () => {
-    // M HUB set to four stages writes 4 to byte 16.
     const { device, state } = fakeDevice();
     state.mouseProductId = 0x4018;
     state.config[16] = 4;
@@ -630,7 +628,6 @@ describe("MchoseHidClient", () => {
   });
 
   it("adding a stage to the cycle and setting its DPI both stick", async () => {
-    // What the app sends when stage 5 is ticked and given a value.
     const { device, state } = fakeDevice();
     state.mouseProductId = 0x4018;
     state.config[16] = 4;
@@ -643,8 +640,6 @@ describe("MchoseHidClient", () => {
   });
 
   it("shows the whole table when the active stage is past the stored count", async () => {
-    // Profile data has been captured on stage 2 with byte 16 still at 1, so
-    // the count cannot be trusted there.
     const { device, state } = fakeDevice();
     state.config[2] = (state.config[2]! & 0xf0) | 2;
     const status = await new MchoseHidClient(device).readStatus();
@@ -774,7 +769,6 @@ describe("MchoseHidClient", () => {
   });
 
   it("an A7 V2 Pro numbers its lift-off steps from 1, not 0", async () => {
-    // Hardware trace: the mouse reports 1 mm as index 1 and ignores a write of 0.
     const { device, state } = fakeDevice();
     state.mouseProductId = 0x4018;
     state.config[17] = (state.config[17]! & ~0x03) | 1;
@@ -1030,8 +1024,6 @@ describe("MchoseHidClient", () => {
   });
 
   it("offers the model's DPI grid once identified, so the app accepts stage values", async () => {
-    // The app drops a stage value that is not in this list; an empty list
-    // silently refused every stage edit on an A7 V2 Pro.
     const { device, state } = fakeDevice();
     state.mouseProductId = 0x4018;
     const client = new MchoseHidClient(device);

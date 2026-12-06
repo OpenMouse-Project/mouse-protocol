@@ -433,9 +433,6 @@ export class MchoseHidClient {
       dpi: stages[stageIndex] ?? 0,
       dpiY: yStages?.[stageIndex],
       supportsSeparateDpiAxes: separateAxes,
-      // Only the first `stageCount` stages are in the mouse's cycle; the rest of
-      // the six-slot table is kept so raising the count restores them. A count
-      // out of range on a legacy model falls back to the whole table.
       dpiStages: enabledCount ? stages.slice(0, enabledCount) : (!separateAxes && stages.length ? stages : undefined),
       dpiStagesY: yStages && enabledCount ? yStages.slice(0, enabledCount) : undefined,
       dpiStoredStages: stages.length ? stages : undefined,
@@ -492,8 +489,7 @@ export class MchoseHidClient {
 
   /** Called for every connected client; the stage editor drives DPI here. */
   getDpiOptions(): number[] {
-    // The app checks every stage value against this list, so an empty one
-    // silently refuses them all. Every model writes on the same grid.
+    // The app refuses any stage value missing from this list.
     if (!this.cachedProduct) return [];
     const max = this.cachedProduct.dpiMax;
     return Array.from({ length: Math.floor((max - DPI_MIN) / DPI_STEP) + 1 }, (_, index) => DPI_MIN + index * DPI_STEP);
