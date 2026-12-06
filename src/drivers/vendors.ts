@@ -156,6 +156,8 @@ import {
   RAPOO_CONFIG_USAGE_PAGE,
   RAPOO_PRODUCT_IDS,
   RAPOO_VENDOR_ID,
+  RAPOO_VT2_PRODUCT_IDS,
+  RAPOO_VT2_USAGE,
 } from "@openmouse/protocol/rapoo";
 import {
   REDRAGON_CONFIG_USAGE,
@@ -1052,14 +1054,10 @@ export const AMKETTE_XS_HID_FILTERS: HIDDeviceFilter[] = [...AMKETTE_XS_PRODUCT_
   usage: AMKETTE_XS_USAGE,
 }));
 
-// Both the 2.4 GHz receiver and the mouse on its cable answer on the same
-// usage page and usage, so one filter per product id covers the family.
-export const RAPOO_HID_FILTERS: HIDDeviceFilter[] = [...RAPOO_PRODUCT_IDS].map((productId) => ({
-  vendorId: RAPOO_VENDOR_ID,
-  productId,
-  usagePage: RAPOO_CONFIG_USAGE_PAGE,
-  usage: RAPOO_CONFIG_USAGE,
-}));
+export const RAPOO_HID_FILTERS: HIDDeviceFilter[] = [
+  ...[...RAPOO_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_CONFIG_USAGE })),
+  ...[...RAPOO_VT2_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_VT2_USAGE })),
+].map((filter) => ({ ...filter, vendorId: RAPOO_VENDOR_ID, usagePage: RAPOO_CONFIG_USAGE_PAGE }));
 
 export const MOTOSPEED_HID_FILTERS: HIDDeviceFilter[] = MOTOSPEED_PRODUCTS.map(({ productId }) => ({
   vendorId: MOTOSPEED_VENDOR_ID,
