@@ -167,14 +167,14 @@ export class PulsarAresonHidClient extends PulsarHidClient {
   }
 
   override async setSleepTimeout(timeout: number): Promise<number> {
-    if (this.model()?.supportsSleepTimeout === false) {
+    if ((await this.resolvedModel())?.supportsSleepTimeout === false) {
       throw new Error("This mouse does not expose a configurable sleep timeout.");
     }
     return await super.setSleepTimeout(timeout);
   }
 
   override async setPerformanceMode(enabled: boolean): Promise<boolean> {
-    if (this.model()?.supportsPerformanceMode === false) {
+    if ((await this.resolvedModel())?.supportsPerformanceMode === false) {
       throw new Error("This mouse does not expose a configurable performance mode.");
     }
     return await super.setPerformanceMode(enabled);
@@ -187,7 +187,7 @@ export class PulsarAresonHidClient extends PulsarHidClient {
   }
 
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    const maxStages = this.requireMaxDpiStages();
+    const maxStages = await this.requireMaxDpiStages();
     if (!Number.isInteger(stage) || stage < 0 || stage >= maxStages) {
       throw new Error(`This mouse has no DPI stage ${stage + 1}.`);
     }
@@ -204,7 +204,7 @@ export class PulsarAresonHidClient extends PulsarHidClient {
   }
 
   async setActiveDpiStage(stage: number): Promise<number> {
-    const maxStages = this.requireMaxDpiStages();
+    const maxStages = await this.requireMaxDpiStages();
     return await this.withDeviceControl(async () => {
       const countField = await this.readFlash(DPI_STAGE_COUNT_ADDRESS, 2);
       const count = (((countField[0] ?? 0) + (countField[1] ?? 0)) & 0xff) === 0x55
@@ -223,7 +223,7 @@ export class PulsarAresonHidClient extends PulsarHidClient {
   }
 
   async setDpiStageCount(count: number): Promise<number> {
-    const maxStages = this.requireMaxDpiStages();
+    const maxStages = await this.requireMaxDpiStages();
     if (!Number.isInteger(count) || count < 1 || count > maxStages) {
       throw new Error(`This mouse supports between 1 and ${maxStages} DPI stages.`);
     }
@@ -241,7 +241,7 @@ export class PulsarAresonHidClient extends PulsarHidClient {
   }
 
   async setDpiStageColor(stage: number, color: string): Promise<string> {
-    const maxStages = this.requireMaxDpiStages();
+    const maxStages = await this.requireMaxDpiStages();
     if (!Number.isInteger(stage) || stage < 0 || stage >= maxStages) {
       throw new Error(`This mouse has no DPI stage ${stage + 1}.`);
     }
@@ -294,8 +294,13 @@ export class PulsarAresonHidClient extends PulsarHidClient {
     return info ? ARESON_MODELS.get((info.cid << 8) | info.mid) : undefined;
   }
 
-  private requireMaxDpiStages(): number {
-    const maxStages = this.model()?.maxDpiStages;
+  private async resolvedModel(): Promise<AresonModel | undefined> {
+    const info = this.deviceInfo ?? await this.readDeviceInfo();
+    return ARESON_MODELS.get((info.cid << 8) | info.mid);
+  }
+
+  private async requireMaxDpiStages(): Promise<number> {
+    const maxStages = (await this.resolvedModel())?.maxDpiStages;
     if (!maxStages) throw new Error("This mouse does not support editing DPI stages yet.");
     return maxStages;
   }

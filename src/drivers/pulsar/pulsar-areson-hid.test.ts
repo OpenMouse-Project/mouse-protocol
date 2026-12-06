@@ -309,3 +309,29 @@ test("reads and edits the Lamzu Atlantis OG's onboard DPI stages, active index, 
   assert.deepEqual(after.dpiStages, [400, 300, 1600]);
   assert.equal(after.activeDpiStage, 2);
 });
+
+test("resolves device identity before Lamzu capability checks when called right after open()", async () => {
+  const { device, flash, commands } = aresonDevice(0xfa7c, LAMZU_ATLANTIS_RECEIVER_IDENTIFICATION);
+  const client = new PulsarAresonHidClient(device);
+  await client.open();
+
+  // Unsupported controls reject without writing flash even before readStatus().
+  await assert.rejects(client.setSleepTimeout(6), /sleep timeout/);
+  await assert.rejects(client.setPerformanceMode(true), /performance mode/);
+  assert.equal(commands.includes(0x07), false);
+
+  // Stage setters work directly after open() on a fresh client too.
+  const fresh = aresonDevice(0xfa7c, LAMZU_ATLANTIS_RECEIVER_IDENTIFICATION);
+  const freshClient = new PulsarAresonHidClient(fresh.device);
+  await freshClient.open();
+  assert.equal(await freshClient.setDpiStageValue(1, 26_000), 26_000);
+  assert.deepEqual([...fresh.flash.slice(16, 20)], [...pulsarVgnEncodeDpi(26_000)]);
+
+  // Pulsar X2 keeps delegating sleep/performance setters directly after open().
+  const pulsar = aresonDevice(0xfa7c);
+  const pulsarClient = new PulsarAresonHidClient(pulsar.device);
+  await pulsarClient.open();
+  assert.equal(await pulsarClient.setSleepTimeout(6), 6);
+  assert.equal(await pulsarClient.setPerformanceMode(true), true);
+  assert.equal(flash[0xb5], 0);
+});
