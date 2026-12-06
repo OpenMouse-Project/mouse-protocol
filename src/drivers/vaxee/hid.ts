@@ -216,6 +216,12 @@ export class VaxeeHidClient {
       throw new RangeError("VAXEE Standard tracking mode is unavailable over USB.");
     }
     return this.run(async () => {
+      if (!enabled) {
+        const rate = vaxeePollingRate((await this.exchange(VAXEE_COMMAND.polling, 1, [], 1))[0]!);
+        if (rate > 1000) {
+          throw new RangeError(`VAXEE Standard tracking mode is limited to 1,000 Hz. Lower the polling rate first (current: ${rate.toLocaleString("en-US")} Hz).`);
+        }
+      }
       const current = await this.readTracking();
       await this.writeTracking(enabled, current.motionSync);
       const confirmed = await this.readTracking();

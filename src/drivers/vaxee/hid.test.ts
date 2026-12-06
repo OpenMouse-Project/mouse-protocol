@@ -196,6 +196,18 @@ test("VAXEE refuses Standard tracking mode over USB", async () => {
   assert.equal(await client.setMotionSync(false), false);
 });
 
+test("VAXEE refuses Standard mode above 1,000 Hz", async () => {
+  const { hid } = device(0x2001, {
+    mousePid: 0x1010,
+    dpiStages: [400, 800, 1600, 3200], activeStage: 2,
+  });
+  const client = new VaxeeHidClient(hid);
+  assert.equal(await client.setPollingRate(4000), 4000);
+  await assert.rejects(() => client.setPerformanceMode(false), /current: 4,000 Hz/);
+  assert.equal(await client.setPollingRate(1000), 1000);
+  assert.equal(await client.setPerformanceMode(false), false);
+});
+
 test("VAXEE exposes the four DPI stages and writes them", async () => {
   const { hid } = device(0x2001, {
     mousePid: 0x1010, batterySteps: 7,
