@@ -291,6 +291,19 @@ test("close resets the device and the next read opens it again", async () => {
   assert.equal(sent.length, 4);
 });
 
+test("work queued before close is rejected and does not reopen the device", async () => {
+  const { device, sent } = fakeDevice();
+  const client = new RoccatKoneXpHidClient(device);
+  const read = client.readStatus();
+  const write = client.setPollingRate(500);
+  await client.close();
+  const [, writeResult] = await Promise.allSettled([read, write]);
+  assert.equal(writeResult.status, "rejected");
+  assert.match(String((writeResult as PromiseRejectedResult).reason), /closed before the request finished/);
+  assert.equal(device.opened, false);
+  assert.equal(sent.length, 0);
+});
+
 test("concurrent reads are serialized and only ever send selects", async () => {
   const { device, sent, received } = fakeDevice();
   const client = new RoccatKoneXpHidClient(device);

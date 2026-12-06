@@ -201,9 +201,17 @@ export class RoccatKoneXpHidClient {
     if (this.device.opened) await this.device.close();
   }
 
-  /** Serializes device work so a select and its GET cannot interleave with another read. */
+  /**
+   * Serializes device work so a select and its GET cannot interleave with another read.
+   * Work queued before a `close()` is rejected instead of reopening the device.
+   */
   private run<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(task, task);
+    const generation = this.generation;
+    const guarded = (): Promise<T> => {
+      this.assertCurrent(generation);
+      return task();
+    };
+    const next = this.queue.then(guarded, guarded);
     this.queue = next.catch(() => undefined);
     return next;
   }
@@ -214,7 +222,7 @@ export class RoccatKoneXpHidClient {
 
   /** Throws when `close()` ran since the transaction started. */
   private assertCurrent(generation: number): void {
-    if (generation !== this.generation) throw new Error("Kone XP: the device was closed during the read");
+    if (generation !== this.generation) throw new Error("Kone XP: the device was closed before the request finished");
   }
 
   /** GET of one feature report, normalised to the full report with its id at byte 0. */
