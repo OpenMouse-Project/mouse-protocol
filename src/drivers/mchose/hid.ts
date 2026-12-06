@@ -406,9 +406,13 @@ export class MchoseHidClient {
     const stageIndex = config ? (wired ? config.wiredDpiIndex : config.wirelessDpiIndex) : 0;
     const rateIndex = config ? (wired ? config.wiredRateIndex : config.wirelessRateIndex) : -1;
     const stages = config?.dpiStages ?? [];
-    const enabledCount = config && config.stageCount >= 1 && config.stageCount <= MCHOSE_DPI_STAGES
-      ? config.stageCount : 0;
     const separateAxes = product?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID;
+    // Byte 16 is how many stages the DPI button cycles. A legacy model has been
+    // captured sitting on a stage past that count, so there the count is only
+    // trusted when the active stage falls inside it.
+    const countInRange = config !== null && config.stageCount >= 1 && config.stageCount <= MCHOSE_DPI_STAGES;
+    const enabledCount = countInRange && (separateAxes || stageIndex < config.stageCount)
+      ? config.stageCount : 0;
     const yStages = separateAxes ? config?.dpiStagesY : undefined;
     const rates = this.linkRates(product);
     const liftOffSteps = product?.liftOffDistances.length ?? 3;
@@ -429,11 +433,14 @@ export class MchoseHidClient {
       dpi: stages[stageIndex] ?? 0,
       dpiY: yStages?.[stageIndex],
       supportsSeparateDpiAxes: separateAxes,
-      dpiStages: separateAxes ? (enabledCount ? stages.slice(0, enabledCount) : undefined) : (stages.length ? stages : undefined),
+      // Only the first `stageCount` stages are in the mouse's cycle; the rest of
+      // the six-slot table is kept so raising the count restores them. A count
+      // out of range on a legacy model falls back to the whole table.
+      dpiStages: enabledCount ? stages.slice(0, enabledCount) : (!separateAxes && stages.length ? stages : undefined),
       dpiStagesY: yStages && enabledCount ? yStages.slice(0, enabledCount) : undefined,
-      dpiStoredStages: yStages ? stages : undefined,
+      dpiStoredStages: stages.length ? stages : undefined,
       dpiStoredStagesY: yStages,
-      activeDpiStage: separateAxes && stageIndex >= enabledCount ? undefined : (stages.length ? stageIndex : undefined),
+      activeDpiStage: !stages.length || (enabledCount ? stageIndex >= enabledCount : separateAxes) ? undefined : stageIndex,
       pollingRateHz: rates[rateIndex] ?? 0,
       supportedPollingRates: rates.length ? [...rates] : undefined,
       // The wire index is 0-based; the shell shows profiles counting from one.
@@ -485,8 +492,10 @@ export class MchoseHidClient {
 
   /** Called for every connected client; the stage editor drives DPI here. */
   getDpiOptions(): number[] {
-    if (!this.isL7Ultra) return [];
-    const max = this.cachedProduct!.dpiMax;
+    // The app checks every stage value against this list, so an empty one
+    // silently refuses them all. Every model writes on the same grid.
+    if (!this.cachedProduct) return [];
+    const max = this.cachedProduct.dpiMax;
     return Array.from({ length: Math.floor((max - DPI_MIN) / DPI_STEP) + 1 }, (_, index) => DPI_MIN + index * DPI_STEP);
   }
 
