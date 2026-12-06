@@ -304,6 +304,25 @@ test("work queued before close is rejected and does not reopen the device", asyn
   assert.equal(sent.length, 0);
 });
 
+test("close during an open still in flight leaves the device closed", async () => {
+  const { device } = fakeDevice();
+  let finishOpen = (): void => undefined;
+  device.open = function () {
+    return new Promise<void>((resolve) => {
+      finishOpen = () => { this.opened = true; resolve(); };
+    });
+  };
+  const client = new RoccatKoneXpHidClient(device);
+  const read = client.readStatus();
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  const closing = client.close();
+  finishOpen();
+  await closing;
+  await Promise.allSettled([read]);
+  assert.equal(device.opened, false);
+  assert.equal(client.cachedSettings(), null);
+});
+
 test("concurrent reads are serialized and only ever send selects", async () => {
   const { device, sent, received } = fakeDevice();
   const client = new RoccatKoneXpHidClient(device);
@@ -399,7 +418,7 @@ test("a read-back that differs from the written block is an error, restores the 
   });
   const client = new RoccatKoneXpHidClient(device);
   await client.readStatus();
-  await assert.rejects(client.setDpiStageValue(0, 1850), /does not match.*written back/);
+  await assert.rejects(client.setDpiStageValue(0, 1850), /does not match.*written back and read back unchanged/);
   const writes = sets06(sent);
   assert.equal(writes.length, 2);
   assert.deepEqual(writes[1]!.data, [...P1().subarray(1)], "the second SET 06 is the block read before the write");

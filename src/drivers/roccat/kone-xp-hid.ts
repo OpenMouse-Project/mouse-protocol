@@ -145,6 +145,8 @@ export class RoccatKoneXpHidClient {
   readonly device: HIDDevice;
   private queue: Promise<unknown> = Promise.resolve();
   private generation = 0;
+  /** A `device.open()` still in flight, so `close()` can wait for it. */
+  private opening: Promise<void> | null = null;
   /** Last 0x06 block read or written and verified; cleared by `close()`. */
   private cached: KoneXpBlock | null = null;
   /** Last 0x07 block read or written and verified; cleared by `close()`. */
@@ -189,7 +191,9 @@ export class RoccatKoneXpHidClient {
 
   /** Opens the device if it is still closed. */
   async open(): Promise<void> {
-    if (!this.device.opened) await this.device.open();
+    if (this.device.opened) return;
+    this.opening ??= this.device.open().finally(() => { this.opening = null; });
+    await this.opening;
   }
 
   /** Drops queued work and closes the device. */
@@ -198,6 +202,8 @@ export class RoccatKoneXpHidClient {
     this.queue = Promise.resolve();
     this.cached = null;
     this.cachedButtons = null;
+    // An open still in flight would otherwise finish after this and leave the handle open.
+    if (this.opening) await this.opening.catch(() => undefined);
     if (this.device.opened) await this.device.close();
   }
 
@@ -289,6 +295,7 @@ export class RoccatKoneXpHidClient {
       const profile = await this.readActiveProfile();
       reading.profile = profile;
       const block = await this.readBlock(profile, generation);
+      this.assertCurrent(generation);
       this.cached = block;
       reading.settings = block.settings;
     } catch (error) {
@@ -298,10 +305,11 @@ export class RoccatKoneXpHidClient {
       try {
         this.assertCurrent(generation);
         const buttons = await this.readButtonsBlock(reading.profile, generation);
+        this.assertCurrent(generation);
         this.cachedButtons = buttons;
         reading.buttons = buttons.buttons;
       } catch (error) {
-        this.cachedButtons = null;
+        if (generation === this.generation) this.cachedButtons = null;
         if (reading.error === null) reading.error = errorMessage(error);
       }
     }
@@ -331,7 +339,8 @@ export class RoccatKoneXpHidClient {
       if (last === ROCCAT_KONE_XP_ACK.ok) return;
       if (last === ROCCAT_KONE_XP_ACK.error) throw new Error(`Kone XP: the mouse rejected ${what}`);
     }
-    throw new Error(`Kone XP: no acknowledgement for ${what} (last status 0x${last.toString(16).padStart(2, "0")})`);
+    // Busy until the end: the mouse may or may not have applied the request.
+    throw new Error(`Kone XP: no acknowledgement for ${what} (last status 0x${last.toString(16).padStart(2, "0")}); it may or may not have been applied, read the device again`);
   }
 
   /** SET of a full record (id at byte 0; the payload is the bytes after it), then the ack poll. */
@@ -379,9 +388,13 @@ export class RoccatKoneXpHidClient {
       } catch (error) {
         found = `no valid read (${errorMessage(error)})`;
       }
-      let restored = "the previous block was written back";
+      let restored: string;
       try {
         await this.sendRecord(before.raw, what, generation);
+        const check = await read(profile, generation);
+        restored = sameBytes(check.raw, before.raw)
+          ? "the previous block was written back and read back unchanged"
+          : `the previous block was written back but reads back different (bytes ${differingOffsets(check.raw, before.raw)})`;
       } catch (error) {
         restored = `writing the previous block back failed too (${errorMessage(error)})`;
       }
