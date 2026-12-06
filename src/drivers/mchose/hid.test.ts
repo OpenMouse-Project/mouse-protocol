@@ -97,9 +97,15 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
     emptyConfigReplies: false,
     buttonNames: {} as Record<number, string>,
     unansweredButtonNames: [] as number[],
+    /**
+     * Models the A7 V2 Pro's firmware, which acknowledges a performance write
+     * but never stores it until a config write has been through the session.
+     */
+    performanceRequiresConfigWriteFirst: false,
+    configWriteSeen: false,
   };
   let pendingButton = 0;
-  let pendingShort = MCHOSE_COMMAND.identity;
+  let pendingShort: number = MCHOSE_COMMAND.identity;
   let pendingLong = MCHOSE_COMMAND.config;
 
   const device = {
@@ -118,6 +124,12 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
       const command = tokens[0]!;
       if (id === MCHOSE_SHORT_REPORT_ID) {
         if (command === MCHOSE_COMMAND.setPerformance) {
+          // Firmware that only stores this after a config write has gone
+          // through acknowledges the command and drops it.
+          if (state.performanceRequiresConfigWriteFirst && !state.configWriteSeen) {
+            pendingShort = command;
+            return;
+          }
           // [command, lod, ripple, line, motionSync]: lift-off replaces bits
           // 0-1, and each toggle is 1 = on, 2 = off, 0 = leave alone.
           let sensor = (state.config[17]! & ~0x03) | (tokens[1]! & 0x03);
@@ -153,6 +165,7 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
       if (command === MCHOSE_COMMAND.writeConfig) {
         // The write layout is the read layout with the command byte in front.
         state.writes.push(tokens);
+        state.configWriteSeen = true;
         state.config = tokens.slice(1, 1 + state.config.length);
         pendingLong = MCHOSE_COMMAND.writeConfig;
         return;
@@ -735,6 +748,22 @@ describe("MchoseHidClient", () => {
     assert.equal(state.config[1], CONFIG[1], "wired link byte untouched");
     assert.equal(state.config[2], CONFIG[2], "wireless link byte untouched");
     assert.equal(state.config[4], CONFIG[4], "stage 0 untouched");
+  });
+
+  it("retries a lift-off write through a config write on firmware that drops it cold", async () => {
+    // An A7 V2 Pro acknowledges 0x42 and stores nothing while the session has
+    // only read; the hardware test only passes because it writes the polling
+    // rate first. The retry has to reproduce that arrangement itself.
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    state.performanceRequiresConfigWriteFirst = true;
+    const client = new MchoseHidClient(device);
+    assert.equal((await client.readStatus()).liftOffDistance, "Low");
+
+    await client.setLiftOffDistance("High");
+
+    assert.equal((await client.readStatus()).liftOffDistance, "High");
+    assert.equal(state.configWriteSeen, true, "the retry primed through a config write");
   });
 
   it("a two-step model rejects the middle lift-off step", async () => {

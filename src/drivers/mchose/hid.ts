@@ -600,7 +600,16 @@ export class MchoseHidClient {
     // change being rejected. Re-send and re-read until the value actually
     // reflects what was asked for.
     let last: MchoseConfig | null = null;
+    let primed = false;
     for (let attempt = 0; attempt < PERFORMANCE_ATTEMPTS; attempt += 1) {
+      // Some firmware (an A7 V2 Pro, on both links) acknowledges 0x42 but never
+      // stores it when the session has only read so far; the same command lands
+      // once a config write has been through. Retry through that path rather
+      // than reporting a change the mouse quietly dropped.
+      if (attempt > 0 && !primed) {
+        await this.primeWritePath();
+        primed = true;
+      }
       const send = async (): Promise<void> => {
         await this.device.sendFeatureReport(MCHOSE_SHORT_REPORT_ID, body);
         await delay(PERFORMANCE_SETTLE_MS);
@@ -618,6 +627,27 @@ export class MchoseHidClient {
     }
     if (!last) throw new Error("The mouse did not confirm the change.");
     return last;
+  }
+
+  /**
+   * Reproduce the state a config write leaves the device in, without changing
+   * any field: read the blob and echo it back through `0x57`.
+   *
+   * This is what makes a performance write land on firmware that ignores it
+   * from an idle, read-only session — the hardware test hits the same path
+   * incidentally by writing the polling rate first.
+   */
+  private async primeWritePath(): Promise<void> {
+    const payload = await this.readConfigPayload();
+    if (!payload) return;
+    const body = mchoseEncodeCommand(mchoseEncodeConfigWrite(payload, {}), MCHOSE_LONG_TOKENS);
+    const send = async (): Promise<void> => {
+      await this.device.sendFeatureReport(MCHOSE_LONG_REPORT_ID, body);
+      await delay(WRITE_SETTLE_MS);
+    };
+    const queued = this.queue.then(send, send);
+    this.queue = queued.catch(() => undefined);
+    await queued;
   }
 
   /** The current lift-off step, needed because the command always carries it. */
