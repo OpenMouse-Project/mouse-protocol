@@ -246,6 +246,7 @@ export interface GearHubTransport {
  */
 export const GEARHUB_PRODUCTS: ReadonlyMap<number, GearHubTransport> = new Map([
   [0x402d, { transport: "dongle" }],
+  [0x5007, { transport: "dongle" }],
   [0x4026, { transport: "direct", wiredPollingCeilingHz: 1000 }],
   [0x402c, { transport: "bluetooth" }],
 ]);
@@ -363,6 +364,27 @@ export const ATTACK_SHARK_X3_PRO_PROFILE: GearHubProfile = {
   dpiStep: 50,
 };
 
+/** AJ159 Apex, device id 1755 (0x06DB). Verified on 2.4 GHz 8K receiver
+ * (0x3151:0x5007) and USB cable (0x3151:0x4026). PixArt PAW3950 (50..42000 DPI,
+ * 0.7/1/2 mm lift-off), 8000 Hz receiver polling, swapped Back/Forward slots.
+ * See docs/ajazz-aj159-apex.md for measured capabilities and limitations. */
+export const AJAZZ_AJ159_APEX_PROFILE: GearHubProfile = {
+  deviceId: 1755,
+  brand: "AJAZZ",
+  model: "AJ159 Apex",
+  sensor: "PixArt PAW3950",
+  maxPollingHz: 8000,
+  minDpi: 50,
+  maxDpi: 42000,
+  dpiStep: 50,
+  buttons: GEARHUB_BUTTONS.map((button) => ({
+    ...button,
+    slot: button.name === "Back" ? 4 : button.name === "Forward" ? 3 : button.slot,
+  })),
+  dpiStageCountIsCapacity: true,
+  batteryPercentageOnly: true,
+};
+
 /** AJ179 PRO, device id 1851. Verified on receiver, USB cable and Bluetooth.
  * Vendor AJAZZ Driver (R) also maps id 1851 to its PAW3395 AJ179 PRO profile.
  * See docs/ajazz-aj179-pro.md for measured capabilities and limitations. */
@@ -387,6 +409,7 @@ export const GEARHUB_DEVICE_PROFILES: ReadonlyMap<number, GearHubProfile> = new 
   number,
   GearHubProfile
 >([
+  [AJAZZ_AJ159_APEX_PROFILE.deviceId, AJAZZ_AJ159_APEX_PROFILE],
   [AJAZZ_AJ179_PRO_PROFILE.deviceId, AJAZZ_AJ179_PRO_PROFILE],
   [LINGBAO_M5_PRO_PROFILE.deviceId, LINGBAO_M5_PRO_PROFILE],
   [ATTACK_SHARK_R2_PROFILE.deviceId, ATTACK_SHARK_R2_PROFILE],
