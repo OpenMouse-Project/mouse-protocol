@@ -94,6 +94,7 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
     mouseProductId: 0x4021,
     batteryPayload: null as number[] | null,
     identityPayload: IDENTITY,
+    versionPayload: VERSION,
     emptyShortReplies: [] as number[],
     emptyConfigReplies: false,
     buttonNames: {} as Record<number, string>,
@@ -188,7 +189,7 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
           return wireReply(id, pendingShort, new Array(MCHOSE_SHORT_TOKENS - 1).fill(0));
         }
         const payload = pendingShort === MCHOSE_COMMAND.identity ? state.identityPayload
-          : pendingShort === MCHOSE_COMMAND.version ? VERSION
+          : pendingShort === MCHOSE_COMMAND.version ? state.versionPayload
             : pendingShort === MCHOSE_COMMAND.battery
               ? state.batteryPayload ?? [...BATTERY.slice(0, 2), state.mouseProductId & 0xff, (state.mouseProductId >> 8) & 0xff, ...BATTERY.slice(4)]
               : [];
@@ -957,6 +958,16 @@ describe("MchoseHidClient", () => {
       assert.equal(state.config[2], 0x33, "wireless byte untouched");
     });
   }
+
+  it("labels the 5253:0011 version as mouse firmware on the cable", async () => {
+    const { device, state } = a7UltraDevice(0x0011);
+    state.emptyShortReplies = [MCHOSE_COMMAND.battery];
+    const version = new TextEncoder().encode("5.0.7.4");
+    state.versionPayload = [version.length, ...version];
+
+    const status = await new MchoseHidClient(device).readStatus();
+    assert.deepEqual(status.firmware, ["Mouse 5.0.7.4"]);
+  });
 
   it("degrades to identity-only when the mouse never answers", async () => {
     const { device } = fakeDevice({

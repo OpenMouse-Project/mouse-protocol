@@ -1,4 +1,5 @@
 import {
+  MCHOSE_A7_ULTRA_WIRED_PRODUCT_ID,
   MCHOSE_COMMAND,
   MCHOSE_CONFIG_USAGE,
   MCHOSE_CONFIG_USAGE_PAGE,
@@ -418,7 +419,10 @@ export class MchoseHidClient {
     const profileNames = config ? await this.readProfileNames() : null;
 
     const firmware: string[] = [];
-    if (version) firmware.push(`${wired && separateAxes ? "Mouse" : "Receiver"} ${version}`);
+    if (version) {
+      const wiredMouseFirmware = wired && (separateAxes || this.device.productId === MCHOSE_A7_ULTRA_WIRED_PRODUCT_ID);
+      firmware.push(`${wiredMouseFirmware ? "Mouse" : "Receiver"} ${version}`);
+    }
     const visibleBattery = battery && (!separateAxes || wired || battery.connected) ? battery : null;
 
     return {
