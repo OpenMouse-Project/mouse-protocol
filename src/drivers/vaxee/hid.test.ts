@@ -267,3 +267,25 @@ test("VAXEE writes click latency, Motion Sync, tracking mode and trajectory", as
   await assert.rejects(() => client.setTrackingTrajectory("Fast" as never), RangeError);
   await assert.rejects(() => client.setPollingRate(4000), /standard mode/);
 });
+
+test("VAXEE still reads status when a model does not answer the newer settings", async () => {
+  const { hid } = device();
+  const skipped = new Set<number>([VAXEE_COMMAND.debounce, VAXEE_COMMAND.tracking, VAXEE_COMMAND.trajectory]);
+  let last = 0;
+  const send = hid.sendFeatureReport.bind(hid);
+  const receive = hid.receiveFeatureReport.bind(hid);
+  hid.sendFeatureReport = async (reportId: number, data: BufferSource) => {
+    last = new Uint8Array(data as ArrayBuffer)[1]!;
+    return send(reportId, data);
+  };
+  hid.receiveFeatureReport = async (reportId: number) => {
+    if (skipped.has(last)) throw new Error("no reply");
+    return receive(reportId);
+  };
+  const status = await new VaxeeHidClient(hid).readStatus();
+  assert.equal(status.dpi, 800);
+  assert.equal(status.debounceMs, null);
+  assert.equal(status.motionSync, null);
+  assert.equal(status.performanceMode, null);
+  assert.equal(status.trackingTrajectory, null);
+});

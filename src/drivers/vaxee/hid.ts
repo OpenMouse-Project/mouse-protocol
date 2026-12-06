@@ -98,15 +98,18 @@ export class VaxeeHidClient {
       if (lodCode !== 1 && lodCode !== 2) throw new Error(`Invalid VAXEE LOD code ${lodCode}.`);
       const batterySteps = (await this.exchange(VAXEE_COMMAND.battery, 1, [], 1))[0]!;
       const charging = (await this.exchange(VAXEE_COMMAND.charging, 1, [], 1))[0]!;
-      const debounceIndex = (await this.exchange(VAXEE_COMMAND.debounce, 1, [], 1))[0]!;
-      if (debounceIndex < 1 || debounceIndex > DEBOUNCE_MS.length) {
-        throw new Error(`Invalid VAXEE debounce index ${debounceIndex}.`);
-      }
-      const debounceMs = DEBOUNCE_MS[debounceIndex - 1]!;
-      const tracking = await this.readTracking();
-      const trajectoryCode = (await this.exchange(VAXEE_COMMAND.trajectory, 1, [], 1))[0]!;
-      if (trajectoryCode > 1) throw new Error(`Invalid VAXEE trajectory code ${trajectoryCode}.`);
-      const trackingTrajectory = trajectoryCode === 0 ? "Smooth" : "Stable";
+      const optional = <T,>(read: () => Promise<T>): Promise<T | null> => read().catch(() => null);
+      const debounceMs = await optional(async () => {
+        const index = (await this.exchange(VAXEE_COMMAND.debounce, 1, [], 1))[0]!;
+        if (index < 1 || index > DEBOUNCE_MS.length) throw new Error(`Invalid VAXEE debounce index ${index}.`);
+        return DEBOUNCE_MS[index - 1]!;
+      });
+      const tracking = await optional(() => this.readTracking());
+      const trackingTrajectory = await optional(async () => {
+        const code = (await this.exchange(VAXEE_COMMAND.trajectory, 1, [], 1))[0]!;
+        if (code > 1) throw new Error(`Invalid VAXEE trajectory code ${code}.`);
+        return code === 0 ? "Smooth" as const : "Stable" as const;
+      });
       const firmware = await this.exchange(VAXEE_COMMAND.firmware, 2, [], 2);
       const firmwareString = (firmware[0]! | (firmware[1]! << 8)).toString(16);
       return {
@@ -120,8 +123,8 @@ export class VaxeeHidClient {
         pollingRateHz,
         supportedPollingRates: this.getSupportedPollingRates(),
         debounceMs,
-        motionSync: tracking.motionSync,
-        performanceMode: tracking.performanceMode,
+        motionSync: tracking?.motionSync ?? null,
+        performanceMode: tracking?.performanceMode ?? null,
         trackingTrajectory,
         activeProfile: null,
         connectionType: receiver ? "Wireless" : "Wired",
