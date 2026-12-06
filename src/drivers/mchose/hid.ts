@@ -1,4 +1,5 @@
 import {
+  MCHOSE_A7_ULTRA_WIRED_PRODUCT_ID,
   MCHOSE_COMMAND,
   MCHOSE_CONFIG_USAGE,
   MCHOSE_CONFIG_USAGE_PAGE,
@@ -7,7 +8,6 @@ import {
   MCHOSE_LINK_PRODUCT_IDS,
   MCHOSE_LONG_REPORT_ID,
   MCHOSE_LONG_TOKENS,
-  MCHOSE_PRODUCTS,
   MCHOSE_PROFILE_COUNT,
   MCHOSE_SLEEP_OPTIONS,
   MCHOSE_DEBOUNCE_MAX_MS,
@@ -52,7 +52,8 @@ import type { MouseStatus } from "../mouse-types.ts";
 import { VENDOR_ID } from "../vendors.ts";
 
 /**
- * MCHOSE A7 V2 family, over the vendor `0xff01` collection.
+ * Early MCHOSE mice, including the original A7 Ultra and A7 V2 family, over
+ * the vendor `0xff01` configuration collection.
  *
  * The command set and its bit-inverted wire format were recovered from
  * MCHOSE's M HUB web driver and verified against an A7 V2 Ultra+ on its 2.4 GHz
@@ -192,7 +193,7 @@ export class MchoseHidClient {
    * is live decides which half of the config byte pair applies.
    */
   private isWired(): boolean {
-    return MCHOSE_PRODUCTS.some((entry) => entry.productId === this.device.productId);
+    return mchoseFindProduct(this.device.productId) !== null;
   }
 
   /**
@@ -418,7 +419,10 @@ export class MchoseHidClient {
     const profileNames = config ? await this.readProfileNames() : null;
 
     const firmware: string[] = [];
-    if (version) firmware.push(`${wired && separateAxes ? "Mouse" : "Receiver"} ${version}`);
+    if (version) {
+      const wiredMouseFirmware = wired && (separateAxes || this.device.productId === MCHOSE_A7_ULTRA_WIRED_PRODUCT_ID);
+      firmware.push(`${wiredMouseFirmware ? "Mouse" : "Receiver"} ${version}`);
+    }
     const visibleBattery = battery && (!separateAxes || wired || battery.connected) ? battery : null;
 
     return {
