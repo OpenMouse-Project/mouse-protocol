@@ -223,7 +223,9 @@ const RATES_4K = [125, 250, 500, 1000, 2000, 4000] as const;
  * it: reads, flash write round trips, and 4,000 -> 2,000 -> 4,000 Hz changes
  * through OpenMouse (docs/lamzu-maya-testing.md). An earlier Atlantis OG V2
  * run on F510 failed a round trip when its receiver reconnected after a rate
- * write (docs/lamzu-atlantis-testing.md); that cause is still unknown.
+ * write (docs/lamzu-atlantis-testing.md), and a Thorn on F510 did the same: a
+ * 2,000 -> 4,000 Hz write took effect, then the receiver re-enumerated and the
+ * restore was lost (docs/lamzu-thorn-testing.md). That cause is still unknown.
  *
  * 0xf517 was in that table too, but hardware showed it enumerating as a
  * "Scyrox Turbo 8k dongle" that speaks this same protocol; it moved to
@@ -576,9 +578,10 @@ export const LAMZU_ATLANTIS_CID = 0x0b;
 /**
  * The handshake's MID names the model the shared product ids cannot. This is
  * the `[DeviceN]` table of Lamzu's Windows configurator (Config.ini, version
- * 1.5.0.43). Only MID 4 has been seen on hardware: a Maya behind its 4K
- * receiver (docs/lamzu-maya-testing.md). The rest are the vendor's own names,
- * used only for the display name.
+ * 1.5.0.43). MIDs 4 and 3 have been seen on hardware: a Maya and a Thorn,
+ * each behind its 4K receiver (docs/lamzu-maya-testing.md,
+ * docs/lamzu-thorn-testing.md). The rest are the vendor's own names, used
+ * only for the display name.
  */
 export const LAMZU_ATLANTIS_MODELS_BY_MID: ReadonlyMap<number, string> = new Map([
   [1, "Atlantis OG V2"],
