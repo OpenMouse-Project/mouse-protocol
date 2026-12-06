@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { MchoseHidClient } from "./hid.ts";
+import { SUPPORTED_HID_FILTERS } from "../vendors.ts";
 import {
   MCHOSE_COMMAND,
   MCHOSE_LONG_REPORT_ID,
@@ -53,11 +54,11 @@ const A7_ULTRA_CONFIG = [
   ...CONFIG.slice(20),
 ];
 
-function a7UltraDevice(productId = 0x1020) {
+function a7UltraDevice(productId = 0x1020, productName = "MCHOSE A7 Ultra") {
   const fake = fakeDevice({
     vendorId: 0x5253,
     productId,
-    productName: "MCHOSE A7 Ultra",
+    productName,
   } as Partial<HIDDevice>);
   fake.state.config = [...A7_ULTRA_CONFIG];
   fake.state.emptyShortReplies = [MCHOSE_COMMAND.version, MCHOSE_COMMAND.battery];
@@ -937,19 +938,25 @@ describe("MchoseHidClient", () => {
     assert.equal((await client.readStatus()).pollingRateHz, 500);
   });
 
-  it("treats the A7 Ultra's 0x5253:0x1011 cable link as wired", async () => {
-    const { device, state } = a7UltraDevice(0x1011);
-    state.config[1] = 0x10; // wired: rate index 1 (500 Hz), stage 0
-    state.config[2] = 0x33; // wireless: rate index 3, stage 3
-    const client = new MchoseHidClient(device);
-    const status = await client.readStatus();
-    assert.equal(status.connectionType, "Wired");
-    assert.equal(status.pollingRateHz, 500, "the wired byte, not the wireless one");
+  for (const productId of [0x0011, 0x1011]) {
+    it(`discovers the A7 Ultra on wired 5253:${productId.toString(16).padStart(4, "0")}`, async () => {
+      const { device, state } = a7UltraDevice(productId, "USB Gaming Mouse");
+      assert.ok(MchoseHidClient.isSupported(device));
+      assert.ok(SUPPORTED_HID_FILTERS.some((filter) => filter.vendorId === 0x5253
+        && filter.productId === productId && filter.usagePage === 0xff01 && filter.usage === 1));
+      state.config[1] = 0x10; // wired: rate index 1 (500 Hz), stage 0
+      state.config[2] = 0x33; // wireless: rate index 3, stage 3
+      const client = new MchoseHidClient(device);
+      const status = await client.readStatus();
+      assert.equal(status.name, "MCHOSE A7 Ultra");
+      assert.equal(status.connectionType, "Wired");
+      assert.equal(status.pollingRateHz, 500);
 
-    await client.setPollingRate(1000);
-    assert.equal(state.config[1] >> 4, 2, "wired rate index moved");
-    assert.equal(state.config[2], 0x33, "wireless byte untouched");
-  });
+      await client.setPollingRate(1000);
+      assert.equal(state.config[1] >> 4, 2);
+      assert.equal(state.config[2], 0x33, "wireless byte untouched");
+    });
+  }
 
   it("degrades to identity-only when the mouse never answers", async () => {
     const { device } = fakeDevice({

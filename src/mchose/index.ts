@@ -27,8 +27,12 @@ export const MCHOSE_VENDOR_ID = 0x3837;
  * receiver and the known A7 Ultra and L7 Ultra cable links.
  */
 export const MCHOSE_REALTEK_VENDOR_ID = 0x5253;
+export const MCHOSE_A7_ULTRA_WIRED_PRODUCT_ID = 0x0011;
+const MCHOSE_A7_ULTRA_LEGACY_PRODUCT_ID = 0x1011;
 export const MCHOSE_L7_ULTRA_PRODUCT_ID = 0x00b1;
-export const MCHOSE_REALTEK_PRODUCT_IDS: readonly number[] = [0x1020, 0x1011, MCHOSE_L7_ULTRA_PRODUCT_ID];
+export const MCHOSE_REALTEK_PRODUCT_IDS: readonly number[] = [
+  0x1020, MCHOSE_A7_ULTRA_WIRED_PRODUCT_ID, MCHOSE_A7_ULTRA_LEGACY_PRODUCT_ID, MCHOSE_L7_ULTRA_PRODUCT_ID,
+];
 
 /** Vendor configuration collection. */
 export const MCHOSE_CONFIG_USAGE_PAGE = 0xff01;
@@ -545,6 +549,8 @@ export interface MchoseProduct {
   name: string;
   /** The mouse's own product id, model-specific. */
   productId: number;
+  /** Other model-specific product IDs used by the same mouse. */
+  alternateProductIds?: readonly number[];
   dpiMax: number;
   /** Lift-off steps in millimetres, in firmware index order. */
   liftOffDistances: readonly number[];
@@ -554,15 +560,22 @@ export interface MchoseProduct {
   maxPollingRate: number;
 }
 
-/** The A7 V2 family, from the M HUB bundle's own model table. */
+/** Models that use the inverted feature-report protocol. */
 export const MCHOSE_PRODUCTS: readonly MchoseProduct[] = [
   { name: "A7 V2 Pro", productId: 0x4018, dpiMax: 26000, liftOffDistances: [1, 2], maxPollingRate: 8000 },
   { name: "A7 V2 Pro+", productId: 0x4023, dpiMax: 26000, liftOffDistances: [1, 2], maxPollingRate: 8000 },
   { name: "A7 V2 Ultra", productId: 0x4019, dpiMax: 42000, liftOffDistances: [0.7, 1, 2], maxPollingRate: 8000 },
   { name: "A7 V2 Ultra+", productId: 0x4021, dpiMax: 42000, liftOffDistances: [0.7, 1, 2], maxPollingRate: 8000 },
-  // Under VID 0x5253. Its receiver leaves the 0x06 reply empty, so it is found
-  // by name; 0x1011 is its cable link, which enumerates as the mouse's own id.
-  { name: "A7 Ultra", productId: 0x1011, dpiMax: 42000, liftOffDistances: [0.7, 1, 2], maxPollingRate: 8000 },
+  // The original A7 Ultra has both 0x0011 and 0x1011 wired IDs under VID 0x5253.
+  // Its receiver can leave the 0x06 reply empty, so it also supports name lookup.
+  {
+    name: "A7 Ultra",
+    productId: MCHOSE_A7_ULTRA_LEGACY_PRODUCT_ID,
+    alternateProductIds: [MCHOSE_A7_ULTRA_WIRED_PRODUCT_ID],
+    dpiMax: 42000,
+    liftOffDistances: [0.7, 1, 2],
+    maxPollingRate: 8000,
+  },
   // Under VID 0x5253, per github.com/alexfrih/mchose-linux (verified on hardware).
   { name: "L7 Pro", productId: 0x00b0, dpiMax: 26000, liftOffDistances: [1, 2], maxPollingRate: 8000 },
   // Firmware 5.32.5.0 reports 1 mm and 2 mm as lift-off indices 1 and 2.
@@ -586,8 +599,11 @@ export function mchoseFindProduct(
   mouseProductId: number | null,
   productName?: string | null,
 ): MchoseProduct | null {
-  const byId = MCHOSE_PRODUCTS.find((product) => product.productId === mouseProductId);
-  if (byId) return byId;
+  if (mouseProductId !== null) {
+    const byId = MCHOSE_PRODUCTS.find((product) => product.productId === mouseProductId
+      || product.alternateProductIds?.includes(mouseProductId));
+    if (byId) return byId;
+  }
   const name = productName?.trim().toUpperCase() ?? "";
   if (!name) return null;
   // Longest name first so "A7 V2 Ultra+" is not swallowed by "A7 V2 Ultra".
