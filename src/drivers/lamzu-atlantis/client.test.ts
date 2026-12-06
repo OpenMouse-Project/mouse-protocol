@@ -301,6 +301,17 @@ test("behind its receiver, a Maya is named by the captured handshake's MID", asy
   await client.close();
 });
 
+test("behind its receiver, a Thorn is named by MID 3", async () => {
+  // Seen on hardware: OpenMouse named a Thorn on 3554:f510 "Lamzu Thorn"
+  // (docs/lamzu-thorn-testing.md). No raw handshake capture was taken.
+  const device = new FakeAtlantis(0xf510);
+  device.handshakeCid = LAMZU_ATLANTIS_CID;
+  device.handshakeMid = 3;
+  const client = clientFor(device);
+  assert.equal((await client.readStatus()).name, "Lamzu Thorn");
+  await client.close();
+});
+
 test("a receiver keeps the family name when the handshake is refused, foreign or unknown", async () => {
   for (const [cid, mid] of [[null, null], [0x3e, 4], [LAMZU_ATLANTIS_CID, 0x7f]] as const) {
     const device = new FakeAtlantis(0xf510);
