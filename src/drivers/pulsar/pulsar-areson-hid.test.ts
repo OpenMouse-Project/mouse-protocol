@@ -14,6 +14,12 @@ if (typeof (globalThis as { window?: unknown }).window === "undefined") {
 // The Fallen Pantera Pro's 25a7:fa7c receiver answering a 0x01 challenge,
 // captured on hardware (CID 0x2A at byte 9, MID 0x02 at byte 10).
 const FALLEN_IDENTIFICATION = [0x01, 0x00, 0x00, 0x00, 0x08, 0x84, 0x70, 0xde, 0x12, 0x2a, 0x02, 0x00, 0x00, 0x00, 0x00, 0x33];
+// The Lamzu Atlantis OG's 25a7:fa7c receiver answering a 0x01 challenge,
+// captured on hardware (CID 0x27 at byte 9, MID 0x01 at byte 10).
+const LAMZU_ATLANTIS_RECEIVER_IDENTIFICATION = [0x01, 0x00, 0x00, 0x00, 0x08, 0xd2, 0x8a, 0xa6, 0x7a, 0x27, 0x01, 0x00, 0x00, 0x00, 0x00, 0x9f];
+// The Lamzu Atlantis OG over its cable (25a7:fa7b) answering a 0x01 challenge,
+// captured on hardware (CID 0x27 at byte 9, MID 0x01 at byte 10).
+const LAMZU_ATLANTIS_CABLE_IDENTIFICATION = [0x01, 0x00, 0x00, 0x00, 0x08, 0x40, 0xf8, 0xf9, 0x51, 0x27, 0x01, 0x00, 0x00, 0x00, 0x00, 0x99];
 
 // `identification`: the 0x01 answer, or null for firmware that stays silent.
 function aresonDevice(productId = 0xfa7c, identification: number[] | null = [0x01, ...new Array<number>(15).fill(0)]) {
@@ -204,4 +210,102 @@ test("leaves lighting alone on a Pulsar X2", async () => {
   const status = await client.readStatus();
   assert.equal(status.lighting, undefined);
   await assert.rejects(client.setLighting({ zone: "Mouse", modes: [], mode: "Static", color: "#ffffff", color2: null, colorModes: [], dualColorModes: [], reactiveModes: [], speeds: [], speed: null }));
+});
+
+test("identifies the Lamzu Atlantis OG by its receiver's CID/MID", async () => {
+  const { device, flash } = aresonDevice(0xfa7c, LAMZU_ATLANTIS_RECEIVER_IDENTIFICATION);
+  Object.defineProperty(device, "productName", { value: "2.4G Wireless Receiver" });
+  const client = new PulsarAresonHidClient(device);
+
+  const status = await client.readStatus();
+  assert.equal(status.brand, "Lamzu");
+  assert.equal(status.name, "Lamzu Atlantis OG");
+  assert.equal(status.connectionType, "Wireless");
+  assert.equal(status.ui?.family, "pulsar");
+  assert.match(status.connectionDetail ?? "", /2\.4 GHz receiver · Areson report 8 · CID 0x27 · MID 0x01/);
+  assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000]);
+  assert.equal(status.lighting, undefined);
+  assert.equal(status.sleepTimeout, undefined);
+  assert.equal(status.performanceMode, undefined);
+  assert.equal(status.ui?.hideSleepCard, true);
+
+  const options = client.getDpiOptions();
+  assert.equal(options[0], 50);
+  assert.equal(options.at(-1), 26_000);
+  assert.equal(await client.setDpi(26_000), 26_000);
+  assert.deepEqual([...flash.slice(12, 16)], [...pulsarVgnEncodeDpi(26_000)]);
+  await assert.rejects(client.setLighting({ zone: "Mouse", modes: [], mode: "Static", color: "#ffffff", color2: null, colorModes: [], dualColorModes: [], reactiveModes: [], speeds: [], speed: null }));
+  await assert.rejects(client.setSleepTimeout(6), /sleep timeout/);
+  await assert.rejects(client.setPerformanceMode(true), /performance mode/);
+});
+
+test("identifies the Lamzu Atlantis OG over its cable", async () => {
+  const { device } = aresonDevice(0xfa7b, LAMZU_ATLANTIS_CABLE_IDENTIFICATION);
+  Object.defineProperty(device, "productName", { value: "2.4G Dual Mode Mouse" });
+  const client = new PulsarAresonHidClient(device);
+
+  const status = await client.readStatus();
+  assert.equal(status.brand, "Lamzu");
+  assert.equal(status.name, "Lamzu Atlantis OG");
+  assert.equal(status.connectionType, "Wired");
+  assert.match(status.connectionDetail ?? "", /^USB · Areson report 8 · CID 0x27 · MID 0x01/);
+  assert.equal(client.getDpiOptions()[0], 50);
+  assert.equal(client.getDpiOptions().at(-1), 26_000);
+});
+
+test("reads and edits the Lamzu Atlantis OG's onboard DPI stages, active index, count and colours", async () => {
+  const { device, flash } = aresonDevice(0xfa7c, LAMZU_ATLANTIS_RECEIVER_IDENTIFICATION);
+  const checked = (address: number, value: number) => flash.set([value, (0x55 - value) & 0xff], address);
+  checked(2, 5); // 5 DPI stages
+  checked(4, 1); // stage 2 active (1000 DPI)
+  const stages = [400, 1000, 1600, 3200, 6400];
+  stages.forEach((dpi, index) => flash.set(pulsarVgnEncodeDpi(dpi), 12 + index * 4));
+  const colors: Array<[number, number, number]> = [
+    [0xff, 0x00, 0x00],
+    [0x00, 0xff, 0xff],
+    [0x00, 0xff, 0x00],
+    [0xff, 0xff, 0xff],
+    [0xff, 0xff, 0x00],
+  ];
+  colors.forEach(([r, g, b], index) => {
+    flash.set([r, g, b, (0x55 - r - g - b) & 0xff], 44 + index * 4);
+  });
+
+  const client = new PulsarAresonHidClient(device);
+  const status = await client.readStatus();
+  assert.equal(status.dpi, 1000);
+  assert.deepEqual(status.dpiStages, [400, 1000, 1600, 3200, 6400]);
+  assert.equal(status.activeDpiStage, 1);
+  assert.deepEqual(status.dpiStageColors, ["#ff0000", "#00ffff", "#00ff00", "#ffffff", "#ffff00"]);
+  assert.deepEqual(status.ui?.dpiStageEditor, {
+    maxStages: 5,
+    countEditable: true,
+    minDpi: 50,
+    maxDpi: 26_000,
+    stepDpi: 50,
+  });
+
+  // Editing stage 2 writes only slot 1 without touching stage 1.
+  assert.equal(await client.setDpiStageValue(1, 300), 300);
+  assert.deepEqual([...flash.slice(12, 16)], [...pulsarVgnEncodeDpi(400)]);
+  assert.deepEqual([...flash.slice(16, 20)], [...pulsarVgnEncodeDpi(300)]);
+
+  // Switching active stage writes FLASH.currentDpi without overwriting stage values.
+  assert.equal(await client.setActiveDpiStage(0), 0);
+  assert.equal(flash[4], 0);
+  assert.equal(flash[5], 0x55);
+  assert.equal((await client.readStatus()).dpi, 400);
+
+  // Updating a stage colour preserves the 0x55 checksum.
+  assert.equal(await client.setDpiStageColor(0, "#112233"), "#112233");
+  assert.deepEqual([...flash.slice(44, 48)], [0x11, 0x22, 0x33, (0x55 - 0x11 - 0x22 - 0x33) & 0xff]);
+
+  // Shrinking stage count below the active index clamps the active stage.
+  assert.equal(await client.setActiveDpiStage(4), 4);
+  assert.equal(await client.setDpiStageCount(3), 3);
+  assert.equal(flash[2], 3);
+  assert.equal(flash[4], 2);
+  const after = await client.readStatus();
+  assert.deepEqual(after.dpiStages, [400, 300, 1600]);
+  assert.equal(after.activeDpiStage, 2);
 });
