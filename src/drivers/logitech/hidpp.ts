@@ -1500,6 +1500,15 @@ export class LogitechHidppClient {
   }
 
   /**
+   * The sensor's current DPI, one request. For after onDpiStageChange: the
+   * event carries only the stage index, and Logitech status has no stage list.
+   */
+  async readCurrentDpi(): Promise<number> {
+    const feature = await this.resolveDpiFeature();
+    return (feature.legacy ? await this.readLegacyDpi(feature.index) : await this.readDpi(feature.index)).dpi;
+  }
+
+  /**
    * Starts the button events the way G HUB does when it takes over a mouse
    * running from software (Host mode): getCount (function 0), getList (3),
    * start (1), then setList (4) with every button the mouse listed. The mouse
