@@ -391,10 +391,15 @@ export class RoccatKoneXpHidClient {
    * arguments and returns the full record to write, or null), SET, ack, read
    * back, and a byte-for-byte compare. An unchanged record sends nothing. On a
    * mismatch the record read before the write is written back and the call
-   * fails. `keep` only ever receives a verified record.
+   * fails. `keep` only ever receives a verified record: the fresh read is kept
+   * at once, so a `build` that refuses still leaves the cache on the mouse's
+   * current block. If GET 0x05 fails, no record SET is sent and both caches are
+   * dropped; if the fresh read fails, no record SET is sent and that record's
+   * cache is dropped.
    */
   private writeRecord<T extends { raw: Uint8Array }>(
     what: string,
+    report: number,
     read: (profile: number, generation: number) => Promise<T>,
     build: (before: T) => Uint8Array | null,
     keep: (verified: T) => void,
@@ -403,14 +408,31 @@ export class RoccatKoneXpHidClient {
       const generation = this.generation;
       await this.openFor(generation);
       this.assertCurrent(generation);
-      const profile = await this.readActiveProfile();
-      const before = await read(profile, generation);
-      this.assertCurrent(generation);
-      const next = build(before);
-      if (next === null || sameBytes(next, before.raw)) {
-        keep(before);
-        return before;
+      let profile: number;
+      try {
+        profile = await this.readActiveProfile();
+      } catch (error) {
+        // The active profile is unknown, so neither cache can be tied to it.
+        this.assertCurrent(generation);
+        this.cached = null;
+        this.cachedButtons = null;
+        throw error;
       }
+      this.assertCurrent(generation);
+      this.dropOtherProfiles(profile);
+      let before: T;
+      try {
+        before = await read(profile, generation);
+      } catch (error) {
+        // No verified record of the active profile now; no SET has been sent.
+        this.assertCurrent(generation);
+        this.dropCache(report, generation);
+        throw error;
+      }
+      this.assertCurrent(generation);
+      keep(before);
+      const next = build(before);
+      if (next === null || sameBytes(next, before.raw)) return before;
       try {
         await this.sendRecord(next, what, generation);
       } catch (error) {
@@ -460,7 +482,7 @@ export class RoccatKoneXpHidClient {
         restored = "the previous block was written back and read back unchanged";
       } else {
         // The mouse holds neither block: the cached one no longer describes it.
-        this.dropCache(before.raw, generation);
+        this.dropCache(report, generation);
         restored = `the previous block was written back but reads back different (bytes ${differingOffsets(check.raw, before.raw)}); read the device again`;
       }
       throw new Error(`Kone XP: the ${what} read back after the write does not match what was written (${found}); ${restored}`);
@@ -473,21 +495,27 @@ export class RoccatKoneXpHidClient {
    * presenting a value the mouse may no longer hold.
    */
   private unknownRecord(what: string, record: Uint8Array, generation: number, cause: unknown, context?: string): Error {
-    this.dropCache(record, generation);
+    this.dropCache(record[0]!, generation);
     const lead = context ?? `the ${what} write for profile ${record[2]! + 1} may have been sent but was not confirmed`;
     return new Error(`Kone XP: ${lead} (${errorMessage(cause)}); the ${what} stored on the mouse is unknown, read the device again`);
   }
 
-  /** Drops the cache of the record type of `record` (0x06 or 0x07), unless a close() already did. */
-  private dropCache(record: Uint8Array, generation: number): void {
+  /** Drops the cache of one record type (0x06 or 0x07), unless a close() already did. */
+  private dropCache(report: number, generation: number): void {
     if (generation !== this.generation) return;
-    if (record[0] === ROCCAT_KONE_XP_REPORT.settings) this.cached = null;
+    if (report === ROCCAT_KONE_XP_REPORT.settings) this.cached = null;
     else this.cachedButtons = null;
+  }
+
+  /** Drops a cached block of a profile other than `profile`: the mouse switched profiles since it was read. */
+  private dropOtherProfiles(profile: number): void {
+    if (this.cached !== null && this.cached.raw[2] !== profile) this.cached = null;
+    if (this.cachedButtons !== null && this.cachedButtons.raw[2] !== profile) this.cachedButtons = null;
   }
 
   /** 0x06 writes; returns the verified settings. */
   private async writeSettings(build: (before: KoneXpBlock) => Uint8Array | null): Promise<RoccatKoneXpSettings> {
-    const block = await this.writeRecord("settings", (profile, generation) => this.readBlock(profile, generation), build, (verified) => {
+    const block = await this.writeRecord("settings", ROCCAT_KONE_XP_REPORT.settings, (profile, generation) => this.readBlock(profile, generation), build, (verified) => {
       this.cached = verified;
     });
     return block.settings;
@@ -584,6 +612,7 @@ export class RoccatKoneXpHidClient {
     roccatKoneXpValidateButtonMapping(button, action);
     await this.writeRecord(
       "button map",
+      ROCCAT_KONE_XP_REPORT.buttons,
       (profile, generation) => this.readButtonsBlock(profile, generation),
       (before) => roccatKoneXpPatchButtons(before.raw, roccatKoneXpPlanButtonMapping(before.buttons, button, action)),
       (verified) => { this.cachedButtons = verified; },

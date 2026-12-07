@@ -57,7 +57,11 @@ stored checksum covers; the 0x04 status byte is kept. Raw reads:
 Every setter runs one transaction on the active profile (after konexp's
 write path):
 
-1. GET 0x05, select, GET the record (header and checksum checked).
+1. GET 0x05, select, GET the record (header and checksum checked). The fresh
+   record replaces the cache at once; a cached block of another profile (the
+   mouse switched profiles since it was read) is dropped. If GET 0x05 fails,
+   no record SET is sent and both caches are dropped; if the record read fails,
+   no record SET is sent and that record's cache is dropped.
 2. Validate the arguments, then patch a copy that changes only the bytes the
    setter owns and recomputes the checksum. An unchanged record is not sent.
 3. SET with the bytes after the id (173 for 0x06, 124 for 0x07), then the ack

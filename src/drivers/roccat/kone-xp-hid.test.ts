@@ -513,6 +513,89 @@ test("a failed settings read drops the caches of the earlier read", async () => 
   assert.equal(client.cachedButtonMappings(), null);
 });
 
+/** Wraps GET replies: `edit` may change a copy of the reply (id at 0 unless stripped) or throw. */
+function withReplies(device: HIDDevice, edit: (reportId: number, copy: Uint8Array) => void): void {
+  const receive = device.receiveFeatureReport.bind(device);
+  device.receiveFeatureReport = async (reportId: number) => {
+    const reply = await receive(reportId);
+    const copy = new Uint8Array(reply.buffer.slice(reply.byteOffset, reply.byteOffset + reply.byteLength));
+    edit(reportId, copy);
+    return new DataView(copy.buffer);
+  };
+}
+
+test("a setter whose fresh read fails sends nothing and drops that record's cache", async () => {
+  for (const [report, setter] of [
+    [0x06, (client: RoccatKoneXpHidClient) => client.setDpiStageValue(0, 1850)],
+    [0x07, (client: RoccatKoneXpHidClient) => client.setButtonMapping("Behind Wheel", "Disabled")],
+  ] as const) {
+    const { device, sent } = fakeDevice();
+    let corrupt = false;
+    withReplies(device, (reportId, copy) => { if (corrupt && reportId === report) copy[0x07] ^= 0x01; });
+    const client = new RoccatKoneXpHidClient(device);
+    await client.readStatus();
+    corrupt = true;
+    await assert.rejects(setter(client), /checksum mismatch/);
+    assert.equal(sets06(sent).length + sets07(sent).length, 0, "no record SET");
+    if (report === 0x06) {
+      assert.equal(client.cachedSettings(), null);
+      assert.notEqual(client.cachedButtonMappings(), null, "the button map read is not affected");
+    } else {
+      assert.equal(client.cachedButtonMappings(), null);
+      assert.notEqual(client.cachedSettings(), null, "the settings read is not affected");
+    }
+  }
+});
+
+test("a setter whose GET 0x05 fails sends nothing and drops both caches", async () => {
+  const { device, sent } = fakeDevice();
+  let broken = false;
+  withReplies(device, (reportId, copy) => { if (broken && reportId === 0x05) copy[2] = 0x09; });
+  const client = new RoccatKoneXpHidClient(device);
+  await client.readStatus();
+  broken = true;
+  await assert.rejects(client.setPollingRate(500), /carried no profile/);
+  assert.equal(sets06(sent).length, 0);
+  assert.equal(client.cachedSettings(), null);
+  assert.equal(client.cachedButtonMappings(), null);
+});
+
+test("after a profile switch on the mouse, a write leaves no cache of the old profile", async () => {
+  for (const record of ["settings", "button map"] as const) {
+    const { device } = fakeDevice();
+    let switched = false;
+    withReplies(device, (reportId, copy) => { if (switched && reportId === 0x05) copy[2] = 0x00; });
+    const client = new RoccatKoneXpHidClient(device);
+    await client.readStatus();
+    assert.equal(client.cachedSettings()?.profile, 1);
+    assert.equal(client.cachedButtonMappings()?.["Behind Wheel"], "Profile Cycle");
+    switched = true;
+    if (record === "settings") {
+      await client.setPollingRate(500);
+      assert.equal(client.cachedSettings()?.profile, 0, "the settings cache is profile 1's verified block");
+      assert.equal(client.cachedSettings()?.pollingRateHz, 500);
+      assert.equal(client.cachedButtonMappings(), null, "profile 2's button map is not presented for profile 1");
+    } else {
+      await client.setButtonMapping("Front Side", "Disabled");
+      assert.equal(client.cachedButtonMappings()?.["Front Side"], "Disabled");
+      assert.equal(client.cachedSettings(), null, "profile 2's settings are not presented for profile 1");
+    }
+  }
+});
+
+test("a setter that refuses after its fresh read leaves the cache on the block it read", async () => {
+  const { device, sent, settings } = fakeDevice();
+  const client = new RoccatKoneXpHidClient(device);
+  await client.readStatus();
+  const changed = settings.p1!.slice();
+  changed[0x1d] = 0x02;
+  fixChecksum(changed);
+  settings.p1 = changed;
+  await assert.rejects(client.setDpiStageValue(4, 1000), RangeError);
+  assert.equal(sets06(sent).length, 0);
+  assert.equal(client.cachedSettings()?.pollingRateHz, 500, "the cache holds the block just read");
+});
+
 test("the stage count refuses a mask with bits beyond the five stages", async () => {
   const { device, sent } = fakeDevice({ p1Stages: { mask: 0x27, active: 0 } });
   const client = new RoccatKoneXpHidClient(device);
