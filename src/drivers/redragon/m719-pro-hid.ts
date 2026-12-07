@@ -25,6 +25,7 @@ import {
   REDRAGON_M719_PRO_WIRED_PRODUCT_ID,
   REDRAGON_M913_DPI_MAX,
   REDRAGON_M913_DPI_MIN,
+  REDRAGON_M913_DPI_OPTIONS,
   REDRAGON_M913_WIRELESS_PRODUCT_ID,
   REDRAGON_M913_WIRED_PRODUCT_ID,
   redragonM913DecodeDpiStage,
@@ -133,10 +134,7 @@ const M913_MODEL: CompxModel = {
   dpiMin: REDRAGON_M913_DPI_MIN,
   dpiMax: REDRAGON_M913_DPI_MAX,
   dpiStep: 100,
-  dpiOptions: Array.from(
-    { length: (REDRAGON_M913_DPI_MAX - REDRAGON_M913_DPI_MIN) / 100 + 1 },
-    (_, index) => REDRAGON_M913_DPI_MIN + index * 100,
-  ),
+  dpiOptions: REDRAGON_M913_DPI_OPTIONS,
   nearestDpi: redragonM913NearestDpi,
   encodeDpiStage: redragonM913EncodeDpiStage,
   decodeDpiStage: redragonM913DecodeDpiStage,
@@ -177,6 +175,25 @@ const MAIN_LIGHTING_MODES: readonly MouseLightingMode[] = [
 ];
 const MAIN_COLOR_MODES: readonly MouseLightingMode[] = ["Static", "Breathing single"];
 const MAIN_REACTIVE_MODES: readonly MouseLightingMode[] = ["Breathing single", "Neon"];
+const M913_SPEED_LEVELS: readonly number[] = [1, 2, 3, 4, 5];
+const M913_BRIGHTNESS_LEVELS: readonly number[] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
+function m913Lighting(mode: MouseLightingMode, color: string, speed: number, brightness: number): MouseLighting {
+  return {
+    zone: "Mouse",
+    modes: MAIN_LIGHTING_MODES,
+    mode,
+    color,
+    color2: null,
+    colorModes: MAIN_COLOR_MODES,
+    dualColorModes: [],
+    reactiveModes: MAIN_REACTIVE_MODES,
+    speeds: [...M913_SPEED_LEVELS],
+    speed,
+    brightness,
+    brightnessLevels: [...M913_BRIGHTNESS_LEVELS],
+  };
+}
 
 const DPI_INDICATOR_MODES: readonly MouseLightingMode[] = [
   "Static",
@@ -644,8 +661,10 @@ export class RedragonM719ProHidClient {
       const visibleColors = snapshot.stageColors.slice(0, stageCount).map(rgbToHex);
       const activeColorHex = visibleColors[activeStage] ?? rgbToHex(snapshot.stageColors[0]!);
 
-       const mainLighting = this.buildMainLighting(snapshot.rgb);
-       const dpiIndicatorLighting = this.buildDpiIndicatorLighting(snapshot.dpiLedMode, activeColorHex);
+      const mainLighting = this.isM913()
+        ? this.buildM913MainLighting(snapshot.rgb)
+        : this.buildMainLighting(snapshot.rgb);
+      const dpiIndicatorLighting = this.buildDpiIndicatorLighting(snapshot.dpiLedMode, activeColorHex);
 
       return {
         brand: "Redragon",
@@ -686,7 +705,7 @@ export class RedragonM719ProHidClient {
         // named macro region, so a single "Macro" action binds that region.
         buttonOptions: this.isM913()
           ? [...REDRAGON_M719_PRO_BUTTON_ACTIONS.filter((action) => !/^Macro \d+$/.test(action)), "Macro"]
-          : [...REDRAGON_M719_PRO_BUTTON_ACTIONS],
+          : [...REDRAGON_M719_PRO_BUTTON_ACTIONS.filter((action) => !/^Macro \d+$/.test(action))],
         fixedButtons: snapshot.fixedButtons,
         connectionType: wireless ? "Wireless" : "Wired",
         connectionDetail: wireless ? "2.4 GHz receiver" : "USB",
@@ -836,6 +855,7 @@ export class RedragonM719ProHidClient {
     if (mode !== 0 && mode !== 1 && mode !== 2) {
       throw new RangeError(`${this.model.name} DPI indicator mode must be 0, 1, or 2.`);
     }
+    if (this.isM913()) throw new Error("M913 has no configurable DPI-indicator LED mode.");
     return await this.serialized(async () => {
       await this.requireReady();
       const activeStage = await this.readActiveStageIndex();
@@ -867,12 +887,20 @@ export class RedragonM719ProHidClient {
       throw new Error(`Unknown Redragon Impact Elite lighting zone: ${lighting.zone}.`);
     }
     const mode = lighting.mode;
+    if (mode == null || !MAIN_LIGHTING_MODES.includes(mode)) {
+      throw new Error(`Unsupported Redragon Impact Elite lighting mode: ${String(mode)}.`);
+    }
 
     const checksum = (values: ArrayLike<number>): number => {
       let sum = 0;
       for (let i = 0; i < values.length; i += 1) sum = (sum + (values[i] ?? 0)) & 0xff;
       return (0x55 - sum) & 0xff;
     };
+    const clampInt = (value: number, min: number, max: number, fallback = min): number => {
+      const safe = Number.isFinite(value) ? value : fallback;
+      return Math.max(min, Math.min(max, Math.round(safe)));
+    };
+
     return await this.serialized(async () => {
       await this.requireReady();
       // Preserve omitted fields: read current M913 color/brightness/speed. A failed
@@ -880,37 +908,55 @@ export class RedragonM719ProHidClient {
       const currentRaw = await this.readEeprom(0x54, 8);
       const currentSpeed = await this.readEeprom(0x5c, 1);
       const currentColor = { r: (currentRaw[0] ?? 0xff) & 0xff, g: (currentRaw[1] ?? 0) & 0xff, b: (currentRaw[2] ?? 0) & 0xff };
-      const currentBrightness = Math.round((currentRaw[6] ?? 255) / 2.55);
+      const currentBrightness = clampInt((currentRaw[6] ?? 255) / 2.55, 1, 100, 100);
       const color = lighting.color ? hexToRgb(lighting.color) : currentColor;
-      const brightness = Math.max(1, Math.min(255, Math.round((lighting.brightness ?? currentBrightness) * 2.55)));
-      const speed = Math.max(1, Math.min(5, Math.round(lighting.speed ?? (currentSpeed[0] || 3))));
+      const brightnessPercent = clampInt(lighting.brightness ?? currentBrightness, 1, 100, currentBrightness);
+      const hardwareBrightness = Math.max(1, Math.min(255, Math.round(brightnessPercent * 2.55)));
+      const speed = clampInt(lighting.speed ?? (currentSpeed[0] || 3), 1, 5, currentSpeed[0] || 3);
+
       if (mode === "Off") {
-        await this.writeEeprom(0x58, new Uint8Array([0x00, 0x55]));
-      } else {
-        const rgb = mode === "Neon" ? { r: 0xff, g: 0x00, b: 0xff } : color;
-        const effect = mode === "Breathing single" ? 0x02 : mode === "Neon" ? 0x03 : 0x01;
-        const record = new Uint8Array([rgb.r, rgb.g, rgb.b, 0, effect, 0, brightness, 0]);
-        record[3] = checksum(record.subarray(0, 3));
-        record[5] = checksum(record.subarray(4, 5));
-        record[7] = checksum(record.subarray(6, 7));
-        await this.writeEeprom(0x54, record);
-        this.lastRgbColor = { r: rgb.r, g: rgb.g, b: rgb.b };
-        if (effect !== 0x01) await this.writeEeprom(0x5c, new Uint8Array([speed, checksum([speed])]));
+        const record = new Uint8Array([0x00, 0x55]);
+        await this.writeEeprom(0x58, record);
+        const readBack = await this.readEeprom(0x58, 2);
+        if (readBack[0] !== 0x00 || readBack[1] !== 0x55) {
+          throw new Error("The mouse did not confirm the requested lighting off state.");
+        }
+        return m913Lighting(mode, rgbToHex(color), speed, brightnessPercent);
       }
-      return {
-        zone: "Mouse",
-        modes: MAIN_LIGHTING_MODES,
+
+      const outputColor = mode === "Neon" ? { r: 0xff, g: 0x00, b: 0xff } : color;
+      const effect = mode === "Breathing single" ? 0x02 : mode === "Neon" ? 0x03 : 0x01;
+      const record = new Uint8Array([outputColor.r, outputColor.g, outputColor.b, 0, effect, 0, hardwareBrightness, 0]);
+      record[3] = checksum(record.subarray(0, 3));
+      record[5] = checksum(record.subarray(4, 5));
+      record[7] = checksum(record.subarray(6, 7));
+      await this.writeEeprom(0x54, record);
+      this.lastRgbColor = { r: outputColor.r, g: outputColor.g, b: outputColor.b };
+
+      const readBack = await this.readEeprom(0x54, 8);
+      for (let i = 0; i < record.length; i += 1) {
+        if (readBack[i] !== record[i]) {
+          throw new Error(`The mouse did not confirm the requested lighting record byte ${i}.`);
+        }
+      }
+
+      let verifiedSpeed = speed;
+      if (effect !== 0x01) {
+        const speedRecord = new Uint8Array([speed, checksum([speed])]);
+        await this.writeEeprom(0x5c, speedRecord);
+        const speedBack = await this.readEeprom(0x5c, 2);
+        if (speedBack[0] !== speedRecord[0] || speedBack[1] !== speedRecord[1]) {
+          throw new Error("The mouse did not confirm the requested lighting speed.");
+        }
+        verifiedSpeed = speedBack[0] ?? speed;
+      }
+
+      return m913Lighting(
         mode,
-        color: rgbToHex(color),
-        color2: null,
-        colorModes: MAIN_COLOR_MODES,
-        dualColorModes: [],
-        reactiveModes: MAIN_REACTIVE_MODES,
-        speeds: [1, 2, 3, 4, 5],
-        speed,
-        brightness: Math.round(brightness / 2.55),
-        brightnessLevels: [10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
-      };
+        rgbToHex(outputColor),
+        verifiedSpeed,
+        Math.round((readBack[6] ?? 0) / 2.55),
+      );
     });
   }
 
@@ -999,22 +1045,37 @@ export class RedragonM719ProHidClient {
       throw new Error(`Unknown ${this.model.name} button: ${button}.`);
     }
     const macroSlot = this.isM913() ? /^Macro(?: ([1-9]|1[0-6]))?$/.exec(action) : null;
-    let encoded = macroSlot
-      ? { slotBytes: redragonM913EncodeMacroAction(macroSlot[1] ? Number(macroSlot[1]) - 1 : entry.slot, 1) }
-      : redragonM719ProEncodeButtonAction(action);
+    const macroNumbered = this.isM913() ? null : /^Macro ([1-9]|1[0-6])$/.exec(action);
 
     await this.serialized(async () => {
       await this.requireReady();
+      let encoded: ReturnType<typeof redragonM719ProEncodeButtonAction>;
+
       if (macroSlot) {
         // Re-selecting "Macro" in the button card must not reset the repeat
         // mode the macro editor stored for this button.
         const slot = macroSlot[1] ? Number(macroSlot[1]) - 1 : entry.slot;
+        if (slot !== entry.slot) {
+          throw new Error(`M913 ${button} can only bind its own macro region.`);
+        }
         const existing = redragonM913DecodeMacroAction(await this.readEeprom(entry.offset, 4));
         const repeat = existing && existing.slot === slot
           ? redragonM913MacroRepeatFromCode(existing.repeat)
           : 1;
         encoded = { slotBytes: redragonM913EncodeMacroAction(slot, repeat) };
+      } else if (macroNumbered) {
+        const slot = Number(macroNumbered[1]) - 1;
+        const existing = await this.readEeprom(entry.offset, 4);
+        if (existing[0] !== 0x06 || (existing[1] ?? 0) !== slot) {
+          throw new Error(`Cannot create ${button} macro binding ${action}; only reselect an existing macro on this model.`);
+        }
+        // M991 has no numbered-macro encoder. Reselecting its current binding
+        // must leave repeat/reserved bytes and checksum exactly as stored.
+        encoded = { slotBytes: Uint8Array.from(existing) };
+      } else {
+        encoded = redragonM719ProEncodeButtonAction(action);
       }
+
       const currentButtons = await this.readButtons();
       const nextMappings = { ...currentButtons.buttonMappings, [button]: action };
       if (!Object.values(nextMappings).includes("Left click")) {
@@ -1102,6 +1163,7 @@ export class RedragonM719ProHidClient {
     if (!this.isM913()) throw new Error("M913 macros are only available on the Redragon Impact Elite.");
     const entry = this.buttonDefinitions().find((candidate) => candidate.label === button);
     if (!entry) throw new Error(`Unknown Redragon Impact Elite button: ${button}.`);
+    if (macro.events.length === 0) throw new Error(`Cannot write empty ${button} macro; use clearM913Macro() instead.`);
     const region = redragonM913EncodeMacro(macro);
     const written = redragonM913MacroWrittenLength(macro.events.length);
     const action = redragonM913EncodeMacroAction(entry.slot, macro.repeat);
@@ -1117,14 +1179,36 @@ export class RedragonM719ProHidClient {
         throw new Error("Keep Left click on at least one button before assigning a macro to this one.");
       }
 
-      await this.writeEeprom(base, region.subarray(0, written));
+      const previousRegion = Uint8Array.from(await this.readEeprom(base, REDRAGON_M913_MACRO_STRIDE));
+      try {
+        await this.writeEeprom(base, region.subarray(0, written));
 
-      // Verify macro contents BEFORE installing the binding.
-      const confirmedRegion = await this.readEeprom(base, written);
-      for (let i = 0; i < written; i += 1) {
-        if (confirmedRegion[i] !== region[i]) {
-          throw new Error(`The mouse did not confirm the ${button} macro contents.`);
+        // Verify macro contents BEFORE installing the binding.
+        const confirmedRegion = await this.readEeprom(base, written);
+        for (let i = 0; i < written; i += 1) {
+          if (confirmedRegion[i] !== region[i]) {
+            throw new Error(`The mouse did not confirm the ${button} macro contents.`);
+          }
         }
+      } catch (error) {
+        // A committed partial replacement must not remain for this binding or
+        // for a later settings commit. Restore and verify the original region.
+        let restorationDetail = "";
+        try {
+          await this.writeEeprom(base, previousRegion);
+          const restoredRegion = await this.readEeprom(base, previousRegion.length);
+          let restorationMismatch = restoredRegion.length !== previousRegion.length;
+          for (let i = 0; !restorationMismatch && i < previousRegion.length; i += 1) {
+            if (restoredRegion[i] !== previousRegion[i]) restorationMismatch = true;
+          }
+          if (restorationMismatch) restorationDetail = " Original macro restoration readback did not match.";
+        } catch (restoreError) {
+          const detail = restoreError instanceof Error ? restoreError.message : String(restoreError);
+          restorationDetail = ` Original macro restoration failed: ${detail}`;
+        }
+        const originalDetail = error instanceof Error ? error.message : String(error);
+        if (restorationDetail) throw new Error(`${originalDetail}${restorationDetail}`);
+        throw error;
       }
 
       const pairBaseSlot = entry.slot & ~1;
@@ -1189,6 +1273,21 @@ export class RedragonM719ProHidClient {
       liftOffDistance: null,
       firmware: [],
     };
+  }
+
+  /** Build an M913 main-lighting descriptor; snapshot brightness is already percent. */
+  private buildM913MainLighting(rgb: {
+    effect: RedragonM719ProRgbEffectCode;
+    color: RedragonM719ProRgb;
+    speed: number;
+    brightness: number;
+  }): MouseLighting {
+    return m913Lighting(
+      effectToMode(rgb.effect),
+      rgbToHex(rgb.color),
+      Math.max(1, Math.min(5, Math.round(rgb.speed))),
+      Math.max(0, Math.min(100, Math.round(rgb.brightness))),
+    );
   }
 
   /**

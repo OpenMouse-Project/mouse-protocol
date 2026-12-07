@@ -181,6 +181,9 @@ const REDRAGON_M913_DPI_CODES: ReadonlyArray<readonly [number, number]> = [
   [12000, 0x8f], [13000, 0x9b], [14000, 0xa7], [15000, 0xb3], [16000, 0xbd],
 ];
 
+/** DPI values represented in the M913 sensor table, in ascending order. */
+export const REDRAGON_M913_DPI_OPTIONS: readonly number[] = REDRAGON_M913_DPI_CODES.map(([value]) => value);
+
 export function redragonM913NearestDpi(dpi: number): number {
   const wanted = Math.max(REDRAGON_M913_DPI_MIN, Math.min(REDRAGON_M913_DPI_MAX, Math.round(dpi)));
   return REDRAGON_M913_DPI_CODES.reduce((best, [value]) =>

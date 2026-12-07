@@ -154,3 +154,22 @@ test("decodes empty, erased and corrupt M913 regions as absent", () => {
   });
   assert.equal(redragonM913DecodeMacro(truncated.subarray(0, 0x24)), null);
 });
+
+test("checksum bytes are normalized to unsigned bytes for Int8Array input", () => {
+  let region: Uint8Array | null = null;
+  let checksumByte = -1;
+  for (let code = 0; code < 0x100; code += 1) {
+    const candidate = redragonM913EncodeMacro({
+      name: "A",
+      repeat: 1,
+      events: [{ kind: "key", code, press: true, delayMs: 3 }],
+    });
+    const end = 0x20 + 1 * 5;
+    checksumByte = candidate[end] ?? -1;
+    if (checksumByte === 0xfb) { region = candidate; break; }
+  }
+  assert.ok(region, "find a valid macro whose checksum byte is 0xfb");
+  const signed = new Int8Array(region);
+  assert.equal(signed[0x25], -5);
+  assert.ok(redragonM913DecodeMacro(signed));
+});
