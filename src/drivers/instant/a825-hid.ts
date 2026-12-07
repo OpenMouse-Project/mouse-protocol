@@ -7,7 +7,6 @@ import {
   decodeInstantPollingRate,
   decodeInstantStatus,
   encodeInstantDpiStageColor,
-  encodeInstantDpiStages,
   encodeInstantLighting,
   encodeInstantPollingRate,
   instantDpiCode,
@@ -465,14 +464,31 @@ export class InstantA825HidClient {
         throw new Error("Failed to decode current A825 DPI stages");
       }
       const targetStage = resolveStage(current.activeStage);
-      const fallbackDpi = INSTANT_DPI_GEARS[0]!;
-      const nextStages = current.stages.map((value) =>
-        value > 0 ? value : fallbackDpi,
-      );
-      nextStages[targetStage] = dpi;
-      const { highBits, lowBytes } = encodeInstantDpiStages(nextStages);
-      await this.writeBlock(INSTANT_SETTINGS_ADDR.dpiHighBits, [highBits], checkAlive);
-      await this.writeBlock(INSTANT_SETTINGS_ADDR.dpiStagesLow, lowBytes, checkAlive);
+      const code = instantDpiCode(dpi);
+      if (code == null) {
+        throw new RangeError(`Unsupported A825 DPI: ${dpi}`);
+      }
+      // Update only the target slot's bit in 0x0013 and nibble in 0x0015..0x0017,
+      // preserving upper bits (0xC0) and any unknown codes in other slots.
+      const prevHigh = settings[0]!;
+      const nextHigh = ((code >>> 4) & 1)
+        ? prevHigh | (1 << targetStage)
+        : prevHigh & ~(1 << targetStage);
+      const lowOffset =
+        INSTANT_SETTINGS_ADDR.dpiStagesLow - INSTANT_SETTINGS_ADDR.dpiHighBits;
+      const nextLow: [number, number, number] = [
+        settings[lowOffset]!,
+        settings[lowOffset + 1]!,
+        settings[lowOffset + 2]!,
+      ];
+      const byteIdx = targetStage >> 1;
+      const nibble = code & 0x0f;
+      nextLow[byteIdx] = targetStage % 2 === 0
+        ? (nextLow[byteIdx]! & 0x0f) | (nibble << 4)
+        : (nextLow[byteIdx]! & 0xf0) | nibble;
+
+      await this.writeBlock(INSTANT_SETTINGS_ADDR.dpiHighBits, [nextHigh], checkAlive);
+      await this.writeBlock(INSTANT_SETTINGS_ADDR.dpiStagesLow, nextLow, checkAlive);
       await this.commitSaveMode(checkAlive);
       const verified = decodeInstantDpiStages(
         await this.readRange(INSTANT_SETTINGS_ADDR.dpiHighBits, dpiRangeLen, checkAlive),
@@ -503,7 +519,23 @@ export class InstantA825HidClient {
     }
     return this.runWithDevice(async (checkAlive) => {
       this.config = null;
-      const prev = await this.readByte(INSTANT_SETTINGS_ADDR.activeDpiStage);
+      const dpiRangeLen =
+        INSTANT_SETTINGS_ADDR.dpiStageEnable - INSTANT_SETTINGS_ADDR.dpiHighBits + 1;
+      const settings = await this.readRange(
+        INSTANT_SETTINGS_ADDR.dpiHighBits,
+        dpiRangeLen,
+        checkAlive,
+      );
+      const decoded = decodeInstantDpiStages(settings, INSTANT_SETTINGS_ADDR.dpiHighBits);
+      if (!decoded) {
+        throw new Error("Failed to decode current A825 DPI stages");
+      }
+      if (stage >= decoded.enabledCount) {
+        throw new RangeError(
+          `A825 DPI stage ${stage} is disabled (enabled count: ${decoded.enabledCount})`,
+        );
+      }
+      const prev = settings[INSTANT_SETTINGS_ADDR.activeDpiStage - INSTANT_SETTINGS_ADDR.dpiHighBits]!;
       checkAlive("during active DPI stage read");
       const next = (prev & ~0x07) | stage;
       await this.writeBlock(INSTANT_SETTINGS_ADDR.activeDpiStage, [next], checkAlive);

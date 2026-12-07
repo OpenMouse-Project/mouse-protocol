@@ -243,22 +243,26 @@ test("readByte closes read window on failure and setters reject verify mismatch"
   await assert.rejects(() => client.setPollingRate(125), /verification|failed/);
 });
 
-test("RMW preserves upper bits and writeStageDpi falls back on 0 slots", async () => {
+test("RMW preserves upper bits and non-target unknown DPI codes, and rejects disabled stages", async () => {
   const fake = fakeDevice({
     memOverrides: {
       0x01: 0x83, // bit 7 + lower bits set
-      0x15: 0x60, // stage 1 = code 0 (invalid/unused)
+      0x13: 0xf0, // upper bits 0xc0 + stage 4/5 bits set
+      0x15: 0x60, // stage 1 = raw code 0 (unknown/unused)
       0x18: 0xe2, // upper bits 0xe0
-      0x19: 0xc5, // upper bits 0xc0
+      0x19: 0xc5, // upper bits 0xc0, enabledCount = 3
     },
   });
   const client = new InstantA825HidClient(fake.device);
   await client.setProfile(2);
   assert.equal(fake.mem[0x01], 0xa3);
+  await assert.rejects(() => client.setActiveDpiStage(4), RangeError);
   await client.setDpiStageCount(2);
   assert.equal(fake.mem[0x19], 0xc3);
   assert.equal(fake.mem[0x18], 0xe1);
   assert.equal(await client.setDpiStageValue(0, 800), 800);
+  assert.equal(fake.mem[0x13] & 0xc0, 0xc0);
+  assert.equal(fake.mem[0x15], 0x40); // stage 0 = 4 (800), stage 1 raw 0 preserved
 });
 
 test("readConfigImage keeps a partial read and a stored 0x07 byte", async () => {
