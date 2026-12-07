@@ -8,7 +8,7 @@ what was verified.
 
 | Product | VID:PID | Vendor model | Verified |
 |---|---|---|---|
-| A950 Wing, USB | `260D:1196` | `TM275D` | no |
+| A950 Wing, USB | `260D:1196` | `TM275D` | yes |
 | 2.4G 8K receiver | `260D:1154` | `TM275DGDongle` | yes |
 
 Dareu's web panel (`driver.dareu.com`, `allinone/products/1196/1196.json` and
@@ -22,7 +22,7 @@ From the vendor product file, each confirmed on hardware unless noted:
 - DPI range 100 to 30,000 in steps of 50, with the same stage records and
   sensor-map identifiers (30,000 is `0x8857`).
 - Polling rates up to 8,000 Hz over USB and through the receiver. 8,000 Hz is
-  rate identifier `64`. The USB rates are from the product file only.
+  rate identifier `64`.
 - Five buttons. There is no DPI button and no DPI indicator; the indicator
   records in memory still hold values and are ignored.
 
@@ -44,8 +44,8 @@ with that command; an all-zero nonce returned the same CID and MID.
 
 ## Hardware verification
 
-Retail A950 Wing, mouse firmware 2.18, through the `260D:1154` receiver on
-Windows 11:
+Retail A950 Wing, mouse firmware 2.18, on Windows 11, through the `260D:1154`
+receiver and over USB (`260D:1196`). Both paths gave the same results:
 
 - The command collection is `0xFF02:2` with 16-byte input and output report
   `8`, next to a `0xFF05:0` service collection.
@@ -55,7 +55,7 @@ Windows 11:
   8,000 Hz), DPI stage value (900 and 30,000), active stage, stage count,
   sleep timeout, a side-button mapping and the profile switch.
 
-Not verified: the USB path (`260D:1196`). It is recognized only when it
-exposes the same service and command collections as the receiver.
+Over USB the mouse exposes the same service and command collections as the
+receiver, and the battery state reads as charging.
 
 Firmware, reset, calibration, pairing and macro-write commands are not sent.

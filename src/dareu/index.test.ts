@@ -50,7 +50,7 @@ test("Dareu catalog carries the A950 Wing limits and its receiver pairing", () =
   const wired = DAREU_PRODUCTS.get(DAREU_A950_WING_PRODUCT_ID);
   const receiver = DAREU_PRODUCTS.get(DAREU_A950_WING_RECEIVER_PRODUCT_ID);
   assert.deepEqual([DAREU_A950_WING_PRODUCT_ID, DAREU_A950_WING_RECEIVER_PRODUCT_ID], [0x1196, 0x1154]);
-  assert.equal(wired?.verified, false);
+  assert.equal(wired?.verified, true);
   assert.equal(receiver?.verified, true);
   assert.deepEqual(receiver?.pairing, { cid: 10, mid: 13 });
   assert.equal(receiver?.mouse, wired?.mouse);

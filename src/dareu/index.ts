@@ -106,7 +106,7 @@ export interface DareuProduct {
 export const DAREU_PRODUCTS: ReadonlyMap<number, DareuProduct> = new Map<number, DareuProduct>([
   [DAREU_DIRECT_PRODUCT_ID, { model: "TM271F", name: "A950 PRO Mg", transport: "wired", verified: false, mouse: A950_PRO_MG }],
   [DAREU_RECEIVER_PRODUCT_ID, { model: "TM265Dongle", name: "2.4G Receiver", transport: "receiver", verified: true, mouse: A950_PRO_MG }],
-  [DAREU_A950_WING_PRODUCT_ID, { model: "TM275D", name: "A950 Wing", transport: "wired", verified: false, mouse: A950_WING }],
+  [DAREU_A950_WING_PRODUCT_ID, { model: "TM275D", name: "A950 Wing", transport: "wired", verified: true, mouse: A950_WING }],
   [DAREU_A950_WING_RECEIVER_PRODUCT_ID, {
     model: "TM275DGDongle",
     name: "2.4G 8K Receiver",
