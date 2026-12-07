@@ -14,10 +14,15 @@
   },
   "files": [
     "dist",
+    "docs/attackshark-rs3-ultra.md",
     "README.md",
     "CONTRIBUTING.md"
   ],
   "exports": {
+    "./a4tech": {
+      "types": "./dist/a4tech/index.d.ts",
+      "import": "./dist/a4tech/index.js"
+    },
     "./redgear": {
       "types": "./dist/redgear/index.d.ts",
       "import": "./dist/redgear/index.js"
@@ -65,6 +70,10 @@
     "./gearhub": {
       "types": "./dist/gearhub/index.d.ts",
       "import": "./dist/gearhub/index.js"
+    },
+    "./angry-miao": {
+      "types": "./dist/angry-miao/index.d.ts",
+      "import": "./dist/angry-miao/index.js"
     },
     "./keychron": {
       "types": "./dist/keychron/index.d.ts",
@@ -142,6 +151,10 @@
       "types": "./dist/kmart/index.d.ts",
       "import": "./dist/kmart/index.js"
     },
+    "./8bitdo": {
+      "types": "./dist/8bitdo/index.d.ts",
+      "import": "./dist/8bitdo/index.js"
+    },
     "./vaxee": {
       "types": "./dist/vaxee/index.d.ts",
       "import": "./dist/vaxee/index.js"
@@ -173,6 +186,10 @@
     "./dareu": {
       "types": "./dist/dareu/index.d.ts",
       "import": "./dist/dareu/index.js"
+    },
+    "./fallen": {
+      "types": "./dist/fallen/index.d.ts",
+      "import": "./dist/fallen/index.js"
     },
     "./redragon": {
       "types": "./dist/redragon/index.d.ts",
@@ -213,6 +230,10 @@
     "./glorious-core2": {
       "types": "./dist/glorious-core2/index.d.ts",
       "import": "./dist/glorious-core2/index.js"
+    },
+    "./glorious-model-i": {
+      "types": "./dist/glorious-model-i/index.d.ts",
+      "import": "./dist/glorious-model-i/index.js"
     },
     "./ksnake": {
       "types": "./dist/ksnake/index.d.ts",
@@ -269,6 +290,10 @@
     "./scyrox": {
       "types": "./dist/scyrox/index.d.ts",
       "import": "./dist/scyrox/index.js"
+    },
+    "./zaopin": {
+      "types": "./dist/zaopin/index.d.ts",
+      "import": "./dist/zaopin/index.js"
     },
     "./hitscan": {
       "types": "./dist/hitscan/index.d.ts",

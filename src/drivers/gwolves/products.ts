@@ -130,7 +130,11 @@ export const GWOLVES_PRODUCTS: ReadonlyMap<number, GWolvesProduct> = new Map([
   [0x7203, { model: "HSK Lite", wireless: true, verified: false, protocol: "xvi" }],
   // 4K dongles for the models that also ship one (the _4KDongle entries in
   // that config). All end in 0x07, which xvi-hid.ts caps at 4K polling.
-  [0x5807, { model: "HSK Pro", wireless: true, verified: false, protocol: "xvi" }],
+  // Verified through this 4K dongle (mouse firmware 1.0.7.0): battery and
+  // firmware read; DPI, polling 1000/2000 Hz, lift-off Low/High, sleep
+  // 30/60 s, Motion Sync, angle snapping and the Back button each written,
+  // read back and restored.
+  [0x5807, { model: "HSK Pro", wireless: true, verified: true, protocol: "xvi" }],
   [0x5407, { model: "HTS Plus", wireless: true, verified: false, protocol: "xvi" }],
   [0x5707, { model: "HTX", wireless: true, verified: false, protocol: "xvi" }],
   [0x5907, { model: "HSK Plus", wireless: true, verified: false, protocol: "xvi" }],

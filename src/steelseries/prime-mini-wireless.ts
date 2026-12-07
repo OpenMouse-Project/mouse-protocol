@@ -182,7 +182,7 @@ export function steelseriesPrimeMiniWirelessEncodeDpiPresets(
     const byte = TRUEMOVE_AIR_DPI_TO_BYTE.get(dpi);
     if (byte === undefined) {
       throw new PrimeMiniWirelessProtocolError(
-        `SteelSeries Prime Mini Wireless DPI must be ${PRIME_MINI_WIRELESS_DPI_MIN}–${PRIME_MINI_WIRELESS_DPI_MAX.toLocaleString()} in ${PRIME_MINI_WIRELESS_DPI_STEP} DPI steps.`,
+        `SteelSeries Prime Mini Wireless DPI must be ${PRIME_MINI_WIRELESS_DPI_MIN}–${PRIME_MINI_WIRELESS_DPI_MAX.toLocaleString("en-US")} in ${PRIME_MINI_WIRELESS_DPI_STEP} DPI steps.`,
       );
     }
     return byte;

@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { MchoseHidClient } from "./hid.ts";
+import { SUPPORTED_HID_FILTERS } from "../vendors.ts";
 import {
   MCHOSE_COMMAND,
   MCHOSE_LONG_REPORT_ID,
@@ -53,11 +54,11 @@ const A7_ULTRA_CONFIG = [
   ...CONFIG.slice(20),
 ];
 
-function a7UltraDevice(productId = 0x1020) {
+function a7UltraDevice(productId = 0x1020, productName = "MCHOSE A7 Ultra") {
   const fake = fakeDevice({
     vendorId: 0x5253,
     productId,
-    productName: "MCHOSE A7 Ultra",
+    productName,
   } as Partial<HIDDevice>);
   fake.state.config = [...A7_ULTRA_CONFIG];
   fake.state.emptyShortReplies = [MCHOSE_COMMAND.version, MCHOSE_COMMAND.battery];
@@ -91,7 +92,11 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
     profile: 0,
     sleepEnabled: 0,
     mouseProductId: 0x4021,
+    batteryPayload: null as number[] | null,
+    identityPayload: IDENTITY,
+    versionPayload: VERSION,
     emptyShortReplies: [] as number[],
+    emptyConfigReplies: false,
     buttonNames: {} as Record<number, string>,
     unansweredButtonNames: [] as number[],
   };
@@ -150,8 +155,18 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
       if (command === MCHOSE_COMMAND.writeConfig) {
         // The write layout is the read layout with the command byte in front.
         state.writes.push(tokens);
-        state.config = tokens.slice(1, 1 + CONFIG.length);
+        state.config = tokens.slice(1, 1 + state.config.length);
         pendingLong = MCHOSE_COMMAND.writeConfig;
+        return;
+      }
+      if (command === MCHOSE_COMMAND.writeDpi) {
+        state.writes.push(tokens);
+        state.config[1] = (state.config[1]! & 0xf0) | tokens[1]!;
+        state.config[2] = (state.config[2]! & 0xf0) | tokens[2]!;
+        state.config.splice(4, 12, ...tokens.slice(4, 16));
+        state.config[16] = tokens[16]!;
+        state.config.splice(51, 12, ...tokens.slice(18, 30));
+        pendingLong = command;
         return;
       }
       if (command === MCHOSE_COMMAND.setButton) {
@@ -173,10 +188,10 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
         if (state.emptyShortReplies.includes(pendingShort)) {
           return wireReply(id, pendingShort, new Array(MCHOSE_SHORT_TOKENS - 1).fill(0));
         }
-        const payload = pendingShort === MCHOSE_COMMAND.identity ? IDENTITY
-          : pendingShort === MCHOSE_COMMAND.version ? VERSION
+        const payload = pendingShort === MCHOSE_COMMAND.identity ? state.identityPayload
+          : pendingShort === MCHOSE_COMMAND.version ? state.versionPayload
             : pendingShort === MCHOSE_COMMAND.battery
-              ? [...BATTERY.slice(0, 2), state.mouseProductId & 0xff, (state.mouseProductId >> 8) & 0xff, ...BATTERY.slice(4)]
+              ? state.batteryPayload ?? [...BATTERY.slice(0, 2), state.mouseProductId & 0xff, (state.mouseProductId >> 8) & 0xff, ...BATTERY.slice(4)]
               : [];
         return wireReply(id, pendingShort, payload);
       }
@@ -191,7 +206,8 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
         const name = state.buttonNames[pendingButton] ?? "";
         return wireReply(id, pendingLong, [pendingButton, name.length, ...[...name].map((c) => c.charCodeAt(0))]);
       }
-      return wireReply(id, MCHOSE_COMMAND.config, state.config);
+      const config = state.emptyConfigReplies ? new Array(MCHOSE_LONG_TOKENS - 1).fill(0) : state.config;
+      return wireReply(id, MCHOSE_COMMAND.config, config);
     },
     ...overrides,
   } as unknown as HIDDevice;
@@ -199,7 +215,183 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
   return { device, state };
 }
 
+/** Synthetic L7 Ultra configuration using observed DPI tables: one enabled stage, six stored X/Y stages. */
+function l7UltraDevice(wired = false) {
+  const fake = fakeDevice({
+    vendorId: 0x5253,
+    productId: wired ? 0x00b1 : 0x1020,
+    productName: "",
+  } as Partial<HIDDevice>);
+  fake.state.batteryPayload = [0x53, 0x52, 0xb1, 0x00, 0x0e, 0x05, 0x05, 0x00, 0x09, 0x64, 0x00];
+  fake.state.config = [...CONFIG, ...new Array<number>(63 - CONFIG.length).fill(0)];
+  fake.state.config[1] = 0x50;
+  fake.state.config[2] = 0x40;
+  const stages = [4000, 40000, 2000, 3200, 6400, 42000];
+  stages.forEach((value, stage) => {
+    fake.state.config[4 + stage * 2] = value & 0xff;
+    fake.state.config[5 + stage * 2] = value >> 8;
+    fake.state.config[51 + stage * 2] = value & 0xff;
+    fake.state.config[52 + stage * 2] = value >> 8;
+  });
+  fake.state.config[16] = 1;
+  fake.state.config[17] = 0xc0;
+  fake.state.config[18] = 0;
+  fake.state.config[19] = 5;
+  return fake;
+}
+
 describe("MchoseHidClient", () => {
+  it("reads L7 Ultra on both links and sends X/Y writes through the Bridge", async () => {
+    for (const wired of [false, true]) {
+      const { device, state } = l7UltraDevice(wired);
+      const send = device.sendFeatureReport;
+      const read = device.receiveFeatureReport;
+      device.collections[0]!.featureReports = [{ reportId: MCHOSE_SHORT_REPORT_ID, items: [{ reportCount: 20, reportSize: 8 }] }] as HIDReportInfo[];
+      device.sendFeatureReport = async (id, body) => {
+        if (id === MCHOSE_SHORT_REPORT_ID) assert.equal(body.byteLength, 20);
+        return send(id, body);
+      };
+      device.receiveFeatureReport = async (id) => {
+        const reply = await read(id);
+        return new DataView(reply.buffer, reply.byteOffset + 1, reply.byteLength - 1);
+      };
+      const client = new MchoseHidClient(device);
+      assert.equal(MchoseHidClient.isSupported(device), true);
+      const status = await client.readStatus();
+      assert.equal(status.name, "MCHOSE L7 Ultra");
+      assert.equal(status.connectionType, wired ? "Wired" : "Wireless");
+      assert.equal(status.batteryPercent, 100);
+      assert.deepEqual(status.dpiStages, [4000]);
+      assert.deepEqual(status.dpiStagesY, [4000]);
+      assert.deepEqual(status.dpiStoredStages, [4000, 40000, 2000, 3200, 6400, 42000]);
+      assert.equal(typeof client.setDpiStageAxes, "function");
+      await client.setDpiStageAxes!(0, 1600, 2400);
+      assert.equal(state.writes.at(-1)?.[0], MCHOSE_COMMAND.writeDpi);
+      const after = await client.readStatus();
+      assert.deepEqual(after.dpiStages, [1600]);
+      assert.deepEqual(after.dpiStagesY, [2400]);
+      assert.deepEqual(after.dpiStoredStagesY?.slice(1), status.dpiStoredStagesY?.slice(1));
+    }
+  });
+
+  it("recovers L7 Ultra battery and config after a sleeping receiver poll", async () => {
+    const { device, state } = l7UltraDevice();
+    const client = new MchoseHidClient(device);
+    assert.equal((await client.readStatus()).supportsSeparateDpiAxes, true);
+
+    const send = device.sendFeatureReport;
+    device.sendFeatureReport = async (id, body) => {
+      const bytes = body instanceof Uint8Array ? body : new Uint8Array(body as ArrayBuffer);
+      if (id === MCHOSE_SHORT_REPORT_ID && bytes[0] === (~MCHOSE_COMMAND.identity & 0xff)) {
+        throw new Error("Cannot send identity request");
+      }
+      return send(id, body);
+    };
+    state.emptyShortReplies = [MCHOSE_COMMAND.battery];
+    state.emptyConfigReplies = true;
+    const status = await client.readStatus();
+    assert.equal(status.name, "MCHOSE L7 Ultra");
+    assert.equal(status.batteryPercent, null);
+    assert.equal(status.supportsSeparateDpiAxes, true);
+    assert.equal(status.dpiStages, undefined);
+    await assert.rejects(() => client.setDpiStageValue(0, 2400), /did not return its configuration/);
+
+    device.sendFeatureReport = send;
+    state.emptyShortReplies = [];
+    state.emptyConfigReplies = false;
+    const awake = await client.readStatus();
+    assert.equal(awake.batteryPercent, 100);
+    assert.deepEqual(awake.dpiStagesY, [4000]);
+    await client.setDpiStageValue(0, 2400);
+    assert.equal(state.writes.at(-1)?.[0], MCHOSE_COMMAND.writeDpi);
+    assert.equal(state.config[51], 0x60);
+  });
+
+  it("discovers an L7 Ultra after an unnamed receiver's initial poll is empty", async () => {
+    for (const usingBattery of [true, false]) {
+      const { device, state } = l7UltraDevice();
+      const client = new MchoseHidClient(device);
+      state.emptyShortReplies = [MCHOSE_COMMAND.identity, MCHOSE_COMMAND.battery];
+      state.emptyConfigReplies = true;
+      const unidentified = await client.readStatus();
+      assert.equal(unidentified.name, "MCHOSE");
+      assert.equal(unidentified.supportsSeparateDpiAxes, false);
+      assert.equal(unidentified.dpiStages, undefined);
+
+      state.emptyShortReplies = usingBattery ? [] : [MCHOSE_COMMAND.battery];
+      if (!usingBattery) state.identityPayload = [1, 0x53, 0x52, 0xb1, 0x00, 1, 0];
+      state.emptyConfigReplies = false;
+      const identified = await client.readStatus();
+      assert.equal(identified.name, "MCHOSE L7 Ultra");
+      assert.equal(identified.batteryPercent, usingBattery ? 100 : null);
+      assert.deepEqual(identified.dpiStagesY, [4000]);
+    }
+  });
+
+  it("enables stored L7 stages and keeps both active indices in range when shrinking", async () => {
+    const { device, state } = l7UltraDevice();
+    const client = new MchoseHidClient(device);
+    await client.readStatus();
+    await client.setDpiStageCount(6);
+    assert.equal(state.writes.at(-1)?.[0], MCHOSE_COMMAND.writeDpi);
+    assert.deepEqual((await client.readStatus()).dpiStages, [4000, 40000, 2000, 3200, 6400, 42000]);
+    await client.setActiveDpiStage(5);
+    // Exercise the inactive link too, not just the wireless setter above.
+    state.config[1] = (state.config[1]! & 0xf0) | 4;
+    await client.setDpiStageCount(1);
+    const status = await client.readStatus();
+    assert.deepEqual(status.dpiStages, [4000]);
+    assert.equal(status.activeDpiStage, 0);
+    assert.equal(state.config[1]! & 0x0f, 0);
+    assert.equal(state.config[2]! & 0x0f, 0);
+    assert.deepEqual(status.dpiStoredStages, [4000, 40000, 2000, 3200, 6400, 42000]);
+  });
+
+  it("rejects DPI writes on an unidentified shared receiver until discovery", async () => {
+    const { device, state } = l7UltraDevice();
+    const client = new MchoseHidClient(device);
+    await assert.rejects(() => client.setDpiStageValue(0, 2400), /Identify the mouse/);
+    await assert.rejects(() => client.setDpi(2400), /Identify the mouse/);
+    await assert.rejects(() => client.setDpiStageCount(2), /Identify the mouse/);
+    await assert.rejects(() => client.setActiveDpiStage(0), /Identify the mouse/);
+    assert.equal(state.writes.length, 0);
+    await client.readStatus();
+    await client.setDpiStageValue(0, 2400);
+    assert.equal(state.writes.at(-1)?.[0], MCHOSE_COMMAND.writeDpi);
+  });
+
+  it("keeps the name fallback for an unlisted battery PID", async () => {
+    const { device, state } = fakeDevice({
+      vendorId: 0x5253, productId: 0x1020, productName: "MCHOSE A7 V2 Ultra+",
+    } as Partial<HIDDevice>);
+    state.mouseProductId = 0x7fff;
+    const client = new MchoseHidClient(device);
+    const status = await client.readStatus();
+    assert.equal(status.name, "MCHOSE A7 V2 Ultra+");
+    assert.ok(status.supportedPollingRates?.includes(1000));
+    await client.setPollingRate(1000);
+    assert.equal(state.writes.at(-1)?.[0], MCHOSE_COMMAND.writeConfig);
+  });
+
+  it("sizes short setter reports for L7 Ultra and retains the legacy fallback", async () => {
+    for (const ultra of [true, false]) {
+      const { device } = ultra ? l7UltraDevice() : fakeDevice();
+      if (ultra) {
+        device.collections[0]!.featureReports = [{ reportId: MCHOSE_SHORT_REPORT_ID, items: [{ reportCount: 20, reportSize: 8 }] }] as HIDReportInfo[];
+      }
+      const send = device.sendFeatureReport;
+      device.sendFeatureReport = async (id, body) => {
+        if (id === MCHOSE_SHORT_REPORT_ID) assert.equal(body.byteLength, ultra ? 20 : 64);
+        return send(id, body);
+      };
+      const client = new MchoseHidClient(device);
+      await client.readStatus();
+      await client.setMotionSync(true);
+      await client.setSleepTimeout(120);
+      await client.setProfile(3);
+    }
+  });
+
   it("matches an MCHOSE device exposing the 0xff01 config collection", () => {
     assert.equal(MchoseHidClient.isSupported(fakeDevice().device), true);
   });
@@ -229,8 +421,9 @@ describe("MchoseHidClient", () => {
     assert.equal(status.ui?.dpiStageEditor?.maxDpi, 42000);
   });
 
-  it("stops polling commands the 0x5253 receiver only ever answers empty", async () => {
-    const { device } = a7UltraDevice();
+  it("suppresses repeatedly empty identity, battery and version replies for a named legacy receiver", async () => {
+    const { device, state } = a7UltraDevice();
+    state.emptyShortReplies.push(MCHOSE_COMMAND.identity);
     const counts = countCommands(device);
     const client = new MchoseHidClient(device);
     await client.readStatus();
@@ -238,10 +431,31 @@ describe("MchoseHidClient", () => {
 
     counts.clear();
     const status = await client.readStatus();
+    assert.equal(counts.get(MCHOSE_COMMAND.identity), undefined);
     assert.equal(counts.get(MCHOSE_COMMAND.battery), undefined);
     assert.equal(counts.get(MCHOSE_COMMAND.version), undefined);
     assert.ok(counts.get(MCHOSE_COMMAND.config), "config is still read");
     assert.equal(status.pollingRateHz, 2000);
+  });
+
+  it("suppresses empty polls once battery has identified L7 Pro+ on an unnamed receiver", async () => {
+    const { device, state } = l7UltraDevice();
+    state.batteryPayload = [0x37, 0x38, 0x15, 0x40, ...BATTERY.slice(4)];
+    const counts = countCommands(device);
+    const client = new MchoseHidClient(device);
+    assert.equal((await client.readStatus()).name, "MCHOSE L7 Pro+");
+    assert.equal(client.setDpiStageAxes, undefined);
+    await client.setDpiStageValue(0, 2400);
+    assert.equal(state.writes.at(-1)?.[0], MCHOSE_COMMAND.writeConfig);
+
+    state.emptyShortReplies = [MCHOSE_COMMAND.identity, MCHOSE_COMMAND.battery];
+    state.emptyConfigReplies = true;
+    await client.readStatus();
+    counts.clear();
+    assert.equal((await client.readStatus()).name, "MCHOSE L7 Pro+");
+    assert.equal(counts.get(MCHOSE_COMMAND.identity), undefined);
+    assert.equal(counts.get(MCHOSE_COMMAND.battery), undefined);
+    assert.equal(counts.get(MCHOSE_COMMAND.config), undefined);
   });
 
   it("keeps polling empty replies in full on a 0x3837 receiver", async () => {
@@ -340,7 +554,8 @@ describe("MchoseHidClient", () => {
     assert.equal(status.name, "MCHOSE A7 V2 Ultra+", "identified by the mouse id in the battery reply");
     assert.equal(status.batteryPercent, 41);
     assert.equal(status.batteryState, "Discharging");
-    assert.deepEqual(status.dpiStages, [1600, 800, 1600, 3200, 6400, 42000]);
+    assert.deepEqual(status.dpiStages, [1600]);
+    assert.deepEqual(status.dpiStoredStages, [1600, 800, 1600, 3200, 6400, 42000]);
     assert.equal(status.activeDpiStage, 0);
     assert.equal(status.dpi, 1600, "the wireless link is on stage 0");
     assert.equal(status.pollingRateHz, 1000, "wireless byte 0x20 -> rate index 2");
@@ -401,7 +616,37 @@ describe("MchoseHidClient", () => {
     await client.readStatus();
     await client.setDpiStageValue(1, 12000);
     const status = await client.readStatus();
-    assert.deepEqual(status.dpiStages, [1600, 12000, 1600, 3200, 6400, 42000]);
+    assert.deepEqual(status.dpiStoredStages, [1600, 12000, 1600, 3200, 6400, 42000]);
+  });
+
+  it("shows only the stages the DPI button cycles, keeping the rest stored", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    state.config[16] = 4;
+    const status = await new MchoseHidClient(device).readStatus();
+    assert.deepEqual(status.dpiStages, [1600, 800, 1600, 3200]);
+    assert.deepEqual(status.dpiStoredStages, [1600, 800, 1600, 3200, 6400, 42000]);
+    assert.equal(status.activeDpiStage, 0);
+  });
+
+  it("adding a stage to the cycle and setting its DPI both stick", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    state.config[16] = 4;
+    const client = new MchoseHidClient(device);
+    await client.readStatus();
+    await client.setDpiStageCount(5);
+    await client.setDpiStageValue(4, 12000);
+    const status = await client.readStatus();
+    assert.deepEqual(status.dpiStages, [1600, 800, 1600, 3200, 12000]);
+  });
+
+  it("shows the whole table when the active stage is past the stored count", async () => {
+    const { device, state } = fakeDevice();
+    state.config[2] = (state.config[2]! & 0xf0) | 2;
+    const status = await new MchoseHidClient(device).readStatus();
+    assert.equal(status.dpiStages?.length, 6);
+    assert.equal(status.activeDpiStage, 2);
   });
 
   it("setDpiStageValue refuses a DPI above the model's ceiling", async () => {
@@ -523,6 +768,21 @@ describe("MchoseHidClient", () => {
     assert.equal(state.config[1], CONFIG[1], "wired link byte untouched");
     assert.equal(state.config[2], CONFIG[2], "wireless link byte untouched");
     assert.equal(state.config[4], CONFIG[4], "stage 0 untouched");
+  });
+
+  it("an A7 V2 Pro numbers its lift-off steps from 1, not 0", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    state.config[17] = (state.config[17]! & ~0x03) | 1;
+    const client = new MchoseHidClient(device);
+    assert.equal((await client.readStatus()).liftOffDistance, "Low");
+
+    await client.setLiftOffDistance("High");
+    assert.equal(state.config[17]! & 0x03, 2, "High is sent as index 2");
+    assert.equal((await client.readStatus()).liftOffDistance, "High");
+
+    await client.setLiftOffDistance("Low");
+    assert.equal(state.config[17]! & 0x03, 1, "Low is sent as index 1");
   });
 
   it("a two-step model rejects the middle lift-off step", async () => {
@@ -725,18 +985,34 @@ describe("MchoseHidClient", () => {
     assert.equal((await client.readStatus()).pollingRateHz, 500);
   });
 
-  it("treats the A7 Ultra's 0x5253:0x1011 cable link as wired", async () => {
-    const { device, state } = a7UltraDevice(0x1011);
-    state.config[1] = 0x10; // wired: rate index 1 (500 Hz), stage 0
-    state.config[2] = 0x33; // wireless: rate index 3, stage 3
-    const client = new MchoseHidClient(device);
-    const status = await client.readStatus();
-    assert.equal(status.connectionType, "Wired");
-    assert.equal(status.pollingRateHz, 500, "the wired byte, not the wireless one");
+  for (const productId of [0x0011, 0x1011]) {
+    it(`discovers the A7 Ultra on wired 5253:${productId.toString(16).padStart(4, "0")}`, async () => {
+      const { device, state } = a7UltraDevice(productId, "USB Gaming Mouse");
+      assert.ok(MchoseHidClient.isSupported(device));
+      assert.ok(SUPPORTED_HID_FILTERS.some((filter) => filter.vendorId === 0x5253
+        && filter.productId === productId && filter.usagePage === 0xff01 && filter.usage === 1));
+      state.config[1] = 0x10; // wired: rate index 1 (500 Hz), stage 0
+      state.config[2] = 0x33; // wireless: rate index 3, stage 3
+      const client = new MchoseHidClient(device);
+      const status = await client.readStatus();
+      assert.equal(status.name, "MCHOSE A7 Ultra");
+      assert.equal(status.connectionType, "Wired");
+      assert.equal(status.pollingRateHz, 500);
 
-    await client.setPollingRate(1000);
-    assert.equal(state.config[1] >> 4, 2, "wired rate index moved");
-    assert.equal(state.config[2], 0x33, "wireless byte untouched");
+      await client.setPollingRate(1000);
+      assert.equal(state.config[1] >> 4, 2);
+      assert.equal(state.config[2], 0x33, "wireless byte untouched");
+    });
+  }
+
+  it("labels the 5253:0011 version as mouse firmware on the cable", async () => {
+    const { device, state } = a7UltraDevice(0x0011);
+    state.emptyShortReplies = [MCHOSE_COMMAND.battery];
+    const version = new TextEncoder().encode("5.0.7.4");
+    state.versionPayload = [version.length, ...version];
+
+    const status = await new MchoseHidClient(device).readStatus();
+    assert.deepEqual(status.firmware, ["Mouse 5.0.7.4"]);
   });
 
   it("degrades to identity-only when the mouse never answers", async () => {
@@ -763,5 +1039,16 @@ describe("MchoseHidClient", () => {
 
   it("getDpiOptions is callable, as the app calls it for every client", () => {
     assert.deepEqual(new MchoseHidClient(fakeDevice().device).getDpiOptions(), []);
+  });
+
+  it("offers the model's DPI grid once identified, so the app accepts stage values", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    const client = new MchoseHidClient(device);
+    await client.readStatus();
+    const options = client.getDpiOptions();
+    assert.equal(options[0], 50);
+    assert.equal(options.at(-1), 26000);
+    assert.ok(options.includes(12000));
   });
 });

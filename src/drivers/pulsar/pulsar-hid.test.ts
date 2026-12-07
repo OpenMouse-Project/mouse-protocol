@@ -133,6 +133,121 @@ test("unnamed vendor placeholders and out-of-range MIDs retain the fallback", as
   }
 });
 
+test("names Nordic-family Pulsar mice from the handshake, and only with CID 6", async () => {
+  for (const [mid, name] of [
+    [0x07, "Pulsar Xlite V3"],
+    [0x08, "Pulsar X2A Wireless"],
+    [0x09, "Pulsar X2A Mini Wireless"],
+    [0x0f, "Pulsar Xlite V3 Large"],
+  ] satisfies [number, string][]) {
+    const fake = flashDevice({ vendorId: 0x3554, productId: 0xf509, cid: 6, mid });
+    assert.equal(PulsarHidClient.isSupported(fake), true);
+    assert.equal((await new PulsarHidClient(fake).readStatus()).name, name);
+  }
+  // A shared receiver with an unknown MID, or another CID, keeps the product name.
+  for (const options of [
+    { vendorId: 0x3554, productId: 0xf509, cid: 6, mid: 0xff },
+    { vendorId: 0x3554, productId: 0xf509, cid: 5, mid: 0x08 },
+  ]) {
+    const fake = flashDevice({ ...options, productName: "Pulsar 4K Wireless Receiver" });
+    assert.equal((await new PulsarHidClient(fake).readStatus()).name, "Pulsar 4K Wireless Receiver");
+  }
+});
+
+test("reads and writes the Nordic sleep timer at 0xB7, not 0xAD", async () => {
+  const fake = flashDevice({ vendorId: 0x3554, productId: 0xf509, cid: 6, mid: 0x08 });
+  fake.flash[0xad] = 6;
+  fake.flash[0xb7] = 60;
+  const client = new PulsarHidClient(fake);
+  assert.equal((await client.readStatus()).sleepTimeout, 60);
+  await client.open();
+  await client.setSleepTimeout(12);
+  assert.equal(fake.flash[0xb7], 12);
+  assert.equal(fake.flash[0xad], 6);
+});
+
+test("maps the Nordic two-stop lift-off without inventing a Low step", async () => {
+  const fake = flashDevice({ vendorId: 0x3554, productId: 0xf509, cid: 6, mid: 0x08 });
+  const client = new PulsarHidClient(fake);
+  for (const [code, level] of [[1, "Medium"], [2, "High"], [3, null]] as const) {
+    fake.flash[10] = code;
+    const status = await client.readStatus();
+    assert.equal(status.liftOffDistance, level);
+    assert.deepEqual(status.supportedLiftOffDistances, ["Medium", "High"]);
+  }
+  await client.open();
+  await assert.rejects(() => client.setLiftOffDistance("Low"), /1 mm and 2 mm/);
+  assert.equal(await client.setLiftOffDistance("Medium"), "Medium");
+  assert.equal(fake.flash[10], 1);
+});
+
+test("other 0x3554 receivers keep the three-stop lift-off and the 0xAD sleep byte", async () => {
+  const fake = flashDevice({ vendorId: 0x3554, productId: 0x0002, cid: 6, mid: 0x08 });
+  fake.flash[10] = 3;
+  fake.flash[0xad] = 30;
+  fake.flash[0xb7] = 60;
+  const client = new PulsarHidClient(fake);
+  const status = await client.readStatus();
+  assert.equal(status.liftOffDistance, "Low");
+  assert.equal(status.supportedLiftOffDistances, undefined);
+  assert.equal(status.sleepTimeout, 30);
+  await client.open();
+  assert.equal(await client.setLiftOffDistance("Low"), "Low");
+  await client.setSleepTimeout(12);
+  assert.equal(fake.flash[0xad], 12);
+});
+
+function seedEightButtons(fake: HIDDevice & { flash: Uint8Array }): void {
+  const table: Array<[number, number]> = [
+    [KEY.mouse, 0x0100], [KEY.mouse, 0x0200], [KEY.mouse, 0x0400],
+    [KEY.mouse, 0x0800], [KEY.mouse, 0x1000], [KEY.disable, 0x0000],
+    [KEY.mouse, 0x0800], [KEY.mouse, 0x1000],
+  ];
+  table.forEach(([cls, param], index) => {
+    fake.flash.set(teevolutionEncodeKeyFunction(cls, param), 96 + index * 4);
+  });
+}
+
+test("KM=14 Nordic models expose the right-flank pair", async () => {
+  for (const mid of [0x08, 0x09, 0x12, 0x13]) {
+    const fake = flashDevice({ vendorId: 0x3554, productId: 0xf509, cid: 6, mid });
+    seedEightButtons(fake);
+    assert.deepEqual((await new PulsarHidClient(fake).readStatus()).buttonMappings, {
+      Left: "Left Click", Right: "Right Click", Middle: "Middle Click",
+      Back: "Backward", Forward: "Forward", DPI: "Disable",
+      "Right Back": "Backward", "Right Front": "Forward",
+    });
+  }
+});
+
+test("other Nordic models keep the right-flank slots out of the button map", async () => {
+  const fake = flashDevice({ vendorId: 0x3554, productId: 0xf509, cid: 6, mid: 0x07 });
+  seedEightButtons(fake);
+  const mappings = (await new PulsarHidClient(fake).readStatus()).buttonMappings!;
+  assert.deepEqual(Object.keys(mappings), ["Left", "Right", "Middle", "Back", "Forward", "DPI"]);
+});
+
+test("remaps the right-flank buttons at 0x78 and 0x7C", async () => {
+  const fake = flashDevice({ vendorId: 0x3554, productId: 0xf509, cid: 6, mid: 0x08 });
+  seedEightButtons(fake);
+  const client = new PulsarHidClient(fake);
+  await client.open();
+  await assert.rejects(() => client.setButtonMapping("Left", "Backward"), /Left Click/);
+  await client.setButtonMapping("Right Back", "Forward");
+  assert.deepEqual([...fake.flash.subarray(0x78, 0x7c)], [...teevolutionEncodeKeyFunction(KEY.mouse, 0x1000)]);
+  await client.setButtonMapping("Right Front", "Backward");
+  assert.deepEqual([...fake.flash.subarray(0x7c, 0x80)], [...teevolutionEncodeKeyFunction(KEY.mouse, 0x0800)]);
+  await assert.rejects(() => client.setButtonMapping("Right Side", "Forward"), /no "Right Side"/);
+});
+
+test("KM=10 Nordic models do not offer the right-flank buttons", async () => {
+  const fake = flashDevice({ vendorId: 0x3554, productId: 0xf509, cid: 6, mid: 0x07 });
+  await assert.rejects(
+    () => new PulsarHidClient(fake).setButtonMapping("Right Back", "Forward"),
+    /no "Right Back"/,
+  );
+});
+
 test("setButtonMapping writes one key record at 96 + 4 * slot", async () => {
   const fake = flashDevice();
   [[KEY.mouse, 0x0100], [KEY.mouse, 0x0200], [KEY.mouse, 0x0400], [KEY.mouse, 0x0800], [KEY.mouse, 0x1000], [KEY.dpi, 0x0100]]

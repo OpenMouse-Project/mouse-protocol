@@ -55,8 +55,17 @@ import {
   redragonM719ProVerifyHandshakeReply,
   redragonM719ProVerifyPacketChecksum,
   redragonM913EncodeMacroAction,
+
+  REDRAGON_M991_BUTTONS,
+  REDRAGON_M991_DPI_OPTIONS,
+  REDRAGON_M991_WIRED_PRODUCT_ID,
+  REDRAGON_M991_WIRELESS_PRODUCT_ID,
+  redragonM991DecodeDpiStage,
+  redragonM991EncodeDpiStage,
+  redragonM991NearestDpi,
 } from "@openmouse/protocol/redragon";
 import { createSupportedClient, deviceBrand } from "../registry.ts";
+import { REDRAGON_M719_PRO_HID_FILTERS } from "../vendors.ts";
 import { RedragonM719ProHidClient } from "./m719-pro-hid.ts";
 
 test("computes packet and EEPROM data checksums (0x55 - sum)", () => {
@@ -118,34 +127,28 @@ test("decodes connect status, battery, EEPROM read replies, and hardware notific
   const batResp = new Uint8Array(17);
   batResp[0] = REDRAGON_M719_PRO_RESPONSE_REPORT_ID;
   batResp[1] = REDRAGON_M719_PRO_COMMAND.getBattery;
-  batResp[5] = 0x02;
-  batResp[6] = 85;
+  // The level is always 0..10 in 10% steps, whatever the length byte says.
+  for (const paramLen of [0x00, 0x01, 0x02]) {
+    batResp[5] = paramLen;
+    batResp[6] = 7;
+    batResp[7] = 0;
+    assert.deepEqual(redragonM719ProDecodeBattery(batResp), {
+      percent: 70,
+      charging: false,
+      rawLevel: 7,
+    });
+  }
+  batResp[6] = 10;
   batResp[7] = 1;
   assert.deepEqual(redragonM719ProDecodeBattery(batResp), {
-    percent: 85,
+    percent: 100,
     charging: true,
-    rawLevel: 85,
+    rawLevel: 10,
   });
 
-  // Direct percentage <= 10 stays direct percentage (e.g. 5 -> 5%)
-  batResp[5] = 0x02;
-  batResp[6] = 5;
-  batResp[7] = 0;
-  assert.deepEqual(redragonM719ProDecodeBattery(batResp), {
-    percent: 5,
-    charging: false,
-    rawLevel: 5,
-  });
-
-  // 0..10 ten-percent scale battery reply (paramLen === 0x01 or scale byte === 0x0a)
-  batResp[5] = 0x01;
-  batResp[6] = 7;
-  batResp[7] = 0;
-  assert.deepEqual(redragonM719ProDecodeBattery(batResp), {
-    percent: 70,
-    charging: false,
-    rawLevel: 7,
-  });
+  // The vendor tools drop levels above 10; so does the decoder.
+  batResp[6] = 85;
+  assert.equal(redragonM719ProDecodeBattery(batResp), null);
 
   // EEPROM read reply validates declared length at payload[4]
   const readReply = new Uint8Array(16);
@@ -489,7 +492,7 @@ class FakeM719Pro {
       resp[5] = this.online ? 0x01 : 0x00;
     } else if (cmd === REDRAGON_M719_PRO_COMMAND.getBattery) {
       resp[4] = 0x02;
-      resp[5] = this.batteryPercent;
+      resp[5] = Math.round(this.batteryPercent / 10);
       resp[6] = this.batteryCharging ? 0x01 : 0x00;
     } else if (cmd === REDRAGON_M719_PRO_COMMAND.readEeprom) {
       resp.set(this.eeprom.subarray(addr, addr + len), 5);
@@ -699,6 +702,7 @@ test("reports offline receiver gracefully when wireless mouse is asleep", async 
 
 test("reads, writes and clears the per-button macro regions on the Impact Elite", async () => {
   const fake = new FakeM719Pro(REDRAGON_M913_WIRELESS_PRODUCT_ID, "combined", 0x2000);
+  fake.productName = "Redragon Impact Elite";
   const client = new RedragonM719ProHidClient(fake as unknown as HIDDevice);
   const button = REDRAGON_M913_BUTTONS[4]!;
   const index = REDRAGON_M913_BUTTONS.indexOf(button);
@@ -759,6 +763,7 @@ test("binds an Impact Elite button to its own macro region and detects a dropped
   const button = REDRAGON_M913_BUTTONS[5]!;
 
   const healthy = new FakeM719Pro(REDRAGON_M913_WIRELESS_PRODUCT_ID, "combined", 0x2000);
+  healthy.productName = "Redragon Impact Elite";
   const healthyClient = new RedragonM719ProHidClient(healthy as unknown as HIDDevice);
   await healthyClient.setButtonMapping(button.label, "Macro");
   assert.deepEqual(
@@ -770,6 +775,7 @@ test("binds an Impact Elite button to its own macro region and detects a dropped
 
   const base = REDRAGON_M913_MACRO_BASE + button.slot * REDRAGON_M913_MACRO_STRIDE;
   const dropping = new FakeM719Pro(REDRAGON_M913_WIRELESS_PRODUCT_ID, "combined", 0x2000);
+  dropping.productName = "Redragon Impact Elite";
   dropping.dropWriteAddresses.add(base);
   const droppingClient = new RedragonM719ProHidClient(dropping as unknown as HIDDevice);
   await assert.rejects(
@@ -784,10 +790,127 @@ test("binds an Impact Elite button to its own macro region and detects a dropped
 
 test("treats the wired Impact Elite as wired and skips the receiver online check", async () => {
   const fake = new FakeM719Pro(REDRAGON_M913_WIRED_PRODUCT_ID, "combined", 0x2000);
+  fake.productName = "Redragon Impact Elite";
   fake.online = false;
   const client = new RedragonM719ProHidClient(fake as unknown as HIDDevice);
   const status = await client.readStatus();
   assert.equal(status.name, "Redragon Impact Elite");
   assert.equal(status.connectionType, "Wired");
   assert.equal(status.ui?.settingsReady, true);
+});
+
+test("encodes M991 PAW3370 stages as the vendor table does: 50-DPI codes to 10000, 100-DPI codes with hiByte above", () => {
+  assert.deepEqual([...redragonM991EncodeDpiStage(100)], [0x01, 0x01, 0x00, 0x53]);
+  assert.deepEqual([...redragonM991EncodeDpiStage(1000)], [0x13, 0x13, 0x00, 0x2f]);
+  assert.deepEqual([...redragonM991EncodeDpiStage(10000)], [0xc7, 0xc7, 0x00, 0xc7]);
+  assert.deepEqual([...redragonM991EncodeDpiStage(10100)], [0x64, 0x64, 0x01, 0x8c]);
+  assert.deepEqual([...redragonM991EncodeDpiStage(19000)], [0xbd, 0xbd, 0x01, 0xda]);
+  for (const dpi of REDRAGON_M991_DPI_OPTIONS) {
+    const record = redragonM991EncodeDpiStage(dpi);
+    assert.equal(redragonM719ProVerifyDataChecksum(record), true);
+    assert.equal(redragonM991DecodeDpiStage(record), dpi);
+  }
+  assert.equal(REDRAGON_M991_DPI_OPTIONS.length, 289);
+  assert.equal(redragonM991NearestDpi(10040), 10000);
+  assert.equal(redragonM991NearestDpi(10060), 10100);
+  assert.equal(redragonM991NearestDpi(30), 100);
+  assert.throws(() => redragonM991EncodeDpiStage(19100), RangeError);
+
+  // Replies read from an M991 receiver (captures/redragon-m991/memory-dump.hex).
+  assert.equal(redragonM991DecodeDpiStage([0x17, 0x17, 0x00, 0x27]), 1200);
+  const battery = Uint8Array.from([0x04, 0x00, 0x00, 0x00, 0x02, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3f]);
+  assert.equal(redragonM719ProVerifyPacketChecksum(battery, REDRAGON_M719_PRO_RESPONSE_REPORT_ID), true);
+  assert.equal(redragonM719ProDecodeBattery(battery)?.percent, 70);
+});
+
+test("registry and request filters pick the M991 receiver and cable as a CompX Redragon client", () => {
+  for (const productId of [REDRAGON_M991_WIRELESS_PRODUCT_ID, REDRAGON_M991_WIRED_PRODUCT_ID]) {
+    const device = new FakeM719Pro(productId) as unknown as HIDDevice;
+    const client = createSupportedClient(device);
+    assert.ok(client instanceof RedragonM719ProHidClient);
+    assert.equal(deviceBrand(client), "Redragon");
+    assert.equal(client.displayName(), "Redragon M991");
+    assert.equal(client.isWireless(), productId === REDRAGON_M991_WIRELESS_PRODUCT_ID);
+    assert.ok(REDRAGON_M719_PRO_HID_FILTERS.some((filter) => filter.productId === productId));
+  }
+});
+
+test("M991 reads and writes PAW3370 stages and maps its ninth button", async () => {
+  const fake = new FakeM719Pro(REDRAGON_M991_WIRELESS_PRODUCT_ID);
+  [1000, 2000, 4000, 8000, 19000].forEach((dpi, i) => {
+    fake.eeprom.set(redragonM991EncodeDpiStage(dpi), REDRAGON_M719_PRO_EEPROM.dpiStages + i * 4);
+  });
+  fake.eeprom.set(redragonM719ProEncodeButtonAction("Polling rate switch").slotBytes, REDRAGON_M719_PRO_EEPROM.buttonMatrix + 9 * 4);
+  const client = new RedragonM719ProHidClient(fake as unknown as HIDDevice);
+
+  const status = await client.readStatus();
+  assert.equal(status.name, "Redragon M991");
+  assert.deepEqual(status.dpiStages, [1000, 2000, 4000, 8000, 19000]);
+  assert.equal(status.ui?.dpiStageEditor?.maxDpi, 19000);
+  assert.equal(status.buttonMappings?.["Polling rate (9)"], "Polling rate switch");
+  assert.equal(Object.keys(status.buttonMappings ?? {}).length, REDRAGON_M991_BUTTONS.length);
+
+  assert.equal(await client.setDpiStageValue(4, 16000), 16000);
+  assert.deepEqual(
+    [...fake.eeprom.subarray(REDRAGON_M719_PRO_EEPROM.dpiStages + 16, REDRAGON_M719_PRO_EEPROM.dpiStages + 20)],
+    [...redragonM991EncodeDpiStage(16000)],
+  );
+  assert.equal(await client.setDpiStageValue(0, 450), 450);
+  await assert.rejects(() => client.setDpiStageValue(0, 20000), /Redragon M991 DPI must be between 100 and 19000/);
+
+  await client.setButtonMapping("Polling rate (9)", "DPI cycle");
+  const refreshed = await client.readStatus();
+  assert.equal(refreshed.dpiStages?.[4], 16000);
+  assert.equal(refreshed.buttonMappings?.["Polling rate (9)"], "DPI cycle");
+
+  // Button 7 bound to macro 11, as read from the owner's unit: shown, editable, unbindable.
+  fake.eeprom.set([0x06, 0x0a, 0xff, 0x46], REDRAGON_M719_PRO_EEPROM.buttonMatrix + 10 * 4);
+  const withMacro = await client.readStatus();
+  assert.equal(withMacro.buttonMappings?.["DPI up (7)"], "Macro 11");
+  assert.deepEqual(withMacro.fixedButtons, []);
+  await client.setButtonMapping("DPI up (7)", "DPI up");
+  assert.deepEqual(
+    [...fake.eeprom.subarray(REDRAGON_M719_PRO_EEPROM.buttonMatrix + 40, REDRAGON_M719_PRO_EEPROM.buttonMatrix + 44)],
+    [0x02, 0x02, 0x00, 0x51],
+  );
+});
+
+test("M913 and M991 share PIDs; productName selects the model", async () => {
+  const sharedProductIds = [REDRAGON_M913_WIRELESS_PRODUCT_ID, REDRAGON_M913_WIRED_PRODUCT_ID];
+
+  for (const productId of sharedProductIds) {
+    const m913 = new FakeM719Pro(productId, "combined", 0x2000);
+    m913.productName = "Redragon Impact Elite M913";
+    const m913Client = new RedragonM719ProHidClient(m913 as unknown as HIDDevice);
+    assert.equal(m913Client.displayName(), "Redragon Impact Elite");
+    assert.ok(m913Client.getDpiOptions().includes(100));
+    assert.ok(!m913Client.getDpiOptions().includes(50));
+    assert.ok(RedragonM719ProHidClient.isSupported(m913 as unknown as HIDDevice));
+    const m913Status = await m913Client.readStatus();
+    assert.equal(m913Status.ui?.settingsReady, true);
+    assert.equal(Object.keys(m913Status.buttonMappings ?? {}).length, REDRAGON_M913_BUTTONS.length);
+
+    const m991 = new FakeM719Pro(productId);
+    m991.productName = "Redragon M991";
+    const m991Client = new RedragonM719ProHidClient(m991 as unknown as HIDDevice);
+    assert.equal(m991Client.displayName(), "Redragon M991");
+    assert.ok(m991Client.getDpiOptions().includes(450));
+    assert.ok(RedragonM719ProHidClient.isSupported(m991 as unknown as HIDDevice));
+    const m991Status = await m991Client.readStatus();
+    assert.equal(m991Status.ui?.settingsReady, true);
+    assert.equal(Object.keys(m991Status.buttonMappings ?? {}).length, REDRAGON_M991_BUTTONS.length);
+  }
+});
+
+test("shared M913/M991 PIDs keep the M991 fallback when productName is absent", () => {
+  for (const productId of [REDRAGON_M913_WIRELESS_PRODUCT_ID, REDRAGON_M913_WIRED_PRODUCT_ID]) {
+    for (const productName of ["", undefined]) {
+      const fake = new FakeM719Pro(productId);
+      fake.productName = productName as string;
+      const client = new RedragonM719ProHidClient(fake as unknown as HIDDevice);
+      assert.equal(client.displayName(), "Redragon M991");
+      assert.ok(client.getDpiOptions().includes(450));
+      assert.ok(RedragonM719ProHidClient.isSupported(fake as unknown as HIDDevice));
+    }
+  }
 });

@@ -69,3 +69,5 @@ export {
   redragonM913NearestDpi,
 } from "./m719-pro.js";
 export * from "./m913-macros.js";
+
+export * from "./m991.js";

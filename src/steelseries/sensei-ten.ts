@@ -183,7 +183,7 @@ function dpiToWord(dpi: number): number {
     dpi % SENSEI_TEN_DPI_STEP !== 0
   ) {
     throw new SenseiTenProtocolError(
-      `SteelSeries Sensei TEN DPI must be ${SENSEI_TEN_DPI_MIN}–${SENSEI_TEN_DPI_MAX.toLocaleString()} in ${SENSEI_TEN_DPI_STEP} DPI steps.`,
+      `SteelSeries Sensei TEN DPI must be ${SENSEI_TEN_DPI_MIN}–${SENSEI_TEN_DPI_MAX.toLocaleString("en-US")} in ${SENSEI_TEN_DPI_STEP} DPI steps.`,
     );
   }
   return dpi / SENSEI_TEN_DPI_STEP;

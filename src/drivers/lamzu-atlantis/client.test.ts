@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
   LAMZU_ATLANTIS_CLEAR_SETTINGS as CLEAR_SETTINGS,
+  LAMZU_ATLANTIS_CID,
   LAMZU_ATLANTIS_COMMAND as COMMAND,
   LAMZU_ATLANTIS_FLASH as FLASH,
   LAMZU_ATLANTIS_USAGE,
@@ -15,7 +17,7 @@ import {
 } from "@openmouse/protocol/lamzu";
 import { pulsarVgnEncodeDpi } from "@openmouse/protocol/pulsar";
 import { TEEVOLUTION_KEY_CLASS as KEY, teevolutionEncodeKeyFunction } from "@openmouse/protocol/teevolution";
-import { SCYROX_HANDSHAKE_KEY, SCYROX_V8S_20K_ADDRESS } from "@openmouse/protocol/scyrox";
+import { SCYROX_HANDSHAKE_KEY, SCYROX_V8S_20K_ADDRESS, scyroxDecodeHandshake } from "@openmouse/protocol/scyrox";
 import { LamzuAtlantisHidClient } from "./hid.ts";
 import { NoirM1NexHidClient } from "../noir/m1-nex-hid.ts";
 import { ScyroxHidClient } from "../scyrox/hid.ts";
@@ -32,7 +34,7 @@ const PACKET = 16;
 class FakeAtlantis extends EventTarget {
   readonly vendorId = LAMZU_ATLANTIS_VENDOR_ID;
   readonly productId: number;
-  readonly productName = "LAMZU Atlantis Pro";
+  productName = "LAMZU Atlantis Pro";
   readonly collections = [{
     usagePage: LAMZU_ATLANTIS_USAGE_PAGE,
     usage: LAMZU_ATLANTIS_USAGE,
@@ -55,6 +57,8 @@ class FakeAtlantis extends EventTarget {
   handshakeMid: number | null = null;
   /** The handshake's connection type: 2 wired 1K, 3 wired 8K, 5 wireless 8K. */
   handshakeType = 0x02;
+  /** The handshake's CID: Scyrox 0x3e, Lamzu 0x0b. */
+  handshakeCid = 0x3e;
   /** Leaves the handshake unanswered, as a mouse asleep behind its dongle does. */
   handshakeSilent = false;
   /** Flash addresses whose writes are acknowledged but never stored. */
@@ -147,7 +151,7 @@ class FakeAtlantis extends EventTarget {
     } else if (command === 0x01 && this.handshakeMid !== null) {
       // The wired V8's reply: four echoed key bytes, CID 0x3e, MID, type 2.
       reply[4] = 8;
-      reply.set([0x84, 0xbf, 0x7a, 0xf2, 0x3e, this.handshakeMid, this.handshakeType], 5);
+      reply.set([0x84, 0xbf, 0x7a, 0xf2, this.handshakeCid, this.handshakeMid, this.handshakeType], 5);
     } else {
       reply[1] = 1;
     }
@@ -213,6 +217,162 @@ test("a full status read comes back from real flash bytes", async () => {
   assert.equal(status.activeProfile, 1);
   assert.deepEqual(status.firmware, ["Mouse v1.24"]);
   await client.close();
+});
+
+/**
+ * A fake loaded with the flash image a real Maya returned on its cable
+ * (captures/lamzu-maya/wired-read.json): every 0x08 reply's payload, laid
+ * back at the address it was read from.
+ */
+function fakeMaya(file = "wired-read.json"): FakeAtlantis {
+  const capture = JSON.parse(readFileSync(
+    new URL(`../../../captures/lamzu-maya/${file}`, import.meta.url), "utf8",
+  )) as { device: { productId: string; product: string }; exchanges: Array<{ label: string; reply: string }> };
+  const device = new FakeAtlantis(Number(capture.device.productId));
+  device.productName = capture.device.product;
+  for (const { label, reply } of capture.exchanges) {
+    const at = /^flash read @(\d+)$/.exec(label);
+    if (!at) continue;
+    const bytes = reply.split(" ").map((byte) => parseInt(byte, 16));
+    device.flash.set(bytes.slice(5, 15), Number(at[1]));
+  }
+  return device;
+}
+
+test("a Maya on its cable is named by its product string and reads its captured flash", async () => {
+  const device = fakeMaya();
+  const client = clientFor(device);
+  const status = await client.readStatus();
+  // Each value below is what Lamzu's configurator showed for the same mouse.
+  assert.equal(status.name, "Lamzu Maya");
+  assert.deepEqual(status.dpiStages, [1600]);
+  assert.deepEqual(status.dpiStageColors, ["#00ff00"]);
+  assert.equal(status.activeDpiStage, 0);
+  assert.equal(status.liftOffDistance, "Low");
+  assert.equal(status.debounceMs, 4);
+  assert.equal(status.motionSync, true);
+  assert.equal(status.angleSnapping, false);
+  assert.equal(status.rippleControl, false);
+  assert.equal(status.sleepTimeout, 60);
+  // The flash holds 0x20, the 4K receiver's 4,000 Hz; the cable runs 1,000.
+  assert.equal(device.flash[FLASH.reportRate], 0x20);
+  assert.equal(status.pollingRateHz, 1000);
+  assert.ok(status.supportedPollingRates?.includes(status.pollingRateHz));
+  await client.close();
+});
+
+test("a cable rate change on a Maya replaces the receiver's byte", async () => {
+  const device = fakeMaya();
+  const client = clientFor(device);
+  await client.readStatus();
+  assert.equal(await client.setPollingRate(500), 500);
+  assert.equal(device.flash[FLASH.reportRate], 0x02);
+  await client.close();
+});
+
+test("the same flash read through the Maya's 4K receiver decodes 0x20 as 4,000 Hz", async () => {
+  const device = fakeMaya("receiver-4k-read.json");
+  const client = clientFor(device);
+  const status = await client.readStatus();
+  assert.equal(device.productId, 0xf510);
+  assert.equal(device.flash[FLASH.reportRate], 0x20);
+  assert.equal(status.pollingRateHz, 4000);
+  assert.deepEqual(status.dpiStages, [1600]);
+  await client.close();
+});
+
+test("behind its receiver, a Maya is named by the captured handshake's MID", async () => {
+  const capture = JSON.parse(readFileSync(
+    new URL("../../../captures/lamzu-maya/receiver-4k-handshake.json", import.meta.url), "utf8",
+  )) as { exchanges: Array<{ request: string; reply: string }> };
+  const [{ request, reply }] = capture.exchanges;
+  const bytes = (text: string) => Uint8Array.from(text.split(" ").map((byte) => parseInt(byte, 16)));
+  const identity = scyroxDecodeHandshake(bytes(reply).subarray(5, 15));
+  assert.deepEqual(identity, { cid: LAMZU_ATLANTIS_CID, mid: 4, type: 1 });
+
+  const device = fakeMaya("receiver-4k-read.json");
+  device.handshakeCid = identity!.cid;
+  device.handshakeMid = identity!.mid;
+  device.handshakeType = identity!.type;
+  const client = clientFor(device);
+  const status = await client.readStatus();
+  assert.equal(status.name, "Lamzu Maya");
+  assert.deepEqual(device.sent.find((sent) => sent[0] === 0x01), bytes(request), "the request the mouse answered");
+  await client.close();
+});
+
+test("behind its receiver, a Thorn is named by MID 3", async () => {
+  // Seen on hardware: OpenMouse named a Thorn on 3554:f510 "Lamzu Thorn"
+  // (docs/lamzu-thorn-testing.md). No raw handshake capture was taken.
+  const device = new FakeAtlantis(0xf510);
+  device.handshakeCid = LAMZU_ATLANTIS_CID;
+  device.handshakeMid = 3;
+  const client = clientFor(device);
+  assert.equal((await client.readStatus()).name, "Lamzu Thorn");
+  await client.close();
+});
+
+test("a receiver keeps the family name when the handshake is refused, foreign or unknown", async () => {
+  for (const [cid, mid] of [[null, null], [0x3e, 4], [LAMZU_ATLANTIS_CID, 0x7f]] as const) {
+    const device = new FakeAtlantis(0xf510);
+    if (cid !== null) device.handshakeCid = cid;
+    device.handshakeMid = mid;
+    const client = clientFor(device);
+    assert.equal((await client.readStatus()).name, "Lamzu Atlantis", `cid ${cid} mid ${mid}`);
+    await client.close();
+  }
+});
+
+class QuickRetryClient extends LamzuAtlantisHidClient {
+  protected override midRetryMs = 0;
+}
+
+test("a receiver whose mouse slept through the handshake is named by a later live read", async () => {
+  const device = new FakeAtlantis(0xf510);
+  device.handshakeSilent = true;
+  const client = new QuickRetryClient(device as unknown as HIDDevice);
+  assert.equal((await client.readStatus()).name, "Lamzu Atlantis");
+  device.handshakeSilent = false;
+  device.handshakeCid = LAMZU_ATLANTIS_CID;
+  device.handshakeMid = 4;
+  assert.equal((await client.readStatus(true)).name, "Lamzu Maya");
+  await client.close();
+});
+
+test("a reopened receiver asks again, so a newly paired mouse is named", async () => {
+  const device = new FakeAtlantis(0xf510);
+  device.handshakeCid = LAMZU_ATLANTIS_CID;
+  device.handshakeMid = 4;
+  const client = clientFor(device);
+  assert.equal((await client.readStatus()).name, "Lamzu Maya");
+  await client.close();
+  device.handshakeMid = 2;
+  assert.equal((await client.readStatus()).name, "Lamzu Atlantis Mini");
+  await client.close();
+});
+
+test("a cable is never sent the handshake", async () => {
+  const device = fakeMaya();
+  const client = clientFor(device);
+  await client.readStatus();
+  assert.equal(device.sent.some((sent) => sent[0] === 0x01), false);
+  await client.close();
+});
+
+test("only the Maya's own cable string renames the shared-id family", async () => {
+  for (const [productName, name] of [
+    ["LAMZU MAYA", "Lamzu Maya"],
+    ["LAMZU Atlantis Pro", "Lamzu Atlantis"],
+    ["LAMZU MAYA X", "Lamzu Atlantis"],
+    ["", "Lamzu Atlantis"],
+  ] as const) {
+    const device = new FakeAtlantis();
+    device.productName = productName;
+    assert.equal(clientFor(device).displayName(), name, productName);
+  }
+  const receiver = new FakeAtlantis(0xf510);
+  receiver.productName = "LAMZU MAYA";
+  assert.equal(clientFor(receiver).displayName(), "Lamzu Atlantis", "a receiver's string never names its mouse");
 });
 
 test("a reply whose DataView has a non-zero offset is still decoded", async () => {

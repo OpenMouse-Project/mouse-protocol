@@ -6,14 +6,25 @@
 import type { AtkDeviceFeatures } from "./atk/device-catalog.generated.js";
 import type { LeobogGm3Macro } from "../leobog/index.js";
 import type { Rival650ButtonMappings } from "../steelseries/rival650.js";
+import type { AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
+
+export type { AsusButtonAction, AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
 
 export interface MouseUiHints {
   /** This connection is carried by a receiver with its own configurable controls. */
   receiverControls?: boolean;
+  /** Only the receiver answered: its mouse is off, asleep or on another link, so show the receiver, not the mouse. */
+  receiverOnly?: boolean;
   /** Stable driver id, e.g. "egg-we". */
   family?: string;
   /** When false, core settings grid stays hidden. Default true. */
   settingsReady?: boolean;
+  /** The confirmed X11 firmware returned an editable button table. */
+  x11MacroBindings?: boolean;
+  /** This X11 can load its configuration on request. */
+  x11ConfigurationAvailable?: boolean;
+  /** This connection has seen a live X11 receiver message and can load once on connect. */
+  x11AutoReadReady?: boolean;
   /**
    * DPI and polling in this status were read from the mouse rather than filled
    * in, so they are worth reporting even while `settingsReady` hides the grid.
@@ -21,6 +32,8 @@ export interface MouseUiHints {
   valuesVerified?: boolean;
   /** Hide the Low LOD option. */
   hideLodLow?: boolean;
+  /** Firmware exposes Gear Link's manual surface calibration; the UI moves LOD into that card. */
+  surfaceCalibration?: boolean;
   /** Disable LOD controls while gamingSurfaceMode is "Off". */
   lodRequiresSurface?: boolean;
   /** Hide poll rates not listed in supportedPollingRates. */
@@ -39,6 +52,12 @@ export interface MouseUiHints {
   hideSignalCard?: boolean;
   /** Hide auto-sleep when this protocol generation does not expose it. */
   hideSleepCard?: boolean;
+  /** Allowed angle tuning range in degrees; defaults to -30..30 in the UI. */
+  angleTuningRange?: { min: number; max: number };
+  /** Render angle tuning on the performance tab instead of the advanced card. */
+  angleTuningOnPerformance?: boolean;
+  /** Hide the advanced angle tuning row when it moved to performance. */
+  hideAdvancedAngleTuning?: boolean;
   /**
    * Render the advanced settings section for a driver outside the brands that
    * open it by default. The section is the only place the signal, debounce,
@@ -48,10 +67,21 @@ export interface MouseUiHints {
   showAdvancedSection?: boolean;
   /** Keep RGB controls in the Lighting tab without duplicating them under Advanced. */
   hideAdvancedLighting?: boolean;
+  /** Show each lighting zone as its own card (e.g. mouse and receiver) instead of one card with a zone picker. */
+  separateLightingZones?: boolean;
   /** Always show battery column (even wired with null %). */
   forceShowBattery?: boolean;
   /** Group the device's battery, DPI-indicator, and sleep controls on Overview. */
   powerOverview?: boolean;
+  /**
+   * Gear Link-style power page controls: the battery warning levels and the
+   * sleep idle times (minutes) this firmware accepts. The presence of this
+   * object is what makes the power card render.
+   */
+  powerSettings?: {
+    sleepMinutes: readonly number[];
+    lowBatteryWarnings: readonly number[];
+  };
   /**
    * Extra sentence appended to the connected status line, for drivers whose
    * connection is deliberately limited (e.g. why settings are unavailable).
@@ -76,6 +106,10 @@ export interface MouseUiHints {
     minDpi: number;
     maxDpi: number;
     stepDpi: number;
+    /** Exact selectable values in ascending order. Takes precedence over the range and step. */
+    dpiValues?: readonly number[];
+    /** Range and step overrides keyed by zero-based stage index. */
+    stageLimits?: Readonly<Partial<Record<number, { minDpi: number; maxDpi: number; stepDpi: number }>>>;
   };
   /** Simple DPI indicator modes normalized as 0 off, 1 steady, 2 breathing. */
   dpiLighting?: {
@@ -129,16 +163,22 @@ export interface MouseLighting {
   brightness?: number | null;
   /** Brightness percentages the device accepts. */
   brightnessLevels?: readonly number[];
+  /** Effects that use the brightness picker. Omission shows it for every effect. */
+  brightnessModes?: readonly MouseLightingMode[];
   /** True when the mouse cannot report the effect back (Razer effect writes). */
   writeOnly?: boolean;
   /** Driver-specific per-LED zone id when this is a directly painted RGB cell. */
   hardwareZoneId?: number;
   /** Lets the UI group individually painted cells into one physical surface. */
   group?: string;
+  /** True when Aura Sync / Windows Dynamic Lighting owns the LEDs; undefined when unsupported.
+   *  This is the app's selected owner, not a firmware read-back. */
+  sync?: boolean;
 }
 
 export type MouseLightingMode =
   | "Off"
+  | "Battery"
   | "Static"
   | "Cycling"
   | "Wave"
@@ -151,7 +191,14 @@ export type MouseLightingMode =
   | "Cycling Flash"
   | "YOYO Ball"
   | "Single Flash"
-  | "Breathing Loop";
+  | "Breathing Loop"
+  | "Static DPI"
+  | "Breathing DPI"
+  | "Single color flow"
+  | "Marquee"
+  | "Ring"
+  | "Buffer"
+  | "Chase";
 
 export interface AtkStoredButton {
   id: "left" | "right" | "middle" | "back" | "forward" | "bottom";
@@ -246,15 +293,19 @@ export interface MouseStatus {
     dynamicDpi: KeychronDynamicDpi | null;
     factoryReset: boolean;
   };
-  brand: "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "AJAZZ" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "LEOBOG" | "Kmart" | "Cosmic Byte";
+  brand: "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "Angry Miao" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "AJAZZ" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech";
   name: string;
   /** Optional LunaFury controls, populated only after successful device reads. */
   lunafury?: import("../lamzu/lunafury.js").LunaFurySettings;
+  /** Optional WLMouse Beast X V2 / newer-generation controls (LOD mode, BHop, sensor position, dynamic DPI, dongle screen). */
+  wlmouse?: import("../wlmouse/beast-x-v2.js").WLMouseStatusExtension;
   /** Driver-supplied UI policy (optional; keeps control.ts brand-agnostic). */
   ui?: MouseUiHints;
   batteryPercent: number | null;
   batteryVoltageMv?: number | null;
   batteryState: "Charging" | "Charging slowly" | "Almost full" | "Full" | "Discharging" | "Unknown";
+  /** A second battery outside the mouse, such as a spare charging in the receiver dock. Unset when there is none. */
+  spareBattery?: { percent: number; state: "Charging" | "Full" };
   dpi: number;
   dpiY?: number;
   supportsSeparateDpiAxes?: boolean;
@@ -310,6 +361,24 @@ export interface MouseStatus {
   atkReceiver?: AtkReceiverInfo;
   /** ROG Omni receiver firmware and paired devices. */
   asusOmni?: AsusOmniInfo;
+  /**
+   * Gear Link's button remap page, present only on firmware that accepts
+   * `51 21` writes. The mapping itself is write-only: this lists the buttons
+   * and actions the app may write, and the app keeps whatever it last wrote.
+   */
+  asusButtons?: {
+    buttons: readonly AsusButtonName[];
+    /** Buttons shown but never editable (left click). A reset still writes them. */
+    fixedButtons: readonly AsusButtonName[];
+    mouseActions: readonly AsusMouseAction[];
+    multimediaActions: readonly AsusMultimediaAction[];
+  } | null;
+  /**
+   * Firmware accepts Gear Link's "reset every profile" command (`50 04` plus
+   * `51 36`). Separate from `asusButtons`: a model can take button remaps
+   * without exposing the profile write, and the profile panel reads this flag.
+   */
+  asusFactoryReset?: boolean;
   /**
    * F1 Ultimate sensor sampling-rate mode: 0 Basic, 1 Shard, 2 Shard MAX.
    * Null until read; drivers without the 0x00b5 row leave it undefined.
@@ -433,6 +502,9 @@ export interface MouseStatus {
   motionSync?: boolean | null;
   /** On-device DPI stages, where supported (Teevolution, Ninjutso, …). */
   dpiStages?: number[];
+  /** Full stored table when fewer stages are enabled; inactive values survive count changes. */
+  dpiStoredStages?: number[];
+  dpiStoredStagesY?: number[];
   /** Per-stage Y DPI on devices that support independently stored axes. */
   dpiStagesY?: number[];
   /** RGB colour for each DPI stage, as lowercase #rrggbb. */
@@ -446,6 +518,8 @@ export interface MouseStatus {
   ninjutsoSlamClick?: "Low" | "Medium" | "High" | null;
   debounceMs?: number | null;
   sleepTimeout?: number | null;
+  /** Deep sleep duration in minutes, on devices with a separate timer. */
+  deepSleepMinutes?: number;
   angleSnapping?: boolean | null;
   rippleControl?: boolean | null;
   slamclickFilter?: boolean | null;
@@ -470,6 +544,22 @@ export interface MouseStatus {
    * omitted rather than guessed at.
    */
   razerButtonMappings?: Record<string, string>;
+  /**
+   * The mappings this model's firmware has been checked with, in display order.
+   * Falls back to `RAZER_BUTTON_MAPPINGS` when absent; the Viper Mini adds
+   * Hypershift because that write was verified on it.
+   */
+  razerButtonOptions?: string[];
+  /**
+   * What this session has written to the Hypershift layer, keyed like
+   * `razerButtonMappings`. It is deliberately not a read: this firmware answers
+   * a class `0x02` read with whichever layer was written last, ignoring the
+   * layer argument, so a "read" of Hypershift returns the Standard value. Only
+   * a value written here is known.
+   */
+  razerHypershiftMappings?: Record<string, string>;
+  /** True when the driver accepts writes to the Hypershift layer. */
+  razerHypershiftWritable?: boolean;
   /** Keychron Nape Pro user layer currently running on the device (1–8).
    * Matches firmware get/set. Undefined when the layer commands were not answered.
    */
@@ -477,6 +567,8 @@ export interface MouseStatus {
   /** How many Nape onboard layers VIA reported. Undefined when unread. */
   napeLayerCount?: number;
   performanceMode?: boolean | null;
+  /** VAXEE 0x13 trajectory mode: Smooth is the default, Stable is the alternative. */
+  trackingTrajectory?: "Smooth" | "Stable" | null;
   /**
    * Long-range / far-distance radio mode: trades battery for link range on
    * receivers that offer it (ATK calls it Ultra Long Range).
@@ -528,6 +620,8 @@ export interface MouseStatus {
   angleTuning?: number | null;
   wheelAcceleration?: boolean | null;
   lowBatteryWarning?: number | null;
+  /** Keep the LEDs lit once the battery finishes charging. */
+  fullChargeEffect?: boolean | null;
   remoteLedMode1?: number | null;
   remoteLedMode2?: number | null;
   dpiLedMode?: number | null;

@@ -443,10 +443,10 @@ export interface RedragonM719ProBatteryStatus {
 
 /**
  * Decode a `GetBattery` (`0x04`) reply.
- * Verified from OEM `FUN_00409d00`:
- * - `reply[5]` carries the battery level (`0..100` directly in 2-byte replies where
- *   `reply[4]` is `0x02` or `0x00`, or `0..10` in 10% steps when `reply[3] === 0x0a`
- *   or `reply[4] === 0x01`; bit 7 may also flag charging).
+ * - `reply[5]` carries the battery level in 10% steps, `0..10` (bit 7 may also
+ *   flag charging). Both vendor tools read only this byte and drop values above
+ *   10 (M991 `OemDrv.exe` `0x443140` / `0x40ff60`, M719RGB-PRO `0x4434e0` /
+ *   `0x4101c0`), so those decode as unknown rather than as a percentage.
  * - `reply[6]` is the charging flag (`0x01` = charging, `0x00` = discharging).
  */
 export function redragonM719ProDecodeBattery(rawReply: Uint8Array): RedragonM719ProBatteryStatus | null {
@@ -462,11 +462,8 @@ export function redragonM719ProDecodeBattery(rawReply: Uint8Array): RedragonM719
     return null;
   }
   const charging = chargeByte !== 0 || (rawByte & 0x80) !== 0;
-  const isTenStep = reply[3] === 0x0a || paramLen === 0x01;
-  const percent = isTenStep && rawLevel <= 10
-    ? Math.max(0, Math.min(100, rawLevel * 10))
-    : Math.max(0, Math.min(100, rawLevel));
-  return { percent, charging, rawLevel };
+  if (rawLevel > 10) return null;
+  return { percent: rawLevel * 10, charging, rawLevel };
 }
 
 /**
