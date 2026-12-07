@@ -3,10 +3,11 @@ import test from "node:test";
 import { KmartHidClient } from "./hid.ts";
 import { deviceBrand } from "../registry.ts";
 import {
-  KMART_COMMAND, KMART_PAW3370_DPI_VALUES, KMART_REPORT_ID, KMART_SENSOR_PAW3370,
+  KMART_COMMAND, KMART_IN9_DEFAULT_DPI_COLORS, KMART_IN9_DEFAULT_STAGES, KMART_PAW3370_DPI_VALUES,
+  KMART_REPORT_ID, KMART_SENSOR_PAW3370, KMART_SENSOR_PMW3325,
   kmartButtonMappingData, kmartDebounceData, kmartDecodeStatus, kmartDpiColorsData, kmartDpiStagesData,
-  kmartLiftOffData, kmartLightingData, kmartMacroButtonAction, kmartMacroChunks, kmartPaw3370DpiCode,
-  kmartSleepData,
+  kmartIn9LightingData, kmartLiftOffData, kmartLightingData, kmartM802ButtonActionCode, kmartMacroButtonAction,
+  kmartMacroChunks, kmartMotionWakeData, kmartPaw3370DpiCode, kmartRequest, kmartSleepData,
 } from "@openmouse/protocol/kmart";
 
 function device(options: {
@@ -63,6 +64,18 @@ function m800ProDevice(options: Parameters<typeof device>[0] = {}) {
     interval: 0xff,
     battery: 0x64,
     chargeState: 0x01,
+    ...options,
+  });
+}
+
+function inphicIn9Device(options: Parameters<typeof device>[0] = {}) {
+  return device({
+    modelTag: [0x4d, 0x39, 0x30, 0x39, 0x34], // "M9094" captured on INPHIC IN9
+    sensor: KMART_SENSOR_PMW3325,
+    stageByte: 0x36,
+    interval: 0xff,
+    battery: 0x49,
+    chargeState: 0x00,
     ...options,
   });
 }
@@ -488,4 +501,177 @@ test("Delux M800 Pro keeps button cache and left-click guard consistent after pa
   assert.equal(partial.buttonMappings?.Left, "Left click");
   assert.equal(partial.buttonMappings?.Right, "Right click");
   await assert.rejects(() => client.setButtonMapping!("Left", "Disabled"), /Keep Left click/);
+});
+
+test("INPHIC IN9 (M9094) decodes captured offline and online status replies", () => {
+  const frame10 = Uint8Array.from([
+    0x0c, 0x01, 0x20, 0x00, 0x1b, 0x01, 0x10, 0x00, 0x4d, 0x39, 0x30, 0x39, 0x34, 0x01, 0x00, 0x25,
+    0x36, 0xff, 0x49, 0x00, 0xff, 0x00, 0x00, 0x00, 0xaa, 0xca, 0x62, 0x38, 0xff, 0xc7, 0x67, 0x09, 0x6d,
+  ]);
+  const offline = kmartDecodeStatus(frame10);
+  assert.equal(offline.modelTag, "M909");
+  assert.equal(offline.firmwareTag, "M9094");
+  assert.equal(offline.sensor, KMART_SENSOR_PMW3325);
+  assert.equal(offline.activeStage, 2);
+  assert.equal(offline.enabledStageCount, 6);
+  assert.equal(offline.pollingRateHz, null);
+  assert.equal(offline.batteryPercent, 73);
+  assert.equal(offline.chargeState, 0);
+  assert.equal(offline.linked, false);
+
+  const frame42 = Uint8Array.from(frame10);
+  frame42[4] = 0x2a;
+  frame42[21] = 0x01;
+  const online = kmartDecodeStatus(frame42);
+  assert.equal(online.linked, true);
+  assert.equal(online.firmwareTag, "M9094");
+});
+
+test("INPHIC IN9 codec reproduces captured wire frames byte-for-byte", () => {
+  const hex = (bytes: Uint8Array) => [0x0c, ...bytes].map((b) => b.toString(16).padStart(2, "0")).join(" ");
+
+  // Frame 7: Status query
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.status, 0x1b)),
+    "0c 01 20 00 1b 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  // Frames 11, 13, 15, 17: Polling rates 1000 / 250 / 125 / 500 Hz
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.pollingInterval, 0x1c, [0x01], true)),
+    "0c 01 07 00 1c 01 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.pollingInterval, 0x1d, [0x04], true)),
+    "0c 01 07 00 1d 01 01 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.pollingInterval, 0x1e, [0x08], true)),
+    "0c 01 07 00 1e 01 01 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.pollingInterval, 0x1f, [0x02], true)),
+    "0c 01 07 00 1f 01 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  // Frames 19, 21: Motion wake off / on
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.motionWakeup, 0x20, kmartMotionWakeData(false), true)),
+    "0c 01 0c 00 20 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.motionWakeup, 0x21, kmartMotionWakeData(true), true)),
+    "0c 01 0c 00 21 01 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  // Frames 23, 25: 6-minute sleep with lights-off-while-moving on / off
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.power, 0x22, kmartSleepData(360, true), true)),
+    "0c 01 0b 00 22 01 02 06 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.power, 0x23, kmartSleepData(360, false), true)),
+    "0c 01 0b 00 23 01 02 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  // Frames 27, 29: Disable / enable DPI stage 6
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.dpiStages, 0x24, kmartDpiStagesData(KMART_IN9_DEFAULT_STAGES, 2, 5, KMART_SENSOR_PMW3325), true)),
+    "0c 01 05 00 24 01 12 35 1f 07 00 0f 00 17 00 1f 00 34 00 3b 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.dpiStages, 0x25, kmartDpiStagesData(KMART_IN9_DEFAULT_STAGES, 2, 6, KMART_SENSOR_PMW3325), true)),
+    "0c 01 05 00 25 01 12 36 3f 07 00 0f 00 17 00 1f 00 34 00 3b 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  // Frames 31, 33, 35, 37: Static, Neon, Off, Breathing
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.lighting, 0x26, kmartIn9LightingData({ mode: "Static", color: "#ff00ff", brightness: 100, speed: 2 }), true)),
+    "0c 01 08 00 26 01 05 03 42 ff 00 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.lighting, 0x27, kmartIn9LightingData({ mode: "Neon", brightness: 50, speed: 2 }), true)),
+    "0c 01 08 00 27 01 02 04 22 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.lighting, 0x28, kmartIn9LightingData({ mode: "Off", brightness: 50, speed: 2 }), true)),
+    "0c 01 08 00 28 01 02 00 22 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.lighting, 0x29, kmartIn9LightingData({ mode: "Breathing Loop", brightness: 50, speed: 2 }), true)),
+    "0c 01 08 00 29 01 18 02 22 07 ff 00 00 00 ff 00 00 00 ff 00 ff ff ff ff 00 ff 00 ff ff ff ff 00 00",
+  );
+  // Frames 51, 53: Rear side button (wire index 3) -> Forward / Back
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.buttons, 0x2d, kmartButtonMappingData(3, kmartM802ButtonActionCode("Forward")!), true)),
+    "0c 01 04 00 2d 01 04 03 10 10 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.buttons, 0x2e, kmartButtonMappingData(3, kmartM802ButtonActionCode("Back")!), true)),
+    "0c 01 04 00 2e 01 04 03 10 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+  );
+  // Frames 55, 57: DPI stage 1 indicator green / red
+  const greenFirst = ["#00ff00", ...KMART_IN9_DEFAULT_DPI_COLORS.slice(1)];
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.dpiColors, 0x2f, kmartDpiColorsData(greenFirst), true)),
+    "0c 01 06 00 2f 01 18 00 ff 00 00 00 ff 00 ff 00 ff ff 00 00 ff ff ff 00 ff ff ff ff ff ff ff 00 00",
+  );
+  assert.equal(
+    hex(kmartRequest(KMART_COMMAND.dpiColors, 0x30, kmartDpiColorsData(KMART_IN9_DEFAULT_DPI_COLORS), true)),
+    "0c 01 06 00 30 01 18 ff 00 00 00 00 ff 00 ff 00 ff ff 00 00 ff ff ff 00 ff ff ff ff ff ff ff 00 00",
+  );
+});
+
+test("INPHIC IN9 (M9094) driver exposes verified controls and gates binary-only features", async () => {
+  const { hid, writes } = inphicIn9Device();
+  const client = new KmartHidClient(hid);
+  const status = await client.readStatus();
+  assert.equal(status.brand, "INPHIC");
+  assert.equal(status.name, "INPHIC IN9");
+  assert.equal(deviceBrand(client), "INPHIC");
+  assert.equal(status.batteryPercent, 73);
+  assert.equal(status.pollingRateHz, 500);
+  assert.equal(status.activeDpiStage, 2);
+  assert.deepEqual(status.dpiStages, [...KMART_IN9_DEFAULT_STAGES]);
+  assert.deepEqual(status.dpiStageColors, [...KMART_IN9_DEFAULT_DPI_COLORS]);
+  assert.equal(status.ui?.family, "inphic-in9");
+  assert.equal(status.ui?.valuesVerified, false);
+  assert.equal(status.ui?.settingsReady, true);
+
+  // Binary-only features remain gated out until hardware-verified.
+  assert.equal(client.setLiftOffDistance, undefined);
+  assert.equal(client.setDebounceTime, undefined);
+  assert.equal(client.setSleepTimeout, undefined);
+  assert.equal(client.setM802Macro, undefined);
+
+  // Verified controls work on the 2.4 GHz receiver.
+  assert.equal(await client.setPollingRate(1000), 1000);
+  assert.equal((await client.readStatus()).pollingRateHz, 1000);
+  assert.equal(await client.setDpiStageCount!(5), 5);
+  assert.equal(await client.setDpiStageColor!(0, "#00ff00"), "#00ff00");
+  assert.equal(await client.setButtonMapping!("Back", "Forward"), "Forward");
+  assert.equal(await client.setMotionWake!(false), false);
+  assert.equal(await client.setLightsOffWhileMoving!(true), true);
+  const lit = await client.setLighting!({ mode: "Static", color: "#ff00ff", brightness: 100, speed: 2 });
+  assert.equal(lit.mode, "Static");
+  assert.equal(lit.color, "#ff00ff");
+
+  assert.ok(writes.some((r) => r[1] === KMART_COMMAND.pollingInterval && r[6] === 0x01));
+  assert.ok(writes.some((r) => r[1] === KMART_COMMAND.dpiStages && r[6] === 0x35 && r[7] === 0x1f));
+  assert.ok(writes.some((r) => r[1] === KMART_COMMAND.buttons && r[6] === 0x03 && r[7] === 0x10 && r[8] === 0x10));
+  assert.ok(writes.some((r) => r[1] === KMART_COMMAND.motionWakeup && r[6] === 0x00));
+  assert.ok(writes.some((r) => r[1] === KMART_COMMAND.power && r[6] === 0x06 && r[7] === 0x01));
+});
+
+test("INPHIC IN9 requires exact M9094 signature and keeps wired PID read-only", async () => {
+  // Non-matching 5th byte ("M9095") must not be misidentified as INPHIC IN9.
+  const other = device({ modelTag: [0x4d, 0x39, 0x30, 0x39, 0x35], interval: 2 });
+  const otherClient = new KmartHidClient(other.hid);
+  const otherStatus = await otherClient.readStatus();
+  assert.equal(otherStatus.brand, "Kmart");
+  assert.equal(otherClient.setMotionWake, undefined);
+
+  // Wired PID 248a:5b2e remains read-only.
+  const wired = inphicIn9Device({ productId: 0x5b2e });
+  const wiredClient = new KmartHidClient(wired.hid);
+  const wiredStatus = await wiredClient.readStatus();
+  assert.equal(wiredStatus.brand, "INPHIC");
+  assert.equal(wiredStatus.connectionType, "Wired");
+  assert.equal(wiredStatus.ui?.settingsReady, false);
+  await assert.rejects(() => wiredClient.setPollingRate(1000), /not verified yet/);
 });

@@ -59,6 +59,7 @@ checklist.
 | Glorious core2 (O2/D2 Pro 4K/8K) | `@openmouse/protocol/glorious-core2` |
 | Hitscan (Hyperlight web control / native Utility) | `@openmouse/protocol/hitscan` |
 | HyperX | `@openmouse/protocol/hyperx` |
+| INPHIC IN9 | `@openmouse/protocol/inphic` |
 | Incott | `@openmouse/protocol/incott` |
 | Instant A825 | `@openmouse/protocol/instant` |
 | K-snake | `@openmouse/protocol/ksnake` |
