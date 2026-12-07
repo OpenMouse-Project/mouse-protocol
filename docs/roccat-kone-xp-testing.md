@@ -62,9 +62,25 @@ write path):
    setter owns and recomputes the checksum. An unchanged record is not sent.
 3. SET with the bytes after the id (173 for 0x06, 124 for 0x07), then the ack
    poll.
-4. Select and GET again; the record must match byte for byte. On a mismatch
-   the record from step 1 is written back and the call fails. The driver's
-   cache only ever holds a verified record.
+4. Select and GET again; the record must match byte for byte. On a mismatch,
+   or when that read fails, the record from step 1 is written back, read again and compared, and the
+   call fails. The driver's cache only ever holds a verified record.
+
+If the SET or its acknowledgement fails in any way (the SET call itself,
+status `02`, busy until the poll gives up, or a failed GET 0x04), the call
+fails with "stored on the mouse is unknown" and the cache of that record is
+dropped: whether `02` means nothing was stored has not been tested on
+hardware. After a mismatch or a failed read-back the rollback is checked the same way: if its SET is
+not confirmed, or the block cannot be read again, the record is reported
+unknown; if it reads back different from the previous block, the call says so
+and the cache is dropped; only a rollback that reads back unchanged keeps (and
+refreshes) the cache.
+
+`close()` stops in-flight work before its next report: no select, SET or
+rollback is sent for it, no cache is updated, and a read it overtook rejects
+instead of returning an old status. A write that `close()` interrupts fails with
+"the device was closed before the request finished" instead of the messages
+above, and the cache stays empty.
 
 No reload or profile re-activation is needed after a write; konexp sends none
 either.

@@ -297,9 +297,11 @@ test("work queued before close is rejected and does not reopen the device", asyn
   const read = client.readStatus();
   const write = client.setPollingRate(500);
   await client.close();
-  const [, writeResult] = await Promise.allSettled([read, write]);
-  assert.equal(writeResult.status, "rejected");
-  assert.match(String((writeResult as PromiseRejectedResult).reason), /closed before the request finished/);
+  const results = await Promise.allSettled([read, write]);
+  for (const result of results) {
+    assert.equal(result.status, "rejected");
+    assert.match(String((result as PromiseRejectedResult).reason), /closed before the request finished/);
+  }
   assert.equal(device.opened, false);
   assert.equal(sent.length, 0);
 });
@@ -321,6 +323,201 @@ test("close during an open still in flight leaves the device closed", async () =
   await Promise.allSettled([read]);
   assert.equal(device.opened, false);
   assert.equal(client.cachedSettings(), null);
+});
+
+test("a close during any read of a write keeps the cache empty and sends nothing more", async () => {
+  // 0: the fresh read, 1: the read-back, 2: the check after a rollback (the first write is mangled).
+  for (const pausedRead of [0, 1, 2]) {
+    const { device, sent } = fakeDevice(pausedRead === 2
+      ? { mangleWrite: (stored, index) => { if (index === 0) { stored[0x07] = 0x26; fixChecksum(stored); } } }
+      : {});
+    const receive = device.receiveFeatureReport.bind(device);
+    let reads06 = 0;
+    let release = (): void => undefined;
+    let paused = (): void => undefined;
+    const reached = new Promise<void>((resolve) => { paused = resolve; });
+    device.receiveFeatureReport = async (reportId: number) => {
+      const reply = await receive(reportId);
+      if (reportId === 0x06 && reads06++ === pausedRead) {
+        paused();
+        await new Promise<void>((resolve) => { release = resolve; });
+      }
+      return reply;
+    };
+    const client = new RoccatKoneXpHidClient(device);
+    const write = client.setDpiStageValue(0, 1850);
+    await reached;
+    await client.close();
+    release();
+    await assert.rejects(write, /closed before the request finished/);
+    assert.equal(client.cachedSettings(), null);
+    assert.equal(sets06(sent).length, pausedRead, ["no SET after a close during the fresh read", "no rollback SET after a close during the read-back", "only the write and the rollback"][pausedRead]);
+  }
+});
+
+test("a button-map write closed during any of its 0x07 reads keeps the button cache empty and sends nothing more", async () => {
+  // 0: the fresh read, 1: the read-back, 2: the check after a rollback (the first write is mangled).
+  for (const pausedRead of [0, 1, 2]) {
+    const { device, sent } = fakeDevice(pausedRead === 2
+      ? { mangleButtonsWrite: (stored, index) => { if (index === 0) { stored[3 + 4 * 14] = 0x01; fixChecksum(stored); } } }
+      : {});
+    const receive = device.receiveFeatureReport.bind(device);
+    let reads07 = 0;
+    let release = (): void => undefined;
+    let paused = (): void => undefined;
+    const reached = new Promise<void>((resolve) => { paused = resolve; });
+    device.receiveFeatureReport = async (reportId: number) => {
+      const reply = await receive(reportId);
+      if (reportId === 0x07 && reads07++ === pausedRead) {
+        paused();
+        await new Promise<void>((resolve) => { release = resolve; });
+      }
+      return reply;
+    };
+    const client = new RoccatKoneXpHidClient(device);
+    const write = client.setButtonMapping("Behind Wheel", "Disabled");
+    await reached;
+    await client.close();
+    release();
+    await assert.rejects(write, /closed before the request finished/);
+    assert.equal(client.cachedButtonMappings(), null);
+    assert.equal(sets07(sent).length, pausedRead, ["no SET after a close during the fresh read", "no rollback SET after a close during the read-back", "only the write and the rollback"][pausedRead]);
+  }
+});
+
+test("a stale button read that fails after close does not clear the button cache of the read that followed", async () => {
+  const { device } = fakeDevice();
+  const receive = device.receiveFeatureReport.bind(device);
+  let reads07 = 0;
+  let release = (): void => undefined;
+  let paused = (): void => undefined;
+  const reached = new Promise<void>((resolve) => { paused = resolve; });
+  device.receiveFeatureReport = async (reportId: number) => {
+    const reply = await receive(reportId);
+    if (reportId === 0x07 && reads07++ === 0) {
+      paused();
+      await new Promise<void>((resolve) => { release = resolve; });
+    }
+    return reply;
+  };
+  const client = new RoccatKoneXpHidClient(device);
+  const stale = client.readStatus();
+  await reached;
+  await client.close();
+  const fresh = await client.readStatus();
+  assert.equal(fresh.buttonMappings?.["Behind Wheel"], "Profile Cycle");
+  assert.notEqual(client.cachedButtonMappings(), null);
+  release();
+  await assert.rejects(stale, /closed before the request finished/);
+  assert.notEqual(client.cachedButtonMappings(), null, "the stale read leaves the fresh button cache alone");
+  assert.notEqual(client.cachedSettings(), null, "and the fresh settings cache");
+});
+
+test("a read interrupted by close sends no select into the work that follows", async () => {
+  const { device, sent } = fakeDevice();
+  const receive = device.receiveFeatureReport.bind(device);
+  let release = (): void => undefined;
+  let paused = (): void => undefined;
+  const reached = new Promise<void>((resolve) => { paused = resolve; });
+  let reads05 = 0;
+  device.receiveFeatureReport = async (reportId: number) => {
+    const reply = await receive(reportId);
+    if (reportId === 0x05 && reads05++ === 0) {
+      paused();
+      await new Promise<void>((resolve) => { release = resolve; });
+    }
+    return reply;
+  };
+  const client = new RoccatKoneXpHidClient(device);
+  const stale = client.readStatus();
+  await reached;
+  await client.close();
+  const sentBefore = sent.length;
+  const fresh = client.readStatus();
+  release();
+  await assert.rejects(stale, /closed before the request finished/, "a read overtaken by close does not resolve with an old status");
+  const status = await fresh;
+  assert.equal(status.dpi, 1800);
+  assert.equal(sent.length - sentBefore, 2, "only the new read's two selects (0x06 and 0x07)");
+});
+
+test("a read started while an unawaited close is still closing gets a freshly opened device", async () => {
+  const { device } = fakeDevice();
+  let finishOpen = (): void => undefined;
+  const open = device.open.bind(device);
+  let opens = 0;
+  device.open = function () {
+    opens += 1;
+    if (opens > 1) return open();
+    return new Promise<void>((resolve) => {
+      finishOpen = () => { this.opened = true; resolve(); };
+    });
+  };
+  const client = new RoccatKoneXpHidClient(device);
+  const first = client.readStatus();
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  const closing = client.close();
+  const second = client.readStatus();
+  finishOpen();
+  await closing;
+  await assert.rejects(first, /closed before the request finished/);
+  const status = await second;
+  assert.equal(status.dpi, 1800);
+  assert.equal(device.opened, true);
+  assert.equal(opens, 2);
+});
+
+test("two closes in a row leave the device closed, even with a read waiting between them", async () => {
+  const { device } = fakeDevice();
+  const client = new RoccatKoneXpHidClient(device);
+  await client.readStatus();
+  // Closes stay pending until finishClose(), which ends all of them at once.
+  const pending: (() => void)[] = [];
+  const finishClose = (): void => { for (const done of pending.splice(0)) done(); };
+  device.close = function () {
+    return new Promise<void>((resolve) => {
+      pending.push(() => { this.opened = false; resolve(); });
+    });
+  };
+  const first = client.close();
+  const read = assert.rejects(client.readStatus(), /closed before the request finished/);
+  // Let the read reach its open, where it waits for the first close.
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  const second = client.close();
+  finishClose();
+  await Promise.all([first, second, read]);
+  assert.equal(device.opened, false);
+});
+
+test("a failed settings read drops the caches of the earlier read", async () => {
+  const { device } = fakeDevice();
+  const receive = device.receiveFeatureReport.bind(device);
+  let breakSettings = false;
+  device.receiveFeatureReport = async (reportId: number) => {
+    const reply = await receive(reportId);
+    if (breakSettings && reportId === 0x06) {
+      const copy = new Uint8Array(reply.buffer.slice(reply.byteOffset, reply.byteOffset + reply.byteLength));
+      copy[0x07] ^= 0x01;
+      return new DataView(copy.buffer);
+    }
+    return reply;
+  };
+  const client = new RoccatKoneXpHidClient(device);
+  await client.readStatus();
+  assert.notEqual(client.cachedSettings(), null);
+  assert.notEqual(client.cachedButtonMappings(), null);
+  breakSettings = true;
+  const status = await client.readStatus();
+  assert.equal(status.ui.settingsReady, false);
+  assert.equal(client.cachedSettings(), null);
+  assert.equal(client.cachedButtonMappings(), null);
+});
+
+test("the stage count refuses a mask with bits beyond the five stages", async () => {
+  const { device, sent } = fakeDevice({ p1Stages: { mask: 0x27, active: 0 } });
+  const client = new RoccatKoneXpHidClient(device);
+  await assert.rejects(client.setDpiStageCount(4), /bits beyond the 5 stages/);
+  assert.equal(sets06(sent).length, 0);
 });
 
 test("concurrent reads are serialized and only ever send selects", async () => {
@@ -395,17 +592,111 @@ test("an unchanged value sends no write", async () => {
   assert.equal(sets06(sent).length, 0);
 });
 
-test("a busy ack after the write is polled again; an error ack fails and leaves the cache alone", async () => {
+test("a busy ack after the write is polled again until it confirms", async () => {
   const busy = fakeDevice({ acks: [0x01, 0x03, 0x03, 0x01] });
   assert.equal(await new RoccatKoneXpHidClient(busy.device).setDpiStageValue(0, 1900), 1900);
   assert.equal(sets06(busy.sent).length, 1);
+});
 
-  // readStatus selects twice (0x06, 0x07), the write selects once, then the SET 06 ack fails.
-  const failing = fakeDevice({ acks: [0x01, 0x01, 0x01, 0x02] });
-  const client = new RoccatKoneXpHidClient(failing.device);
+/** readStatus selects twice (0x06, 0x07), the write selects once; then come the SET 06 acks. */
+const ACKS_BEFORE_SET = [0x01, 0x01, 0x01];
+
+test("any failed ack after a sent write reports the stored settings as unknown and drops the cache", async () => {
+  const cases: { name: string; options: FakeOptions; breakAck?: boolean; cause: RegExp }[] = [
+    { name: "error status 02", options: { acks: [...ACKS_BEFORE_SET, 0x02] }, cause: /rejected the settings write/ },
+    { name: "busy until the poll gives up", options: { acks: [...ACKS_BEFORE_SET, ...Array<number>(20).fill(0x03)] }, cause: /no acknowledgement/ },
+    { name: "GET 0x04 fails", options: {}, breakAck: true, cause: /transport down/ },
+  ];
+  for (const { name, options, breakAck, cause } of cases) {
+    const { device, sent } = fakeDevice(options);
+    if (breakAck) {
+      const receive = device.receiveFeatureReport.bind(device);
+      device.receiveFeatureReport = async (reportId: number) => {
+        if (reportId === 0x04 && sets06(sent).length > 0) throw new Error("transport down");
+        return receive(reportId);
+      };
+    }
+    const client = new RoccatKoneXpHidClient(device);
+    await client.readStatus();
+    assert.notEqual(client.cachedSettings(), null);
+    const error = await client.setDpiStageValue(0, 1900).then(() => null, (reason: unknown) => reason as Error);
+    assert.ok(error, `${name}: the write must fail`);
+    assert.match(error.message, /settings write for profile 2 may have been sent but was not confirmed/, name);
+    assert.match(error.message, cause, name);
+    assert.match(error.message, /settings stored on the mouse is unknown/, name);
+    assert.equal(client.cachedSettings(), null, `${name}: no cache claims a value the mouse may not hold`);
+    assert.equal(sets06(sent).length, 1, `${name}: no rollback without knowing what is stored`);
+  }
+});
+
+test("a rollback that reads back different, is not confirmed, or cannot be read again drops the cache", async () => {
+  const mangleBoth = (stored: Uint8Array) => {
+    stored[0x07] = 0x26;
+    fixChecksum(stored);
+  };
+  const mangleFirst = (stored: Uint8Array, index: number) => { if (index === 0) mangleBoth(stored); };
+
+  const differs = fakeDevice({ mangleWrite: mangleBoth });
+  let client = new RoccatKoneXpHidClient(differs.device);
   await client.readStatus();
-  await assert.rejects(client.setDpiStageValue(0, 1900), /rejected the settings write/);
-  assert.equal(client.cachedSettings()?.dpiX[0], 1800);
+  await assert.rejects(client.setDpiStageValue(0, 1850), /written back but reads back different/);
+  assert.equal(client.cachedSettings(), null);
+
+  const unconfirmed = fakeDevice({
+    mangleWrite: mangleFirst,
+    // readStatus 2, write select 1, SET ack 1, read-back select 1, then the rollback SET's ack fails.
+    acks: [0x01, 0x01, 0x01, 0x01, 0x01, 0x02],
+  });
+  client = new RoccatKoneXpHidClient(unconfirmed.device);
+  await client.readStatus();
+  await assert.rejects(client.setDpiStageValue(0, 1850), /writing the previous block back was not confirmed.*stored on the mouse is unknown/);
+  assert.equal(client.cachedSettings(), null);
+
+  // The rollback SET is confirmed, but GET 0x06 fails on the check after it
+  // (0x06 reads: readStatus, the fresh read, the read-back, then the check).
+  const unreadable = fakeDevice({ mangleWrite: mangleFirst });
+  const receive = unreadable.device.receiveFeatureReport.bind(unreadable.device);
+  let reads06 = 0;
+  unreadable.device.receiveFeatureReport = async (reportId: number) => {
+    if (reportId === 0x06 && ++reads06 === 4) throw new Error("transport down");
+    return receive(reportId);
+  };
+  client = new RoccatKoneXpHidClient(unreadable.device);
+  await client.readStatus();
+  await assert.rejects(client.setDpiStageValue(0, 1850), /written back but could not be read again \(transport down\).*stored on the mouse is unknown/);
+  assert.equal(client.cachedSettings(), null);
+  assert.equal(sets06(unreadable.sent).length, 2, "the write and one rollback, nothing more");
+});
+
+test("a button-map rollback that reads back different drops the button cache", async () => {
+  const { device } = fakeDevice({
+    mangleButtonsWrite: (stored) => {
+      stored[3 + 4 * 14] = 0x01;
+      fixChecksum(stored);
+    },
+  });
+  const client = new RoccatKoneXpHidClient(device);
+  await client.readStatus();
+  assert.notEqual(client.cachedButtonMappings(), null);
+  await assert.rejects(client.setButtonMapping("Behind Wheel", "Disabled"), /written back but reads back different/);
+  assert.equal(client.cachedButtonMappings(), null);
+});
+
+test("a confirmed rollback leaves the cache on the block the mouse holds now", async () => {
+  const { device, settings } = fakeDevice({
+    mangleWrite: (stored, index) => {
+      if (index !== 0) return;
+      stored[0x07] = 0x26;
+      fixChecksum(stored);
+    },
+  });
+  const client = new RoccatKoneXpHidClient(device);
+  await client.readStatus();
+  // The mouse changes behind the client's back (e.g. the vendor tool set 500 Hz).
+  settings.p1![0x1d] = 0x02;
+  fixChecksum(settings.p1!);
+  await assert.rejects(client.setDpiStageValue(0, 1850), /read back unchanged/);
+  assert.equal(client.cachedSettings()?.pollingRateHz, 500);
 });
 
 test("a read-back that differs from the written block is an error, restores the old block and keeps the cache", async () => {
@@ -560,11 +851,14 @@ test("a button-map read-back that differs is an error, restores the old block an
     },
   });
   const client = new RoccatKoneXpHidClient(device);
+  await client.readStatus();
+  const cachedBefore = client.cachedButtonMappings()?.["Behind Wheel"];
+  assert.equal(cachedBefore, "Profile Cycle");
   await assert.rejects(client.setButtonMapping("Behind Wheel", "Disabled"), /does not match.*written back/);
   const writes = sets07(sent);
   assert.equal(writes.length, 2);
   assert.deepEqual(writes[1]!.data, [...P1_BUTTONS().subarray(1)], "the second SET 07 is the block read before the write");
-  assert.equal(client.cachedButtonMappings()?.["Behind Wheel"], undefined);
+  assert.equal(client.cachedButtonMappings()?.["Behind Wheel"], cachedBefore, "the cache keeps the last verified map");
 });
 
 test("a button write is the same over Chrome's oversized reads and Desktop's stripped ids", async () => {

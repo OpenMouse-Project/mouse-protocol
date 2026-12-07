@@ -127,7 +127,7 @@ interface KoneXpReading {
  * the record read before the write is put back.
  *
  * - 0x06: DPI stages (`setDpiStageValue`, `setDpiStageCount`,
- *   `setActiveDpiStage`; Y is set equal to X) and the polling rate
+ *   `setActiveDpiStage`; Y follows X on the stages whose X changes) and the polling rate
  *   (`setPollingRate`, code table measured on hardware).
  * - 0x07: one normal-layer button (`setButtonMapping`). Unknown entries show
  *   as `Custom (..)` and are kept; Left always stays "Left click"; setting
@@ -147,9 +147,11 @@ export class RoccatKoneXpHidClient {
   private generation = 0;
   /** A `device.open()` still in flight, so `close()` can wait for it. */
   private opening: Promise<void> | null = null;
-  /** Last 0x06 block read or written and verified; cleared by `close()`. */
+  /** A `close()` still in flight, so the next `open()` waits for it instead of losing the device to it. */
+  private closing: Promise<void> | null = null;
+  /** Last 0x06 block read or written and verified; cleared by `close()` and by a failed read. */
   private cached: KoneXpBlock | null = null;
-  /** Last 0x07 block read or written and verified; cleared by `close()`. */
+  /** Last 0x07 block read or written and verified; cleared by `close()` and by a failed read. */
   private cachedButtons: KoneXpButtonsBlock | null = null;
 
   /** Wraps a device the registry has already matched. */
@@ -190,21 +192,43 @@ export class RoccatKoneXpHidClient {
   }
 
   /** Opens the device if it is still closed. */
-  async open(): Promise<void> {
+  open(): Promise<void> {
+    return this.openFor(this.generation);
+  }
+
+  /**
+   * Opens the device for work of `generation`. It first waits for every close
+   * in flight (another may start during the wait), and refuses to open once a
+   * close has overtaken that work, so a stale task never reopens the device.
+   */
+  private async openFor(generation: number): Promise<void> {
+    // A failed close leaves the device as it is; opening below decides from device.opened.
+    while (this.closing) await this.closing.catch(() => undefined);
+    this.assertCurrent(generation);
     if (this.device.opened) return;
     this.opening ??= this.device.open().finally(() => { this.opening = null; });
     await this.opening;
   }
 
-  /** Drops queued work and closes the device. */
+  /**
+   * Closes the device. Queued and in-flight work is rejected at its next step
+   * (nothing more is sent for it), the caches are dropped, and an `open()`
+   * that comes after waits for this close to finish.
+   */
   async close(): Promise<void> {
     this.generation += 1;
     this.queue = Promise.resolve();
     this.cached = null;
     this.cachedButtons = null;
-    // An open still in flight would otherwise finish after this and leave the handle open.
-    if (this.opening) await this.opening.catch(() => undefined);
-    if (this.device.opened) await this.device.close();
+    const closing: Promise<void> = (async () => {
+      // An open still in flight would otherwise finish after this and leave the handle open.
+      if (this.opening) await this.opening.catch(() => undefined);
+      if (this.device.opened) await this.device.close();
+    })().finally(() => {
+      if (this.closing === closing) this.closing = null;
+    });
+    this.closing = closing;
+    await closing;
   }
 
   /**
@@ -237,8 +261,13 @@ export class RoccatKoneXpHidClient {
     return roccatKoneXpNormaliseFeature(reportId, new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
   }
 
-  /** `SET 04 <profile> <request> 00`, then the ack poll on GET 0x04. */
+  /**
+   * `SET 04 <profile> <request> 00`, then the ack poll on GET 0x04. Like
+   * `sendRecord`, it refuses to send once `close()` ran: after a close, new work
+   * may already be using the device, and a stale select would cut into it.
+   */
   private async selectRecord(profile: number, request: number, generation: number): Promise<void> {
+    this.assertCurrent(generation);
     await this.device.sendFeatureReport(ROCCAT_KONE_XP_REPORT.select, roccatKoneXpEncodeSelect(profile, request));
     await this.waitAck(`the select of profile ${profile + 1}`, generation);
   }
@@ -269,12 +298,12 @@ export class RoccatKoneXpHidClient {
     return { raw, buttons: roccatKoneXpDecodeButtons(raw, profile) };
   }
 
-  /** Last verified settings block of the active profile, or null before the first read. */
+  /** Settings of the profile that was active at the last verified read or write, or null. */
   cachedSettings(): RoccatKoneXpSettings | null {
     return this.cached?.settings ?? null;
   }
 
-  /** Last verified button map of the active profile, or null before the first successful 0x07 read. */
+  /** Button map of the profile that was active at the last verified read or write, or null. */
   cachedButtonMappings(): Record<string, string> | null {
     return this.cachedButtons ? roccatKoneXpButtonMappings(this.cachedButtons.buttons) : null;
   }
@@ -282,7 +311,7 @@ export class RoccatKoneXpHidClient {
   /** One serialized read of firmware, active profile and that profile's settings. */
   private async read(): Promise<KoneXpReading> {
     const generation = this.generation;
-    await this.open();
+    await this.openFor(generation);
     this.assertCurrent(generation);
     const reading: KoneXpReading = { firmware: null, profile: null, settings: null, buttons: null, error: null };
     try {
@@ -299,6 +328,10 @@ export class RoccatKoneXpHidClient {
       this.cached = block;
       reading.settings = block.settings;
     } catch (error) {
+      this.assertCurrent(generation);
+      // No verified block for the active profile now: drop what an earlier read left.
+      this.cached = null;
+      this.cachedButtons = null;
       reading.error = errorMessage(error);
     }
     if (reading.settings !== null && reading.profile !== null) {
@@ -309,10 +342,13 @@ export class RoccatKoneXpHidClient {
         this.cachedButtons = buttons;
         reading.buttons = buttons.buttons;
       } catch (error) {
-        if (generation === this.generation) this.cachedButtons = null;
+        this.assertCurrent(generation);
+        this.cachedButtons = null;
         if (reading.error === null) reading.error = errorMessage(error);
       }
     }
+    // A read that close() overtook must not hand an old status to the caller.
+    this.assertCurrent(generation);
     return reading;
   }
 
@@ -339,8 +375,7 @@ export class RoccatKoneXpHidClient {
       if (last === ROCCAT_KONE_XP_ACK.ok) return;
       if (last === ROCCAT_KONE_XP_ACK.error) throw new Error(`Kone XP: the mouse rejected ${what}`);
     }
-    // Busy until the end: the mouse may or may not have applied the request.
-    throw new Error(`Kone XP: no acknowledgement for ${what} (last status 0x${last.toString(16).padStart(2, "0")}); it may or may not have been applied, read the device again`);
+    throw new Error(`Kone XP: no acknowledgement for ${what} (last status 0x${last.toString(16).padStart(2, "0")})`);
   }
 
   /** SET of a full record (id at byte 0; the payload is the bytes after it), then the ack poll. */
@@ -366,40 +401,88 @@ export class RoccatKoneXpHidClient {
   ): Promise<T> {
     return this.run(async () => {
       const generation = this.generation;
-      await this.open();
+      await this.openFor(generation);
       this.assertCurrent(generation);
       const profile = await this.readActiveProfile();
       const before = await read(profile, generation);
+      this.assertCurrent(generation);
       const next = build(before);
       if (next === null || sameBytes(next, before.raw)) {
         keep(before);
         return before;
       }
-      await this.sendRecord(next, what, generation);
+      try {
+        await this.sendRecord(next, what, generation);
+      } catch (error) {
+        // Once the SET may have gone out, no failure of its ack (an error status,
+        // busy until the poll gives up, a failed GET 0x04) tells what the mouse
+        // stored: whether 0x02 means "nothing stored" is not established. So the
+        // record is reported unknown and its cache dropped instead of kept.
+        // After a close() the caches are gone already and the close is the error.
+        if (generation !== this.generation) throw error;
+        throw this.unknownRecord(what, before.raw, generation, error);
+      }
       let after: T | null = null;
-      let found: string;
+      let found = "";
       try {
         after = await read(profile, generation);
+      } catch (error) {
+        found = `no valid read (${errorMessage(error)})`;
+      }
+      // A close() during the read-back ends the write here: no cache update and no rollback.
+      this.assertCurrent(generation);
+      if (after !== null) {
         if (sameBytes(after.raw, next)) {
           keep(after);
           return after;
         }
         found = `bytes ${differingOffsets(after.raw, next)} differ`;
-      } catch (error) {
-        found = `no valid read (${errorMessage(error)})`;
       }
-      let restored: string;
+      const mismatch = `the ${what} read back after the write did not match what was written (${found})`;
       try {
         await this.sendRecord(before.raw, what, generation);
-        const check = await read(profile, generation);
-        restored = sameBytes(check.raw, before.raw)
-          ? "the previous block was written back and read back unchanged"
-          : `the previous block was written back but reads back different (bytes ${differingOffsets(check.raw, before.raw)})`;
       } catch (error) {
-        restored = `writing the previous block back failed too (${errorMessage(error)})`;
+        if (generation !== this.generation) throw error;
+        throw this.unknownRecord(what, before.raw, generation, error, `${mismatch}, and writing the previous block back was not confirmed`);
+      }
+      let check: T;
+      try {
+        check = await read(profile, generation);
+      } catch (error) {
+        if (generation !== this.generation) throw error;
+        throw this.unknownRecord(what, before.raw, generation, error, `${mismatch}; the previous block was written back but could not be read again`);
+      }
+      this.assertCurrent(generation);
+      let restored: string;
+      if (sameBytes(check.raw, before.raw)) {
+        // Verified again just now, so the cache holds this profile's record as it stands.
+        keep(check);
+        restored = "the previous block was written back and read back unchanged";
+      } else {
+        // The mouse holds neither block: the cached one no longer describes it.
+        this.dropCache(before.raw, generation);
+        restored = `the previous block was written back but reads back different (bytes ${differingOffsets(check.raw, before.raw)}); read the device again`;
       }
       throw new Error(`Kone XP: the ${what} read back after the write does not match what was written (${found}); ${restored}`);
     });
+  }
+
+  /**
+   * The error for a write whose outcome on the mouse is not known. Drops the
+   * cache of that record (when no close() overtook the write) so nothing keeps
+   * presenting a value the mouse may no longer hold.
+   */
+  private unknownRecord(what: string, record: Uint8Array, generation: number, cause: unknown, context?: string): Error {
+    this.dropCache(record, generation);
+    const lead = context ?? `the ${what} write for profile ${record[2]! + 1} may have been sent but was not confirmed`;
+    return new Error(`Kone XP: ${lead} (${errorMessage(cause)}); the ${what} stored on the mouse is unknown, read the device again`);
+  }
+
+  /** Drops the cache of the record type of `record` (0x06 or 0x07), unless a close() already did. */
+  private dropCache(record: Uint8Array, generation: number): void {
+    if (generation !== this.generation) return;
+    if (record[0] === ROCCAT_KONE_XP_REPORT.settings) this.cached = null;
+    else this.cachedButtons = null;
   }
 
   /** 0x06 writes; returns the verified settings. */
@@ -463,6 +546,10 @@ export class RoccatKoneXpHidClient {
       throw new RangeError(`Kone XP: stage count ${count} out of range 1..${ROCCAT_KONE_XP_DPI_STAGE_COUNT}`);
     }
     await this.writeStages((current) => {
+      if (current.stageMask & ~((1 << ROCCAT_KONE_XP_DPI_STAGE_COUNT) - 1)) {
+        // Bits above the five stages have no known meaning; rebuilding the mask would drop them.
+        throw new RangeError(`Kone XP: stage mask 0x${current.stageMask.toString(16)} has bits beyond the ${ROCCAT_KONE_XP_DPI_STAGE_COUNT} stages; not changing it`);
+      }
       const slots = enabledSlots(current);
       const dpiX = current.dpiX.slice();
       let keep: number[];
