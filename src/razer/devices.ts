@@ -656,7 +656,12 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   [0x00ab, { model: "Basilisk V3 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO }],
   [0x00af, { model: "Cobra Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO }],
   [0x00b0, { model: "Cobra Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO }],
-  [0x00b4, { model: "Naga V2 HyperSpeed", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO }],
+  // Verified on firmware 1.1 with the stock HyperSpeed receiver: the extended
+  // polling read (`0x00`/`0xc0`) is refused with `0x05`, so the legacy group
+  // default is right. DPI, polling, auto sleep and low power were written from
+  // the panel and re-read as written after a power cycle. It runs on an AA
+  // cell, and the charging read (`0x07`/`0x84`) is refused the same way.
+  [0x00b4, { model: "Naga V2 HyperSpeed", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO, verified: true }],
   // Verified on firmware 2.1 over the cable: same 13 write/read-back steps as
   // the receiver below, polling measured (126 Hz peak at 125), battery reads
   // "Charging" and climbs while plugged in.
