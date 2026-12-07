@@ -27,7 +27,7 @@ sent GETs only. Figures are from OpenMouse's status read and hardware test, not 
 | Path | What answered | What did not |
 |-|-|-|
 | Cable (`0x2b22`, slot 0) | product id `0x2b22`, firmware, mode, polling rate 1000 Hz, battery 100 % with state 3 (full, LED solid) | DPI (`0x21`/`0x22`) |
-| Receiver (`0x2b00`, slot 1) | product id `0x2b22` for the slot, firmware, mode, battery 100 % with state 2 (discharging) | polling rate (`0x01`), DPI (`0x21`/`0x22`) |
+| Receiver (`0x2b00`, slot 1) | product id `0x2b22` for the slot, firmware, mode, battery 100 %, later 99 %, with state 2 (discharging) | polling rate (`0x01`), DPI (`0x21`/`0x22`) |
 
 - Battery state values match ckb-next's enum on all three: 1 while charging (78 % earlier, on the cable), 2 on
   battery through the receiver, 3 when full on the cable.
@@ -35,11 +35,11 @@ sent GETs only. Figures are from OpenMouse's status read and hardware test, not 
   pair as on the mouse, so the picker offers the receiver twice and the driver claims the command one.
 - The hardware test still fails DPI, polling-rate and flash read-back, so the supported-devices page keeps "Driver
   Needed". Those are separate properties from the battery and are not read yet.
+- The level was seen dropping from 100 % to 99 % on battery through the receiver, so `0x0f` follows discharge as
+  well as charge. It has not been compared with iCUE or logged over a full discharge.
 
 ## Hypotheses, not yet observed
 
-- That `0x0f` tracks the real charge: 78 % while charging and 100 % when full are consistent, but the level has not
-  been logged over a charge cycle or compared with iCUE.
 - Whether the properties that did not answer returned status 5 (unsupported) or stayed silent. OpenMouse's status
   read treats both as "no value".
 - Where this mouse keeps its DPI. The SCIMITAR RGB ELITE answers `0x21`/`0x22` and `0x4f`; this one does not
