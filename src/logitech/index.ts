@@ -276,8 +276,9 @@ export function hidppErrorForRequest(
   report: Uint8Array,
   requestFirstByte: number,
   requestSecondByte: number,
+  softwareId = SOFTWARE_ID,
 ): string | null {
-  if (report[2] !== requestFirstByte || report[3] !== withSoftwareId(requestSecondByte)) return null;
+  if (report[2] !== requestFirstByte || report[3] !== ((requestSecondByte & 0xf0) | softwareId)) return null;
   if (report[1] === 0x8f) return hidpp10ErrorMessage(report[4] ?? 0);
   if (report[1] === 0xff) return hidppErrorMessage(report[4] ?? 0);
   return null;

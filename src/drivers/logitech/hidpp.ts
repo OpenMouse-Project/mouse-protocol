@@ -71,7 +71,6 @@ import {
   isDirectConnectProduct,
   isDirectConnection,
   OnboardOnlyError,
-  withSoftwareId,
 } from "@openmouse/protocol/logitech";
 
 export {
@@ -538,7 +537,7 @@ export class LogitechHidppClient {
     const matchingIndex = this.waiters.findIndex(
       (waiter) => report[0] === this.deviceIndex
         && report[1] === waiter.featureIndex
-        && report[2] === withSoftwareId(waiter.functionId),
+        && report[2] === waiter.functionByte,
     );
     if (matchingIndex >= 0) {
       this.waiters.splice(matchingIndex, 1)[0].resolve(report);
@@ -550,7 +549,7 @@ export class LogitechHidppClient {
     if (report[0] === this.deviceIndex && (report[1] === 0x8f || report[1] === 0xff)) {
       let failure: string | null = null;
       const failedIndex = this.waiters.findIndex((waiter) => {
-        failure = hidppErrorForRequest(report, waiter.featureIndex, waiter.functionId);
+        failure = hidppErrorForRequest(report, waiter.featureIndex, waiter.functionId, waiter.functionByte & 0x0f);
         return failure !== null;
       });
       if (failedIndex >= 0) {
@@ -564,9 +563,12 @@ export class LogitechHidppClient {
     }
   };
 
+  private softwareId = 0;
+
   private readonly waiters: Array<{
     featureIndex: number;
     functionId: number;
+    functionByte: number;
     resolve: (report: Uint8Array) => void;
     reject: (reason: Error) => void;
   }> = [];
@@ -3103,7 +3105,7 @@ export class LogitechHidppClient {
       return (this.dpiFeatureResolved = { index: extended.index, legacy: false });
     }
     const legacy = await this.getFeature(FEATURE.adjustableDpi);
-    return (this.dpiFeatureResolved = { index: legacy.index, legacy: true });
+    return { index: legacy.index, legacy: true };
   }
 
   /** Prefer extended report rate (0x8061); fall back to legacy Report Rate (0x8060). */
@@ -3681,16 +3683,17 @@ export class LogitechHidppClient {
       throw new Error("This WebHID client only sends short, read-only HID++ requests.");
     }
 
+    const functionByte = this.nextFunctionByte(functionId);
     const report = new Uint8Array([
       this.deviceIndex,
       featureIndex,
-      withSoftwareId(functionId),
+      functionByte,
       parameters[0] ?? 0,
       parameters[1] ?? 0,
       parameters[2] ?? 0,
     ]);
     if (this.receiver) return this.requestReceiver(SHORT_REPORT_ID, report, options.timeoutMs);
-    const response = this.waitForResponse(featureIndex, functionId, options.timeoutMs);
+    const response = this.waitForResponse(featureIndex, functionId, functionByte, options.timeoutMs);
     // Keep the timeout rejection observed even when sendReport itself fails
     // (for example, when a browser selected a protected mouse collection).
     // The original sendReport error is then shown by the control panel.
@@ -3711,10 +3714,10 @@ export class LogitechHidppClient {
     const report = new Uint8Array(19);
     report[0] = this.deviceIndex;
     report[1] = featureIndex;
-    report[2] = withSoftwareId(functionId);
+    report[2] = this.nextFunctionByte(functionId);
     report.set(parameters, 3);
     if (this.receiver) return this.requestReceiver(LONG_REPORT_ID, report, timeoutMs);
-    const response = this.waitForResponse(featureIndex, functionId, timeoutMs);
+    const response = this.waitForResponse(featureIndex, functionId, report[2], timeoutMs);
     void response.catch(() => undefined);
     await this.reportDevice.sendReport(LONG_REPORT_ID, report);
     return await response;
@@ -3733,9 +3736,15 @@ export class LogitechHidppClient {
     }
   }
 
+  private nextFunctionByte(functionId: number): number {
+    this.softwareId = (this.softwareId % 15) + 1;
+    return (functionId & 0xf0) | this.softwareId;
+  }
+
   private waitForResponse(
     featureIndex: number,
     functionId: number,
+    functionByte: number,
     timeoutMs = REQUEST_TIMEOUT_MS,
   ): Promise<Uint8Array> {
     return new Promise<Uint8Array>((resolve, reject) => {
@@ -3754,6 +3763,7 @@ export class LogitechHidppClient {
       this.waiters.push({
         featureIndex,
         functionId,
+        functionByte,
         resolve: (report) => {
           window.clearTimeout(timeout);
           resolve(report);

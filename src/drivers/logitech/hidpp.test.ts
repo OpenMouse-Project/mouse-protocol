@@ -300,6 +300,8 @@ class FakeHidDevice {
     this.probed.push({ reportId, data: request });
     const reply = this.onRequest(request);
     if (reply) {
+      const at = reply[1] === 0x8f || reply[1] === 0xff ? 3 : 2;
+      if ((reply[at]! & 0xf0) === (request[2]! & 0xf0)) reply[at] = request[2]!;
       queueMicrotask(() => {
         this.listeners.get("inputreport")?.({
           reportId,
@@ -371,7 +373,7 @@ test("extended DPI writes zero for unsupported Y axes", async () => {
 test("HID++ rejections identify the feature and function that failed", async () => {
   const { client, device } = harness(LIGHTSPEED_RECEIVER, { 1: "mouse" });
   await resolveIndex(client);
-  device.onRequest = (request) => request[1] === 0x07 && request[2] === withSoftwareId(0x60)
+  device.onRequest = (request) => request[1] === 0x07 && (request[2]! & 0xf0) === 0x60
     ? new Uint8Array([request[0], 0xff, request[1], request[2], 0x02, 0, 0])
     : null;
   const driver = client as unknown as {
@@ -382,6 +384,24 @@ test("HID++ rejections identify the feature and function that failed", async () 
     driver.requestLong(0x07, 0x60, [0, 6, 64, 0, 0, 0]),
     /invalid argument.*feature 0x07, function 0x60/,
   );
+});
+
+test("a late reply from an earlier request cannot answer a new one with the same feature and function", async () => {
+  const { client, device } = harness(LIGHTSPEED_RECEIVER, { 1: "mouse" });
+  await resolveIndex(client);
+  const listeners = (device as unknown as { listeners: Map<string, (event: unknown) => void> }).listeners;
+  const deliver = (bytes: Uint8Array) => listeners.get("inputreport")?.({ reportId: 0x10, data: new DataView(bytes.buffer) });
+  let previous: number | null = null;
+  device.onRequest = (request) => {
+    if (request[1] !== 0x00) return null;
+    if (previous !== null) deliver(new Uint8Array([request[0]!, 0x00, previous, 0x09, 0x00, 0x00, 0x00]));
+    previous = request[2]!;
+    return new Uint8Array([request[0]!, 0x00, request[2]!, 0x22, 0x00, 0x00, 0x00]);
+  };
+  const driver = client as unknown as { request(featureIndex: number, functionId: number, ...parameters: number[]): Promise<Uint8Array> };
+  await driver.request(0x00, 0x00, 0x22, 0x02);
+  const reply = await driver.request(0x00, 0x00, 0x22, 0x02);
+  assert.equal(reply[3], 0x22);
 });
 
 /**
