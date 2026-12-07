@@ -1,14 +1,24 @@
 /**
- * Dareu A950 PRO Mg (TM271F) Jm-family configuration codec.
+ * Dareu Jm-family configuration codec: A950 PRO Mg (TM271F) and A950 Wing
+ * (TM275D).
  *
  * Framing is derived from Dareu's Jm WebHID panel (`jmdevice.v_1.3.24.js`).
  * The vendor id, command collection, and report-8 size below were measured
- * from the TM265 receiver; clients must still require that exact shape.
+ * from the TM265 and TM275DG receivers; clients must still require that exact
+ * shape.
  */
 
 export const DAREU_DIRECT_PRODUCT_ID = 0x1117;
 export const DAREU_RECEIVER_PRODUCT_ID = 0x1114;
-export const DAREU_PRODUCT_IDS = [DAREU_DIRECT_PRODUCT_ID, DAREU_RECEIVER_PRODUCT_ID] as const;
+export const DAREU_A950_WING_PRODUCT_ID = 0x1196;
+/** TM275DG 8K receiver. Dareu pairs it with several mice, see `pairing`. */
+export const DAREU_A950_WING_RECEIVER_PRODUCT_ID = 0x1154;
+export const DAREU_PRODUCT_IDS = [
+  DAREU_DIRECT_PRODUCT_ID,
+  DAREU_RECEIVER_PRODUCT_ID,
+  DAREU_A950_WING_PRODUCT_ID,
+  DAREU_A950_WING_RECEIVER_PRODUCT_ID,
+] as const;
 
 /** Captured from the connected TM265 receiver's USB and HID descriptors. */
 export const DAREU_VENDOR_ID = 0x260d;
@@ -19,25 +29,13 @@ export const DAREU_RECEIVER_USAGE = 0x00;
 export const DAREU_COMMAND_USAGE_PAGE = 0xff02;
 export const DAREU_COMMAND_USAGE = 0x02;
 
-export interface DareuProduct {
-  model: string;
-  name: string;
-  transport: "wired" | "receiver";
-  /** True only for a transport exercised against the retail A950 PRO Mg. */
-  verified: boolean;
-}
-
-export const DAREU_PRODUCTS: ReadonlyMap<number, DareuProduct> = new Map([
-  [DAREU_DIRECT_PRODUCT_ID, { model: "TM271F", name: "A950 PRO Mg", transport: "wired", verified: false }],
-  [DAREU_RECEIVER_PRODUCT_ID, { model: "TM265Dongle", name: "2.4G Receiver", transport: "receiver", verified: true }],
-]);
-
 export const DAREU_REPORT_ID = 0x08;
 export const DAREU_REPORT_SIZE = 16;
 export const DAREU_MAX_BUFFER_CHUNK = 10;
 export const DAREU_MAX_BUFFER_ADDRESS = 0xffff;
 
 export const DAREU_DPI_MIN = 100;
+/** A950 PRO Mg limit; other models carry their own in `DareuMouseModel`. */
 export const DAREU_DPI_MAX = 26000;
 export const DAREU_DPI_STEP = 50;
 export const DAREU_DEFAULT_DPI_STAGES = [400, 800, 1600, 3200, 6400] as const;
@@ -48,8 +46,76 @@ export const DAREU_PROFILE_COUNT = 4;
 
 export const DAREU_WIRED_POLLING_RATES = [125, 250, 500, 1000] as const;
 export const DAREU_WIRELESS_POLLING_RATES = [125, 250, 500, 1000, 2000, 4000] as const;
+/** The A950 Wing reaches 8 kHz over USB and through its 8K receiver. */
+export const DAREU_A950_WING_POLLING_RATES = [125, 250, 500, 1000, 2000, 4000, 8000] as const;
 /** Dareu's supplied energy page exposes these mouse and DPI-LED sleep values. */
 export const DAREU_SLEEP_TIMEOUT_SECONDS = [60, 180, 300, 600, 1200, 1800, 2400, 0] as const;
+
+/** Per-model limits from Dareu's product files (`products/<pid>/<pid>.json`). */
+export interface DareuMouseModel {
+  name: string;
+  dpiMax: number;
+  wiredPollingRates: readonly number[];
+  wirelessPollingRates: readonly number[];
+  /** Physical buttons, the leading entries of `DAREU_BUTTONS`. */
+  buttonCount: number;
+  hasDpiLed: boolean;
+  /**
+   * Target byte of the profile-switch command. The A950 Wing refuses `0x81`
+   * through its receiver (status 1) and switches with `0x01`.
+   */
+  profileTarget: number;
+}
+
+const A950_PRO_MG: DareuMouseModel = {
+  name: "A950 PRO Mg",
+  dpiMax: DAREU_DPI_MAX,
+  wiredPollingRates: DAREU_WIRED_POLLING_RATES,
+  wirelessPollingRates: DAREU_WIRELESS_POLLING_RATES,
+  buttonCount: 6,
+  hasDpiLed: true,
+  profileTarget: 0x81,
+};
+
+const A950_WING: DareuMouseModel = {
+  name: "A950 Wing",
+  dpiMax: 30000,
+  wiredPollingRates: DAREU_A950_WING_POLLING_RATES,
+  wirelessPollingRates: DAREU_A950_WING_POLLING_RATES,
+  buttonCount: 5,
+  hasDpiLed: false,
+  profileTarget: 0x01,
+};
+
+export interface DareuProduct {
+  model: string;
+  name: string;
+  transport: "wired" | "receiver";
+  /** True only for a transport exercised against the retail mouse. */
+  verified: boolean;
+  /** The mouse this product ID configures; for a receiver, the paired mouse. */
+  mouse: DareuMouseModel;
+  /**
+   * Device-info identity the paired mouse must report. Set for receivers
+   * that Dareu ships with more than one mouse, so another model on the same
+   * receiver is not configured with this model's limits.
+   */
+  pairing?: { cid: number; mid: number };
+}
+
+export const DAREU_PRODUCTS: ReadonlyMap<number, DareuProduct> = new Map<number, DareuProduct>([
+  [DAREU_DIRECT_PRODUCT_ID, { model: "TM271F", name: "A950 PRO Mg", transport: "wired", verified: false, mouse: A950_PRO_MG }],
+  [DAREU_RECEIVER_PRODUCT_ID, { model: "TM265Dongle", name: "2.4G Receiver", transport: "receiver", verified: true, mouse: A950_PRO_MG }],
+  [DAREU_A950_WING_PRODUCT_ID, { model: "TM275D", name: "A950 Wing", transport: "wired", verified: false, mouse: A950_WING }],
+  [DAREU_A950_WING_RECEIVER_PRODUCT_ID, {
+    model: "TM275DGDongle",
+    name: "2.4G 8K Receiver",
+    transport: "receiver",
+    verified: true,
+    mouse: A950_WING,
+    pairing: { cid: 10, mid: 13 },
+  }],
+]);
 
 const POLLING_RATE_IDS = new Map<number, number>([
   [125, 8],
@@ -58,9 +124,11 @@ const POLLING_RATE_IDS = new Map<number, number>([
   [1000, 1],
   [2000, 16],
   [4000, 32],
+  [8000, 64],
 ]);
 
 const COMMAND = {
+  GET_DEVICE_INFO: 1,
   CHECK_ACTIVE: 3,
   GET_BATTERY: 4,
   WRITE_BUFFER: 7,
@@ -165,6 +233,24 @@ export function dareuHasValidMemoryChecksum(bytes: Uint8Array): boolean {
   return bytes.length >= 2 && bytes[bytes.length - 1] === dareuChecksum(bytes);
 }
 
+/**
+ * Ask which mouse is behind this channel. The vendor panel fills the four
+ * nonce bytes at random; an all-zero nonce is answered the same way.
+ */
+export function dareuGetDeviceInfoRequest(): Uint8Array {
+  const full = frame(COMMAND.GET_DEVICE_INFO);
+  full[5] = 8;
+  return sealFrame(full);
+}
+
+/** CID/MID pair the vendor panel uses to pick the paired mouse's product. */
+export function dareuDecodeDeviceInfo(reply: Uint8Array): { cid: number; mid: number } | null {
+  if (reply.length !== DAREU_REPORT_SIZE || reply[0] !== COMMAND.GET_DEVICE_INFO || reply[1] !== 0 || reply[4] !== 8) {
+    return null;
+  }
+  return { cid: reply[9]!, mid: reply[10]! };
+}
+
 /** 16-byte body for report ID 8; callers pass this to `sendReport(8, body)`. */
 export function dareuCheckActiveRequest(): Uint8Array {
   return sealFrame(frame(COMMAND.CHECK_ACTIVE));
@@ -180,13 +266,16 @@ export function dareuGetActiveProfileRequest(): Uint8Array {
   return sealFrame(frame(COMMAND.GET_ACTIVE_PROFILE));
 }
 
-/** Switch the active JmMouse profile using the mouse (0x81) target. */
-export function dareuSetActiveProfileRequest(profile: number): Uint8Array {
+/**
+ * Switch the active JmMouse profile. `target` defaults to the mouse (0x81)
+ * target; models that need another one name it in `DareuMouseModel`.
+ */
+export function dareuSetActiveProfileRequest(profile: number, target = 0x81): Uint8Array {
   if (!Number.isInteger(profile) || profile < 1 || profile > DAREU_PROFILE_COUNT) {
     throw new RangeError(`Dareu profile must be between 1 and ${DAREU_PROFILE_COUNT}.`);
   }
   const full = frame(COMMAND.SET_ACTIVE_PROFILE);
-  full[5] = 0x81;
+  full[5] = target;
   full[6] = profile - 1;
   return sealFrame(full);
 }
@@ -229,9 +318,13 @@ export function dareuDecodeActiveProfile(reply: Uint8Array): number | null {
     : null;
 }
 
-/** Decode the exact two-byte big-endian version reported by Jm firmware. */
+/**
+ * Decode the exact two-byte big-endian version reported by Jm firmware. A
+ * non-zero status byte means the command was refused: the TM275DG receiver
+ * answers its own firmware query (29) that way, with no version bytes.
+ */
 export function dareuDecodeFirmwareVersion(reply: Uint8Array, command: 18 | 29): number | null {
-  if (reply.length !== DAREU_REPORT_SIZE || reply[0] !== command) return null;
+  if (reply.length !== DAREU_REPORT_SIZE || reply[0] !== command || reply[1] !== 0) return null;
   return (reply[5]! << 8) | reply[6]!;
 }
 
@@ -288,37 +381,48 @@ export function dareuWriteBufferRequests(address: number, data: Uint8Array): Uin
   return requests;
 }
 
-export function dareuIsValidDpi(dpi: number): boolean {
+/** `maxDpi` is the model's limit; it defaults to the A950 PRO Mg's. */
+export function dareuIsValidDpi(dpi: number, maxDpi: number = DAREU_DPI_MAX): boolean {
   return Number.isInteger(dpi)
     && dpi >= DAREU_DPI_MIN
-    && dpi <= DAREU_DPI_MAX
+    && dpi <= maxDpi
     && (dpi - DAREU_DPI_MIN) % DAREU_DPI_STEP === 0;
 }
 
 /** Convert a UI DPI value to the legacy Jm sensor-map identifier. */
-export function dareuDpiId(dpi: number): number | null {
-  if (!dareuIsValidDpi(dpi)) return null;
+export function dareuDpiId(dpi: number, maxDpi: number = DAREU_DPI_MAX): number | null {
+  if (!dareuIsValidDpi(dpi, maxDpi)) return null;
   const index = dpi / DAREU_DPI_STEP - 1;
   return index < 256 ? index : index < 512 ? (index - 256) | 0x4400 : (index - 512) | 0x8800;
 }
 
 /** Convert a legacy Jm sensor-map identifier to its exact UI DPI value. */
-export function dareuDpiFromId(id: number): number | null {
+export function dareuDpiFromId(id: number, maxDpi: number = DAREU_DPI_MAX): number | null {
   if (!Number.isInteger(id) || id < 0 || id > 0xffff) return null;
   const high = id >> 8;
   const index = high === 0 ? id : high === 0x44 ? 256 + (id & 0xff) : high === 0x88 ? 512 + (id & 0xff) : -1;
   const dpi = DAREU_DPI_STEP * (index + 1);
-  return dareuIsValidDpi(dpi) ? dpi : null;
+  return dareuIsValidDpi(dpi, maxDpi) ? dpi : null;
 }
 
-export function dareuPollingRateId(hz: number, transport: "wired" | "receiver"): number | null {
+/** A transport name selects the A950 PRO Mg's rates; a list is used as given. */
+export type DareuPollingRates = "wired" | "receiver" | readonly number[];
+
+function pollingRates(supported: DareuPollingRates): readonly number[] {
+  return supported === "wired" ? DAREU_WIRED_POLLING_RATES
+    : supported === "receiver" ? DAREU_WIRELESS_POLLING_RATES
+    : supported;
+}
+
+export function dareuPollingRateId(hz: number, supported: DareuPollingRates): number | null {
   const id = POLLING_RATE_IDS.get(hz);
-  return id !== undefined && (transport === "receiver" || hz <= 1000) ? id : null;
+  return id !== undefined && pollingRates(supported).includes(hz) ? id : null;
 }
 
-export function dareuPollingRateHz(id: number, transport: "wired" | "receiver"): number | null {
+export function dareuPollingRateHz(id: number, supported: DareuPollingRates): number | null {
+  const rates = pollingRates(supported);
   for (const [hz, candidate] of POLLING_RATE_IDS) {
-    if (candidate === id && (transport === "receiver" || hz <= 1000)) return hz;
+    if (candidate === id && rates.includes(hz)) return hz;
   }
   return null;
 }

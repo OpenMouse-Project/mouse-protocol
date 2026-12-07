@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  DAREU_A950_WING_PRODUCT_ID,
+  DAREU_A950_WING_RECEIVER_PRODUCT_ID,
   DAREU_DIRECT_PRODUCT_ID,
   DAREU_MAX_BUFFER_CHUNK,
   DAREU_PRODUCTS,
@@ -11,6 +13,7 @@ import {
   dareuChecksum,
   dareuDecodeButtonAssignment,
   dareuDecodeBattery,
+  dareuDecodeDeviceInfo,
   dareuDecodeDpiLedState,
   dareuDecodeFirmwareVersion,
   dareuDecodeActiveProfile,
@@ -21,6 +24,7 @@ import {
   dareuEncodeDpiLedBrightness,
   dareuGetBatteryRequest,
   dareuGetActiveProfileRequest,
+  dareuGetDeviceInfoRequest,
   dareuGetMouseFirmwareRequest,
   dareuGetReceiverFirmwareRequest,
   dareuIsValidDpi,
@@ -40,6 +44,52 @@ test("Dareu catalog keeps direct mouse and receiver distinct", () => {
   assert.equal(DAREU_RECEIVER_PRODUCT_ID, 0x1114);
   assert.equal(DAREU_PRODUCTS.get(DAREU_RECEIVER_PRODUCT_ID)?.verified, true);
   assert.equal(DAREU_PRODUCTS.get(DAREU_DIRECT_PRODUCT_ID)?.verified, false);
+});
+
+test("Dareu catalog carries the A950 Wing limits and its receiver pairing", () => {
+  const wired = DAREU_PRODUCTS.get(DAREU_A950_WING_PRODUCT_ID);
+  const receiver = DAREU_PRODUCTS.get(DAREU_A950_WING_RECEIVER_PRODUCT_ID);
+  assert.deepEqual([DAREU_A950_WING_PRODUCT_ID, DAREU_A950_WING_RECEIVER_PRODUCT_ID], [0x1196, 0x1154]);
+  assert.equal(wired?.verified, false);
+  assert.equal(receiver?.verified, true);
+  assert.deepEqual(receiver?.pairing, { cid: 10, mid: 13 });
+  assert.equal(receiver?.mouse, wired?.mouse);
+  assert.equal(wired?.mouse.dpiMax, 30000);
+  assert.equal(DAREU_PRODUCTS.get(DAREU_RECEIVER_PRODUCT_ID)?.pairing, undefined);
+
+  // 8 kHz and 30,000 DPI exist for the Wing only.
+  const rates = wired!.mouse.wirelessPollingRates;
+  assert.equal(dareuPollingRateId(8000, rates), 64);
+  assert.equal(dareuPollingRateHz(64, rates), 8000);
+  assert.equal(dareuPollingRateId(8000, "receiver"), null);
+  assert.equal(dareuPollingRateHz(64, "receiver"), null);
+  assert.equal(dareuIsValidDpi(30000), false);
+  assert.equal(dareuIsValidDpi(30000, 30000), true);
+  assert.equal(dareuDpiId(30000, 30000), 0x8857);
+  assert.equal(dareuDpiFromId(0x8857, 30000), 30000);
+  assert.equal(dareuDpiFromId(0x8857), null);
+});
+
+test("Dareu device info and refused replies decode as captured from the TM275DG receiver", () => {
+  const request = dareuGetDeviceInfoRequest();
+  assert.deepEqual([request[0], request[4], request[15]], [1, 8, 68]);
+
+  // Replies captured from a retail A950 Wing on its 8K receiver.
+  const info = Uint8Array.from([0x01, 0x00, 0x00, 0x00, 0x08, 0x0a, 0x0d, 0x00, 0x00, 0x0a, 0x0d, 0x05, 0x00, 0x00, 0x00, 0x11]);
+  assert.equal(dareuMatchesReply(request, info), true);
+  assert.deepEqual(dareuDecodeDeviceInfo(info), { cid: 10, mid: 13 });
+  assert.equal(dareuDecodeDeviceInfo(info.slice(0, 15)), null);
+  const refusedInfo = Uint8Array.from(info);
+  refusedInfo[1] = 1;
+  assert.equal(dareuDecodeDeviceInfo(refusedInfo), null);
+
+  const mouseFirmware = Uint8Array.from([0x12, 0x00, 0x00, 0x00, 0x02, 0x02, 0x18, 0, 0, 0, 0, 0, 0, 0, 0, 0x1f]);
+  const receiverFirmware = Uint8Array.from([0x1d, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x2f]);
+  assert.equal(dareuDecodeFirmwareVersion(mouseFirmware, 18), 0x0218);
+  assert.equal(dareuDecodeFirmwareVersion(receiverFirmware, 29), null);
+
+  assert.equal(dareuSetActiveProfileRequest(3)[4], 0x81);
+  assert.equal(dareuSetActiveProfileRequest(3, 0x01)[4], 0x01);
 });
 
 test("Dareu Jm frames include report ID 8 in their checksum", () => {

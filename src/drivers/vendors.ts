@@ -325,7 +325,7 @@ export const MCHOSE_A5_HID_FILTERS: HIDDeviceFilter[] = [
   })),
 ];
 
-/** Exact PID and report-8 command collection measured on the TM265 receiver. */
+/** Exact PIDs and the report-8 command collection measured on the TM265 and TM275DG receivers. */
 export const DAREU_HID_FILTERS: HIDDeviceFilter[] = [...DAREU_PRODUCT_IDS].map((productId) => ({
   vendorId: DAREU_VENDOR_ID,
   productId,
