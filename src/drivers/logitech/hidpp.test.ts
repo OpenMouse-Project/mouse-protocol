@@ -653,6 +653,32 @@ test("HITS press depth events reach listeners and stop after unsubscribing", asy
   assert.deepEqual(seen, [[4, 0], [0, 10]]);
 });
 
+test("onboard DPI button events report the new stage and ignore replies to our own 0x8100 requests", async () => {
+  const { client } = onboardMemoryMouse();
+  await resolveIndex(client);
+  const internals = client as unknown as {
+    getFeature(id: number): Promise<unknown>;
+    deviceIndex: number;
+    onInputReport(event: { reportId: number; data: DataView }): void;
+  };
+  const push = (feature: number, fn: number, stage: number) => {
+    const report = new Uint8Array([internals.deviceIndex, feature, fn, stage, ...new Array(16).fill(0)]);
+    internals.onInputReport({ reportId: 0x11, data: new DataView(report.buffer) });
+  };
+  const seen: number[] = [];
+  const stop = client.onDpiStageChange((stage) => seen.push(stage));
+  push(0x21, 0x10, 1); // 0x8100 index not resolved yet: ignored
+  await internals.getFeature(0x8100);
+  push(0x21, 0x10, 2); // as captured on a G402: 11 ff <index> 10 02
+  push(0x21, 0x10, 3);
+  push(0x21, 0x11, 0); // a setMode reply carries our software id: not an event
+  push(0x21, 0x00, 1); // event 0 is not the DPI stage
+  push(0x05, 0x10, 1); // another feature
+  stop();
+  push(0x21, 0x10, 1);
+  assert.deepEqual(seen, [2, 3]);
+});
+
 test("HITS press stream start replays G HUB's captured arm sequence, stop clears the enable byte", async () => {
   const { client } = analogButtonsMouse();
   await resolveIndex(client);

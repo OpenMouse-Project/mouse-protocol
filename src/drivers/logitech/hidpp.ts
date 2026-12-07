@@ -517,6 +517,8 @@ export class LogitechHidppClient {
   private reprogControlsFeatureIndex: number | null = null;
   private readonly divertedButtonsListeners = new Set<(controlIds: number[]) => void>();
   private readonly divertedRawXyListeners = new Set<(delta: { dx: number; dy: number }) => void>();
+  private onboardProfilesFeatureIndex: number | null = null;
+  private readonly dpiStageListeners = new Set<(stage: number) => void>();
   private supportedPollingRatesCache: number[] | null = null;
   private livePollingRateHz: number | null = null;
   /** Discovered by resolveDeviceIndex; null until the mouse has answered. */
@@ -595,6 +597,10 @@ export class LogitechHidppClient {
         const delta = decodeDivertedRawXyEvent(report.slice(3));
         if (delta) this.divertedRawXyListeners.forEach((listener) => listener(delta));
       }
+    }
+    // 0x8100 event 1 (function nibble 1, software id 0): the mouse's own DPI button moved to another stage.
+    if (report[0] === this.deviceIndex && report[1] === this.onboardProfilesFeatureIndex && report[2] === 0x10) {
+      this.dpiStageListeners.forEach((listener) => listener(report[3] ?? 0));
     }
     const matchingIndex = this.waiters.findIndex(
       (waiter) => report[0] === this.deviceIndex
@@ -1477,6 +1483,20 @@ export class LogitechHidppClient {
   onButtonChange(listener: (buttons: number) => void): () => void {
     this.buttonChangeListeners.add(listener);
     return () => this.buttonChangeListeners.delete(listener);
+  }
+
+  /**
+   * DPI stage index the mouse switched to with its own DPI button, pushed by
+   * 0x8100 as event 1 while it runs from onboard memory. Captured on a wired
+   * G402 (046d:c07e): `11 ff <0x8100 index> 10 <stage> 00...`, one report per
+   * press, nothing requested. In Host mode (G HUB running) the mouse sends a
+   * button press instead and G HUB sets the DPI itself, so this stays silent.
+   * Fires once the 0x8100 index is known (any status read resolves it).
+   * Returns the unsubscribe.
+   */
+  onDpiStageChange(listener: (stage: number) => void): () => void {
+    this.dpiStageListeners.add(listener);
+    return () => this.dpiStageListeners.delete(listener);
   }
 
   /**
@@ -3708,6 +3728,7 @@ export class LogitechHidppClient {
     const feature = { index: reply[3] ?? 0, version: reply[6] ?? 0 };
     if (featureId === FEATURE.extendedReportRate) this.reportRateFeatureIndex = feature.index;
     if (featureId === FEATURE.analogButtons && feature.index) this.analogButtonsFeatureIndex = feature.index;
+    if (featureId === FEATURE.onboardProfiles && feature.index) this.onboardProfilesFeatureIndex = feature.index;
     return feature;
   }
 
