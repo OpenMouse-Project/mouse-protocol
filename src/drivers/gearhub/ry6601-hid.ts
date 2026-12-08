@@ -595,9 +595,9 @@ export class GearHubRy6601HidClient {
         keyMatrix = null;
       }
 
-      const activeIndexValid = dpi.activeIndex < dpi.stages.length;
+      let activeSlotVerified = dpi.activeIndex < dpi.stages.length;
       let visibleStages = dpi.stages;
-      let visibleActiveIndex = activeIndexValid ? dpi.activeIndex : 0;
+      let visibleActiveIndex = activeSlotVerified ? dpi.activeIndex : 0;
       if (profile.dpiStageCountIsCapacity) {
         const enabledIndices = dpi.stages
           .map((stage, index) => (stage.x !== 0 || stage.y !== 0 ? index : -1))
@@ -605,8 +605,13 @@ export class GearHubRy6601HidClient {
         if (enabledIndices.length > 0) {
           this.visibleDpiSlots = enabledIndices;
           visibleStages = enabledIndices.map((index) => dpi.stages[index]);
-          const mappedActive = activeIndexValid ? enabledIndices.indexOf(dpi.activeIndex) : -1;
-          visibleActiveIndex = mappedActive >= 0 ? mappedActive : 0;
+          const mappedActive = activeSlotVerified ? enabledIndices.indexOf(dpi.activeIndex) : -1;
+          if (mappedActive >= 0) {
+            visibleActiveIndex = mappedActive;
+          } else {
+            visibleActiveIndex = 0;
+            activeSlotVerified = false;
+          }
         } else {
           this.visibleDpiSlots = null;
         }
@@ -638,7 +643,7 @@ export class GearHubRy6601HidClient {
         ui: {
           family: "gearhub",
           settingsReady: this.resolvedProfile !== null,
-          valuesVerified: allParams.pollingRateHz !== null && activeIndexValid,
+          valuesVerified: allParams.pollingRateHz !== null && activeSlotVerified,
           hideMotionSync: !profile.supportsMotionSync,
           defaultDisplayName: displayName,
           sleepNote: "Applies the same standby timeout to both 2.4 GHz and Bluetooth.",

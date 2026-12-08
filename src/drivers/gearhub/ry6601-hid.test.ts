@@ -953,6 +953,20 @@ describe("GearHubRy6601HidClient Bluetooth (3151:503C)", () => {
     // Genuine wire activeIndex 0 still passes verification.
     state.ignoreWriteCmds = undefined;
     assert.equal(await client.setActiveDpiStage(0), 0);
+
+    // Hidden active wire slot (slot 1 is disabled=0x0 while only slot 0 is enabled) must not mark valuesVerified true.
+    const hiddenActive = fromHex(CAPTURE.wired.replies.dpi);
+    hiddenActive[2] = 1;
+    const { device: hiddenDev } = createFakeRy6601Device({ transport: "direct", state: { dpi: hiddenActive } });
+    const hiddenStatus = await new GearHubRy6601HidClient(hiddenDev).readStatus();
+    assert.equal(hiddenStatus.activeDpiStage, 0);
+    assert.equal(hiddenStatus.ui?.valuesVerified, false);
+
+    // Genuine enabled active slot 0 remains verified.
+    const { device: okDev } = createFakeRy6601Device({ transport: "direct" });
+    const okStatus = await new GearHubRy6601HidClient(okDev).readStatus();
+    assert.equal(okStatus.activeDpiStage, 0);
+    assert.equal(okStatus.ui?.valuesVerified, true);
   });
 
   it("marks valuesVerified false when polling rate code is unrecognized and keeps true for code 1", async () => {
