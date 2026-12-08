@@ -1,6 +1,7 @@
 import type { MouseStatus } from "../mouse-types.ts";
 import { AulaSc380ProHidClient } from "../aula/hid.ts";
 import { LeobogGm3HidClient } from "../leobog/hid.ts";
+import { RoyalKludgeM30HidClient } from "./royal-kludge-m30-hid.ts";
 import {
   SC380_PRO_RECEIVER_ID,
   SC380_PRO_REPORT_ID,
@@ -12,11 +13,12 @@ import {
 const READ_SIGNATURE = 0x05;
 const SIGNATURE_LENGTH = 6;
 const SIGNATURE_PREFIX = [0x04, 0, 0, 0, 0];
-/** Last signature byte per model (docs/aula-sc380-pro.md, docs/leobog-gm3.md). */
+/** Last signature byte per model (see the AULA, LEOBOG and M30 hardware notes). */
 const AULA_SC380_PRO = 0x2e;
 const LEOBOG_GM3 = 0x22;
+const ROYAL_KLUDGE_M30 = 0x26;
 
-type Inner = AulaSc380ProHidClient | LeobogGm3HidClient;
+type Inner = AulaSc380ProHidClient | LeobogGm3HidClient | RoyalKludgeM30HidClient;
 
 /**
  * Controls copied onto this client once the mouse is named, so OpenMouse,
@@ -34,7 +36,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * The SinoWealth 520-byte report-9 family behind `258a:0136` (cable) and
- * `258a:0138` (2.4 GHz receiver): the AULA SC380 Pro and the LEOBOG GM3 share
+ * `258a:0138` (2.4 GHz receiver): the AULA SC380 Pro, LEOBOG GM3 and Royal Kludge M30 share
  * both USB ids, the `0xFF02:0x02` collection and the frame format. Only the
  * model signature tells them apart, so this client reads it before anything
  * else and hands every call to that model's client. A mouse it does not know
@@ -44,6 +46,7 @@ export class Sinowealth520HidClient {
   readonly device: HIDDevice;
   private inner: Inner | null = null;
   private naming: Promise<Inner> | null = null;
+  private identifiedBrand: string | null = null;
 
   constructor(device: HIDDevice) {
     this.device = device;
@@ -60,6 +63,10 @@ export class Sinowealth520HidClient {
 
   getDpiOptions(): number[] {
     return this.inner?.getDpiOptions() ?? [];
+  }
+
+  deviceBrand(): string {
+    return this.identifiedBrand ?? "SinoWealth";
   }
 
   async open(): Promise<void> {
@@ -100,8 +107,13 @@ export class Sinowealth520HidClient {
         throw new Error("The AULA SC380 Pro is supported through its 2.4 GHz receiver only; nothing was changed.");
       }
       inner = new AulaSc380ProHidClient(this.device);
+      this.identifiedBrand = "AULA";
     } else if (model === LEOBOG_GM3) {
       inner = new LeobogGm3HidClient(this.device);
+      this.identifiedBrand = "LEOBOG";
+    } else if (model === ROYAL_KLUDGE_M30) {
+      inner = new RoyalKludgeM30HidClient(this.device);
+      this.identifiedBrand = "Royal Kludge";
     } else {
       throw new Error(`This SinoWealth mouse reported model 0x${(model ?? 0).toString(16)}, which OpenMouse does not know; nothing was changed.`);
     }
