@@ -472,3 +472,27 @@ test("connect reads Standard only; Hypershift arrives over the next two refreshe
   assert.deepEqual(second.razerHypershiftMappings, EXPECTED_HYPERSHIFT);
   assert.equal(reads(), 41);
 });
+
+test("controls that keep failing do not starve another failed control of retries", async () => {
+  // Three controls never answer; side 12 fails once. Each refresh retries three,
+  // so side 12 is only reached if the repeat failures move behind it.
+  const failReads = new Map([[0x03, 1000], [0x02, 1000], [0x09, 1000], [0x4b, 1]]);
+  const { client } = fakeNaga({ failReads });
+  let status = await client.readStatus();
+  for (let refresh = 0; refresh < 3 && status.razerButtonMappings?.side12 === undefined; refresh += 1) {
+    status = await client.readStatus();
+  }
+  assert.equal(status.razerButtonMappings?.side12, "Meta+`");
+});
+
+test("a write waits out a read pass started by another waiting reader", async () => {
+  // The first pass leaves three controls unread. A second reader waiting on it
+  // starts the retry pass before the write runs; that pass must not read the
+  // old action and store it after the write is confirmed.
+  const { client } = fakeNaga({ failReads: new Map([[0x03, 1], [0x02, 1], [0x09, 1]]) });
+  const first = client.readButtonMappings();
+  const second = client.readButtonMappings();
+  const write = client.setButtonMapping("scrollClick", "Mute");
+  await Promise.all([first, second, write]);
+  assert.equal((await client.readButtonMappings())?.scrollClick, "Mute");
+});

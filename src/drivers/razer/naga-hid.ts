@@ -152,6 +152,9 @@ export class RazerNagaHidClient extends RazerHidClient {
           next.mappings[control] = label;
           next.unread.delete(control);
         } else {
+          // To the back of the queue, so controls that keep failing cannot
+          // take every retry batch from ones that failed only once.
+          next.unread.delete(control);
           next.unread.add(control);
         }
       }
@@ -201,8 +204,10 @@ export class RazerNagaHidClient extends RazerHidClient {
    * mouse kept rather than what was asked for.
    */
   private async writeConfirmed(control: RazerButtonControl, layer: number, command: RazerCommand, label: string): Promise<void> {
-    const pending = this.reads.get(layer);
-    if (pending) await pending;
+    // Every pass, not just the one running now: a reader waiting on the same
+    // pass can start the next one first, and that pass must not read this
+    // control before the write and store the old value after it.
+    for (let pending = this.reads.get(layer); pending; pending = this.reads.get(layer)) await pending;
     try {
       await this.request(command);
     } catch (error) {

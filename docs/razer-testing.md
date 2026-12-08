@@ -348,8 +348,8 @@ middle click (`0x01`–`0x03`), wheel up/down (`0x09`/`0x0a`), top buttons
 **Layer reads are honoured.** Unlike the Viper Mini, a Hypershift read returns
 that layer's own record (the side grid read `1`…`=` on Hypershift and the
 Synapse assignments on Standard). **The echoed layer byte is not:** it reports
-whichever layer was written last, so replies are matched on control only and a
-write is confirmed by its action bytes.
+whichever layer was written last, so replies are matched on profile and
+control only, and a write is confirmed by its action bytes.
 
 **Both transaction ids work for the write.** F13 written under `0x10` and F16
 under `0x1f` each played from side button 12, so the shared write command,
