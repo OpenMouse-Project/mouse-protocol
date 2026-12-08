@@ -1,16 +1,18 @@
 import type { MouseLighting, MouseStatus } from "../mouse-types.ts";
 import {
-  KMART_COMMAND, KMART_DPI_STAGE_COUNT, KMART_M802_BUTTON_ACTIONS, KMART_M802_BUTTON_NAMES,
-  KMART_M802_DEBOUNCE_OPTIONS, KMART_M802_DEFAULT_BUTTONS, KMART_M802_DEFAULT_DPI_COLORS,
+  KMART_COMMAND, KMART_DPI_STAGE_COUNT, KMART_IN9_BUTTON_ACTIONS, KMART_IN9_DEFAULT_DPI_COLORS,
+  KMART_IN9_DEFAULT_SLEEP_MINUTES, KMART_IN9_DEFAULT_STAGES, KMART_IN9_LIGHTING_MODES, KMART_M802_BUTTON_ACTIONS,
+  KMART_M802_BUTTON_NAMES, KMART_M802_DEBOUNCE_OPTIONS, KMART_M802_DEFAULT_BUTTONS, KMART_M802_DEFAULT_DPI_COLORS,
   KMART_M802_LIFT_OFF_LEVELS, KMART_M802_LIGHTING_BRIGHTNESS_LEVELS, KMART_M802_LIGHTING_MODES,
-  KMART_M802_LIGHTING_SPEEDS, KMART_M802_SLEEP_OPTIONS, KMART_MODEL_DELUX_M800_PRO, KMART_PMW3325_DPI_VALUES,
-  KMART_POLLING_RATES, KMART_PRODUCT_IDS, KMART_RECEIVER_PRODUCT_ID, KMART_REPORT_ID,
+  KMART_M802_LIGHTING_SPEEDS, KMART_M802_SLEEP_OPTIONS, KMART_MODEL_DELUX_M800_PRO, KMART_MODEL_INPHIC_IN9,
+  KMART_PMW3325_DPI_VALUES, KMART_POLLING_RATES, KMART_PRODUCT_IDS, KMART_RECEIVER_PRODUCT_ID, KMART_REPORT_ID,
   KMART_SENSOR_PMW3325, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID, KMART_WIRED_PRODUCT_ID,
   kmartButtonMappingData, kmartDebounceData, kmartDecodeStatus, kmartDpiColorsData, kmartDpiStagesData,
-  kmartDpiValuesForSensor, kmartLiftOffData, kmartLightingData, kmartM802ButtonActionCode, kmartMacroChunks,
-  kmartParseHexColor, kmartPayload, kmartPollingInterval, kmartRequest, kmartSleepData,
-  type KmartLiftOffLevel, type KmartLightingMode, type KmartM802ButtonName, type KmartM802MacroEvent,
-  type KmartStatus,
+  kmartDpiValuesForSensor, kmartIn9ButtonActionCode, kmartIn9LightingData, kmartLiftOffData, kmartLightingData,
+  kmartM802ButtonActionCode, kmartMacroChunks, kmartMotionWakeData, kmartParseHexColor, kmartPayload,
+  kmartPollingInterval, kmartRequest, kmartSleepData,
+  type KmartIn9LightingMode, type KmartLiftOffLevel, type KmartLightingMode, type KmartM802ButtonName,
+  type KmartM802MacroEvent, type KmartStatus,
 } from "@openmouse/protocol/kmart";
 
 const PRODUCT_IDS = new Set<number>(KMART_PRODUCT_IDS);
@@ -27,6 +29,8 @@ const M802_DEFAULT_LIFT_OFF: KmartLiftOffLevel = "High";
 const M802_DEFAULT_DEBOUNCE_MS = 12;
 const M802_DEFAULT_SLEEP_SECONDS = 360;
 const M802_LIGHTING_COLOR_MODES: readonly KmartLightingMode[] = ["Static", "Breathing single"];
+const IN9_DEFAULT_POLLING_HZ = 500;
+const IN9_LIGHTING_COLOR_MODES: readonly KmartIn9LightingMode[] = ["Static"];
 
 function hasControlCollection(collections: readonly HIDCollectionInfo[]): boolean {
   return collections.some((collection) =>
@@ -41,11 +45,11 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * Feature-report client for XCTECH 0x248a:0x5b2e/0x5b2f gaming mice:
  * - Kmart 43499755 (model tag "M361*", sensor 0x25 PMW3325)
  * - Delux M800 Pro (model tag "M802", sensor 0x70 PAW3370/M802)
+ * - INPHIC IN9 (model signature "M9094", sensor 0x25 PMW3325)
  *
- * Both models share the USB IDs, receiver product string, and 32-byte
- * report-0x0c framing, so the client reads the status reply's model tag first
- * and exposes M802-only controls (DPI stage editor, LOD, debounce, sleep) only
- * after confirming an M802 device.
+ * All three models share the USB IDs, receiver product string, and 32-byte
+ * report-0x0c framing, so the client reads the status reply's model signature
+ * first and attaches model-specific controls only after confirming the device.
  */
 export class KmartHidClient {
   readonly device: HIDDevice;
@@ -56,8 +60,9 @@ export class KmartHidClient {
   private stagesWritten = false;
   /** True after a DPI write failed confirmation, so neither old nor new stages can be trusted. */
   private stagesUncertain = false;
-  private detectedBrand: "Kmart" | "Delux" = "Kmart";
+  private detectedBrand: "Kmart" | "Delux" | "INPHIC" = "Kmart";
   private isM802 = false;
+  private isIn9 = false;
   private sensor = KMART_SENSOR_PMW3325;
   private lastPollingRateHz: number | null = null;
   private lastLiftOffDistance: KmartLiftOffLevel | null = null;
@@ -73,8 +78,14 @@ export class KmartHidClient {
     brightness: 100,
     speed: 2,
   };
+  private in9LightingState: { mode: KmartIn9LightingMode | null; color: string; brightness: number; speed: number } = {
+    mode: null,
+    color: "#ff00ff",
+    brightness: 50,
+    speed: 2,
+  };
 
-  /** M802-only controls attached once `M802` is confirmed on the wire. */
+  /** Model-specific controls attached once M802 or M9094 is confirmed on the wire. */
   getDebounceOptions?: () => readonly number[];
   getSleepOptions?: () => number[];
   getButtonOptions?: () => string[];
@@ -90,6 +101,8 @@ export class KmartHidClient {
   setButtonMapping?: (button: string, action: string) => Promise<string>;
   resetButtonMappings?: () => Promise<void>;
   setM802Macro?: (slot: number, events: readonly KmartM802MacroEvent[]) => Promise<void>;
+  setMotionWake?: (enabled: boolean) => Promise<boolean>;
+  setLightsOffWhileMoving?: (enabled: boolean) => Promise<boolean>;
   setLighting?: (
     lighting: Pick<MouseLighting, "mode"> & Partial<Pick<MouseLighting, "zone" | "color" | "brightness" | "speed">>,
   ) => Promise<MouseLighting>;
@@ -103,7 +116,7 @@ export class KmartHidClient {
       && (device.collections.length === 0 || hasControlCollection(device.collections));
   }
 
-  deviceBrand(): "Kmart" | "Delux" { return this.detectedBrand; }
+  deviceBrand(): "Kmart" | "Delux" | "INPHIC" { return this.detectedBrand; }
 
   get pollIntervalMs(): number { return 30_000; }
 
@@ -132,6 +145,9 @@ export class KmartHidClient {
 
       if (this.isM802) {
         return this.buildM802Status(status, receiver, asleep);
+      }
+      if (this.isIn9) {
+        return this.buildIn9Status(status, receiver, asleep);
       }
 
       // MouseStatus has no unknown polling rate on Kmart, so fail rather than invent 125 Hz.
@@ -202,8 +218,10 @@ export class KmartHidClient {
       this.applyModelIdentity(before);
       await this.write(KMART_COMMAND.pollingInterval, [interval]);
       const confirmed = await this.queryStatus();
-      if (this.isM802) {
-        if (!confirmed.linked) throw new Error("Delux M800 Pro disconnected while setting polling rate.");
+      if (this.isM802 || this.isIn9) {
+        if (!confirmed.linked) {
+          throw new Error(`${this.isIn9 ? "INPHIC IN9" : "Delux M800 Pro"} disconnected while setting polling rate.`);
+        }
         this.lastPollingRateHz = rate;
         return rate;
       }
@@ -277,6 +295,68 @@ export class KmartHidClient {
     };
   }
 
+  private buildIn9Status(status: KmartStatus, receiver: boolean, asleep: boolean): MouseStatus {
+    const enabled = this.clampedStageCount(status);
+    const stage = Math.min(status.activeStage, enabled - 1);
+    const dpiValues = kmartDpiValuesForSensor(status.sensor);
+    const defaultStages = KMART_IN9_DEFAULT_STAGES.slice(0, enabled);
+    const note = !receiver
+      ? "Changes over the USB cable are not verified yet; connect through the 2.4 GHz receiver to change settings."
+      : asleep
+        ? "The mouse is asleep. Move it to change settings."
+        : !dpiValues
+          ? "This sensor has no verified DPI table, so only polling rate, lighting, and buttons can be changed."
+          : this.stagesUncertain
+            ? "A previous DPI-stage write could not be confirmed, so the current DPI stages are unknown until you set them again."
+            : this.stagesWritten
+              ? "The INPHIC IN9 cannot report its stored DPI, polling rate, lighting, or button map back; values shown follow what OpenMouse last wrote."
+              : `The INPHIC IN9 cannot report its stored settings back. The first DPI edit writes ${enabled} stages seeded from ${defaultStages.join(", ")} DPI.`;
+    return {
+      brand: "INPHIC",
+      name: "INPHIC IN9",
+      batteryPercent: status.batteryPercent,
+      batteryState: status.chargeState === 1 ? "Charging" : status.chargeState === 2 ? "Full" : "Discharging",
+      dpi: this.stagesUncertain ? 0 : this.stages[stage]!,
+      ...(this.stagesUncertain ? {} : { dpiStages: this.stages.slice(0, enabled) }),
+      activeDpiStage: stage,
+      dpiStageColors: this.dpiColors.slice(0, enabled),
+      pollingRateHz: status.pollingRateHz ?? this.lastPollingRateHz ?? IN9_DEFAULT_POLLING_HZ,
+      supportedPollingRates: this.getSupportedPollingRates(),
+      activeProfile: null,
+      connectionType: receiver ? "Wireless" : "Wired",
+      connectionDetail: receiver ? (status.linked ? "2.4 GHz receiver" : "2.4 GHz receiver (mouse asleep)") : "USB",
+      liftOffDistance: null,
+      buttonMappings: { ...this.buttonMappings },
+      buttonOptions: KMART_IN9_BUTTON_ACTIONS.map((entry) => entry.label),
+      defaultButtonMappings: { ...KMART_M802_DEFAULT_BUTTONS },
+      lighting: this.buildIn9Lighting(),
+      firmware: [status.firmwareTag],
+      ui: {
+        family: "inphic-in9",
+        valuesVerified: false,
+        hideUnsupportedPollingRates: true,
+        hideProcessingCard: true,
+        hideSignalCard: true,
+        hideSleepCard: true,
+        hideAdvancedLighting: true,
+        defaultDisplayName: "INPHIC IN9",
+        settingsReady: receiver && !asleep,
+        pollingNote: "The INPHIC IN9 cannot report its current polling rate; the value shown is the last one written by OpenMouse.",
+        ...(dpiValues ? {
+          dpiStageEditor: {
+            maxStages: KMART_DPI_STAGE_COUNT,
+            countEditable: true,
+            minDpi: dpiValues[0]!,
+            maxDpi: dpiValues[dpiValues.length - 1]!,
+            stepDpi: 100,
+            dpiValues: [...dpiValues],
+          },
+        } : {}),
+        ...(note ? { statusNote: note } : {}),
+      },
+    };
+  }
+
   private applyModelIdentity(status: KmartStatus): void {
     this.sensor = status.sensor;
     if (status.modelTag === KMART_MODEL_DELUX_M800_PRO && !this.isM802) {
@@ -286,6 +366,14 @@ export class KmartHidClient {
         this.stages = [...M802_DEFAULT_STAGES];
       }
       this.attachM802Controls();
+    } else if (status.firmwareTag === KMART_MODEL_INPHIC_IN9 && !this.isIn9) {
+      this.isIn9 = true;
+      this.detectedBrand = "INPHIC";
+      if (!this.stagesWritten) {
+        this.stages = [...KMART_IN9_DEFAULT_STAGES];
+      }
+      this.dpiColors = [...KMART_IN9_DEFAULT_DPI_COLORS];
+      this.attachIn9Controls();
     }
   }
 
@@ -453,6 +541,161 @@ export class KmartHidClient {
         await this.write(KMART_COMMAND.macro, data, chunk);
       }
     });
+  }
+
+  private attachIn9Controls(): void {
+    this.getButtonOptions = () => KMART_IN9_BUTTON_ACTIONS.map((entry) => entry.label);
+    this.getButtonMappings = () => ({ ...this.buttonMappings });
+    this.getDefaultButtonMappings = () => ({ ...KMART_M802_DEFAULT_BUTTONS });
+    this.setDpiStageValue = (stage: number, dpi: number) => this.run(async () => {
+      if (!Number.isInteger(stage) || stage < 0 || stage >= KMART_DPI_STAGE_COUNT) {
+        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
+      }
+      this.requireVerifiedPath();
+      const status = await this.requireLinked();
+      const dpiValues = kmartDpiValuesForSensor(status.sensor);
+      if (!dpiValues) throw new Error(`INPHIC sensor 0x${status.sensor.toString(16)} has no verified DPI table.`);
+      if (!dpiValues.includes(dpi)) throw new RangeError(`DPI ${dpi} is not supported by this mouse.`);
+      const enabled = Math.max(this.clampedStageCount(status), stage + 1);
+      const active = Math.min(status.activeStage, enabled - 1);
+      const stages = [...this.stages];
+      stages[stage] = dpi;
+      await this.writeDpiTable(stages, active, enabled, status.sensor);
+      return dpi;
+    });
+    this.setActiveDpiStage = (stage: number) => this.run(async () => {
+      if (!Number.isInteger(stage) || stage < 0 || stage >= KMART_DPI_STAGE_COUNT) {
+        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
+      }
+      this.requireVerifiedPath();
+      const status = await this.requireLinked();
+      const enabled = this.clampedStageCount(status);
+      if (stage >= enabled) throw new RangeError(`DPI stage ${stage + 1} is not enabled.`);
+      await this.writeDpiTable([...this.stages], stage, enabled, status.sensor);
+      return stage;
+    });
+    this.setDpiStageCount = (count: number) => this.run(async () => {
+      if (!Number.isInteger(count) || count < 1 || count > KMART_DPI_STAGE_COUNT) {
+        throw new RangeError(`INPHIC IN9 supports 1–${KMART_DPI_STAGE_COUNT} DPI stages.`);
+      }
+      this.requireVerifiedPath();
+      const status = await this.requireLinked();
+      const active = Math.min(status.activeStage, count - 1);
+      await this.writeDpiTable([...this.stages], active, count, status.sensor);
+      return count;
+    });
+    this.setDpiStageColor = (stage: number, color: string) => this.run(async () => {
+      if (!Number.isInteger(stage) || stage < 0 || stage >= KMART_DPI_STAGE_COUNT) {
+        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
+      }
+      kmartParseHexColor(color);
+      const normalized = color.trim().startsWith("#") ? color.trim().toLowerCase() : `#${color.trim().toLowerCase()}`;
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      const next = [...this.dpiColors];
+      next[stage] = normalized;
+      await this.write(KMART_COMMAND.dpiColors, kmartDpiColorsData(next));
+      this.dpiColors = next;
+      return normalized;
+    });
+    this.setLighting = (lighting) => this.run(async () => {
+      if (lighting.zone && lighting.zone !== "Mouse") {
+        throw new Error(`Unknown INPHIC IN9 lighting zone "${lighting.zone}".`);
+      }
+      if (!lighting.mode || !(KMART_IN9_LIGHTING_MODES as readonly string[]).includes(lighting.mode)) {
+        throw new RangeError(`Unsupported INPHIC IN9 lighting mode "${String(lighting.mode)}".`);
+      }
+      const mode = lighting.mode as KmartIn9LightingMode;
+      const selectedColor = IN9_LIGHTING_COLOR_MODES.includes(mode) ? lighting.color : null;
+      const color = selectedColor ?? this.in9LightingState.color;
+      const brightness = lighting.brightness ?? (mode === "Static" ? 100 : this.in9LightingState.brightness);
+      const speed = lighting.speed ?? this.in9LightingState.speed;
+      const data = kmartIn9LightingData({ mode, color, brightness, speed });
+      const trimmedColor = color.trim().toLowerCase();
+      const normalizedColor = trimmedColor.startsWith("#") ? trimmedColor : `#${trimmedColor}`;
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      await this.write(KMART_COMMAND.lighting, data);
+      this.in9LightingState = { mode, color: normalizedColor, brightness, speed };
+      return this.buildIn9Lighting();
+    });
+    this.setButtonMapping = (button: string, action: string) => this.run(async () => {
+      const buttonIndex = KMART_M802_BUTTON_NAMES.indexOf(button as KmartM802ButtonName);
+      if (buttonIndex < 0) throw new Error(`Unknown INPHIC IN9 button "${button}".`);
+      const targetButton = button as KmartM802ButtonName;
+      const code = kmartIn9ButtonActionCode(action);
+      if (!code) throw new Error(`Unsupported INPHIC IN9 button action "${action}".`);
+      const next = { ...this.buttonMappings, [targetButton]: action };
+      if (!Object.values(next).includes("Left click")) {
+        throw new Error("Keep Left click on at least one button, or the mouse cannot click.");
+      }
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      const hasOtherVerifiedLeftClick = [...this.verifiedLeftClickButtons].some((name) => name !== targetButton);
+      if (action !== "Left click" && !hasOtherVerifiedLeftClick) {
+        const anchor = KMART_M802_BUTTON_NAMES.find((name) => name !== targetButton && next[name] === "Left click")!;
+        const anchorIndex = KMART_M802_BUTTON_NAMES.indexOf(anchor);
+        const leftClickCode = kmartIn9ButtonActionCode("Left click")!;
+        await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(anchorIndex, leftClickCode));
+        this.buttonMappings[anchor] = "Left click";
+        this.verifiedLeftClickButtons.add(anchor);
+      }
+      this.verifiedLeftClickButtons.delete(targetButton);
+      await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(buttonIndex, code));
+      if (action === "Left click") this.verifiedLeftClickButtons.add(targetButton);
+      this.buttonMappings = next;
+      return action;
+    });
+    this.resetButtonMappings = () => this.run(async () => {
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      for (let index = 0; index < KMART_M802_BUTTON_NAMES.length; index += 1) {
+        const name = KMART_M802_BUTTON_NAMES[index]!;
+        const label = KMART_M802_DEFAULT_BUTTONS[name];
+        const code = kmartIn9ButtonActionCode(label)!;
+        this.verifiedLeftClickButtons.delete(name);
+        try {
+          await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(index, code));
+        } catch (error) {
+          if (this.buttonMappings[name] === "Left click" && label !== "Left click") {
+            this.buttonMappings[name] = label;
+          }
+          throw error;
+        }
+        this.buttonMappings[name] = label;
+        if (label === "Left click") this.verifiedLeftClickButtons.add(name);
+      }
+    });
+    this.setMotionWake = (enabled: boolean) => this.run(async () => {
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      await this.write(KMART_COMMAND.motionWakeup, kmartMotionWakeData(enabled));
+      return enabled;
+    });
+    this.setLightsOffWhileMoving = (enabled: boolean) => this.run(async () => {
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      await this.write(KMART_COMMAND.power, kmartSleepData(KMART_IN9_DEFAULT_SLEEP_MINUTES * 60, enabled));
+      return enabled;
+    });
+  }
+
+  private buildIn9Lighting(): MouseLighting {
+    return {
+      zone: "Mouse",
+      modes: [...KMART_IN9_LIGHTING_MODES],
+      mode: this.in9LightingState.mode,
+      color: this.in9LightingState.color,
+      color2: null,
+      colorModes: [...IN9_LIGHTING_COLOR_MODES],
+      dualColorModes: [],
+      reactiveModes: ["Breathing Loop", "Neon"],
+      speeds: [...KMART_M802_LIGHTING_SPEEDS],
+      speed: this.in9LightingState.speed,
+      brightness: this.in9LightingState.brightness,
+      brightnessLevels: [...KMART_M802_LIGHTING_BRIGHTNESS_LEVELS],
+      writeOnly: true,
+    };
   }
 
   private buildM802Lighting(): MouseLighting {
