@@ -152,7 +152,9 @@ export class GearHubRy6601HidClient {
   }
 
   async close(): Promise<void> {
-    if (this.device.opened) await this.device.close();
+    await this.enqueue(async () => {
+      if (this.device.opened) await this.device.close();
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -502,9 +504,45 @@ export class GearHubRy6601HidClient {
     return out;
   }
 
-  private resolveWireDpiSlot(uiIndex: number, wireCount: number, fallback: number): number {
-    const mapped = this.visibleDpiSlots ? this.visibleDpiSlots[uiIndex] : uiIndex;
-    return mapped !== undefined && mapped >= 0 && mapped < wireCount ? mapped : fallback;
+  private computeVisibleDpiSlots(
+    stages: readonly Ry6601DpiStage[],
+    profile: Ry6601Profile,
+  ): number[] {
+    if (profile.dpiStageCountIsCapacity) {
+      const enabledIndices = stages
+        .map((stage, index) => (stage.x !== 0 || stage.y !== 0 ? index : -1))
+        .filter((index) => index >= 0);
+      if (enabledIndices.length > 0) return enabledIndices;
+    }
+    return Array.from({ length: stages.length }, (_, index) => index);
+  }
+
+  private visibleSlotsFor(
+    stages: readonly Ry6601DpiStage[],
+    profile: Ry6601Profile,
+  ): number[] {
+    if (this.visibleDpiSlots !== null) return this.visibleDpiSlots;
+    const slots = this.computeVisibleDpiSlots(stages, profile);
+    this.visibleDpiSlots = profile.dpiStageCountIsCapacity ? slots : null;
+    return slots;
+  }
+
+  private requireVisibleWireSlot(
+    uiIndex: number,
+    stages: readonly Ry6601DpiStage[],
+    profile: Ry6601Profile,
+  ): number {
+    const slots = this.visibleSlotsFor(stages, profile);
+    if (!Number.isInteger(uiIndex) || uiIndex < 0 || uiIndex >= slots.length) {
+      throw new Error(
+        `RY6601 DPI stage index ${uiIndex} is out of range for ${slots.length} visible stage(s).`,
+      );
+    }
+    const wireSlot = slots[uiIndex];
+    if (wireSlot < 0 || wireSlot >= stages.length) {
+      throw new Error(`RY6601 mapped DPI wire slot ${wireSlot} is out of range.`);
+    }
+    return wireSlot;
   }
 
   async readStatus(): Promise<MouseStatus> {
@@ -557,8 +595,9 @@ export class GearHubRy6601HidClient {
         keyMatrix = null;
       }
 
+      const activeIndexValid = dpi.activeIndex < dpi.stages.length;
       let visibleStages = dpi.stages;
-      let visibleActiveIndex = dpi.activeIndex;
+      let visibleActiveIndex = activeIndexValid ? dpi.activeIndex : 0;
       if (profile.dpiStageCountIsCapacity) {
         const enabledIndices = dpi.stages
           .map((stage, index) => (stage.x !== 0 || stage.y !== 0 ? index : -1))
@@ -566,7 +605,7 @@ export class GearHubRy6601HidClient {
         if (enabledIndices.length > 0) {
           this.visibleDpiSlots = enabledIndices;
           visibleStages = enabledIndices.map((index) => dpi.stages[index]);
-          const mappedActive = enabledIndices.indexOf(dpi.activeIndex);
+          const mappedActive = activeIndexValid ? enabledIndices.indexOf(dpi.activeIndex) : -1;
           visibleActiveIndex = mappedActive >= 0 ? mappedActive : 0;
         } else {
           this.visibleDpiSlots = null;
@@ -599,7 +638,7 @@ export class GearHubRy6601HidClient {
         ui: {
           family: "gearhub",
           settingsReady: this.resolvedProfile !== null,
-          valuesVerified: true,
+          valuesVerified: allParams.pollingRateHz !== null && activeIndexValid,
           hideMotionSync: !profile.supportsMotionSync,
           defaultDisplayName: displayName,
           sleepNote: "Applies the same standby timeout to both 2.4 GHz and Bluetooth.",
@@ -684,8 +723,26 @@ export class GearHubRy6601HidClient {
       this.requireVerifiedProfile();
       const frame24g = encodeRy6601SetSleep24g(seconds);
       const frameBt = encodeRy6601SetSleepBt(seconds);
-      await this.writeFrameLocked(frame24g);
-      await this.writeFrameLocked(frameBt);
+      try {
+        await this.writeFrameLocked(frame24g);
+        await this.writeFrameLocked(frameBt);
+      } catch (writeError) {
+        const reason = writeError instanceof Error ? writeError.message : String(writeError);
+        let readback: Ry6601AllParams;
+        try {
+          readback = await this.getAllParamsLocked();
+        } catch {
+          throw new Error(
+            `RY6601 sleep timeout write (${seconds} s) failed (${reason}); current 2.4 GHz and Bluetooth timer state is unknown.`,
+          );
+        }
+        if (readback.sleep24gSeconds !== readback.sleepBtSeconds) {
+          throw new Error(
+            `RY6601 sleep timeout write (${seconds} s) partially applied (${reason}; read back 2.4G=${readback.sleep24gSeconds} s, BT=${readback.sleepBtSeconds} s).`,
+          );
+        }
+        throw writeError;
+      }
       const readback = await this.getAllParamsLocked();
       if (readback.sleep24gSeconds !== seconds || readback.sleepBtSeconds !== seconds) {
         throw new Error(
@@ -720,8 +777,7 @@ export class GearHubRy6601HidClient {
     });
   }
 
-  private async setDpiForStageLocked(x: number, y: number, wireIndex: number): Promise<number> {
-    const profile = this.requireVerifiedProfile();
+  private validateDpiPair(x: number, y: number, profile: Ry6601Profile): void {
     const { minDpi, maxDpi, dpiStep } = profile;
     if (
       ![x, y].every(
@@ -734,8 +790,23 @@ export class GearHubRy6601HidClient {
     ) {
       throw new Error(`RY6601 DPI must be ${minDpi}..${maxDpi} in ${dpiStep} DPI steps.`);
     }
-    const { stages, activeIndex } = await this.getDpiLocked(this.currentProfile);
-    const target = wireIndex >= 0 && wireIndex < stages.length ? wireIndex : activeIndex;
+  }
+
+  private async writeDpiSlotLocked(
+    x: number,
+    y: number,
+    stages: readonly Ry6601DpiStage[],
+    activeIndex: number,
+    target: number,
+  ): Promise<number> {
+    if (activeIndex >= stages.length) {
+      throw new Error(
+        `RY6601 GET_DPI reported invalid active stage ${activeIndex} for ${stages.length} slots.`,
+      );
+    }
+    if (!Number.isInteger(target) || target < 0 || target >= stages.length) {
+      throw new Error(`RY6601 DPI wire slot ${target} is out of range for ${stages.length} slots.`);
+    }
     const updated = stages.map((stage, i) => (i === target ? { ...stage, x, y } : stage));
     await this.writeFrameLocked(encodeRy6601SetDpi(this.currentProfile, activeIndex, updated));
     const readback = await this.getDpiLocked(this.currentProfile);
@@ -748,36 +819,44 @@ export class GearHubRy6601HidClient {
     return x;
   }
 
+  private async setVisibleDpiStageLocked(x: number, y: number, uiIndex: number): Promise<number> {
+    const profile = this.requireVerifiedProfile();
+    this.validateDpiPair(x, y, profile);
+    const { stages, activeIndex } = await this.getDpiLocked(this.currentProfile);
+    const target = this.requireVisibleWireSlot(uiIndex, stages, profile);
+    return this.writeDpiSlotLocked(x, y, stages, activeIndex, target);
+  }
+
   async setDpiForStage(x: number, y: number, index: number): Promise<number> {
-    return this.enqueue(() => {
-      const target = this.visibleDpiSlots ? (this.visibleDpiSlots[index] ?? index) : index;
-      return this.setDpiForStageLocked(x, y, target);
-    });
+    return this.enqueue(() => this.setVisibleDpiStageLocked(x, y, index));
   }
 
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    return this.enqueue(() => {
-      const target = this.visibleDpiSlots ? (this.visibleDpiSlots[stage] ?? stage) : stage;
-      return this.setDpiForStageLocked(dpi, dpi, target);
-    });
+    return this.enqueue(() => this.setVisibleDpiStageLocked(dpi, dpi, stage));
   }
 
   async setDpi(dpi: number, dpiY = dpi): Promise<number> {
     return this.enqueue(async () => {
-      this.requireVerifiedProfile();
-      const { activeIndex } = await this.getDpiLocked(this.currentProfile);
-      return this.setDpiForStageLocked(dpi, dpiY, activeIndex);
+      const profile = this.requireVerifiedProfile();
+      this.validateDpiPair(dpi, dpiY, profile);
+      const { stages, activeIndex } = await this.getDpiLocked(this.currentProfile);
+      return this.writeDpiSlotLocked(dpi, dpiY, stages, activeIndex, activeIndex);
     });
   }
 
   async setDpiStageColor(index: number, color: string): Promise<string> {
     return this.enqueue(async () => {
-      this.requireVerifiedProfile();
+      const profile = this.requireVerifiedProfile();
       const match = /^#?([0-9a-f]{6})$/i.exec(color);
       if (!match) throw new Error(`Invalid DPI stage colour "${color}".`);
       const rgb = Number.parseInt(match[1], 16) & 0xffffff;
       const { stages, activeIndex } = await this.getDpiLocked(this.currentProfile);
-      const target = this.resolveWireDpiSlot(index, stages.length, activeIndex);
+      if (activeIndex >= stages.length) {
+        throw new Error(
+          `RY6601 GET_DPI reported invalid active stage ${activeIndex} for ${stages.length} slots.`,
+        );
+      }
+      const target = this.requireVisibleWireSlot(index, stages, profile);
       const updated = stages.map((stage, i) => (i === target ? { ...stage, rgb } : stage));
       await this.writeFrameLocked(encodeRy6601SetDpi(this.currentProfile, activeIndex, updated));
       const readback = await this.getDpiLocked(this.currentProfile);
@@ -790,12 +869,14 @@ export class GearHubRy6601HidClient {
 
   async setActiveDpiStage(index: number): Promise<number> {
     return this.enqueue(async () => {
-      this.requireVerifiedProfile();
+      const profile = this.requireVerifiedProfile();
+      if (!Number.isInteger(index)) {
+        throw new Error(`RY6601 active DPI stage index must be an integer (got ${index}).`);
+      }
       const { stages } = await this.getDpiLocked(this.currentProfile);
-      const clampedUi = this.visibleDpiSlots
-        ? Math.max(0, Math.min(index, this.visibleDpiSlots.length - 1))
-        : Math.max(0, Math.min(index, stages.length - 1));
-      const target = this.resolveWireDpiSlot(clampedUi, stages.length, stages.length - 1);
+      const slots = this.visibleSlotsFor(stages, profile);
+      const clampedUi = Math.max(0, Math.min(index, slots.length - 1));
+      const target = slots[clampedUi];
       await this.writeFrameLocked(encodeRy6601SetDpi(this.currentProfile, target, stages));
       const readback = await this.getDpiLocked(this.currentProfile);
       if (readback.activeIndex !== target) {
@@ -816,6 +897,11 @@ export class GearHubRy6601HidClient {
         );
       }
       const { stages, activeIndex } = await this.getDpiLocked(this.currentProfile);
+      if (activeIndex >= stages.length) {
+        throw new Error(
+          `RY6601 GET_DPI reported invalid active stage ${activeIndex} for ${stages.length} slots.`,
+        );
+      }
       const enabledIndices = stages
         .map((stage, index) => (stage.x !== 0 || stage.y !== 0 ? index : -1))
         .filter((index) => index >= 0);
@@ -830,6 +916,7 @@ export class GearHubRy6601HidClient {
         }
         return { x: 0, y: 0, rgb: stage.rgb };
       });
+      this.visibleDpiSlots = null;
       await this.writeFrameLocked(encodeRy6601SetDpi(this.currentProfile, nextActive, updated));
       const readback = await this.getDpiLocked(this.currentProfile);
       const readbackEnabled = readback.stages.filter((stage) => stage.x !== 0 || stage.y !== 0).length;

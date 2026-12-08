@@ -52,7 +52,8 @@ checklist.
 | Fantech | `@openmouse/protocol/fantech` |
 | Finalmouse | `@openmouse/protocol/finalmouse` |
 | G-Wolves | `@openmouse/protocol/gwolves` |
-| GearHub (AJAZZ / Attack Shark / Lingbao / XINMENG) | `@openmouse/protocol/gearhub` |
+| GearHub (AJAZZ / Attack Shark / Lingbao) | `@openmouse/protocol/gearhub` |
+| GearHub RY6601 (XINMENG M3) | `@openmouse/protocol/gearhub/ry6601` |
 | Glorious | `@openmouse/protocol/glorious` |
 | Glorious classic (Model O/D, Series One Pro) | `@openmouse/protocol/glorious-classic` |
 | Glorious Model I (original, wired) | `@openmouse/protocol/glorious-model-i` |

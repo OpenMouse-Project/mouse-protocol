@@ -122,6 +122,11 @@ describe("RY6601 codec", () => {
     const emptyDpi = new Uint8Array(64);
     emptyDpi[0] = RY6601_CMD.GET_DPI;
     assert.throws(() => parseRy6601Dpi(emptyDpi), /no DPI stages/);
+
+    // Out-of-range activeIndex must be preserved raw (not coerced to 0).
+    const badActive = fromHex(CAPTURE.wired.replies.dpi);
+    badActive[2] = 8;
+    assert.equal(parseRy6601Dpi(badActive).activeIndex, 8);
   });
 
   it("encodes validated setting writes and rejects out-of-range inputs", () => {
@@ -139,6 +144,8 @@ describe("RY6601 codec", () => {
     assert.throws(() => encodeRy6601SetDebounce(RY6601_DEBOUNCE_MIN_MS - 1), /between/);
     assert.throws(() => encodeRy6601SetDebounce(RY6601_DEBOUNCE_MAX_MS + 1), /between/);
     assert.throws(() => encodeRy6601SetDebounce(2.5), /between/);
+    assert.throws(() => encodeRy6601SetDebounce(256, 1, 300), /between 1 and 255/);
+    assert.throws(() => encodeRy6601SetDebounce(-1, -5, 10), /between 0 and 10/);
 
     const s24 = encodeRy6601SetSleep24g(300);
     assert.equal(s24[0], RY6601_CMD.SET_SLEEP_24G);

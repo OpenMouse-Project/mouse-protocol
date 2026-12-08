@@ -304,7 +304,7 @@ export function parseRy6601Dpi(reply: Uint8Array): {
   }
   const count = Math.min(reply[3], GEARHUB_MAX_DPI_STAGES);
   if (count === 0) throw new Error("RY6601 GET_DPI reported no DPI stages.");
-  const activeIndex = reply[2] >= count ? 0 : reply[2];
+  const activeIndex = reply[2];
   const stages: Ry6601DpiStage[] = [];
   for (let i = 0; i < count; i++) {
     stages.push({
@@ -335,8 +335,10 @@ export function encodeRy6601SetDebounce(
   minMs = RY6601_DEBOUNCE_MIN_MS,
   maxMs = RY6601_DEBOUNCE_MAX_MS,
 ): Uint8Array<ArrayBuffer> {
-  if (!Number.isInteger(ms) || ms < minMs || ms > maxMs) {
-    throw new Error(`RY6601 debounce must be an integer between ${minMs} and ${maxMs} ms.`);
+  const lower = Math.max(0, minMs);
+  const upper = Math.min(0xff, maxMs);
+  if (!Number.isInteger(ms) || ms < lower || ms > upper) {
+    throw new Error(`RY6601 debounce must be an integer between ${lower} and ${upper} ms.`);
   }
   return encodeRy6601Command([RY6601_CMD.SET_DEBOUNCE, ms]);
 }

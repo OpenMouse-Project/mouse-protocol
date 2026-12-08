@@ -860,4 +860,152 @@ describe("GearHubRy6601HidClient Bluetooth (3151:503C)", () => {
     await assert.rejects(() => client.setDpi(1600), /verified device id/);
     assert.equal(listeners.size, 0);
   });
+
+  it("invalidates visibleDpiSlots when setDpiStageCount readback fails and rebuilds from the live table", async () => {
+    const dpi = fromHex(CAPTURE.wired.replies.dpi);
+    // Start with only wire slot 1 enabled (slot 0 disabled = 0x0, slot 1 = 1600x1600).
+    dpi[8] = 0;
+    dpi[9] = 0;
+    dpi[24] = 0;
+    dpi[25] = 0;
+    dpi[10] = 1600 & 0xff;
+    dpi[11] = (1600 >> 8) & 0xff;
+    dpi[26] = 1600 & 0xff;
+    dpi[27] = (1600 >> 8) & 0xff;
+    dpi[2] = 1;
+
+    const { device, state } = createFakeRy6601Device({ transport: "direct", state: { dpi } });
+    const client = new GearHubRy6601HidClient(device);
+    const status = await client.readStatus();
+    assert.deepEqual(status.dpiStages, [1600]);
+    assert.equal(status.activeDpiStage, 0);
+
+    // Fail the confirmation GET_DPI right after SET_DPI applies to the mouse.
+    const origReceive = device.receiveFeatureReport.bind(device);
+    let failNextRead = false;
+    const origSend = device.sendFeatureReport.bind(device);
+    device.sendFeatureReport = async (reportId: number, data: BufferSource) => {
+      const bytes = new Uint8Array(
+        ArrayBuffer.isView(data) ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data,
+      );
+      await origSend(reportId, data);
+      if (bytes[0] === RY6601_CMD.SET_DPI) failNextRead = true;
+    };
+    device.receiveFeatureReport = async (reportId: number) => {
+      if (failNextRead) {
+        failNextRead = false;
+        throw new Error("Transient readback failure");
+      }
+      return origReceive(reportId);
+    };
+
+    await assert.rejects(() => client.setDpiStageCount(1), /Transient readback failure/);
+
+    // Restore normal reads; next edit on visible index 0 must edit wire slot 0 (not stale slot 1).
+    device.sendFeatureReport = origSend;
+    device.receiveFeatureReport = origReceive;
+
+    assert.equal(await client.setDpiForStage(1200, 1200, 0), 1200);
+    // Slot 0 = 1200, slot 1 stays disabled (0).
+    assert.equal(state.dpi[8] | (state.dpi[9] << 8), 1200);
+    assert.equal(state.dpi[10] | (state.dpi[11] << 8), 0);
+  });
+
+  it("rejects invalid/hidden/fractional visible DPI stage indices and fractional active stages without writing", async () => {
+    const { device, sent } = createFakeRy6601Device({ transport: "direct" });
+    const client = new GearHubRy6601HidClient(device);
+    const status = await client.readStatus();
+    assert.equal(status.dpiStages?.length, 1);
+
+    const beforeCount = sent.length;
+    for (const badIndex of [1, 99, -1, 0.5, Number.NaN]) {
+      await assert.rejects(() => client.setDpiForStage(1200, 1600, badIndex), /out of range/);
+      await assert.rejects(() => client.setDpiStageValue(badIndex, 1200), /out of range/);
+      await assert.rejects(() => client.setDpiStageColor(badIndex, "#00ff00"), /out of range/);
+    }
+    for (const badActive of [0.5, Number.NaN]) {
+      await assert.rejects(() => client.setActiveDpiStage(badActive), /must be an integer/);
+    }
+    // No SET_DPI frame was ever transmitted for any invalid index.
+    const setDpiSent = sent.slice(beforeCount).filter((frame) => frame[0] === RY6601_CMD.SET_DPI);
+    assert.equal(setDpiSent.length, 0);
+  });
+
+  it("rejects out-of-range GET_DPI activeIndex in writes/verification while falling back unverified in readStatus", async () => {
+    const dpi = fromHex(CAPTURE.wired.replies.dpi);
+    dpi[2] = 8; // out-of-range for count=8
+    const { device, state } = createFakeRy6601Device({ transport: "direct", state: { dpi } });
+    const client = new GearHubRy6601HidClient(device);
+
+    const status = await client.readStatus();
+    assert.equal(status.activeDpiStage, 0);
+    assert.equal(status.ui?.valuesVerified, false);
+
+    await assert.rejects(() => client.setDpi(1600), /invalid active stage 8/);
+    await assert.rejects(() => client.setDpiForStage(1600, 1600, 0), /invalid active stage 8/);
+    await assert.rejects(() => client.setDpiStageColor(0, "#00ff00"), /invalid active stage 8/);
+    await assert.rejects(() => client.setDpiStageCount(2), /invalid active stage 8/);
+
+    // If SET_DPI is ignored so readback still reports activeIndex 8, setActiveDpiStage(0) must reject.
+    state.ignoreWriteCmds = new Set([RY6601_CMD.SET_DPI]);
+    await assert.rejects(() => client.setActiveDpiStage(0), /read back 8/);
+
+    // Genuine wire activeIndex 0 still passes verification.
+    state.ignoreWriteCmds = undefined;
+    assert.equal(await client.setActiveDpiStage(0), 0);
+  });
+
+  it("marks valuesVerified false when polling rate code is unrecognized and keeps true for code 1", async () => {
+    const unknownRate = fromHex(CAPTURE.wired.replies.allParams);
+    unknownRate[RY6601_PARAM.REPORT_RATE] = 0;
+    const { device } = createFakeRy6601Device({ transport: "direct", state: { allParams: unknownRate } });
+    const status = await new GearHubRy6601HidClient(device).readStatus();
+    assert.equal(status.pollingRateHz, 1000);
+    assert.equal(status.ui?.valuesVerified, false);
+
+    const { device: validDev } = createFakeRy6601Device({ transport: "direct" });
+    const validStatus = await new GearHubRy6601HidClient(validDev).readStatus();
+    assert.equal(validStatus.pollingRateHz, 1000);
+    assert.equal(validStatus.ui?.valuesVerified, true);
+  });
+
+  it("serializes close() behind an in-flight readStatus() so the device stays closed", async () => {
+    const { device } = createFakeRy6601Device({ transport: "direct" });
+    const client = new GearHubRy6601HidClient(device);
+
+    const statusPromise = client.readStatus();
+    const closePromise = client.close();
+    const [status] = await Promise.all([statusPromise, closePromise]);
+    assert.equal(status.dpi, 800);
+    assert.equal(device.opened, false);
+  });
+
+  it("reports partial and unknown outcomes when setSleepTimeout fails mid-pair", async () => {
+    const { device, state } = createFakeRy6601Device({ transport: "direct" });
+    const client = new GearHubRy6601HidClient(device);
+    await client.readStatus();
+
+    const origSend = device.sendFeatureReport.bind(device);
+    device.sendFeatureReport = async (reportId: number, data: BufferSource) => {
+      const bytes = new Uint8Array(
+        ArrayBuffer.isView(data) ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data,
+      );
+      if (bytes[0] === RY6601_CMD.SET_SLEEP_BT) {
+        throw new Error("BT timer write failed");
+      }
+      await origSend(reportId, data);
+    };
+
+    await assert.rejects(() => client.setSleepTimeout(300), /partially applied.*2\.4G=300 s, BT=30 s/);
+    assert.equal(state.allParams[RY6601_PARAM.SLEEP_24G] | (state.allParams[RY6601_PARAM.SLEEP_24G + 1] << 8), 300);
+
+    // If readback also fails after a timer write error, report unknown state.
+    const origReceive = device.receiveFeatureReport.bind(device);
+    device.receiveFeatureReport = async () => {
+      throw new Error("Readback disconnected");
+    };
+    await assert.rejects(() => client.setSleepTimeout(600), /timer state is unknown/);
+    device.sendFeatureReport = origSend;
+    device.receiveFeatureReport = origReceive;
+  });
 });
