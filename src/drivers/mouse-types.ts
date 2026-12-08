@@ -543,7 +543,10 @@ export interface MouseStatus {
    * names. Undefined on a model that has not been confirmed to support the
    * class `0x02` write at all. A control whose reply the driver cannot decode
    * (a keyboard shortcut, Hypershift data, an index nothing here knows) is
-   * omitted rather than guessed at.
+   * omitted rather than guessed at. The Naga V2 HyperSpeed's client keys this
+   * by its own controls (`razerButtonControls`), reports keys by
+   * `razerKeyLabel`, and shows a record it cannot name as
+   * "Unrecognised action (…)" rather than omitting the control.
    */
   razerButtonMappings?: Record<string, string>;
   /**
@@ -553,15 +556,21 @@ export interface MouseStatus {
    */
   razerButtonOptions?: string[];
   /**
-   * What this session has written to the Hypershift layer, keyed like
-   * `razerButtonMappings`. It is deliberately not a read: this firmware answers
-   * a class `0x02` read with whichever layer was written last, ignoring the
-   * layer argument, so a "read" of Hypershift returns the Standard value. Only
-   * a value written here is known.
+   * The Hypershift layer, keyed like `razerButtonMappings`. On the Viper Mini it
+   * is deliberately not a read: that firmware answers a class `0x02` read with
+   * whichever layer was written last, ignoring the layer argument, so only a
+   * value written this session is known. The Naga V2 HyperSpeed honours the
+   * layer, so its client reports a real read.
    */
   razerHypershiftMappings?: Record<string, string>;
   /** True when the driver accepts writes to the Hypershift layer. */
   razerHypershiftWritable?: boolean;
+  /**
+   * The controls this model's Buttons card lists, in order, as
+   * `RazerButtonControl` names. Absent on models whose card uses the shared
+   * Viper order.
+   */
+  razerButtonControls?: string[];
   /** Keychron Nape Pro user layer currently running on the device (1–8).
    * Matches firmware get/set. Undefined when the layer commands were not answered.
    */

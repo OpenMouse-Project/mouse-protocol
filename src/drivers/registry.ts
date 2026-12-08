@@ -38,6 +38,7 @@ import { RazerCobraHidClient } from "./razer/cobra-hid.ts";
 import { RazerHidClient } from "./razer/hid.ts";
 import { RazerViperHidClient } from "./razer/viper-hid.ts";
 import { RazerViperMiniHidClient } from "./razer/viper-mini-hid.ts";
+import { RazerNagaHidClient } from "./razer/naga-hid.ts";
 import { RazerViperV4ProHidClient } from "./razer/viper-v4-pro-hid.ts";
 import { TeevolutionHidClient } from "./teevolution/hid.ts";
 import { VgnF2HidClient } from "./vgn/hid.ts";
@@ -201,7 +202,10 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   { brand: "Ninjutso", supports: (device) => NinjutsoHidClient.isSupported(device), create: (device) => new NinjutsoHidClient(device), score: () => 7 },
   { brand: "Orbital", supports: (device) => OrbitalHidClient.isSupported(device), create: (device) => new OrbitalHidClient(device), score: () => 6 },
   { brand: "RAWM", supports: (device) => RawmHidClient.isSupported(device), create: (device) => new RawmHidClient(device), score: () => 7 },
-  { brand: "Razer", supports: (device) => RazerHidClient.isSupported(device), create: (device) => new RazerHidClient(device), score: () => 6 },
+  // The Naga V2 HyperSpeed is one of the shared client's products, with its
+  // buttons on top, so it is handed its own client here rather than claimed by
+  // a second entry the overlap check would reject.
+  { brand: "Razer", supports: (device) => RazerHidClient.isSupported(device), create: (device) => RazerNagaHidClient.isSupported(device) ? new RazerNagaHidClient(device) : new RazerHidClient(device), score: () => 6 },
   { brand: "Razer", supports: (device) => RazerCobraHidClient.isSupported(device), create: (device) => new RazerCobraHidClient(device), score: () => 6 },
   { brand: "Razer", supports: (device) => RazerViperMiniHidClient.isSupported(device), create: (device) => new RazerViperMiniHidClient(device), score: () => 6 },
   { brand: "Razer", supports: (device) => RazerViperHidClient.isSupported(device), create: (device) => new RazerViperHidClient(device), score: () => 6 },
