@@ -220,7 +220,9 @@ export class RoccatKoneXpHidClient {
     this.queue = Promise.resolve();
     this.cached = null;
     this.cachedButtons = null;
+    const previous = this.closing;
     const closing: Promise<void> = (async () => {
+      if (previous) await previous.catch(() => undefined);
       // An open still in flight would otherwise finish after this and leave the handle open.
       if (this.opening) await this.opening.catch(() => undefined);
       if (this.device.opened) await this.device.close();

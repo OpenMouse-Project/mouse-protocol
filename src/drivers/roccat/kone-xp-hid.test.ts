@@ -489,6 +489,30 @@ test("two closes in a row leave the device closed, even with a read waiting betw
   assert.equal(device.opened, false);
 });
 
+test("a read after a second close still waits for the first close to finish", async () => {
+  const { device } = fakeDevice();
+  const client = new RoccatKoneXpHidClient(device);
+  await client.readStatus();
+  let finishFirst!: () => void;
+  device.close = function () {
+    this.opened = false;
+    return new Promise<void>((resolve) => { finishFirst = resolve; });
+  };
+  let opens = 0;
+  const open = device.open.bind(device);
+  device.open = () => { opens += 1; return open(); };
+  const first = client.close();
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  const second = client.close();
+  const read = client.readStatus();
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  assert.equal(opens, 0);
+  finishFirst();
+  await Promise.all([first, second]);
+  assert.equal((await read).dpi > 0, true);
+  assert.equal(opens, 1);
+});
+
 test("a failed settings read drops the caches of the earlier read", async () => {
   const { device } = fakeDevice();
   const receive = device.receiveFeatureReport.bind(device);
