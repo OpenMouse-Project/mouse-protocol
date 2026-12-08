@@ -903,6 +903,7 @@ export class AsusHidClient {
         hideSleepCard: true,
         hideMotionSync: true,
         hideRippleControl: true,
+        hideAdvancedLighting: true,
         surfaceCalibration: model.surfaceCalibration ? true : undefined,
         powerSettings: model.powerConfig
           ? {

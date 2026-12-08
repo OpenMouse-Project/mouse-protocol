@@ -302,7 +302,7 @@ export class GloriousModelIHidClient {
    * mouse stores; all thirteen colour slots, the LED sleep timer and the
    * colour count are carried over from the stored profile.
    */
-  async setLighting(lighting: MouseLighting): Promise<void> {
+  async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
     const effect = MODE_FOR_EFFECT.find(([mode]) => mode === lighting.mode)?.[1];
     if (effect === undefined) throw new Error(`The ${NAME} has no "${lighting.mode}" lighting effect here.`);
     for (const [name, value] of [["brightness", lighting.brightness], ["speed", lighting.speed]] as const) {
@@ -311,7 +311,7 @@ export class GloriousModelIHidClient {
       }
     }
     const color = lighting.color == null ? null : parseColor(lighting.color);
-    await this.run(async () => {
+    return this.run(async () => {
       await this.open();
       const { number, report, profile } = await this.readActive();
       if (!profile.lighting) throw new Error(`The ${NAME}'s stored lighting is in a layout OpenMouse does not know, so it is left alone.`);
@@ -331,6 +331,8 @@ export class GloriousModelIHidClient {
       // The firmware stored 0 here for every effect tried, whatever count was sent.
       const count = GLORIOUS_MODEL_I_OFFSET_LIGHTING_COLOR_COUNT;
       await this.write(frame, number, report, expected, GLORIOUS_MODEL_I_LIGHTING_REGION, new Map([[count, [report[count]!, 0, frame[60]!]]]));
+      // Callers such as OpenMouse Desktop pass the result on, so return what is now stored.
+      return this.lighting({ ...profile, lighting: next })!;
     });
   }
 

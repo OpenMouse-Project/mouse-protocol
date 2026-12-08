@@ -23,6 +23,7 @@ import {
   DELUX_OEM_VENDOR_ID,
 } from "@openmouse/protocol/delux";
 import { COOLERMASTER_PRODUCT_IDS } from "@openmouse/protocol/coolermaster";
+import { BLOODY_PRODUCT_IDS } from "../bloody/index.ts";
 import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
 import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
 import {
@@ -173,6 +174,8 @@ function collectionShapes(): HIDCollectionInfo[][] {
   // Endgame Gear OT mice are claimed only on the vendor's 0xffa1:0x00a5
   // interface, whose usage is not in USAGES.
   shapes.push([collection(0xffa1, 0x00a5, { feature: [0] })]);
+  // The G3M Pro uses 63 payload bytes on report 4 on the FF1C:0092 collection.
+  shapes.push([{ ...collection(0xff1c, 0x92), inputReports: [report(4, 63)], outputReports: [report(4, 63)] }]);
   return shapes;
 }
 
@@ -215,6 +218,7 @@ function candidateProductIds(): number[] {
     // Claimed by id alone and defined outside src/drivers, so the source
     // scan below would not find it.
     DELUX_M600_PRO_WIRED_PID,
+    ...BLOODY_PRODUCT_IDS,
   ]);
   for (const filter of SUPPORTED_HID_FILTERS) {
     if (filter.productId !== undefined) ids.add(filter.productId);

@@ -48,6 +48,8 @@ export const KMART_COMMAND = {
 
 /** 4-character model identifier returned in status bytes 7–10 by the Delux M800 Pro. */
 export const KMART_MODEL_DELUX_M800_PRO = "M802";
+/** 5-character model signature returned in status bytes 7–11 by the INPHIC IN9. */
+export const KMART_MODEL_INPHIC_IN9 = "M9094";
 
 /** Sensor codes the configurator recognises in status byte 14. */
 export const KMART_SENSOR_PMW3325 = 0x25;
@@ -101,6 +103,42 @@ export const KMART_M802_DEFAULT_DPI_COLORS: readonly string[] = [
   "#ffff00",
   "#ff00ff",
   "#00ffff",
+];
+
+/** Default DPI stages observed in the INPHIC IN9 (M9094) configurator. */
+export const KMART_IN9_DEFAULT_STAGES: readonly number[] = [800, 1600, 2400, 3200, 6400, 10000];
+/** Default DPI stage indicator colours observed on the INPHIC IN9 (M9094). */
+export const KMART_IN9_DEFAULT_DPI_COLORS: readonly string[] = [
+  "#ff0000",
+  "#0000ff",
+  "#00ff00",
+  "#ffff00",
+  "#00ffff",
+  "#ff00ff",
+];
+/** Default 7-colour breathing palette captured on the INPHIC IN9 (M9094). */
+export const KMART_IN9_BREATHING_PALETTE: readonly string[] = [
+  "#ff0000",
+  "#00ff00",
+  "#0000ff",
+  "#00ffff",
+  "#ffff00",
+  "#ff00ff",
+  "#ffffff",
+];
+/** Hardware-captured main lighting modes on the INPHIC IN9 (M9094). */
+export const KMART_IN9_LIGHTING_MODES = ["Off", "Static", "Breathing Loop", "Neon"] as const;
+export type KmartIn9LightingMode = (typeof KMART_IN9_LIGHTING_MODES)[number];
+/** Verified sleep timeout in minutes observed in command 0x0b on the INPHIC IN9 (M9094). */
+export const KMART_IN9_DEFAULT_SLEEP_MINUTES = 6;
+/** Profile-documented and hardware-verified button actions for the INPHIC IN9 (M9094). */
+export const KMART_IN9_BUTTON_ACTIONS: ReadonlyArray<{ label: string; code: readonly [number, number, number] }> = [
+  { label: "Left click", code: [0x10, 0x01, 0x00] },
+  { label: "Right click", code: [0x10, 0x02, 0x00] },
+  { label: "Middle click", code: [0x10, 0x04, 0x00] },
+  { label: "Back", code: [0x10, 0x08, 0x00] },
+  { label: "Forward", code: [0x10, 0x10, 0x00] },
+  { label: "DPI cycle", code: [0x40, 0x01, 0x00] },
 ];
 
 export const KMART_M802_BUTTON_NAMES = [
@@ -178,6 +216,13 @@ const M802_LIGHTING_MODE_CODE: Readonly<Record<KmartLightingMode, number>> = {
   Static: 3,
   Neon: 4,
   Wave: 9,
+};
+
+const IN9_LIGHTING_MODE_CODE: Readonly<Record<KmartIn9LightingMode, number>> = {
+  Off: 0,
+  "Breathing Loop": 2,
+  Static: 3,
+  Neon: 4,
 };
 
 const POLLING_INTERVALS: Readonly<Record<number, number>> = { 125: 8, 250: 4, 500: 2, 1000: 1 };
@@ -411,6 +456,61 @@ export function kmartLightingData(options: {
     return [code, levelByte, 1, r, g, b];
   }
   return [code, levelByte];
+}
+
+/** Data bytes for command 0x0c (motion wake): `[0]` off or `[1]` on. */
+export function kmartMotionWakeData(enabled: boolean): number[] {
+  return [enabled ? 1 : 0];
+}
+
+/**
+ * Data bytes for command 0x08 (RGB lighting on INPHIC IN9 M9094):
+ * - Off: `[0x00, levelByte]`
+ * - Static: `[0x03, levelByte, r, g, b]`
+ * - Breathing: `[0x02, levelByte, paletteCount, ...paletteRgb]`
+ * - Neon: `[0x04, levelByte]`
+ */
+export function kmartIn9LightingData(options: {
+  mode: KmartIn9LightingMode;
+  color?: string | null;
+  palette?: readonly string[] | null;
+  brightness?: number | null;
+  speed?: number | null;
+}): number[] {
+  const code = IN9_LIGHTING_MODE_CODE[options.mode];
+  if (code === undefined) {
+    throw new RangeError(`Unsupported INPHIC IN9 lighting mode "${String(options.mode)}".`);
+  }
+  const defaultBrightness = options.mode === "Static" ? 100 : 50;
+  const brightnessPct = options.brightness ?? defaultBrightness;
+  const brightnessIndex = (KMART_M802_LIGHTING_BRIGHTNESS_LEVELS as readonly number[]).indexOf(brightnessPct);
+  if (brightnessIndex < 0) {
+    throw new RangeError(`Unsupported INPHIC IN9 lighting brightness ${brightnessPct}%.`);
+  }
+  const speed = options.speed ?? 2;
+  if (!(KMART_M802_LIGHTING_SPEEDS as readonly number[]).includes(speed)) {
+    throw new RangeError(`Unsupported INPHIC IN9 lighting speed ${speed}.`);
+  }
+  const levelByte = ((brightnessIndex + 1) << 4) | speed;
+  if (options.mode === "Static") {
+    const [r, g, b] = kmartParseHexColor(options.color ?? "#ff00ff");
+    return [code, levelByte, r, g, b];
+  }
+  if (options.mode === "Breathing Loop") {
+    const palette = options.palette && options.palette.length > 0 ? options.palette : KMART_IN9_BREATHING_PALETTE;
+    if (palette.length > 7) {
+      throw new RangeError("INPHIC IN9 breathing palette supports 1–7 colours.");
+    }
+    const rgb: number[] = [];
+    for (const hex of palette) rgb.push(...kmartParseHexColor(hex));
+    return [code, levelByte, palette.length, ...rgb];
+  }
+  return [code, levelByte];
+}
+
+/** Looks up the 3-byte INPHIC IN9 button action code for a display label. */
+export function kmartIn9ButtonActionCode(label: string): readonly [number, number, number] | null {
+  return KMART_IN9_BUTTON_ACTIONS.find((entry) => entry.label === label)?.code ?? null;
 }
 
 /** Looks up the 3-byte M802 button action code for a display label. */
