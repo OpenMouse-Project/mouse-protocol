@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSupportedClient } from "../registry.ts";
-import { Sinowealth520HidClient } from "./hid.ts";
-import { RoyalKludgeM30HidClient } from "./royal-kludge-m30-hid.ts";
+import { Sinowealth520HidClient } from "../sinowealth-520/hid.ts";
+import { RoyalKludgeM30HidClient } from "./m30-hid.ts";
 
 function mockM30(productId: 0x0136 | 0x0138, { keepWrites = true, badHeader = false } = {}) {
   const settingsWrites: Uint8Array[] = [];
@@ -106,7 +106,7 @@ test("button edits wait for a factory reset and keep Left click assigned", async
   const table = mock.buttonWrites[1]!;
   assert.equal(table.length, 80);
   assert.deepEqual([...table.subarray(0, 24)], [
-    1, 1, 1, 0, 1, 2, 1, 0, 1, 3, 1, 0, 1, 3, 1, 0, 1, 5, 1, 0, 5, 4, 0, 0,
+    1, 1, 1, 0, 1, 2, 1, 0, 1, 3, 1, 0, 1, 4, 1, 0, 1, 3, 1, 0, 5, 4, 0, 0,
   ]);
   assert.equal(client.getButtonMappings().Back, "Middle click");
 

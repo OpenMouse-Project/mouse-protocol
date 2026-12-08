@@ -103,7 +103,10 @@ export class RoyalKludgeM30HidClient {
   }
 
   getDefaultButtonMappings(): Record<string, string> {
-    return Object.fromEntries(BUTTON_NAMES.map((name, slot) => [name, BUTTON_ACTIONS[slot]!.label]));
+    return Object.fromEntries(BUTTON_NAMES.map((name, slot) => {
+      const code = DEFAULT_BUTTON_TABLE[slot]!;
+      return [name, ACTION_BY_CODE.get(codeKey(code)) ?? `Custom (${code.map((byte) => byte.toString(16).padStart(2, "0")).join(" ")})`];
+    }));
   }
 
   setPollingRate(pollingRateHz: number): Promise<void> {
