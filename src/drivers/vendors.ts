@@ -52,6 +52,7 @@ import {
   GEARHUB_BLUETOOTH_USAGE,
   GEARHUB_BLUETOOTH_USAGE_PAGE,
   GEARHUB_PRODUCTS,
+  GEARHUB_RY6601_PRODUCTS,
   GEARHUB_VENDOR_ID,
 } from "@openmouse/protocol/gearhub";
 import {
@@ -968,6 +969,19 @@ export const GEARHUB_HID_FILTERS: HIDDeviceFilter[] = [...GEARHUB_PRODUCTS.entri
   }),
 );
 
+/**
+ * RY6601 / CH585 (`0x50xx`) individual-command mice and 1K receivers (e.g.
+ * Xinmeng M3) on VID 0x3151, scoped by verified transport product id.
+ */
+export const GEARHUB_RY6601_HID_FILTERS: HIDDeviceFilter[] = [
+  ...GEARHUB_RY6601_PRODUCTS.entries(),
+].map(([productId, profile]) => ({
+  vendorId: GEARHUB_VENDOR_ID,
+  productId,
+  usagePage: profile.transport === "bluetooth" ? GEARHUB_BLUETOOTH_USAGE_PAGE : 0xffff,
+  usage: profile.transport === "bluetooth" ? GEARHUB_BLUETOOTH_USAGE : 0x02,
+}));
+
 /** Angry Miao mice and receivers, on Yichip's shared vendor id. */
 export const ANGRY_MIAO_HID_FILTERS: HIDDeviceFilter[] = [...ANGRY_MIAO_PRODUCTS].map(
   ([productId, { usagePage, usage }]) => ({ vendorId: ANGRY_MIAO_VENDOR_ID, productId, usagePage, usage }),
@@ -1254,6 +1268,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...LOGITECH_RECEIVER_FILTERS,
   ...LOGITECH_BLUETOOTH_FILTERS,
   ...GEARHUB_HID_FILTERS,
+  ...GEARHUB_RY6601_HID_FILTERS,
   ...ANGRY_MIAO_HID_FILTERS,
   ...ANGRY_MIAO_AM35_HID_FILTERS,
   // Fantech mice use vendor usage page 0xFFFF, usage 0x02 for configuration.

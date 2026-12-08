@@ -764,7 +764,13 @@ export class KmartHidClient {
       await sleep(READ_PAUSE_MS);
       const payload = kmartPayload(await this.device.receiveFeatureReport(KMART_REPORT_ID));
       // A reply that does not echo our sequence byte belongs to an earlier request.
-      if (payload[3] === sequence) return kmartDecodeStatus(payload);
+      // An all-zero response tail (payload[4] === 0 && payload[5] === 0) is an
+      // unprocessed request echo — observed on 248a:5b2f when `sequence` collides
+      // with the receiver's last-seen sequence across reconnects — so advance to
+      // the next sequence byte and retry.
+      if (payload[3] === sequence && (payload[4] !== 0 || payload[5] !== 0)) {
+        return kmartDecodeStatus(payload);
+      }
     }
     throw new Error("Kmart status reply did not match the request.");
   }

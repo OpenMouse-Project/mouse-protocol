@@ -29,6 +29,7 @@
       "@openmouse/protocol/endgame-gear-op1": ["./src/endgame-gear/op1.ts"],
       "@openmouse/protocol/finalmouse": ["./src/finalmouse/index.ts"],
       "@openmouse/protocol/gearhub": ["./src/gearhub/index.ts"],
+      "@openmouse/protocol/gearhub/ry6601": ["./src/gearhub/ry6601.ts"],
       "@openmouse/protocol/angry-miao": ["./src/angry-miao/index.ts"],
       "@openmouse/protocol/incott": ["./src/incott/index.ts"],
       "@openmouse/protocol/keychron": ["./src/keychron/index.ts"],
