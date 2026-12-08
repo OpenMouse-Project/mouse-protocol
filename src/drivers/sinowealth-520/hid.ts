@@ -1,7 +1,7 @@
 import type { MouseStatus } from "../mouse-types.ts";
 import { AulaSc380ProHidClient } from "../aula/hid.ts";
 import { LeobogGm3HidClient } from "../leobog/hid.ts";
-import { RoyalKludgeM30HidClient } from "./royal-kludge-m30-hid.ts";
+import { RoyalKludgeM30HidClient } from "../royal-kludge/m30-hid.ts";
 import {
   SC380_PRO_RECEIVER_ID,
   SC380_PRO_REPORT_ID,
@@ -125,3 +125,4 @@ export class Sinowealth520HidClient {
     return inner;
   }
 }
+

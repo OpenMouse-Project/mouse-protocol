@@ -1,6 +1,6 @@
 import {
   SC380_PRO_DPI_STEP,
-  SC380_PRO_MAX_DPI,
+  SC380_PRO_POLLING_RATES,
   SC380_PRO_RECEIVER_ID,
   SC380_PRO_READ_SETTINGS,
   SC380_PRO_REPORT_ID,
@@ -17,7 +17,10 @@ const WRITE_SETTINGS = 0x04;
 const WRITE_BUTTONS = 0x01;
 const SETTINGS_ARGUMENT = 0;
 const BUTTON_TABLE_LENGTH = 80;
-const BUTTON_NAMES = ["Left", "Right", "Middle", "Back", "Forward", "DPI"] as const;
+const M30_MAX_DPI = 24000;
+// The M30's physical side buttons are opposite to the browser's conventional labels.
+// Slot 4 controls the physical Forward button; slot 5 controls physical Back.
+const BUTTON_NAMES = ["Left", "Right", "Middle", "Forward", "Back", "DPI"] as const;
 type ButtonName = (typeof BUTTON_NAMES)[number];
 type ButtonCode = readonly [number, number, number, number];
 
@@ -26,8 +29,8 @@ const DEFAULT_BUTTON_TABLE: readonly ButtonCode[] = [
   [0x01, 0x01, 0x01, 0x00], // left click
   [0x01, 0x02, 0x01, 0x00], // right click
   [0x01, 0x03, 0x01, 0x00], // middle click
-  [0x01, 0x04, 0x01, 0x00], // back
-  [0x01, 0x05, 0x01, 0x00], // forward
+  [0x01, 0x04, 0x01, 0x00], // forward action on the physical Forward button
+  [0x01, 0x05, 0x01, 0x00], // back action on the physical Back button
   [0x05, 0x04, 0x00, 0x00], // DPI cycle
 ];
 
@@ -35,8 +38,8 @@ const BUTTON_ACTIONS: readonly { label: string; code: ButtonCode }[] = [
   { label: "Left click", code: DEFAULT_BUTTON_TABLE[0]! },
   { label: "Right click", code: DEFAULT_BUTTON_TABLE[1]! },
   { label: "Middle click", code: DEFAULT_BUTTON_TABLE[2]! },
-  { label: "Back", code: DEFAULT_BUTTON_TABLE[3]! },
-  { label: "Forward", code: DEFAULT_BUTTON_TABLE[4]! },
+  { label: "Back", code: DEFAULT_BUTTON_TABLE[4]! },
+  { label: "Forward", code: DEFAULT_BUTTON_TABLE[3]! },
   { label: "DPI cycle", code: DEFAULT_BUTTON_TABLE[5]! },
 ];
 
@@ -80,8 +83,12 @@ export class RoyalKludgeM30HidClient {
   constructor(readonly device: HIDDevice) {}
 
   getDpiOptions(): number[] {
-    return Array.from({ length: SC380_PRO_MAX_DPI / SC380_PRO_DPI_STEP }, (_, index) =>
+    return Array.from({ length: M30_MAX_DPI / SC380_PRO_DPI_STEP }, (_, index) =>
       (index + 1) * SC380_PRO_DPI_STEP);
+  }
+
+  getSupportedPollingRates(): number[] {
+    return [...SC380_PRO_POLLING_RATES];
   }
 
   getButtonOptions(): string[] {
@@ -97,6 +104,16 @@ export class RoyalKludgeM30HidClient {
 
   getDefaultButtonMappings(): Record<string, string> {
     return Object.fromEntries(BUTTON_NAMES.map((name, slot) => [name, BUTTON_ACTIONS[slot]!.label]));
+  }
+
+  setPollingRate(pollingRateHz: number): Promise<void> {
+    const code = SC380_PRO_POLLING_RATES.indexOf(pollingRateHz as (typeof SC380_PRO_POLLING_RATES)[number]) + 1;
+    if (code === 0) {
+      throw new Error(`Unsupported Royal Kludge M30 polling rate. Choose ${SC380_PRO_POLLING_RATES.join(", ")} Hz.`);
+    }
+    return this.update((block) => {
+      block[2] = (block[2]! & 0xf0) | code;
+    }, (actual) => actual.polling === pollingRateHz);
   }
 
   /**
@@ -160,7 +177,14 @@ export class RoyalKludgeM30HidClient {
   async readStatus(): Promise<MouseStatus> {
     return this.run(async () => {
       await this.open();
-      const settings = await this.readSettings().then(decodeSc380ProSettings).catch(() => null);
+      let settings: Settings | null = null;
+      for (let attempt = 0; attempt < 3 && settings === null; attempt += 1) {
+        try {
+          settings = decodeSc380ProSettings(await this.readSettings(), M30_MAX_DPI);
+        } catch {
+          if (attempt < 2) await delay(100);
+        }
+      }
       const receiver = this.device.productId === SC380_PRO_RECEIVER_ID;
       return {
         brand: "Royal Kludge",
@@ -180,7 +204,7 @@ export class RoyalKludgeM30HidClient {
               maxStages: settings.x.length,
               countEditable: false,
               minDpi: SC380_PRO_DPI_STEP,
-              maxDpi: SC380_PRO_MAX_DPI,
+              maxDpi: M30_MAX_DPI,
               stepDpi: SC380_PRO_DPI_STEP,
             },
           } : { statusNote: "Wake the M30 and refresh to read its DPI settings." }),
@@ -191,7 +215,8 @@ export class RoyalKludgeM30HidClient {
         dpiStagesY: settings?.y,
         activeDpiStage: settings?.active,
         supportsSeparateDpiAxes: false,
-        pollingRateHz: 0,
+        pollingRateHz: settings?.polling ?? 0,
+        supportedPollingRates: this.getSupportedPollingRates(),
         batteryPercent: null,
         batteryState: "Unknown",
         activeProfile: null,
@@ -216,7 +241,7 @@ export class RoyalKludgeM30HidClient {
   }
 
   setDpiStageValue(stage: number, dpi: number): Promise<void> {
-    return this.update((block) => setSc380ProStageDpi(block, stage, dpi, dpi),
+    return this.update((block) => setSc380ProStageDpi(block, stage, dpi, dpi, M30_MAX_DPI),
       (actual) => actual.x[stage] === dpi && actual.y[stage] === dpi);
   }
 
@@ -224,7 +249,7 @@ export class RoyalKludgeM30HidClient {
     let stage = 0;
     return this.update((block, current) => {
       stage = current.active;
-      setSc380ProStageDpi(block, stage, dpi, dpi);
+      setSc380ProStageDpi(block, stage, dpi, dpi, M30_MAX_DPI);
     }, (actual) => actual.x[stage] === dpi && actual.y[stage] === dpi);
   }
 
@@ -250,12 +275,12 @@ export class RoyalKludgeM30HidClient {
     return this.run(async () => {
       await this.open();
       const block = await this.readSettings();
-      edit(block, decodeSc380ProSettings(block));
+      edit(block, decodeSc380ProSettings(block, M30_MAX_DPI));
       await this.device.sendFeatureReport(SC380_PRO_REPORT_ID,
         encodeSc380ProReport(WRITE_SETTINGS, SETTINGS_ARGUMENT, block.length, block));
       await delay(250);
-      if (!verify(decodeSc380ProSettings(await this.readSettings()))) {
-        throw new Error("The Royal Kludge M30 did not keep the requested DPI setting.");
+      if (!verify(decodeSc380ProSettings(await this.readSettings(), M30_MAX_DPI))) {
+        throw new Error("The Royal Kludge M30 did not keep the requested setting.");
       }
     });
   }
@@ -266,4 +291,5 @@ export class RoyalKludgeM30HidClient {
     return result;
   }
 }
+
 

@@ -12,7 +12,13 @@ Windows 11, M30 firmware `V2.0.6` as shown in USB mode, Royal Kludge software `V
 - By the codec's `(stored value + 1) * 100` mapping, the fourth stage was observed changing from 2400 to 5700 DPI by cable. On the receiver it changed from 2400 to 2600, then 5400 DPI. The subsequent reads confirmed those values.
 - The receiver capture ends after a write restoring 2400 DPI, before a read-back confirms that final write.
 
-The driver exposes the DPI stage list, active-stage selection, and DPI stage edits. DPI edits preserve the rest of the settings block and require a read-back match before succeeding.
+The driver exposes the DPI stage list, active-stage selection, and DPI stage edits from 100 to 24,000 DPI in 100-DPI increments. The user confirmed that the OpenMouse performance control reaches 24,000 DPI on the M30. DPI edits preserve the rest of the settings block and require a read-back match before succeeding.
+
+The local OpenMouse performance panel was also verified after reconnecting the M30 over USB. It displayed all six stored stages, including 13,200 DPI, and the polling-rate controls. The M30 retries settings-block reads up to three times when a response is invalid or delayed, which helps recover from transient HID read failures after reconnecting.
+
+## Polling rate
+
+The M30's 400-byte settings block stores polling rate in the low four bits of byte 2. The documented encodings are `1` = 125 Hz, `2` = 250 Hz, `3` = 500 Hz, and `4` = 1000 Hz. OpenMouse now exposes those rates, preserves the upper four bits when changing the setting, writes the settings block, and reads it back to confirm the requested rate. This encoding is documented in the [M30 protocol notes](https://github.com/blzkz/open-rk-mg5-control-panel/blob/main/docs/PROTOCOL.md#bloque-de-configuraci%C3%B3n-400-bytes). The 500 → 1000 → 500 Hz round trip was confirmed on the M30 over USB and the 2.4 GHz receiver.
 
 ## Button reassignment
 
@@ -23,9 +29,12 @@ The USBPcap capture `reasignacion 4.pcapng` contains the web configurator's butt
 - The captured checksum matches the additive report checksum. The configurator writes the complete table on each change; the M30 has no button-map read command or read-back.
 - The capture changes slot 3 from `01040100` (Back) to `01030100` (Middle). Pressing that same side button afterwards produced the ordinary mouse input mask `04`.
 
-OpenMouse exposes the confirmed mouse-button actions and DPI cycle. Since the current table cannot be read, it starts from the factory map and requires a deliberate **Restore defaults** write before editing, so other mappings are not silently replaced by guesses. Button writes are fire-and-forget; the visible mapping is OpenMouse's local copy of its last write, not a hardware read-back.
+OpenMouse exposes the confirmed mouse-button actions and DPI cycle. It cannot read the M30's current button map, so it displays the factory map as an initial local copy and disables edits until **Restore defaults** writes that map to the mouse. This resets button assignments only, replacing any custom assignments. After reconnecting or reopening OpenMouse, restore defaults again before editing; the app still cannot read the map back. Button writes are fire-and-forget, and the visible mapping is OpenMouse's local copy of its last write.
 
-The command framing and table format also match the public [RK MG5/M30 protocol notes](https://github.com/blzkz/open-rk-mg5-control-panel/blob/main/docs/PROTOCOL.md), which describe the official web configurator bundle. The user's M30 capture independently confirms this write path and the Back-to-Middle remap. OpenMouse itself has not yet been exercised on this hardware.
+Live OpenMouse testing showed that the previous UI labels were reversed: the old `Back` row controlled the physical front side button, and the old `Forward` row controlled the rear one. The driver now labels the physical front button `Forward` and the rear button `Back`, with the matching action-code mapping.
 
-Bluetooth, lighting, macros, and actions outside the confirmed list are not claimed as supported. The 2.4 GHz receiver path has been captured, but the OpenMouse driver has not yet been exercised on the M30 hardware.
+The command framing and table format also match the public [RK MG5/M30 protocol notes](https://github.com/blzkz/open-rk-mg5-control-panel/blob/main/docs/PROTOCOL.md), which describe the official web configurator bundle. The user's M30 capture independently confirms this write path and the Back-to-Middle remap. The OpenMouse remap was tested on the M30 over USB and through the 2.4 GHz receiver and worked: the front side button's middle-click assignment survived disconnect/reconnect, while the rear button continued to work as Back.
+
+Bluetooth, lighting, macros, and actions outside the confirmed list are not claimed as supported.
+
 
