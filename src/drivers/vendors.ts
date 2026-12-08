@@ -28,6 +28,9 @@ import {
   ROCCAT_CONFIG_USAGE_PAGE,
   ROCCAT_KONE_PRO_AIR_WIRELESS_PID,
   ROCCAT_KONE_PRO_AIR_WIRED_PID,
+  ROCCAT_KONE_XP_PID,
+  ROCCAT_KONE_XP_USAGE,
+  ROCCAT_KONE_XP_USAGE_PAGE,
   ROCCAT_VENDOR_ID,
 } from "../roccat/index.ts";
 import { GLORIOUS_CORE2_PRODUCTS, GLORIOUS_CORE2_USAGE_PAGE, GLORIOUS_CORE2_VENDOR_ID } from "../glorious-core2/index.ts";
@@ -333,7 +336,7 @@ export const MCHOSE_A5_HID_FILTERS: HIDDeviceFilter[] = [
   })),
 ];
 
-/** Exact PID and report-8 command collection measured on the TM265 receiver. */
+/** Exact PIDs and the report-8 command collection measured on the TM265 and TM275DG receivers. */
 export const DAREU_HID_FILTERS: HIDDeviceFilter[] = [...DAREU_PRODUCT_IDS].map((productId) => ({
   vendorId: DAREU_VENDOR_ID,
   productId,
@@ -1044,6 +1047,8 @@ export const HYPERX_HID_FILTERS: HIDDeviceFilter[] = [
 export const ROCCAT_HID_FILTERS: HIDDeviceFilter[] = [
   { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRELESS_PID, usagePage: ROCCAT_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
   { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRED_PID, usagePage: ROCCAT_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
+  // Kone XP: feature reports on its own 0xFF01:0x0001 configuration interface.
+  { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_XP_PID, usagePage: ROCCAT_KONE_XP_USAGE_PAGE, usage: ROCCAT_KONE_XP_USAGE },
 ];
 export const RYUNIX_HID_FILTERS: HIDDeviceFilter[] = [...RYUNIX_PRODUCT_IDS].map((productId) => ({
   vendorId: RYUNIX_VENDOR_ID,

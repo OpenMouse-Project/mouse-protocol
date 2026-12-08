@@ -445,7 +445,8 @@ test("lighting keeps the stored slots and timers", async () => {
   const { device, state } = fakeModelI();
   const client = new GloriousModelIHidClient(device);
   const before = state.profiles.get(1)!.slice();
-  await client.setLighting({ ...(await client.readStatus()).lighting!, mode: "Breathing single", color: "#00ff80", speed: 30 });
+  const applied = await client.setLighting({ ...(await client.readStatus()).lighting!, mode: "Breathing single", color: "#00ff80", speed: 30 });
+  assert.deepEqual(applied, (await client.readStatus()).lighting);
   const after = state.profiles.get(1)!;
   assert.equal(after[147], 4);
   assert.equal(hex(after.subarray(148, 151)), "00 ff 80");

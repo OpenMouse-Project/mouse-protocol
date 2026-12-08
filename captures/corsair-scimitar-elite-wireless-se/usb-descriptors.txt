@@ -1,0 +1,43 @@
+Corsair SCIMITAR ELITE WIRELESS SE (wired), VID 0x1b1c PID 0x2b22
+bcdUSB 2.00, bcdDevice 7.08, iProduct "CORSAIR SCIMITAR ELITE WIRELESS SE Gaming Mouse"
+iConfiguration "Bootloader version: 1.5.3", full speed (12 Mbps), self powered, remote wakeup.
+(No serial number is recorded here.)
+
+Interface 0  HID, boot protocol Mouse     EP 0x82 IN  64 bytes, bInterval 1   report descriptor 85 bytes
+Interface 1  HID, no boot protocol        EP 0x84 IN / EP 0x04 OUT 64 bytes, bInterval 1   report descriptor 27 bytes   <- Bragi
+Interface 2  HID, no boot protocol        EP 0x83 IN  64 bytes, bInterval 1   report descriptor 21 bytes
+Interface 3  HID, Keyboard                EP 0x81 IN / EP 0x01 OUT 64 bytes, bInterval 1   report descriptor 57 bytes
+Interface 4  HID, Mouse                   EP 0x85 IN  64 bytes, bInterval 1   report descriptor 30 bytes
+Interface 5  HID, no boot protocol        EP 0x86 IN  64 bytes, bInterval 1   report descriptor 25 bytes
+
+HID report descriptors (hex, from `usbhid-dump -d 1b1c:2b22`; each length matches lsusb's wDescriptorLength):
+
+interface 0 (Generic Desktop / Mouse, 32 buttons, 16-bit X/Y, wheel, AC Pan, 5 vendor bytes on 0xFF00 usage 0xF1; no report id)
+05010902a1010901a100050919012920150025019520750181027510950205010930093116018026ff7f810675089501050109381581257f8106050c0a380295018106750895050600ff09f1150026ff008100c0c0
+
+interface 1 (vendor page 0xFF42, usage 0x01: 64-byte input and 64-byte output, no report id)
+0642ff0901a101150026ff007508954009018102954009019102c0
+
+interface 2 (vendor page 0xFF42, usage 0x02: 64-byte input only)
+0642ff0902a101150026ff007508954009028102c0
+
+interface 3 (Keyboard with report id 1: 3 LED outputs, modifier byte and a 104-bit key bitmap)
+05010906a101850105089503750119012903150025019102950591030507750119e029e71500250195088102190029671500250195688102c0
+
+interface 4 (Generic Desktop / Mouse, 16-bit X/Y only; no report id)
+05010902a1010901a1007510950205010930093116018026ff7f8106c0c0
+
+interface 5 (Consumer Control with report id 2)
+050c0901a101850295017510150026ff0319002aff038100c0
+
+SLIPSTREAM WIRELESS USB Receiver, VID 0x1b1c PID 0x2b00 (lsusb only; report descriptors not captured)
+bcdDevice 7.06, iProduct "CORSAIR SLIPSTREAM WIRELESS USB Receiver", full speed, self powered, remote wakeup.
+
+Interface 0  HID, boot protocol Mouse     EP 0x82 IN  64 bytes   report descriptor 85 bytes
+Interface 1  HID, no boot protocol        EP 0x84 IN / EP 0x04 OUT 64 bytes   report descriptor 27 bytes
+Interface 2  HID, no boot protocol        EP 0x83 IN  64 bytes   report descriptor 21 bytes
+Interface 3  HID, boot protocol Keyboard  EP 0x81 IN  64 bytes   report descriptor 115 bytes
+Interface 4  HID, boot protocol Keyboard  EP 0x85 IN  64 bytes   report descriptor 65 bytes
+
+Interfaces 1 and 2 have the same endpoints and descriptor lengths as the mouse's vendor interfaces, so they
+are probably the same 0xFF42 usage 0x01 / 0x02 pair. That is a guess until `usbhid-dump -d 1b1c:2b00` is run.

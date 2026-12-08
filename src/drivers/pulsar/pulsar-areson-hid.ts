@@ -1,5 +1,5 @@
 import type { MouseLighting, MouseLightingMode, MouseStatus } from "../mouse-types.ts";
-import { pulsarVgnDpiOptions } from "@openmouse/protocol/pulsar";
+import { PULSAR_FLASH as FLASH, pulsarVgnDpiOptions } from "@openmouse/protocol/pulsar";
 import {
   FALLEN_RGB_ADDRESS,
   FALLEN_RGB_EFFECT,
@@ -28,12 +28,22 @@ const COMMAND_REPORT_ID = 0x08;
 const RESPONSE_REPORT_ID = 0x09;
 // PAW3370 sensor, 20,000 DPI on Pulsar's spec sheet.
 const DPI_MAX = 20_000;
+const DPI_STEP = 50;
+const DPI_STAGE_COUNT_ADDRESS = 2;
+const DPI_STAGE_COLORS_ADDRESS = 44;
+const DPI_STAGE_STRIDE = 4;
 
 interface AresonModel {
   brand: MouseStatus["brand"];
   name: string;
   dpiMin: number;
   dpiMax: number;
+  /** Number of onboard DPI stages exposed by the vendor software (DM in Cfg.ini). */
+  maxDpiStages?: number;
+  /** False when the firmware ignores 0xAD/0xB7 sleep writes (fixed idle sleep). */
+  supportsSleepTimeout?: boolean;
+  /** False when 0xB5 is not a user-configurable boolean performance switch. */
+  supportsPerformanceMode?: boolean;
   /** The main RGB zone speaks the Fallen lighting codec at 0x00a0. */
   fallenLighting?: boolean;
 }
@@ -61,6 +71,22 @@ const ARESON_MODELS: ReadonlyMap<number, AresonModel> = new Map([
   // Fallen Pantera Pro (PAW3395, 100–26,000 DPI on Fallen's spec sheet).
   // Its 25a7:fa7c receiver answered CID 0x2A, MID 0x02 on hardware.
   [0x2a02, { brand: "Fallen", name: "Fallen Pantera Pro", dpiMin: 100, dpiMax: 26_000, fallenLighting: true }],
+  // Lamzu Atlantis OG (first-gen CompX JM03, PAW3395, 50–26,000 DPI, 1K max).
+  // Both 25a7:fa7b (cable) and 25a7:fa7c (receiver) answered CID 0x27, MID 0x01
+  // on hardware; Lamzu's JM03 Cfg.ini lists [DEV_1] with the same CID/MID,
+  // DM=5 DPI stages, and ShowMainEffect=0 / ShowDpiLED=0 (no RGB zone).
+  // Hardware probing showed fixed ~10s RF sleep regardless of 0xAD (1/2/3) or
+  // 0xB7 (1/6), and 0xB5 holds 0x02 at factory (neither is exposed in Lamzu's
+  // v1.0 software).
+  [0x2701, {
+    brand: "Lamzu",
+    name: "Lamzu Atlantis OG",
+    dpiMin: 50,
+    dpiMax: 26_000,
+    maxDpiStages: 5,
+    supportsSleepTimeout: false,
+    supportsPerformanceMode: false,
+  }],
 ]);
 
 export class PulsarAresonHidClient extends PulsarHidClient {
@@ -96,25 +122,140 @@ export class PulsarAresonHidClient extends PulsarHidClient {
     const status = await super.readStatus();
     const model = this.model();
     const productName = this.device.productName || "X2 Wireless";
-    const transport = this.device.productId === WIRED_PRODUCT_ID ? "USB · Areson report 8" : "2.4 GHz receiver · Areson report 8";
+    const wired = this.device.productId === WIRED_PRODUCT_ID;
+    const transport = wired ? "USB · Areson report 8" : "2.4 GHz receiver · Areson report 8";
     const lighting = model?.fallenLighting
       ? fallenLighting(await this.withDeviceControl(() => this.readFlash(FALLEN_RGB_ADDRESS, FALLEN_RGB_RECORD_LENGTH)))
       : null;
+    const onboardStages = model?.maxDpiStages && this.lastFlash
+      ? this.readOnboardDpiStages(this.lastFlash, model.maxDpiStages)
+      : null;
+    const hideSleep = model?.supportsSleepTimeout === false;
+    const hidePerformance = model?.supportsPerformanceMode === false;
+    const ui: MouseStatus["ui"] = {
+      ...status.ui,
+      ...(hideSleep ? { hideSleepCard: true } : {}),
+      ...(onboardStages ? {
+        dpiStageEditor: {
+          maxStages: model!.maxDpiStages!,
+          countEditable: true,
+          minDpi: model!.dpiMin,
+          maxDpi: model!.dpiMax,
+          stepDpi: DPI_STEP,
+        },
+      } : {}),
+    };
     return {
       ...status,
       ...(model ? { brand: model.brand } : {}),
       ...(lighting ? { lighting } : {}),
+      ...(hideSleep ? { sleepTimeout: undefined } : {}),
+      ...(hidePerformance ? { performanceMode: undefined } : {}),
+      ...(onboardStages ? {
+        dpi: onboardStages.dpiStages[onboardStages.activeDpiStage] ?? status.dpi,
+        dpiStages: onboardStages.dpiStages,
+        activeDpiStage: onboardStages.activeDpiStage,
+        ...(onboardStages.dpiStageColors ? { dpiStageColors: onboardStages.dpiStageColors } : {}),
+      } : {}),
+      ui,
       name: model?.name ?? (/pulsar/i.test(productName) ? productName : `Pulsar ${productName}`),
+      connectionType: wired ? "Wired" : "Wireless",
       connectionDetail: model ? `${transport} · ${status.connectionDetail}` : transport,
       // Codes 1 and 2 are 1 mm and 2 mm; the 0.7 mm code 3 does not exist here.
       supportedLiftOffDistances: ["Medium", "High"],
     };
   }
 
+  override async setSleepTimeout(timeout: number): Promise<number> {
+    if ((await this.resolvedModel())?.supportsSleepTimeout === false) {
+      throw new Error("This mouse does not expose a configurable sleep timeout.");
+    }
+    return await super.setSleepTimeout(timeout);
+  }
+
+  override async setPerformanceMode(enabled: boolean): Promise<boolean> {
+    if ((await this.resolvedModel())?.supportsPerformanceMode === false) {
+      throw new Error("This mouse does not expose a configurable performance mode.");
+    }
+    return await super.setPerformanceMode(enabled);
+  }
+
   override getDpiOptions(): number[] {
     const model = this.model();
     const [min, max] = model ? [model.dpiMin, model.dpiMax] : [0, DPI_MAX];
     return pulsarVgnDpiOptions().filter((dpi) => dpi >= min && dpi <= max);
+  }
+
+  async setDpiStageValue(stage: number, dpi: number): Promise<number> {
+    const maxStages = await this.requireMaxDpiStages();
+    if (!Number.isInteger(stage) || stage < 0 || stage >= maxStages) {
+      throw new Error(`This mouse has no DPI stage ${stage + 1}.`);
+    }
+    if (!this.getDpiOptions().includes(dpi)) {
+      throw new Error(`${dpi} DPI is not supported by this sensor.`);
+    }
+    const address = FLASH.dpiValues + stage * DPI_STAGE_STRIDE;
+    return await this.withDeviceControl(async () => {
+      await this.writeFlash(address, this.encodeDpi(dpi));
+      const confirmed = this.decodeDpi(await this.readFlash(address, DPI_STAGE_STRIDE));
+      if (confirmed !== dpi) throw new Error(`The mouse kept ${confirmed ?? "an unknown DPI"} instead of ${dpi} DPI.`);
+      return confirmed;
+    });
+  }
+
+  async setActiveDpiStage(stage: number): Promise<number> {
+    const maxStages = await this.requireMaxDpiStages();
+    return await this.withDeviceControl(async () => {
+      const countField = await this.readFlash(DPI_STAGE_COUNT_ADDRESS, 2);
+      const count = (((countField[0] ?? 0) + (countField[1] ?? 0)) & 0xff) === 0x55
+        ? Math.min(Math.max(countField[0] ?? 1, 1), maxStages)
+        : maxStages;
+      if (!Number.isInteger(stage) || stage < 0 || stage >= count) {
+        throw new Error(`This mouse has no DPI stage ${stage + 1}.`);
+      }
+      await this.writeFlash(FLASH.currentDpi, new Uint8Array([stage, (0x55 - stage) & 0xff]));
+      const confirmed = (await this.readFlash(FLASH.currentDpi, 2))[0];
+      if (confirmed !== stage) {
+        throw new Error(`The mouse stayed on DPI stage ${(confirmed ?? 0) + 1} instead of ${stage + 1}.`);
+      }
+      return confirmed;
+    });
+  }
+
+  async setDpiStageCount(count: number): Promise<number> {
+    const maxStages = await this.requireMaxDpiStages();
+    if (!Number.isInteger(count) || count < 1 || count > maxStages) {
+      throw new Error(`This mouse supports between 1 and ${maxStages} DPI stages.`);
+    }
+    return await this.withDeviceControl(async () => {
+      await this.writeFlash(DPI_STAGE_COUNT_ADDRESS, new Uint8Array([count, (0x55 - count) & 0xff]));
+      const confirmed = (await this.readFlash(DPI_STAGE_COUNT_ADDRESS, 2))[0];
+      if (confirmed !== count) throw new Error(`The mouse kept ${confirmed} DPI stages instead of ${count}.`);
+      const active = (await this.readFlash(FLASH.currentDpi, 2))[0] ?? 0;
+      if (active >= confirmed) {
+        const clamped = confirmed - 1;
+        await this.writeFlash(FLASH.currentDpi, new Uint8Array([clamped, (0x55 - clamped) & 0xff]));
+      }
+      return confirmed;
+    });
+  }
+
+  async setDpiStageColor(stage: number, color: string): Promise<string> {
+    const maxStages = await this.requireMaxDpiStages();
+    if (!Number.isInteger(stage) || stage < 0 || stage >= maxStages) {
+      throw new Error(`This mouse has no DPI stage ${stage + 1}.`);
+    }
+    const { r, g, b } = hexToRgb(color);
+    const wanted = `#${[r, g, b].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+    const address = DPI_STAGE_COLORS_ADDRESS + stage * DPI_STAGE_STRIDE;
+    const record = new Uint8Array([r, g, b, (0x55 - r - g - b) & 0xff]);
+    return await this.withDeviceControl(async () => {
+      await this.writeFlash(address, record);
+      const stored = await this.readFlash(address, DPI_STAGE_STRIDE);
+      const confirmed = decodeStageColor(stored);
+      if (confirmed !== wanted) throw new Error(`The mouse kept ${confirmed ?? "an unknown colour"} instead of ${wanted}.`);
+      return confirmed;
+    });
   }
 
   /** Fallen models only: writes the main RGB zone and returns what the mouse kept. */
@@ -153,6 +294,48 @@ export class PulsarAresonHidClient extends PulsarHidClient {
     return info ? ARESON_MODELS.get((info.cid << 8) | info.mid) : undefined;
   }
 
+  private async resolvedModel(): Promise<AresonModel | undefined> {
+    const info = this.deviceInfo ?? await this.readDeviceInfo();
+    return ARESON_MODELS.get((info.cid << 8) | info.mid);
+  }
+
+  private async requireMaxDpiStages(): Promise<number> {
+    const maxStages = (await this.resolvedModel())?.maxDpiStages;
+    if (!maxStages) throw new Error("This mouse does not support editing DPI stages yet.");
+    return maxStages;
+  }
+
+  private readOnboardDpiStages(flash: Uint8Array, maxStages: number): {
+    dpiStages: number[];
+    activeDpiStage: number;
+    dpiStageColors?: string[];
+  } | null {
+    if (flash.length < DPI_STAGE_COLORS_ADDRESS + maxStages * DPI_STAGE_STRIDE) return null;
+    const rawCount = flash[DPI_STAGE_COUNT_ADDRESS] ?? 0;
+    const countChecksum = flash[DPI_STAGE_COUNT_ADDRESS + 1] ?? 0;
+    if (((rawCount + countChecksum) & 0xff) !== 0x55 || rawCount < 1) return null;
+    const count = Math.min(rawCount, maxStages);
+    const dpiStages: number[] = [];
+    const colors: string[] = [];
+    let colorsValid = true;
+    for (let stage = 0; stage < count; stage += 1) {
+      const valueOffset = FLASH.dpiValues + stage * DPI_STAGE_STRIDE;
+      const dpi = this.decodeDpi(flash.slice(valueOffset, valueOffset + DPI_STAGE_STRIDE));
+      if (dpi === null) return null;
+      dpiStages.push(dpi);
+      const colorOffset = DPI_STAGE_COLORS_ADDRESS + stage * DPI_STAGE_STRIDE;
+      const color = decodeStageColor(flash.slice(colorOffset, colorOffset + DPI_STAGE_STRIDE));
+      if (color === null) colorsValid = false;
+      else colors.push(color);
+    }
+    const activeDpiStage = Math.min(flash[FLASH.currentDpi] ?? 0, count - 1);
+    return {
+      dpiStages,
+      activeDpiStage,
+      ...(colorsValid ? { dpiStageColors: colors } : {}),
+    };
+  }
+
   protected override isVgnReceiver(): boolean {
     return true;
   }
@@ -160,6 +343,16 @@ export class PulsarAresonHidClient extends PulsarHidClient {
   protected override async sendPacket(packet: Uint8Array<ArrayBuffer>): Promise<void> {
     await this.device.sendFeatureReport(COMMAND_REPORT_ID, packet);
   }
+}
+
+function decodeStageColor(record: Uint8Array): string | null {
+  if (record.length < DPI_STAGE_STRIDE) return null;
+  const r = record[0] ?? 0;
+  const g = record[1] ?? 0;
+  const b = record[2] ?? 0;
+  const checksum = record[3] ?? 0;
+  if (((r + g + b + checksum) & 0xff) !== 0x55) return null;
+  return `#${[r, g, b].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
 function hexToRgb(color: string): { r: number; g: number; b: number } {

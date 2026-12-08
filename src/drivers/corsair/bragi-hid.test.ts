@@ -717,3 +717,81 @@ test("the picker filter pins the SCIMITAR's command usage and leaves the IRONCLA
   assert.deepEqual(filters.find((filter) => filter.productId === SCIMITAR), { vendorId: 0x1b1c, productId: SCIMITAR, usagePage: 0xff42, usage: 0x01 });
   assert.deepEqual(filters.find((filter) => filter.productId === WIRED), { vendorId: 0x1b1c, productId: WIRED, usagePage: 0xff42 });
 });
+
+const SE = 0x2b22;
+const SE_RECEIVER = 0x2b00;
+
+/**
+ * The only properties the wired SCIMITAR ELITE WIRELESS SE has been asked for on hardware
+ * (captures/corsair-scimitar-elite-wireless-se/properties.hex): 78.0 % and status 1 on the cable.
+ * Every other property is left out, so the fake answers it with status 5 like an unsupported GET.
+ */
+const SE_PROPERTIES: Record<number, number> = { 0x0f: 780, 0x10: 1 };
+
+test("claims the SCIMITAR ELITE WIRELESS SE's command interface and its receiver", () => {
+  assert.equal(CorsairBragiHidClient.isSupported(fakeDevice({ productId: SE }).device), true);
+  assert.equal(CorsairBragiHidClient.isSupported(fakeDevice({ productId: SE_RECEIVER }).device), true);
+  // Interface 2 is 0xFF42 too, but input-only.
+  assert.equal(CorsairBragiHidClient.isSupported(fakeDevice({ productId: SE, collections: [collection(0xff42, false)] }).device), false);
+});
+
+test("reads the wired SCIMITAR ELITE WIRELESS SE's battery with 64-byte GETs and never writes", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: SE_PROPERTIES });
+  const status = await new CorsairBragiHidClient(device).readStatus();
+  assert.ok(sent.length > 0);
+  assert.ok(sent.every((request) => request.length === 64), "every request is a 64-byte report");
+  assert.ok(sent.every((request) => request[0] === 0x08 && request[1] === 0x02), "slot 0 GETs only");
+  assert.ok(sent.some((request) => request[2] === 0x0f) && sent.some((request) => request[2] === 0x10));
+  assert.equal(status.batteryPercent, 78);
+  assert.equal(status.batteryState, "Charging");
+  assert.equal(status.connectionType, "Wired");
+  assert.deepEqual(new CorsairBragiHidClient(device).getDpiOptions(), []);
+});
+
+test("the SCIMITAR ELITE WIRELESS SE and its receiver are in the picker filters", () => {
+  const filters = CORSAIR_BRAGI_HID_FILTERS;
+  assert.deepEqual(filters.find((filter) => filter.productId === SE), { vendorId: 0x1b1c, productId: SE, usagePage: 0xff42, usage: 0x01 });
+  // The receiver's usages are not captured, so its filter stays on the usage page.
+  assert.deepEqual(filters.find((filter) => filter.productId === SE_RECEIVER), { vendorId: 0x1b1c, productId: SE_RECEIVER, usagePage: 0xff42 });
+});
+
+/**
+ * What OpenMouse's own status read and hardware test saw on one unit, firmware 7.8.11
+ * (captures/corsair-scimitar-elite-wireless-se/README.md): hardware mode, product id 0x2b22, 1000 Hz and 100 %
+ * on the cable. It never answered GET 0x21/0x22, so DPI stays unread. The fake leaves those out and answers 5.
+ */
+const SE_WIRED: Record<number, number> = { 0x01: 4, 0x03: 1, 0x0f: 1000, 0x10: 3, 0x12: SE, 0x13: 0x000b0807 };
+
+test("reads the wired SCIMITAR ELITE WIRELESS SE the way it answered on hardware, with no DPI", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: SE_WIRED });
+  const status = await new CorsairBragiHidClient(device).readStatus();
+  assert.ok(sent.every((request) => request[1] === 0x02), "GETs only");
+  assert.equal(status.name, "SCIMITAR ELITE WIRELESS SE");
+  assert.equal(status.batteryPercent, 100);
+  assert.equal(status.batteryState, "Full");
+  assert.equal(status.pollingRateHz, 1000);
+  assert.equal(status.dpi, 0);
+  assert.equal(status.deviceMode, "Onboard");
+  assert.equal(status.connectionType, "Wired");
+  assert.deepEqual(status.firmware, ["Firmware 7.8.11", "Mode: hardware (onboard settings)", "Product id 0x2b22"]);
+  assert.equal(status.ui?.settingsReady, false);
+});
+
+/**
+ * Through the 0x2b00 receiver, observed on hardware: slot 1, 100 % and discharging, firmware 7.8.11, and neither
+ * polling rate nor DPI answered. The receiver's 0x36 mask (slot 1 set) is assumed; the driver falls back to slot 1
+ * when that read fails, so the observed result does not tell the two apart.
+ */
+test("through the 0x2b00 receiver the mouse in slot 1 reports battery and firmware but no polling rate or DPI", async () => {
+  const { device, sent } = fakeDevice({ productId: SE_RECEIVER, properties: { 0x36: 0b10, 0x03: 1, 0x0f: 1000, 0x10: 2, 0x12: SE, 0x13: 0x000b0807 } });
+  const status = await new CorsairBragiHidClient(device).readStatus();
+  assert.equal(hex(sent[0]!), "08 02 36 00");
+  assert.ok(sent.slice(1).every((request) => request[0] === 0x09 && request[1] === 0x02));
+  assert.equal(status.name, "SCIMITAR ELITE WIRELESS SE");
+  assert.equal(status.connectionType, "Wireless");
+  assert.equal(status.batteryPercent, 100);
+  assert.equal(status.batteryState, "Discharging");
+  assert.equal(status.pollingRateHz, 0);
+  assert.equal(status.dpi, 0);
+  assert.deepEqual(status.firmware, ["Firmware 7.8.11", "Mode: hardware (onboard settings)", "Product id 0x2b22 in receiver slot 1"]);
+});
