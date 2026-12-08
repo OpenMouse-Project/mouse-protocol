@@ -41,11 +41,28 @@ export type EggExposedFeature =
   | "multiclick-filter"
   | "button-mapping"
   | "left-handed-mode"
+  | "cpi-downshift-tuning"
+  | "smoothing-tuning"
   | "factory-reset"
   | "firmware-version";
 
-export type EggSensorFamily = "paw3395" | "paw3950";
+export type EggSensorFamily = "paw3395" | "paw3950" | "paw3955";
 export type EggConfigFamily = "v1" | "v2";
+
+export const EGG_CPI_DOWNSHIFT_OPTIONS = [
+  "Default",
+  "Medium Timer Only",
+  "Light Timer Only",
+  "Force Off",
+] as const;
+export type EggCpiDownshift = (typeof EGG_CPI_DOWNSHIFT_OPTIONS)[number];
+
+export const EGG_SMOOTHING_TUNING_OPTIONS = [
+  "Force Off",
+  "Ripple Control Off",
+  "Ripple Control On",
+] as const;
+export type EggSmoothingTuning = (typeof EGG_SMOOTHING_TUNING_OPTIONS)[number];
 
 export interface EggDeviceProfile {
   pid: number;
@@ -57,6 +74,11 @@ export interface EggDeviceProfile {
   cpiStepLow: number;
   cpiStepHigh: number;
   lodNormal: readonly string[];
+  /**
+   * Optional per-option wire bytes for normal-mode LOD when the firmware uses
+   * sensor register values instead of 0-based indices (EL1: 0xC2..0xD9).
+   */
+  lodWireValues?: readonly number[];
   lodGlass: readonly string[] | null;
   motionSyncAt8k: boolean;
   /** Wired 8K models top out at 8000 Hz; wireless dongles are RF-limited to 4000 Hz. */
@@ -69,6 +91,14 @@ export interface EggDeviceProfile {
    * whole millimetres and has no glass mode.
    */
   wireless4k?: true;
+  /** True when the official tool hides Motion Jitter Filter on this model (EL1). */
+  noMotionJitterFilter?: true;
+  /**
+   * True when the official tool hides the basic Ripple Control checkbox and
+   * instead exposes 3-way Smoothing Tuning + 4-way CPI Downshift Tuning packed
+   * into EGG_OFFSET.rippleControl (EL1).
+   */
+  advancedSmoothingTuning?: true;
 }
 
 const LOD_V1 = ["0.7 mm", "1 mm", "2 mm"] as const;
@@ -76,6 +106,9 @@ const LOD_V2 = [
   "0.7 mm", "0.8 mm", "0.9 mm", "1.0 mm", "1.1 mm", "1.2 mm",
   "1.3 mm", "1.4 mm", "1.5 mm", "1.6 mm", "1.7 mm",
 ] as const;
+const LOD_EL1 = ["0.7 mm", "1.0 mm", "1.2 mm", "1.5 mm", "1.7 mm"] as const;
+/** Register-encoded LOD bytes written by Endgame Gear EL1 Configuration Tool v1.01 (0x40f040). */
+const LOD_EL1_WIRE = [0xc2, 0xc7, 0xce, 0xd2, 0xd9] as const;
 const LOD_GLASS = ["1.0 mm", "2.0 mm"] as const;
 /** The 4K v1 tool offers only these, stored as wire values 1 and 2 (re/PROTOCOL.md section 12). */
 const LOD_4K_V1 = ["1 mm", "2 mm"] as const;
@@ -177,6 +210,23 @@ export const EGG_DEVICE_PROFILES: ReadonlyMap<number, EggDeviceProfile> = new Ma
     lodGlass: LOD_GLASS,
     motionSyncAt8k: true,
     maxPollingHz: 8000,
+  }],
+  [0x1988, {
+    pid: 0x1988,
+    name: "Endgame Gear EL1",
+    configFamily: "v2",
+    sensorFamily: "paw3955",
+    cpiMin: 1,
+    cpiMax: 40_000,
+    cpiStepLow: 1,
+    cpiStepHigh: 1,
+    lodNormal: LOD_EL1,
+    lodWireValues: LOD_EL1_WIRE,
+    lodGlass: null,
+    motionSyncAt8k: true,
+    maxPollingHz: 8000,
+    noMotionJitterFilter: true,
+    advancedSmoothingTuning: true,
   }],
   // OP1w/XM2w 4K, v1 and v2: the wireless models on the OP1-8K config protocol.
   // Cabled, each mouse has its own PID (OP1w 4K 0x1972, XM2w 4K 0x1968, OP1w
@@ -337,7 +387,7 @@ export function eggExposedFeatures(profile: EggDeviceProfile): EggExposedFeature
     "lift-off-distance",
     "motion-sync",
     "angle-snapping",
-    "ripple-control",
+    ...(profile.advancedSmoothingTuning ? [] : ["ripple-control" as const]),
     "slamclick-filter",
     "spdt-mode",
     "cpi-levels",
@@ -351,10 +401,44 @@ export function eggExposedFeatures(profile: EggDeviceProfile): EggExposedFeature
   if (profile.configFamily === "v2") {
     features.push("sensor-angle-tuning", "force-max-fps", "led-lift-off");
   }
-  if (!(profile.wireless4k === true && profile.configFamily === "v2")) {
+  if (profile.advancedSmoothingTuning) {
+    features.push("cpi-downshift-tuning", "smoothing-tuning");
+  }
+  if (!profile.noMotionJitterFilter && !(profile.wireless4k === true && profile.configFamily === "v2")) {
     features.push("motion-jitter-filter");
   }
   return features;
+}
+
+export function eggDecodeSmoothingTuning(byte: number): EggSmoothingTuning {
+  const bits = byte & 0x03;
+  if (bits === 0x02) return "Force Off";
+  if (bits === 0x01) return "Ripple Control On";
+  return "Ripple Control Off";
+}
+
+export function eggEncodeSmoothingTuning(byte: number, mode: EggSmoothingTuning): number {
+  const bits = mode === "Force Off" ? 0x02 : mode === "Ripple Control On" ? 0x01 : 0x00;
+  return (byte & ~0x03) | bits;
+}
+
+export function eggDecodeCpiDownshift(byte: number): EggCpiDownshift {
+  const bits = (byte >> 2) & 0x03;
+  if (bits === 0x02) return "Force Off";
+  if (bits === 0x03) return "Light Timer Only";
+  if (bits === 0x01) return "Medium Timer Only";
+  return "Default";
+}
+
+export function eggEncodeCpiDownshift(byte: number, mode: EggCpiDownshift): number {
+  const bits = mode === "Force Off"
+    ? 0x08
+    : mode === "Light Timer Only"
+      ? 0x0c
+      : mode === "Medium Timer Only"
+        ? 0x04
+        : 0x00;
+  return (byte & ~0x0c) | bits;
 }
 
 export function eggCpiStep(profile: EggDeviceProfile, cpi: number): number {
