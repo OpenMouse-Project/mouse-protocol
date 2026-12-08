@@ -251,6 +251,23 @@ export const GEARHUB_PRODUCTS: ReadonlyMap<number, GearHubTransport> = new Map([
   [0x402c, { transport: "bluetooth" }],
 ]);
 
+export interface GearHubRy6601Transport {
+  transport: "dongle" | "direct" | "bluetooth";
+  maxPollingHz: number;
+}
+
+/**
+ * Verified RY6601 transport product ids on VID 0x3151:
+ * - 0x5043: USB cable (1000 Hz, 0xFFFF:0x0002 feature report)
+ * - 0x5045: 2.4 GHz receiver (1000 Hz, 0xFFFF:0x0002 feature report relay)
+ * - 0x503C: Bluetooth (0xFF55:0x0202, report ID 6, 65-byte input/output)
+ */
+export const GEARHUB_RY6601_PRODUCTS: ReadonlyMap<number, GearHubRy6601Transport> = new Map([
+  [0x5043, { transport: "direct", maxPollingHz: 1000 }],
+  [0x5045, { transport: "dongle", maxPollingHz: 1000 }],
+  [0x503c, { transport: "bluetooth", maxPollingHz: 1000 }],
+]);
+
 // ── Device catalog (by GET_USB_VERSION device id) ──────────────────────────
 
 /**
@@ -303,9 +320,9 @@ export const LINGBAO_M5_PRO_PROFILE: GearHubProfile = {
  *
  * qmk.top's catalog carries three R2 device ids: 1893 and 3009 on the
  * original 0x40xx MCU (PID 0x4026 / 0x402D), and 3016 on the newer 0x50xx
- * MCU (PID 0x5043). 1893 and 3009 share this profile; 3016 is not handled
- * here - its PID is not in GEARHUB_PRODUCTS and it is most likely the
- * individual-command firmware this block-protocol driver cannot drive.
+ * RY6601 MCU (PID 0x5043 / 0x5045, handled by `./ry6601.ts` and
+ * `GearHubRy6601HidClient`). 1893 and 3009 share this profile; 3016 remains
+ * uncatalogued/read-only until verified on hardware.
  */
 export const ATTACK_SHARK_R2_PROFILE: GearHubProfile = {
   deviceId: 1893,

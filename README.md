@@ -52,7 +52,7 @@ checklist.
 | Fantech | `@openmouse/protocol/fantech` |
 | Finalmouse | `@openmouse/protocol/finalmouse` |
 | G-Wolves | `@openmouse/protocol/gwolves` |
-| GearHub (AJAZZ / Attack Shark / Lingbao) | `@openmouse/protocol/gearhub` |
+| GearHub (AJAZZ / Attack Shark / Lingbao / XINMENG) | `@openmouse/protocol/gearhub` |
 | Glorious | `@openmouse/protocol/glorious` |
 | Glorious classic (Model O/D, Series One Pro) | `@openmouse/protocol/glorious-classic` |
 | Glorious Model I (original, wired) | `@openmouse/protocol/glorious-model-i` |
@@ -117,6 +117,13 @@ AJAZZ AJ179 PRO is supported by the GearHub driver, identified by device id
 have been exercised on hardware. See [docs/ajazz-aj179-pro.md](docs/ajazz-aj179-pro.md)
 for transport framing, verified writes and remaining limitations. This does
 not claim support for other AJAZZ models or measured high-rate Bluetooth input.
+
+Xinmeng M3 (`3151:5043` wired, `3151:5045` 2.4 GHz 1K receiver, `3151:503C`
+Bluetooth) uses the newer RY6601 (`0x50xx`) individual-command protocol under
+`@openmouse/protocol/gearhub/ry6601`, identified by `0x8F` device id `3854`
+(unknown device ids on these shared ODM PIDs remain read-only). USB, 2.4 GHz,
+and Bluetooth settings were written, read back and restored bit-for-bit on
+hardware. See [docs/xinmeng-m3.md](docs/xinmeng-m3.md).
 
 A4Tech Bloody R36 Ultra (`09da:fa38`, 2.4 GHz receiver) is the only A4Tech
 model with a driver. Its configuration channel is report 7 on usage page

@@ -1,6 +1,6 @@
 import type { MouseStatus } from "../mouse-types.ts";
 import { VENDOR_ID } from "../vendors.ts";
-import { GEARHUB_PRODUCTS } from "@openmouse/protocol/gearhub";
+import { GEARHUB_PRODUCTS, GEARHUB_RY6601_PRODUCTS } from "@openmouse/protocol/gearhub";
 
 // Fantech command IDs (from GearHub qmk.top protocol)
 export const CMD = {
@@ -102,7 +102,9 @@ export class FantechHidClient {
     // entirely (2.4G relay + Bit7 checksum). They have their own driver;
     // leave their product ids to it, or driverFor() would hand this one a
     // device it cannot read.
-    if (GEARHUB_PRODUCTS.has(device.productId)) return false;
+    if (GEARHUB_PRODUCTS.has(device.productId) || GEARHUB_RY6601_PRODUCTS.has(device.productId)) {
+      return false;
+    }
     const hasVendorConfig = (collections: readonly HIDCollectionInfo[]): boolean =>
       collections.some(
         (collection) =>

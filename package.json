@@ -76,6 +76,10 @@
       "types": "./dist/gearhub/index.d.ts",
       "import": "./dist/gearhub/index.js"
     },
+    "./gearhub/ry6601": {
+      "types": "./dist/gearhub/ry6601.d.ts",
+      "import": "./dist/gearhub/ry6601.js"
+    },
     "./angry-miao": {
       "types": "./dist/angry-miao/index.d.ts",
       "import": "./dist/angry-miao/index.js"
