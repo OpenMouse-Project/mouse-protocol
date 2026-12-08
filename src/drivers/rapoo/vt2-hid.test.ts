@@ -16,6 +16,7 @@ function mockDevice(productId: number, usage = 2) {
   let busy = false;
   let dropWriteAt: number | undefined;
   let short = false;
+  let prefixed = false;
   const device = {
     vendorId: 0x24ae,
     productId,
@@ -48,7 +49,8 @@ function mockDevice(productId: number, usage = 2) {
       answer[1] = 1;
       if (cmd === 0xa4) answer.set(memory.subarray(address, address + length), 5);
       if (cmd === 0xa5 && address !== dropWriteAt) memory.set(data, address);
-      return new DataView(answer.buffer, 1, 31);
+      answer[0] = 8;
+      return prefixed ? new DataView(answer.buffer) : new DataView(answer.buffer, 1, 31);
     },
     addEventListener(_: string, callback: (event: HIDInputReportEvent) => void) { listener = callback; },
     removeEventListener(_: string, callback: (event: HIDInputReportEvent) => void) {
@@ -69,6 +71,7 @@ function mockDevice(productId: number, usage = 2) {
     sent,
     dropWrite(address: number) { dropWriteAt = address; },
     shortReplies(enabled: boolean) { short = enabled; },
+    prefixReplies(enabled: boolean) { prefixed = enabled; },
     notify(percent: number) {
       const data = new DataView(Uint8Array.of(0, 0, 0, 0, 0, 0, 0, percent).buffer);
       listener?.({ reportId: 7, data } as HIDInputReportEvent);
@@ -160,4 +163,12 @@ test("a truncated reply leaves controls pending until the device answers", async
   assert.equal(status.dpiStages, undefined);
   mock.shortReplies(false);
   assert.equal((await client.readStatus()).ui?.settingsReady, true);
+});
+
+test("reads feature replies that keep the report ID byte", async () => {
+  const mock = mockDevice(0x4622);
+  mock.prefixReplies(true);
+  const status = await new RapooVt2HidClient(mock.device).readStatus();
+  assert.equal(status.ui?.settingsReady, true);
+  assert.deepEqual(status.dpiStages, [400, 800, 1600]);
 });

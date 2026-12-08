@@ -46,6 +46,7 @@ export function encodeRapooVt2Dpi(dpi: number): number[] {
 }
 
 export function rapooVt2FeatureData(report: Uint8Array, length: number): Uint8Array | null {
+  if (report[0] === RAPOO_VT2_FEATURE_REPORT_ID) report = report.subarray(1);
   const headerLength = 4;
   if (report[0] !== 1 || report.length < headerLength + length) return null;
   return report.subarray(headerLength, headerLength + length);
