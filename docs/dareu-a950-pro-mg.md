@@ -1,7 +1,9 @@
 # Dareu A950 PRO Mg Jm protocol
 
 This driver covers the Dareu A950 PRO Mg (`TM271F`) and its `TM265Dongle`
-2.4 GHz receiver. It does not claim other Jm-family mice.
+2.4 GHz receiver. The same driver also serves the A950 Wing, documented in
+[dareu-a950-wing.md](dareu-a950-wing.md). It does not claim other Jm-family
+mice.
 
 ## Evidence and hardware verification
 

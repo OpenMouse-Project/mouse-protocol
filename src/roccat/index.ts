@@ -183,3 +183,5 @@ export function roccatIsStatusReply(reply: Uint8Array): boolean {
 // capture later lined byte 5 up with the vendor software's own battery log,
 // but that is a reading from Swarm, not from this driver, so no battery value
 // is surfaced until a capture establishes it from the reply itself.
+
+export * from "./kone-xp.ts";

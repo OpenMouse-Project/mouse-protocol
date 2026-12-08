@@ -1,3 +1,4 @@
+export * as hecate from "./hecate/index.js";
 export * as a4tech from "./a4tech/index.js";
 export * as atk from "./atk/index.js";
 export * as aula from "./aula/index.js";
@@ -61,3 +62,4 @@ export * as zaopin from "./zaopin/index.js";
 export * as roccat from "./roccat/index.js";
 export * as ajazzAj200p from "./ajazz/aj200p.js";
 export * as xiaomi from "./xiaomi/index.js";
+export * as inphic from "./inphic/index.js";

@@ -57,8 +57,10 @@ checklist.
 | Glorious classic (Model O/D, Series One Pro) | `@openmouse/protocol/glorious-classic` |
 | Glorious Model I (original, wired) | `@openmouse/protocol/glorious-model-i` |
 | Glorious core2 (O2/D2 Pro 4K/8K) | `@openmouse/protocol/glorious-core2` |
+| [HECATE G3M Pro (USB-C and 2.4 GHz receiver)](docs/hecate-g3m-pro.md) | `@openmouse/protocol/hecate` |
 | Hitscan (Hyperlight web control / native Utility) | `@openmouse/protocol/hitscan` |
 | HyperX | `@openmouse/protocol/hyperx` |
+| INPHIC IN9 | `@openmouse/protocol/inphic` |
 | Incott | `@openmouse/protocol/incott` |
 | Instant A825 | `@openmouse/protocol/instant` |
 | K-snake | `@openmouse/protocol/ksnake` |
@@ -78,6 +80,7 @@ checklist.
 | Rapoo VT9 Pro | `@openmouse/protocol/rapoo` |
 | Razer V4 | `@openmouse/protocol/razer-v4` |
 | Redragon (M612 / M724 / M690 PRO / M719RGB-PRO / M991) | `@openmouse/protocol/redragon` |
+| ROCCAT Kone Pro Air / Kone XP | `@openmouse/protocol/roccat` |
 | Ryunix | `@openmouse/protocol/ryunix` |
 | Amkette XS series | `@openmouse/protocol/amkette` |
 | SteelSeries Rival 3 (Gen 1) | `@openmouse/protocol/steelseries` |
@@ -152,3 +155,9 @@ rate, debounce, lift-off distance, the DPI stage table, lighting and profile
 selection were written, read back and restored on hardware. See
 [docs/glorious-model-i.md](docs/glorious-model-i.md) for the protocol and the
 firmware's write behaviour.
+
+ROCCAT Kone XP (`1e7d:2c8b`, wired) is configured through feature reports on
+usage page `0xFF01`. DPI stages, polling rate and button remaps on the active
+onboard profile were written, read back and checked on hardware (firmware
+1.09). Profile switching, lighting and macros are not built. See
+[docs/roccat-kone-xp-testing.md](docs/roccat-kone-xp-testing.md).

@@ -15,10 +15,15 @@
   "files": [
     "dist",
     "docs/attackshark-rs3-ultra.md",
+    "docs/hecate-g3m-pro.md",
     "README.md",
     "CONTRIBUTING.md"
   ],
   "exports": {
+    "./hecate": {
+      "types": "./dist/hecate/index.d.ts",
+      "import": "./dist/hecate/index.js"
+    },
     "./a4tech": {
       "types": "./dist/a4tech/index.d.ts",
       "import": "./dist/a4tech/index.js"
@@ -150,6 +155,10 @@
     "./kmart": {
       "types": "./dist/kmart/index.d.ts",
       "import": "./dist/kmart/index.js"
+    },
+    "./inphic": {
+      "types": "./dist/inphic/index.d.ts",
+      "import": "./dist/inphic/index.js"
     },
     "./8bitdo": {
       "types": "./dist/8bitdo/index.d.ts",

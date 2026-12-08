@@ -75,6 +75,7 @@ export interface PulsarDeviceInfo {
 
 export class PulsarHidClient {
   protected deviceInfo: PulsarDeviceInfo | null = null;
+  protected lastFlash: Uint8Array | null = null;
   private reportListener: ((report: PulsarReport) => void) | null = null;
   private responseWaiter: {
     command: number;
@@ -160,6 +161,7 @@ export class PulsarHidClient {
     const rightFlank = info.cid === 6 && PULSAR_NORDIC_RIGHT_FLANK_MIDS.has(info.mid);
     return await this.withDeviceControl(async () => {
       const flash = await this.readFlash(FLASH.reportRate, FLASH.performanceTime + 2);
+      this.lastFlash = flash;
       const battery = await this.query(COMMAND.batteryLevel);
       const deviceVersion = await this.query(COMMAND.readVersionId).catch(() => null);
       const dongleVersion = await this.query(COMMAND.getDongleVersion).catch(() => null);

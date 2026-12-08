@@ -124,40 +124,33 @@ It is not the polling rate.
 
 ## Polling rate
 
-Record `0x14` of `A825_BuildConfigImage` is:
+Polling rate is stored at `0x001E` and takes effect immediately after the `18 10` / `18 00` block-mode commit (verified on hardware at 250 Hz and 1000 Hz on firmware `0x096C`):
 
-```
-(((byte[0x8104] & 3) * 2 + (byte[0x8298] & 1)) * 2
-  + (byte[0x829D] & 1)) * 2 + (byte[0x829C] & 1)
-```
+| Value | Polling rate |
+| --- | --- |
+| `0x07` | 125 Hz |
+| `0x03` | 250 Hz |
+| `0x01` | 500 Hz |
+| `0x00` | 1000 Hz |
 
-Bits 4-3 of this record (`(byte >> 3) & 3`) are a 2-bit field. All four values
-were written to `0x14` and read back correctly, but the measured report cadence
-stayed at ~125 Hz for every value. The field is therefore not confirmed as the
-polling rate; it may be applied only on save/reconnect or be a different
-setting.
+(Record `0x14` of `A825_BuildConfigImage` is unrelated to polling rate cadence.)
 
 ## DPI
 
-`A825_LiveDpiAndButtons` sends:
+The 6-stage CPI table is packed in `0x0013` and `0x0015–0x0019`:
 
-```
-07 12 <DPI/8> 00 00 00 00 00          mode 0
-07 12 <DPI/16 high> <DPI/16 low> …    other modes
-07 11 00 00 00 00 00 00              commit
-07 09 …                              four button-map frames
-```
+- `0x0013` (6 bits): bit 4 of each 5-bit stage code (bit `i` = stage `i`).
+- `0x0015–0x0017` (3 bytes, 6 nibbles): low 4 bits of each stage code (high nibble = even stage, low nibble = odd stage).
+- `0x0018` (low 3 bits): active DPI stage index (`0–5`); upper bits preserve flags.
+- `0x0019` (low 6 bits): stage-enable bitmask (`(1 << count) - 1` for `1–6` stages).
 
-The 23 DPI gears:
+The 23 DPI gears map to 5-bit wire codes `1–10` (`200–2000` DPI) and `12–24` (`2400–12800` DPI; code `11` is skipped by the firmware):
 
 ```
 200 400 600 800 1000 1200 1400 1600 1800 2000
 2400 3200 4000 4800 5600 6400 7200 8000 8800 9600
 10400 11200 12800
 ```
-
-Sending `0x12` on the tested unit did not change the stored image or the
-status block. The six-stage CPI table was not found in `0x0000-0x0FFF`.
 
 ## Lighting
 
@@ -180,15 +173,14 @@ The profile switch also sends `07 13 7F <byte> 00 00 20 07`.
 
 ## Not yet verified
 
-- The mapping from the `0x14` 2-bit field to 125/250/500/1000 Hz.
-- The six-stage CPI table location.
-- Button-map and lighting semantics beyond the frames listed here.
+- Button-map and macro semantics beyond the frames listed here.
 
 ## Devices
 
 The A825 is a chipset. Public A825 mice:
 
-- Sades Kaze (Instant A825) — tested.
+- Sades Kaze (Instant A825) — tested (`0x0954`).
+- EvoFox Phantom Air (wired, Instant A825) — tested (`0x096C`, DPI + polling verified).
 - Ant Esports GM320 — public reverse-engineering project.
 - AJAZZ NJ08.
 - Kreo Harpy.

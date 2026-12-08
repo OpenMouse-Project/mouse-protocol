@@ -26,6 +26,7 @@ Identifiers verified on hardware:
 - `1532:00b6` — DeathAdder V3 Pro, wired (firmware 2.1)
 - `1532:00b7` — DeathAdder V3 Pro, stock HyperSpeed receiver (firmware 2.1)
 - `1532:004c`: Diamondback Chroma, wired (firmware 1.0, through OpenMouse Bridge)
+- `1532:00b4` — Naga V2 HyperSpeed, stock HyperSpeed receiver (firmware 1.1)
 
 Mouse Dock Pro uses the same 90-byte protocol as the paired mouse. It has no
 fixed polling list: if the paired mouse answers the extended polling command it
@@ -284,6 +285,54 @@ Fixed from the same capture: a reply belonging to the previous command used to
 fail that read outright. Re-reading cannot recover it — nothing new arrives
 until the host asks again — so getters now re-issue the request, and setters
 still refuse to repeat themselves.
+
+## Naga V2 HyperSpeed (`1532:00b4`) — verified on the stock receiver (firmware 1.1)
+
+Tested on macOS in Chrome through the panel, with the reads cross-checked from
+Node over hidapi using this package's own `RAZER_READ` commands (getters only).
+The Synapse app was not running; Razer's background services were, and did not
+overwrite anything the panel wrote.
+
+Interface: `MI_00`, the collection whose only usage is Generic Desktop Mouse,
+answered on transaction id `0x1f` on the first attempt. `MI_01` could not be
+opened from Node on macOS (`privilege violation`), which is the Input
+Monitoring restriction described at the top of this file.
+
+| Read | Reply |
+| --- | --- |
+| Firmware `0x00`/`0x81` | `1.1` |
+| Battery `0x07`/`0x80` | `0xf8`, 97 % |
+| Charging `0x07`/`0x84` | `0x05` unsupported |
+| Polling, legacy `0x00`/`0x85` | divisor 2, 500 Hz |
+| Polling, extended `0x00`/`0xc0` | `0x05` unsupported |
+| DPI stages `0x04`/`0x86` | 400 / 800 / 1600 / 2000 / 2500, stage 5 active |
+
+**Polling uses the legacy command.** The extended read is refused outright, so
+`highRatePolling: false` from the legacy receiver group is right, as on the
+Viper V3 HyperSpeed.
+
+**No charging state.** The mouse runs on an AA cell and refuses the charging
+read; the driver already reports the state as unknown in that case.
+
+| Setting | Written from the panel | Re-read after a power cycle |
+| --- | --- | --- |
+| DPI (active stage) | stage 5 → 1 (400), then 4 (2000) | 400, then 2000 |
+| Polling (legacy) | 500 → 1000 Hz | 1000 Hz |
+| Auto sleep | 900 s → 300 s | 300 s |
+| Low power | 5 % → 10 % (`0x0d` → `0x1a`) | 10 % |
+
+DPI was changed by picking the active stage in the panel's stage editor, so
+this exercises the stage table write (`0x04`/`0x06`); the five stage values
+came back unchanged and only the active index moved.
+
+The panel shows the model as wireless, battery 97 % with charging "Unknown",
+firmware 1.1, five DPI stages, and 125 / 500 / 1000 Hz as the only polling
+choices. No lift-off card is shown.
+
+Not exercised: lift-off. The class `0x0b` read answers `00 00 01 01` with
+status OK, but an OK reply is not proof of the feature (see the Basilisk X
+HyperSpeed above), so `liftOff` stays `false`. Side-button mapping is tracked
+separately in issue #263.
 
 ## Transaction ids, audited against OpenRazer
 
