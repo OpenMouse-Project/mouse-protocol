@@ -12,6 +12,13 @@ import {
   ASUS_USAGE_PAGE,
   ASUS_VENDOR_ID,
 } from "../asus/index.ts";
+import {
+  HECATE_G3M_PRO_RECEIVER_ID,
+  HECATE_G3M_PRO_USAGE,
+  HECATE_G3M_PRO_USAGE_PAGE,
+  HECATE_G3M_PRO_WIRED_ID,
+  HECATE_VENDOR_ID
+} from "@openmouse/protocol/hecate";
 import { ATK_COMPX_PRODUCT_IDS } from "./atk/products.ts";
 import { MICROSOFT_PRODUCT_CLASSIC, MICROSOFT_PRODUCT_PRO, MICROSOFT_VENDOR_ID, MICROSOFT_CLASSIC_USAGE_PAGE, MICROSOFT_CLASSIC_USAGE, MICROSOFT_PRO_USAGE_PAGE, MICROSOFT_PRO_USAGE } from "../microsoft/index.ts";
 import { FINALMOUSE_SLX_DONGLE_PRODUCT_IDS } from "../finalmouse/index.ts";
@@ -304,6 +311,7 @@ export const VENDOR_ID = {
   xiaomi: 0x2717,
   // A4Tech Bloody; the configuration collection is report 7 on page 0xFF32.
   a4tech: 0x09da,
+  hecate: HECATE_VENDOR_ID,
 } as const;
 
 /**
@@ -1106,6 +1114,9 @@ export const A4TECH_HID_FILTERS: HIDDeviceFilter[] = [0xfa38].map((productId) =>
 }));
 
 export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
+  ...[HECATE_G3M_PRO_RECEIVER_ID, HECATE_G3M_PRO_WIRED_ID].map((productId) => ({
+    vendorId: VENDOR_ID.hecate, productId, usagePage: HECATE_G3M_PRO_USAGE_PAGE, usage: HECATE_G3M_PRO_USAGE,
+  })),
   SC590_PRO_WIRED_FILTER,
   SC590_PRO_RECEIVER_FILTER,
   {
