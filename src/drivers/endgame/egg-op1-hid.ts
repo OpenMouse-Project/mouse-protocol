@@ -8,11 +8,13 @@ import {
   EGG_BUTTON_ACTION_OPTIONS,
   EGG_COMMAND_SIZE,
   EGG_CONFIG_SIZE,
+  EGG_CPI_DOWNSHIFT_OPTIONS,
   EGG_DEVICE_PROFILES,
   EGG_OFFSET,
   EGG_OPERATION,
   EGG_POLLING_RATES,
   EGG_REPORT,
+  EGG_SMOOTHING_TUNING_OPTIONS,
   EGG_VENDOR_ID,
   eggBlockWrites,
   eggButtonActionLabel,
@@ -20,8 +22,12 @@ import {
   eggButtonMappingOffset,
   eggClampCpi,
   eggDecodeButtonAction,
+  eggDecodeCpiDownshift,
+  eggDecodeSmoothingTuning,
   eggDpiOptions,
   eggEncodeButtonAction,
+  eggEncodeCpiDownshift,
+  eggEncodeSmoothingTuning,
   eggFormatFirmwareVersion,
   eggIsPlainLeftAction,
   eggIsValidCpi,
@@ -32,7 +38,9 @@ import {
   eggWriteEnabledCpiStages,
   eggWriteUint16LE,
   type EggButtonAction,
+  type EggCpiDownshift,
   type EggDeviceProfile,
+  type EggSmoothingTuning,
 } from "@openmouse/protocol/endgame-gear-op1";
 
 export interface EggOp1Status extends MouseStatus {
@@ -53,6 +61,8 @@ export interface EggOp1Status extends MouseStatus {
   eggAngleTuning?: number;
   eggForceMaxFps?: boolean;
   eggLedLiftOffDisabled?: boolean;
+  eggCpiDownshift?: EggCpiDownshift;
+  eggSmoothingTuning?: EggSmoothingTuning;
   eggSupportsV2SensorControls: boolean;
   eggButtonActions: EggButtonAction[];
   eggLeftHanded: boolean;
@@ -79,7 +89,13 @@ export const EGG_BUTTON_MAPPINGS = [
   "Scroll Up", "Scroll Down", "CPI Cycle", "Disabled",
 ] as const;
 export type EggButtonMapping = (typeof EGG_BUTTON_MAPPINGS)[number];
-export { EGG_BUTTON_ACTION_OPTIONS };
+export {
+  EGG_BUTTON_ACTION_OPTIONS,
+  EGG_CPI_DOWNSHIFT_OPTIONS,
+  EGG_SMOOTHING_TUNING_OPTIONS,
+  type EggCpiDownshift,
+  type EggSmoothingTuning,
+};
 
 interface ReceivedFeature {
   bytes: Uint8Array;
@@ -165,7 +181,7 @@ export class EggOp1HidClient {
     }
     const glassMode = this.profile.lodGlass !== null && config[EGG_OFFSET.glassMode] !== 0;
     const lodOptions = eggLodOptions(this.profile, glassMode);
-    const lodIndex = config[EGG_OFFSET.lod] - this.lodBase(glassMode);
+    const lodIndex = this.decodeLodIndex(config[EGG_OFFSET.lod], glassMode);
     const handedBytes = Array.from(config.slice(EGG_OFFSET.handedButton, EGG_OFFSET.handedButton + 6));
     const leftHanded = !eggIsPlainLeftAction(handedBytes) && handedBytes.some(Boolean);
     const buttonActions = EGG_BUTTON_NAMES.map((_, index) =>
@@ -185,10 +201,10 @@ export class EggOp1HidClient {
       connectionDetail: `Wired USB - PID 0x${this.device.productId.toString(16).toUpperCase()} - ${this.profile.sensorFamily.toUpperCase()}`,
       motionSync: config[EGG_OFFSET.motionSync] !== 0,
       angleSnapping: config[EGG_OFFSET.angleSnapping] !== 0,
-      rippleControl: config[EGG_OFFSET.rippleControl] !== 0,
+      rippleControl: this.profile.advancedSmoothingTuning ? null : config[EGG_OFFSET.rippleControl] !== 0,
       slamclickFilter: (config[EGG_OFFSET.filterFlags] & FILTER.slamclick) !== 0,
-      // Bit 4 is the 4K v1's jitter filter; the 4K v2 tool never writes it.
-      motionJitterFilter: this.is4kV2() ? null : (config[EGG_OFFSET.filterFlags] & FILTER.motionJitter) !== 0,
+      // Bit 4 is the 4K v1's jitter filter; the 4K v2 and EL1 tools never expose it.
+      motionJitterFilter: this.hasMotionJitterFilter() ? (config[EGG_OFFSET.filterFlags] & FILTER.motionJitter) !== 0 : null,
       leftSpdtMode: this.decodeSpdtMode(config[EGG_OFFSET.firstButton]),
       rightSpdtMode: this.decodeSpdtMode(config[EGG_OFFSET.firstButton + BUTTON_CONFIG_SIZE]),
       eggCpiLevels: cpiLevels,
@@ -217,6 +233,12 @@ export class EggOp1HidClient {
         : undefined,
       eggLedLiftOffDisabled: this.profile.configFamily === "v2"
         ? config[EGG_OFFSET.ledLiftOff] === 0
+        : undefined,
+      eggCpiDownshift: this.profile.advancedSmoothingTuning
+        ? eggDecodeCpiDownshift(config[EGG_OFFSET.rippleControl])
+        : undefined,
+      eggSmoothingTuning: this.profile.advancedSmoothingTuning
+        ? eggDecodeSmoothingTuning(config[EGG_OFFSET.rippleControl])
         : undefined,
       eggSupportsV2SensorControls: this.profile.configFamily === "v2",
       eggMulticlickFilters: Array.from({ length: 5 }, (_, index) => {
@@ -291,10 +313,10 @@ export class EggOp1HidClient {
       if (!Number.isInteger(index) || index < 0 || index >= options.length) {
         throw new Error("Invalid lift-off distance for this mouse and sensor mode.");
       }
-      config[EGG_OFFSET.lod] = index + this.lodBase(glassMode);
+      config[EGG_OFFSET.lod] = this.encodeLodValue(index, glassMode);
     });
     const confirmedGlass = this.profile.lodGlass !== null && confirmed[EGG_OFFSET.glassMode] !== 0;
-    if (confirmed[EGG_OFFSET.lod] - this.lodBase(confirmedGlass) !== index) {
+    if (this.decodeLodIndex(confirmed[EGG_OFFSET.lod], confirmedGlass) !== index) {
       throw new Error("The mouse did not confirm the requested lift-off distance.");
     }
   }
@@ -356,7 +378,35 @@ export class EggOp1HidClient {
   }
 
   async setRippleControl(enabled: boolean): Promise<void> {
+    if (this.profile.advancedSmoothingTuning) {
+      await this.setSmoothingTuning(enabled ? "Ripple Control On" : "Ripple Control Off");
+      return;
+    }
     await this.setBoolean(EGG_OFFSET.rippleControl, enabled, "ripple control");
+  }
+
+  async setCpiDownshift(mode: EggCpiDownshift): Promise<void> {
+    if (!this.profile.advancedSmoothingTuning) {
+      throw new Error(`${this.profile.name} does not expose CPI Downshift Tuning.`);
+    }
+    const confirmed = await this.updateConfig((config) => {
+      config[EGG_OFFSET.rippleControl] = eggEncodeCpiDownshift(config[EGG_OFFSET.rippleControl], mode);
+    });
+    if (eggDecodeCpiDownshift(confirmed[EGG_OFFSET.rippleControl]) !== mode) {
+      throw new Error("The mouse did not confirm CPI Downshift Tuning.");
+    }
+  }
+
+  async setSmoothingTuning(mode: EggSmoothingTuning): Promise<void> {
+    if (!this.profile.advancedSmoothingTuning) {
+      throw new Error(`${this.profile.name} does not expose Smoothing Tuning.`);
+    }
+    const confirmed = await this.updateConfig((config) => {
+      config[EGG_OFFSET.rippleControl] = eggEncodeSmoothingTuning(config[EGG_OFFSET.rippleControl], mode);
+    });
+    if (eggDecodeSmoothingTuning(confirmed[EGG_OFFSET.rippleControl]) !== mode) {
+      throw new Error("The mouse did not confirm Smoothing Tuning.");
+    }
   }
 
   async setSlamclickFilter(enabled: boolean): Promise<void> {
@@ -364,7 +414,7 @@ export class EggOp1HidClient {
   }
 
   async setMotionJitterFilter(enabled: boolean): Promise<void> {
-    if (this.is4kV2()) throw new Error(`${this.profile.name} has no motion-jitter filter.`);
+    if (!this.hasMotionJitterFilter()) throw new Error(`${this.profile.name} has no motion-jitter filter.`);
     await this.setFilterFlag(FILTER.motionJitter, enabled, "motion-jitter filter");
   }
 
@@ -500,6 +550,25 @@ export class EggOp1HidClient {
   /** 4K v1 LOD, and 4K v2 glass-mode LOD, is stored as whole millimetres, so option 0 (1 mm) is wire value 1. */
   private lodBase(glassMode: boolean): number {
     return this.profile.wireless4k && (glassMode || !this.is4kV2()) ? 1 : 0;
+  }
+
+  private encodeLodValue(index: number, glassMode: boolean): number {
+    if (!glassMode && this.profile.lodWireValues) return this.profile.lodWireValues[index] ?? index;
+    return index + this.lodBase(glassMode);
+  }
+
+  private decodeLodIndex(raw: number, glassMode: boolean): number {
+    if (!glassMode && this.profile.lodWireValues) {
+      const wireIndex = this.profile.lodWireValues.indexOf(raw);
+      if (wireIndex >= 0) return wireIndex;
+      if (raw < this.profile.lodNormal.length) return raw;
+      return 1;
+    }
+    return raw - this.lodBase(glassMode);
+  }
+
+  private hasMotionJitterFilter(): boolean {
+    return !this.profile.noMotionJitterFilter && !this.is4kV2();
   }
 
   private is4kV2(): boolean {

@@ -293,3 +293,86 @@ test("a non-stale write error is not closed and reopened", async () => {
   await assert.rejects(new EggOp1HidClient(mouse.device).readStatus(), /Rejected by device/);
   assert.deepEqual(calls, []);
 });
+
+test("Endgame Gear EL1 (0x1988) encodes register LOD bytes, CPI downshift, smoothing tuning, and hides glass/jitter controls", async () => {
+  const blob = new Uint8Array(1024);
+  blob.set(REPORTED_BLOB);
+  blob[0x05] = 0x01; // 8000 Hz
+  blob[0x09] = 0xc7; // 1.0 mm register wire value
+  blob[0x0b] = 0x00; // Default downshift + Ripple Control Off
+  let reply = new Uint8Array(63);
+  const device = {
+    vendorId: 0x3367,
+    productId: 0x1988,
+    productName: "Endgame Gear EL1",
+    opened: true,
+    collections: [{
+      usagePage: 0xff01,
+      usage: 2,
+      children: [],
+      inputReports: [],
+      outputReports: [],
+      featureReports: [
+        { reportId: 0xa0, items: [{ reportSize: 8, reportCount: 1040 }] },
+        { reportId: 0xa1, items: [{ reportSize: 8, reportCount: 63 }] },
+      ],
+    }],
+    async open() {},
+    async close() {},
+    addEventListener() {},
+    removeEventListener() {},
+    async sendFeatureReport(reportId: number, data: BufferSource) {
+      const bytes = new Uint8Array(data as ArrayBuffer);
+      if (reportId === 0xa0 && bytes[0] === 0x11) {
+        blob.set(bytes.subarray(15, 15 + 1024));
+        reply = new Uint8Array(63);
+        reply[0] = 0x01;
+        return;
+      }
+      reply = new Uint8Array(63);
+      if (bytes[0] === 0x02) reply.set([0x01, ...new Array(15).fill(0), 0x01, 0x01]);
+      else reply[0] = 0x01;
+    },
+    async receiveFeatureReport(reportId: number) {
+      if (reportId === 0xa1) return new DataView(reply.slice().buffer);
+      const config = new Uint8Array(1040);
+      config[0] = 0x01;
+      config.set(blob, 15);
+      return new DataView(config.buffer);
+    },
+  } as unknown as HIDDevice;
+
+  assert.equal(EggOp1HidClient.isSupported(device), true);
+  const client = new EggOp1HidClient(device);
+  const initial = await client.readStatus();
+  assert.equal(initial.name, "Endgame Gear EL1");
+  assert.equal(initial.pollingRateHz, 8000);
+  assert.equal(initial.eggCpiMin, 1);
+  assert.equal(initial.eggCpiMax, 40_000);
+  assert.equal(initial.eggLodIndex, 1);
+  assert.deepEqual(initial.eggLodOptions, ["0.7 mm", "1.0 mm", "1.2 mm", "1.5 mm", "1.7 mm"]);
+  assert.equal(initial.eggSupportsGlassMode, false);
+  assert.equal(initial.motionJitterFilter, null);
+  assert.equal(initial.rippleControl, null);
+  assert.equal(initial.eggCpiDownshift, "Default");
+  assert.equal(initial.eggSmoothingTuning, "Ripple Control Off");
+
+  await client.setEggLodIndex(0);
+  assert.equal(blob[0x09], 0xc2);
+  await client.setEggLodIndex(4);
+  assert.equal(blob[0x09], 0xd9);
+
+  await client.setCpiDownshift("Light Timer Only");
+  assert.equal(blob[0x0b], 0x0c);
+  await client.setSmoothingTuning("Force Off");
+  assert.equal(blob[0x0b], 0x0e);
+  const updated = await client.readStatus();
+  assert.equal(updated.eggCpiDownshift, "Light Timer Only");
+  assert.equal(updated.eggSmoothingTuning, "Force Off");
+
+  await client.setDpi(38_765);
+  assert.equal((await client.readStatus()).dpi, 38_765);
+
+  await assert.rejects(client.setGlassMode(true), /does not support Glass Mode/);
+  await assert.rejects(client.setMotionJitterFilter(true), /has no motion-jitter filter/);
+});
