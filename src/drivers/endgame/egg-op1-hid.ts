@@ -181,7 +181,8 @@ export class EggOp1HidClient {
     }
     const glassMode = this.profile.lodGlass !== null && config[EGG_OFFSET.glassMode] !== 0;
     const lodOptions = eggLodOptions(this.profile, glassMode);
-    const lodIndex = this.decodeLodIndex(config[EGG_OFFSET.lod], glassMode);
+    const decodedLod = this.decodeLodIndex(config[EGG_OFFSET.lod], glassMode);
+    const lodIndex = decodedLod >= 0 ? decodedLod : 1;
     const handedBytes = Array.from(config.slice(EGG_OFFSET.handedButton, EGG_OFFSET.handedButton + 6));
     const leftHanded = !eggIsPlainLeftAction(handedBytes) && handedBytes.some(Boolean);
     const buttonActions = EGG_BUTTON_NAMES.map((_, index) =>
@@ -562,7 +563,7 @@ export class EggOp1HidClient {
       const wireIndex = this.profile.lodWireValues.indexOf(raw);
       if (wireIndex >= 0) return wireIndex;
       if (raw < this.profile.lodNormal.length) return raw;
-      return 1;
+      return -1;
     }
     return raw - this.lodBase(glassMode);
   }

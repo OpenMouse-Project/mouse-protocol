@@ -362,6 +362,16 @@ test("Endgame Gear EL1 (0x1988) encodes register LOD bytes, CPI downshift, smoot
   await client.setEggLodIndex(4);
   assert.equal(blob[0x09], 0xd9);
 
+  // Unknown LOD byte (e.g. 0xff) must not falsely confirm index 1.
+  const origSend = device.sendFeatureReport.bind(device);
+  (device as unknown as { sendFeatureReport: HIDDevice["sendFeatureReport"] }).sendFeatureReport = async (reportId, data) => {
+    await origSend(reportId, data);
+    if (reportId === 0xa0) blob[0x09] = 0xff;
+  };
+  await assert.rejects(client.setEggLodIndex(1), /did not confirm the requested lift-off distance/);
+  (device as unknown as { sendFeatureReport: HIDDevice["sendFeatureReport"] }).sendFeatureReport = origSend;
+  blob[0x09] = 0xc7;
+
   await client.setCpiDownshift("Light Timer Only");
   assert.equal(blob[0x0b], 0x0c);
   await client.setSmoothingTuning("Force Off");
