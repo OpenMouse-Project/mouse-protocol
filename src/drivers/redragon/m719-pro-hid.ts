@@ -704,8 +704,8 @@ export class RedragonM719ProHidClient {
         // The Impact Elite has no shared macro pool: every button owns one
         // named macro region, so a single "Macro" action binds that region.
         buttonOptions: this.isM913()
-          ? [...REDRAGON_M719_PRO_BUTTON_ACTIONS.filter((action) => !/^Macro \d+$/.test(action)), "Macro"]
-          : [...REDRAGON_M719_PRO_BUTTON_ACTIONS.filter((action) => !/^Macro \d+$/.test(action))],
+          ? [...REDRAGON_M719_PRO_BUTTON_ACTIONS, "Macro"]
+          : [...REDRAGON_M719_PRO_BUTTON_ACTIONS],
         fixedButtons: snapshot.fixedButtons,
         connectionType: wireless ? "Wireless" : "Wired",
         connectionDetail: wireless ? "2.4 GHz receiver" : "USB",

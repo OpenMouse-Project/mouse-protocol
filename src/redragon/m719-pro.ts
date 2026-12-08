@@ -1106,7 +1106,6 @@ export const REDRAGON_M719_PRO_BUTTON_ACTIONS: readonly string[] = [
   ...MULTIMEDIA_ACTIONS.map(([label]) => label),
   ...SHORTCUT_ACTIONS.map(([label]) => label),
   ...KEY_USAGES.map(([name]) => `Key ${name}`),
-  ...Array.from({ length: 16 }, (_, index) => `Macro ${index + 1}`),
 ];
 
 export interface RedragonM719ProEncodedButton {
@@ -1238,15 +1237,6 @@ export function redragonM719ProEncodeButtonAction(action: string): RedragonM719P
     return {
       slotBytes: new Uint8Array([...slotTriplet, redragonM719ProDataChecksum(slotTriplet)]),
       comboPayload: redragonM719ProEncodeKeyComboPayload(modifierMask, hidKey),
-    };
-  }
-
-  const macro = /^Macro ([1-9]|1[0-6])$/.exec(action);
-  if (macro) {
-    const slot = Number(macro[1]) - 1;
-    const triplet = [0x06, slot, 0x00] as const;
-    return {
-      slotBytes: new Uint8Array([...triplet, redragonM719ProDataChecksum(triplet)]),
     };
   }
 

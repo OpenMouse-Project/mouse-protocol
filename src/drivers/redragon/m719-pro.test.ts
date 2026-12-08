@@ -40,6 +40,7 @@ import {
   redragonM719ProDecodePollingRate,
   redragonM719ProDecodeReadEeprom,
   redragonM719ProDecodeRgbLighting,
+  REDRAGON_M719_PRO_BUTTON_ACTIONS,
   redragonM719ProEncodeButtonAction,
   redragonM719ProEncodeDpiLedEffect,
   redragonM719ProEncodeDpiStage,
@@ -1022,4 +1023,9 @@ test("shared M913/M991 PIDs keep the M991 fallback when productName is absent", 
       assert.ok(RedragonM719ProHidClient.isSupported(fake as unknown as HIDDevice));
     }
   }
+});
+
+test("the shared M719 action list and encoder offer no numbered macro bindings", () => {
+  assert.equal(REDRAGON_M719_PRO_BUTTON_ACTIONS.some((action) => /^Macro \d+$/.test(action)), false);
+  assert.throws(() => redragonM719ProEncodeButtonAction("Macro 11"), /Unsupported/);
 });
