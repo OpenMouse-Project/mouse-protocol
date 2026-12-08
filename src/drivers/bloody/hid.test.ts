@@ -4,6 +4,7 @@ import test from "node:test";
 import { BloodyHidClient } from "./hid.ts";
 import {
   BLOODY_FLASH_SECTOR_HEADER,
+  bloodyDecodeSensitivity,
   bloodyDpiToRawStep,
   BLOODY_REPORT_ID,
   BLOODY_VENDOR_ID,
@@ -301,9 +302,8 @@ test("flash write preserves button mappings and every non-DPI byte of the sector
   }
   assert.equal(sector[12 + 2 * 6 + 4], bloodyDpiToRawStep(2400));
   assert.equal(sector[8], 2);
-  // Unchanged chunks are not reprogrammed: stage edits live in the first chunk only.
   const programmed = writes.filter((w) => w[0] === 0x2f && w[1] === 0x01 && w[23] === 0x08);
-  assert.ok(programmed.every((w) => w[27] === 0));
+  assert.equal(programmed.length, 16);
 });
 
 test("failed write leaves cached stage state untouched", async () => {
@@ -354,18 +354,18 @@ test("BloodyHidClient executes full W70 Max flash sector write sequence when las
   await client.setDpiStageValue(0, 800);
 
   const flashWrites = writes.slice(writeCountBefore);
-  // Sector reads precede the write; only the changed chunk is programmed.
+  // Sector reads precede the write; the whole patched sector is programmed.
   const isRead = (w: Uint8Array) => w[0] === 0x2f && w[1] === 0x00;
   assert.equal(flashWrites.filter(isRead).length, 8);
   const seq = flashWrites.filter((w) => !isRead(w));
-  // 1 (unlock) + 1 (changed chunk) + 1 (commit) + 1 (reset) + 1 (runtime 0x0d) + 1 (lock) + 1 (save) = 7
-  assert.equal(seq.length, 7);
+  // 1 (unlock) + 8 (chunks) + 1 (commit) + 1 (reset) + 1 (runtime 0x0d) + 1 (lock) + 1 (save) = 14
+  assert.equal(seq.length, 14);
 
   // 1. Unlock flash programming mode (0x20 with 0x01 at index 6)
   assert.equal(seq[0][0], 0x20);
   assert.equal(seq[0][6], 0x01);
 
-  // 2. Changed chunk (offset 0 of sector 0xe000) holding stage 0: 800 DPI (raw step 18 at sector byte 16)
+  // 2. First chunk (offset 0 of sector 0xe000) holding stage 0: 800 DPI (raw step 18 at sector byte 16)
   const chunkPkt = seq[1];
   assert.equal(chunkPkt[0], 0x2f);
   assert.equal(chunkPkt[1], 0x01);
@@ -375,7 +375,7 @@ test("BloodyHidClient executes full W70 Max flash sector write sequence when las
   assert.equal(chunkPkt[31 + 16], 18);
 
   // 3. Magic commit signature (0xa4a4a4a4)
-  const commitPkt = seq[2];
+  const commitPkt = seq[9];
   assert.equal(commitPkt[0], 0x2f);
   assert.equal(commitPkt[1], 0x01);
   assert.equal(commitPkt[23], 0x01);
@@ -383,19 +383,19 @@ test("BloodyHidClient executes full W70 Max flash sector write sequence when las
   assert.deepEqual([...commitPkt.subarray(31, 35)], [0xa4, 0xa4, 0xa4, 0xa4]);
 
   // 4. Reset notification packet (0x13)
-  assert.equal(seq[3][0], 0x13);
-  assert.equal(seq[3][3], 0x80);
+  assert.equal(seq[10][0], 0x13);
+  assert.equal(seq[10][3], 0x80);
 
   // 5. Runtime DPI command (0x0d)
-  assert.equal(seq[4][0], 0x0d);
-  assert.equal(seq[4][11], 18); // bloodyDpiToRawStep(800) = 18
+  assert.equal(seq[11][0], 0x0d);
+  assert.equal(seq[11][11], 18); // bloodyDpiToRawStep(800) = 18
 
   // 6. Lock flash programming mode (0x20 with 0x00 at index 6)
-  assert.equal(seq[5][0], 0x20);
-  assert.equal(seq[5][6], 0x00);
+  assert.equal(seq[12][0], 0x20);
+  assert.equal(seq[12][6], 0x00);
 
   // 7. Save settings (0x0a)
-  assert.equal(seq[6][0], 0x0a);
+  assert.equal(seq[13][0], 0x0a);
 });
 
 test("writeFlashSector guarantees flash locking and saving run even if an intermediate write fails", async () => {
@@ -429,4 +429,36 @@ test("writeFlashSector guarantees flash locking and saving run even if an interm
   const savePkt = errorWrites.find((w) => w[0] === 0x0a);
   assert.ok(lockPkt, "Flash lock (0x20, byte 6 = 0) should be called in finally");
   assert.ok(savePkt, "Save command (0x0a) should be called in finally");
+});
+
+test("a truncated sensitivity reply is rejected instead of padding missing stages", () => {
+  const reply = new Uint8Array(30);
+  reply[0] = 0x02;
+  reply[2] = 0x2a;
+  reply[15] = 4;
+  reply[19] = 0x16; reply[20] = 0x14;
+  reply[25] = 0x2e; reply[26] = 0x28;
+  assert.equal(bloodyDecodeSensitivity(reply), null);
+});
+
+test("disabled legacy stages stay editable after the stage count is lowered and re-read", async () => {
+  const { hid } = createMockBloodyDevice();
+  const client = new BloodyHidClient(hid);
+  await client.readStatus();
+  await client.setDpiStageCount(3);
+  assert.deepEqual((await client.readStatus()).dpiStages, [1000, 2000, 3000]);
+
+  await client.setDpiStageValue(4, 4500);
+  await client.setDpiStageCount(5);
+  assert.deepEqual((await client.readStatus()).dpiStages, [1000, 2000, 3000, 4000, 4500]);
+});
+
+test("concurrent stage edits both persist", async () => {
+  const { hid } = createMockBloodyDevice();
+  const client = new BloodyHidClient(hid);
+  await client.readStatus();
+  await Promise.all([client.setDpiStageValue(0, 800), client.setDpiStageValue(2, 2400)]);
+  const status = await client.readStatus();
+  assert.equal(status.dpiStages[0], 800);
+  assert.equal(status.dpiStages[2], 2400);
 });

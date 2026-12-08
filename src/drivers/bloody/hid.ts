@@ -69,6 +69,7 @@ function hasControlCollection(collections: readonly HIDCollectionInfo[]): boolea
 export class BloodyHidClient {
   readonly device: HIDDevice;
   private queue: Promise<unknown> = Promise.resolve();
+  private mutations: Promise<unknown> = Promise.resolve();
   private lastStatus: MouseStatus | null = null;
   private lastSensRaw: Uint8Array | null = null;
   private activeDpi: number | null = null;
@@ -156,7 +157,17 @@ export class BloodyHidClient {
    *
    * @returns Snapshot of the mouse status.
    */
-  async readStatus(): Promise<MouseStatus> {
+  readStatus(): Promise<MouseStatus> {
+    return this.serialized(() => this.readStatusNow());
+  }
+
+  private serialized<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.mutations.then(operation, operation);
+    this.mutations = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private async readStatusNow(): Promise<MouseStatus> {
     await this.open();
 
     const sensRaw = await this.query(bloodyBuildSensitivityQuery());
@@ -167,7 +178,7 @@ export class BloodyHidClient {
 
     if (sens && sensRaw) {
       this.lastSensRaw = sensRaw;
-      this.stagePool = [...sens.stages];
+      this.stagePool = [...sens.slots];
       this.enabledStageCount = sens.stages.length;
       this.activeStageIndex = sens.activeStageIndex;
       this.activeDpi = sens.currentDpi;
@@ -324,11 +335,9 @@ export class BloodyHidClient {
         // 1. Unlock flash programming mode (command 0x20 0x01)
         await this.sendStep(bloodyBuildFlashUnlock(true), 30);
 
-        // 2. Write only the 32-byte chunks that changed (command 0x2f 0x01)
+        // 2. Write every 32-byte chunk of the patched sector (command 0x2f 0x01)
         for (let offset = 0; offset < sector.length; offset += 32) {
-          const chunk = sector.subarray(offset, offset + 32);
-          if (chunk.every((byte, i) => byte === current[offset + i])) continue;
-          await this.sendStep(bloodyBuildFlashChunk(offset, chunk, 0xe0), 20);
+          await this.sendStep(bloodyBuildFlashChunk(offset, sector.subarray(offset, offset + 32), 0xe0), 20);
         }
 
         // 3. Magic commit packet to finalize sector write (0xa4a4a4a4)
@@ -381,7 +390,7 @@ export class BloodyHidClient {
   ): Promise<void> {
     const base = this.lastSensRaw!;
     return this.enqueue(async () => {
-      await this.sendStep(bloodyBuildSensitivitySet(stages.slice(0, total), activeStageIndex, base), 30);
+      await this.sendStep(bloodyBuildSensitivitySet(stages, activeStageIndex, base, total), 30);
       await this.sendStep(bloodyBuildSetDpi(activeDpi, activeStageIndex, total, pollingHz), 30);
       await this.sendStep(bloodyBuildSaveCommand(), 30);
     });
@@ -409,7 +418,11 @@ export class BloodyHidClient {
    * @param stage - Zero-based stage index.
    * @returns Selected stage index.
    */
-  async setActiveDpiStage(stage: number): Promise<number> {
+  setActiveDpiStage(stage: number): Promise<number> {
+    return this.serialized(() => this.applyActiveDpiStage(stage));
+  }
+
+  private async applyActiveDpiStage(stage: number): Promise<number> {
     await this.open();
     this.requireStagesKnown();
     const total = this.enabledStageCount;
@@ -435,7 +448,11 @@ export class BloodyHidClient {
    * @param dpi - Sensitivity in DPI (100..10,000, multiple of 100).
    * @returns Configured DPI value.
    */
-  async setDpiStageValue(stage: number, dpi: number): Promise<number> {
+  setDpiStageValue(stage: number, dpi: number): Promise<number> {
+    return this.serialized(() => this.applyDpiStageValue(stage, dpi));
+  }
+
+  private async applyDpiStageValue(stage: number, dpi: number): Promise<number> {
     await this.open();
     bloodyValidateDpi(dpi);
     this.requireStagesKnown();
@@ -466,7 +483,11 @@ export class BloodyHidClient {
    * @param count - Desired stage count.
    * @returns Configured stage count.
    */
-  async setDpiStageCount(count: number): Promise<number> {
+  setDpiStageCount(count: number): Promise<number> {
+    return this.serialized(() => this.applyDpiStageCount(count));
+  }
+
+  private async applyDpiStageCount(count: number): Promise<number> {
     await this.open();
     this.requireStagesKnown();
     const clamped = Math.max(1, Math.min(5, Math.round(count)));
@@ -496,9 +517,8 @@ export class BloodyHidClient {
    * @param dpi - Target DPI value.
    * @returns Configured DPI.
    */
-  async setDpi(dpi: number): Promise<number> {
-    const stage = this.activeStageIndex ?? this.lastStatus?.activeDpiStage ?? 0;
-    return await this.setDpiStageValue(stage, dpi);
+  setDpi(dpi: number): Promise<number> {
+    return this.serialized(() => this.applyDpiStageValue(this.activeStageIndex, dpi));
   }
 
   /**

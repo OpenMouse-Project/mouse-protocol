@@ -242,6 +242,7 @@ export function bloodyBuildSensitivitySet(
   stages: readonly number[],
   activeStageIndex: number,
   baseBuffer?: Uint8Array | null,
+  enabledStageCount = stages.length,
 ): Uint8Array {
   const buffer = new Uint8Array(BLOODY_REPORT_SIZE);
   if (baseBuffer && baseBuffer.length >= 25) {
@@ -257,11 +258,11 @@ export function bloodyBuildSensitivitySet(
   buffer[7] = 0xff;
   buffer[8] = 0xff;
 
-  const totalStages = Math.min(5, Math.max(1, stages.length));
+  const totalStages = Math.min(5, Math.max(1, enabledStageCount));
   buffer[15] = totalStages - 1;
   buffer[17] = Math.min(totalStages - 1, Math.max(0, activeStageIndex));
 
-  for (let i = 0; i < totalStages; i++) {
+  for (let i = 0; i < Math.min(5, Math.max(totalStages, stages.length)); i++) {
     const dpi = stages[i] ?? 1000;
     const offset = 19 + i * 6;
     const step = bloodyDpiToRawStep(dpi);
@@ -457,6 +458,7 @@ export interface BloodySensitivityInfo {
   totalStages: number;
   activeStageIndex: number;
   stages: number[];
+  slots: number[];
   currentDpi: number;
 }
 
@@ -468,7 +470,7 @@ export interface BloodySensitivityInfo {
  */
 export function bloodyDecodeSensitivity(reply: Uint8Array): BloodySensitivityInfo | null {
   const bytes = reply.length > 0 && reply[0] === BLOODY_REPORT_ID ? reply.subarray(1) : reply;
-  if (bytes.length < 25 || bytes[0] !== 0x02) return null;
+  if (bytes.length < 19 + 5 * 6 || bytes[0] !== 0x02) return null;
   if (bytes[2] !== 0x2a && bytes[2] !== 0x00) return null;
 
   // If the device returns an empty dummy reply (e.g. W70/W90 Max which does not use 0x02 query),
@@ -481,21 +483,23 @@ export function bloodyDecodeSensitivity(reply: Uint8Array): BloodySensitivityInf
   const totalStages = Math.min(5, Math.max(1, extraStages + 1));
   const activeStageIndex = Math.min(totalStages - 1, Math.max(0, bytes[17] ?? 0));
 
-  const stages: number[] = [];
-  for (let i = 0; i < totalStages; i++) {
-    const offset = 19 + i * 6;
-    const step = bytes[offset + 1] ?? 0;
-    const dpi = step > 0 ? step * BLOODY_LEGACY_DPI_UNIT : 1000;
-    stages.push(dpi);
+  const slots: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const step = bytes[19 + i * 6 + 1]!;
+    if (step === 0) {
+      if (i < totalStages) return null;
+      break;
+    }
+    slots.push(step * BLOODY_LEGACY_DPI_UNIT);
   }
-
-  const currentDpi = stages[activeStageIndex] ?? stages[0] ?? 1000;
+  const stages = slots.slice(0, totalStages);
 
   return {
     totalStages,
     activeStageIndex,
     stages,
-    currentDpi,
+    slots,
+    currentDpi: stages[activeStageIndex]!,
   };
 }
 
