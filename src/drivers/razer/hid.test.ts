@@ -1286,3 +1286,27 @@ test("a Basilisk V3 refuses a zone it does not have", async () => {
   await assert.rejects(client.setLighting({ ...zones[0], zone: "Underglow", mode: "Static" }), /no "Underglow" lighting zone/);
   assert.equal(sent.length, 0);
 });
+
+test("the DPI button's report 0x05 hands the new DPI to onDpiChange", () => {
+  // Bytes captured from a DeathAdder V2 Pro on its receiver.
+  let listener: ((event: HIDInputReportEvent) => void) | null = null;
+  const device = {
+    vendorId: 0x1532,
+    productId: 0x007d,
+    collections: [],
+    addEventListener: (_type: string, l: typeof listener) => { listener = l; },
+    removeEventListener: () => { listener = null; },
+  } as unknown as HIDDevice;
+  const send = (reportId: number, bytes: number[]) =>
+    listener?.({ reportId, data: new DataView(new Uint8Array(bytes).buffer) } as HIDInputReportEvent);
+  const seen: number[] = [];
+  const unsubscribe = new RazerHidClient(device).onDpiChange((dpi) => seen.push(dpi));
+  send(0x05, [0x02, 0x0c, 0x80, 0x0c, 0x80, 0, 0]); // 3200
+  send(0x00, [0x05, 0x02, 0x06, 0x40, 0x06, 0x40]); // 1600, id left in byte 0
+  send(0x05, [0x03, 0x0c, 0x80]); // not a DPI event
+  send(0x01, [0x02, 0x0c, 0x80]); // another report
+  unsubscribe();
+  assert.equal(listener, null);
+  send(0x05, [0x02, 0x19, 0x00]);
+  assert.deepEqual(seen, [3200, 1600]);
+});
