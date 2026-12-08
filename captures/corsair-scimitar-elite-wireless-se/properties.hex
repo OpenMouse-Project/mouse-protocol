@@ -1,0 +1,12 @@
+# Corsair SCIMITAR ELITE WIRELESS SE, wired (USB 0x1b1c:0x2b22), Bragi property GETs only.
+# Not a bus capture: a three-GET probe script wrote 64-byte output reports to the vendor interface
+# (interface 1, usage page 0xFF42, usage 0x01) through hidraw on Linux, with iCUE not running, and printed
+# the first bytes of each input report. The mouse was on the charging cable. Trailing zeros are dropped.
+# Format: <dir> <hex>, where > is host to device and < is device to host. No timestamps were recorded.
+# Every request is followed by its reply.
+> 08 02 11
+< 00 02 00 1c 1b
+> 08 02 0f
+< 00 02 00 0c 03
+> 08 02 10
+< 00 02 00 01 00

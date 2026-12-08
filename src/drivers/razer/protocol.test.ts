@@ -49,10 +49,14 @@ import {
   RAZER_TOGGLE_CONTROLS,
   RAZER_TOGGLE_CONTROL_INFO,
   razerDecodeButtonMapping,
+  razerDecodeKeymapTable,
+  razerDecodeKeyboardMapping,
+  razerKeyLabel,
   razerDecodeToggleControl,
   razerReadButtonMappingCommand,
   razerReadToggleControlCommand,
   razerSetButtonMappingCommand,
+  razerSetKeyboardMappingCommand,
   razerSetToggleControlCommand,
   RAZER_BACKLIGHT_BRIGHTNESS_READ,
   RAZER_LED,
@@ -937,4 +941,109 @@ test("every whole brightness percentage survives the 0-255 round trip", () => {
     const level = razerSetBacklightBrightnessCommand(percent).args?.[2] ?? -1;
     assert.equal(decodeBacklightBrightness(Uint8Array.of(0x01, 0x05, level)), percent);
   }
+});
+
+test("a keyboard-mapping write matches the encoding the Viper Mini stored", () => {
+  // Confirmed on hardware: F13 (usage 0x68) written to the back button on the
+  // Hypershift layer and pressed — a real F13 arrived in `wev`.
+  const packet = encodeRazerRequest(razerSetKeyboardMappingCommand("mouse4", { mods: 0x00, usage: 0x68 }));
+
+  assert.equal(packet[5], 0x0a);
+  assert.equal(packet[6], 0x02);
+  assert.equal(packet[7], 0x0c);
+  assert.deepEqual([...packet.slice(8, 18)], [0x01, 0x04, 0x00, 0x02, 0x02, 0x00, 0x68, 0x00, 0x00, 0x00]);
+});
+
+test("a keyboard mapping decodes back to the key it was written as", () => {
+  // The reply echoes the three request args, so the action starts at index 3.
+  const reply = new Uint8Array([0x01, 0x04, 0x00, 0x02, 0x02, 0x01, 0x68, 0x00, 0x00, 0x00]);
+
+  assert.deepEqual(razerDecodeKeyboardMapping(reply), { mods: 0x01, usage: 0x68 });
+  // The mouse-action decoder still refuses the type, which is what lets a
+  // caller tell the two apart instead of showing one as the other.
+  assert.equal(razerDecodeButtonMapping(reply), null);
+  assert.equal(razerKeyLabel({ mods: 0x01, usage: 0x68 }), "Ctrl+F13");
+});
+
+test("key labels name what they can and hex what they cannot", () => {
+  assert.equal(razerKeyLabel({ mods: 0x00, usage: 0x04 }), "A");
+  assert.equal(razerKeyLabel({ mods: 0x03, usage: 0x3a }), "Ctrl+Shift+F1");
+  assert.equal(razerKeyLabel({ mods: 0x00, usage: 0x73 }), "F24");
+  assert.equal(razerKeyLabel({ mods: 0x00, usage: 0x59 }), "Numpad 1");
+  assert.equal(razerKeyLabel({ mods: 0x00, usage: 0x7f }), "0x7f");
+});
+
+test("Left Click cannot take a keyboard key either", () => {
+  assert.throws(() => razerSetKeyboardMappingCommand("leftClick", { mods: 0x00, usage: 0x68 }), RazerProtocolError);
+});
+
+test("the keymap table decodes a captured Viper Mini reply", () => {
+  // Captured after every slot was set to a distinct action, then re-read after
+  // only `back` changed — one byte moved, which is what fixed the record shape.
+  const bytes = Uint8Array.from([
+    0x01,0x04,0x00, 0x01,0x01,0x00,0x00,0x00,0x00,
+    0x02,0x01,0x02,0x02,0x00,0x00,0x00,0x00,
+    0x03,0x01,0x03,0x03,0x00,0x00,0x00,0x00,
+    0x04,0x01,0x04,0x04,0x00,0x00,0x00,0x00,
+    0x05,0x01,0x05,0x05,0x00,0x00,0x00,0x00,
+    0x60,0x0c,0x60,0x01,0x00,0x00,0x00,0x00,
+    0x09,0x01,0x09,0x09,0x00,0x00,0x00,0x00,
+    0x0a,0x01,0x0a,0x0a,0x00,0x00,0x00,0x00,
+    0xa2,
+  ]);
+
+  const table = razerDecodeKeymapTable(bytes, 0x01, 0x00, 9);
+
+  assert.ok(table);
+  assert.equal(table.get(0x02), "Right Click");
+  assert.equal(table.get(0x03), "Middle Click");
+  assert.equal(table.get(0x04), "Mouse Button 4");
+  assert.equal(table.get(0x05), "Mouse Button 5");
+  assert.equal(table.get(0x60), "Hypershift");
+});
+
+test("the keymap table carries keyboard keys and refuses records it cannot place", () => {
+  const keys = Uint8Array.from([
+    0x01,0x04,0x00, 0x01,0x01,0x00,0x00,0x00,0x00,
+    0x02,0x02,0x02,0x00,0x68,0x00,0x00,0x00,
+    0x03,0x02,0x03,0x00,0x69,0x00,0x00,0x00,
+    0xc1,
+  ]);
+  const table = razerDecodeKeymapTable(keys, 0x01, 0x00, 9);
+  assert.equal(table?.get(0x02), "F13");
+  assert.equal(table?.get(0x03), "F14");
+
+  // Controls that are not on this mouse mean this is not its keymap table.
+  const foreign = Uint8Array.from([
+    0x01,0x04,0x00, 0x01,0x01,0x00,0x00,0x00,0x00,
+    0x77,0x01,0x77,0x02,0x00,0x00,0x00,0x00,
+    0x78,0x01,0x78,0x02,0x00,0x00,0x00,0x00,
+    0x79,0x01,0x79,0x02,0x00,0x00,0x00,0x00,
+    0xc1,
+  ]);
+  assert.equal(razerDecodeKeymapTable(foreign, 0x01, 0x00, 9), null);
+});
+
+test("the keymap table decodes the reply the panel actually receives", () => {
+  // Captured from the panel's own request: the preamble is eleven bytes here
+  // versus nine for a probe with different arguments, and the third field of
+  // each record is a constant rather than the control.
+  const bytes = Uint8Array.from([
+    0x01,0x00,0x00, 0x01,0x01,0x01,0x01, 0x00,0x00,0x00,0x00,
+    0x02,0x01,0x01,0x02,0x00,0x00,0x00,0x00,
+    0x03,0x01,0x01,0x03,0x00,0x00,0x00,0x00,
+    0x04,0x01,0x01,0x04,0x00,0x00,0x00,0x00,
+    0x05,0x01,0x01,0x05,0x00,0x00,0x00,0x00,
+    0x60,0x0c,0x01,0x01,0x00,0x00,0x00,0x00,
+    0x09,0x01,0x01,0x09,0x00,0x00,0x00,0x00,
+    0x0a,0x01,0x01,0x0a,0x00,0x00,0x00,0x00,
+    0x00,0x00,
+  ]);
+
+  const table = razerDecodeKeymapTable(bytes, 0x01, 0x00);
+
+  assert.ok(table);
+  assert.equal(table.get(0x02), "Right Click");
+  assert.equal(table.get(0x04), "Mouse Button 4");
+  assert.equal(table.get(0x60), "Hypershift");
 });

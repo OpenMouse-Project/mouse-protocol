@@ -1,4 +1,5 @@
 import type { MouseStatus } from "../mouse-types.ts";
+import { PULSAR_MODEL_NAMES, PULSAR_NORDIC_RIGHT_FLANK_MIDS, pulsarNordicModelName } from "./model-names.ts";
 import {
   PULSAR_COMMAND as COMMAND,
   PULSAR_CONFIG_PACKET_LENGTH as CONFIG_PACKET_LENGTH,
@@ -16,14 +17,18 @@ import {
   pulsarVgnEncodeDpi,
 } from "@openmouse/protocol/pulsar";
 import {
+  TEEVOLUTION_FLASH,
+  TEEVOLUTION_KEY_RECORD_LENGTH,
   TEEVOLUTION_SHARED_BUTTON_OPTIONS,
   teevolutionDecodeButtonMappings,
+  teevolutionKeyFunctionLabel,
   teevolutionRemapButton,
 } from "@openmouse/protocol/teevolution";
 import { ATK_COMPX_PRODUCT_IDS } from "../atk/products.ts";
 import { GRAVASTAR_PRODUCT_IDS } from "../gravastar/products.ts";
 import { LAMZU_ATLANTIS_PRODUCTS } from "@openmouse/protocol/lamzu";
 import { SCYROX_PRODUCT_IDS } from "@openmouse/protocol/scyrox";
+import { ZAOPIN_PRODUCT_IDS } from "@openmouse/protocol/zaopin";
 
 // The Pulsar 4K Wireless Receiver is sold as a Pulsar product but enumerates
 // under the shared Teevolution/VGN vendor id (0x3554) and speaks the same
@@ -39,8 +44,19 @@ const CLAIMED_VGN_PRODUCT_IDS: ReadonlySet<number> = new Set([
   ...LAMZU_ATLANTIS_PRODUCTS.keys(), // Lamzu Atlantis generation
   ...GRAVASTAR_PRODUCT_IDS, // GravaStarHidClient, a subclass of this client
   ...SCYROX_PRODUCT_IDS, // Scyrox V8S, its Turbo 8K dongle and the V8's 8K dongle
+  ...ZAOPIN_PRODUCT_IDS, // Zaopin's wired mouse and receivers
 ]);
+/** Nordic-chipset Pulsar mice: 0xf507 by cable, 0xf508/0xf509 through a receiver. */
+const PULSAR_NORDIC_PRODUCT_IDS: ReadonlySet<number> = new Set([0xf507, 0xf508, 0xf509]);
 const PULSAR_POLLING_RATES = [125, 250, 500, 1000, 2000, 4000, 8000];
+/**
+ * The KM=14 layout (X2A and the two KM=14 X2 Customs): the shared six records
+ * plus the right-hand pair at 0x78 (back) and 0x7C (front). On the other
+ * Nordic models those two slots hold firmware data, so they stay hidden.
+ */
+const PULSAR_NORDIC_BUTTONS = [
+  "Left", "Right", "Middle", "Back", "Forward", "DPI", "Right Back", "Right Front",
+] as const;
 
 export interface PulsarReport {
   timestamp: number;
@@ -59,6 +75,7 @@ export interface PulsarDeviceInfo {
 
 export class PulsarHidClient {
   protected deviceInfo: PulsarDeviceInfo | null = null;
+  protected lastFlash: Uint8Array | null = null;
   private reportListener: ((report: PulsarReport) => void) | null = null;
   private responseWaiter: {
     command: number;
@@ -141,8 +158,10 @@ export class PulsarHidClient {
 
   async readStatus(): Promise<MouseStatus> {
     const info = this.deviceInfo ?? await this.readDeviceInfo();
+    const rightFlank = info.cid === 6 && PULSAR_NORDIC_RIGHT_FLANK_MIDS.has(info.mid);
     return await this.withDeviceControl(async () => {
       const flash = await this.readFlash(FLASH.reportRate, FLASH.performanceTime + 2);
+      this.lastFlash = flash;
       const battery = await this.query(COMMAND.batteryLevel);
       const deviceVersion = await this.query(COMMAND.readVersionId).catch(() => null);
       const dongleVersion = await this.query(COMMAND.getDongleVersion).catch(() => null);
@@ -154,9 +173,16 @@ export class PulsarHidClient {
       const currentDpi = Math.min(flash[FLASH.currentDpi] ?? 0, 7);
       const dpi = this.decodeDpi(flash.slice(FLASH.dpiValues + currentDpi * 4, FLASH.dpiValues + currentDpi * 4 + 4)) ?? 800;
       const lodValue = flash[FLASH.liftOffDistance];
+      const modelName = this.device.vendorId === PULSAR_VENDOR_ID
+        ? PULSAR_MODEL_NAMES.get((info.cid << 8) | info.mid)
+          ?? (this.device.productId === 0x5406 ? "Pulsar CrazyLight 8K Dongle" : null)
+        : this.isNordicReceiver()
+          ? pulsarNordicModelName(info.cid, info.mid)
+          : null;
+
       return {
         brand: "Pulsar",
-        name: info.cid === 0x57 && info.mid === 0x04 ? "Pulsar X2 CrazyLight" : (this.device.productName || "Pulsar Mouse"),
+        name: modelName ?? (this.device.productName || "Pulsar Mouse"),
         ui: { family: "pulsar", hideUnsupportedPollingRates: true },
         batteryPercent: battery[5] <= 100 ? battery[5] : null,
         batteryState: battery[6] === 1 ? "Charging" : "Discharging",
@@ -169,12 +195,17 @@ export class PulsarHidClient {
         signalStrength: rssi && rssi[1] === 0 ? Math.min(rssi[5] ?? 0, 4) : null,
         debounceMs: flash[FLASH.debounceTime] ?? null,
         motionSync: flash[FLASH.motionSync] === 1,
-        sleepTimeout: flash[FLASH.sleepTime] ?? null,
+        // 0xAD is the sleep timer on the Sonix flash map this client was
+        // written for, but on the Nordic family (shared 0x3554 receivers) it
+        // reads 06 in every profile; 0xB7 is the timer there, confirmed by
+        // watching Fusion move it (packerlschupfer/pulsar-mouse-linux).
+        sleepTimeout: flash[this.isNordicReceiver() ? FLASH.performanceTime : FLASH.sleepTime] ?? null,
         angleSnapping: flash[FLASH.angleSnapping] === 1,
         rippleControl: flash[FLASH.rippleControl] === 1,
         performanceMode: flash[FLASH.performanceState] === 1,
-        liftOffDistance: lodValue === 3 ? "Low" : lodValue === 1 ? "Medium" : lodValue === 2 ? "High" : null,
-        buttonMappings: teevolutionDecodeButtonMappings(flash),
+        supportedLiftOffDistances: this.isNordicReceiver() ? ["Medium", "High"] : undefined,
+        liftOffDistance: this.decodeLiftOffDistance(lodValue),
+        buttonMappings: this.decodeButtonMappings(flash, rightFlank),
         buttonOptions: TEEVOLUTION_SHARED_BUTTON_OPTIONS,
         firmware: [
           this.decodeVersionOptional("Mouse", deviceVersion) ?? "Mouse firmware unavailable",
@@ -198,12 +229,55 @@ export class PulsarHidClient {
     return this.device.vendorId === VGN_VENDOR_ID;
   }
 
+  /**
+   * Pulsar's Nordic family only. Not `isVgnReceiver()`: that matches every
+   * 0x3554 device (GravaStar among them) and Areson clients override it, and
+   * those keep the three-stop lift-off and the 0xAD sleep byte.
+   */
+  private isNordicReceiver(): boolean {
+    return this.device.vendorId === VGN_VENDOR_ID && PULSAR_NORDIC_PRODUCT_IDS.has(this.device.productId);
+  }
+
   protected encodeDpi(dpi: number): Uint8Array {
     return this.isVgnReceiver() ? pulsarVgnEncodeDpi(dpi) : pulsarEncodeDpi(dpi);
   }
 
   protected decodeDpi(data: Uint8Array): number | null {
     return this.isVgnReceiver() ? pulsarVgnDecodeDpi(data) : pulsarDecodeDpi(data);
+  }
+
+  /**
+   * The Nordic family stores lift-off as 1 and 2 (millimetres); the Sonix map
+   * adds a third "Low" stop at 3. The app's shared card offers these two
+   * labels for a 1/2 mm mouse, as Finalmouse's driver does.
+   */
+  private decodeLiftOffDistance(value: number | undefined): MouseStatus["liftOffDistance"] {
+    if (this.isNordicReceiver()) return value === 1 ? "Medium" : value === 2 ? "High" : null;
+    return value === 3 ? "Low" : value === 1 ? "Medium" : value === 2 ? "High" : null;
+  }
+
+  private encodeLiftOffDistance(level: NonNullable<MouseStatus["liftOffDistance"]>): number {
+    if (!this.isNordicReceiver()) return ({ Low: 3, Medium: 1, High: 2 } as const)[level];
+    if (level === "Low") throw new Error("This Pulsar receiver supports 1 mm and 2 mm lift-off.");
+    return level === "Medium" ? 1 : 2;
+  }
+
+  /**
+   * KM=14 models answer for eight key records; the shared decoder stops at
+   * the six every other mouse on this table has, so the right pair is decoded
+   * here with the same record format and action labels. On the other models
+   * slots 0x78 and 0x7C are not buttons and stay out of the map.
+   */
+  private decodeButtonMappings(flash: Uint8Array, rightFlank: boolean): Record<string, string> {
+    if (!rightFlank) return teevolutionDecodeButtonMappings(flash);
+    const mappings: Record<string, string> = {};
+    PULSAR_NORDIC_BUTTONS.forEach((name, index) => {
+      const offset = TEEVOLUTION_FLASH.keyFunction + index * TEEVOLUTION_KEY_RECORD_LENGTH;
+      mappings[name] = flash.length >= offset + TEEVOLUTION_KEY_RECORD_LENGTH
+        ? teevolutionKeyFunctionLabel(flash.slice(offset, offset + TEEVOLUTION_KEY_RECORD_LENGTH))
+        : "Custom";
+    });
+    return mappings;
   }
 
   async setPollingRate(pollingRateHz: number): Promise<number> {
@@ -233,11 +307,11 @@ export class PulsarHidClient {
   }
 
   async setLiftOffDistance(liftOffDistance: NonNullable<MouseStatus["liftOffDistance"]>): Promise<NonNullable<MouseStatus["liftOffDistance"]>> {
-    const encoded = ({ Low: 3, Medium: 1, High: 2 } as const)[liftOffDistance];
+    const encoded = this.encodeLiftOffDistance(liftOffDistance);
     return await this.withDeviceControl(async () => {
       await this.writeCheckedByte(FLASH.liftOffDistance, encoded);
       const confirmedValue = (await this.readFlash(FLASH.liftOffDistance, 2))[0];
-      const confirmed = confirmedValue === 3 ? "Low" : confirmedValue === 1 ? "Medium" : confirmedValue === 2 ? "High" : null;
+      const confirmed = this.decodeLiftOffDistance(confirmedValue);
       if (confirmed !== liftOffDistance) throw new Error(`The mouse kept ${confirmed ?? "an unknown LOD"} instead of ${liftOffDistance}.`);
       return confirmed;
     });
@@ -292,6 +366,12 @@ export class PulsarHidClient {
       throw new Error("Unsupported Pulsar sleep timeout.");
     }
     return await this.withDeviceControl(async () => {
+      if (this.isNordicReceiver()) {
+        await this.writeCheckedByte(FLASH.performanceTime, timeout);
+        const confirmed = (await this.readFlash(FLASH.performanceTime, 2))[0];
+        if (confirmed !== timeout) throw new Error("The mouse did not confirm the requested sleep timeout.");
+        return confirmed;
+      }
       await this.writeCheckedByte(FLASH.sleepTime, timeout);
       await this.writeCheckedByte(FLASH.performanceTime, timeout);
       const sleepConfirmed = (await this.readFlash(FLASH.sleepTime, 2))[0];
@@ -304,20 +384,24 @@ export class PulsarHidClient {
   }
 
   /**
-   * The key table sits where Teevolution's does (six 4-byte records from 96),
+   * The key table sits where Teevolution's does (4-byte records from 96),
    * inside the flash range readStatus already reads, so buttonMappings costs
-   * no extra reads.
+   * no extra reads. KM=14 models use eight records; the rest stop at six.
    *
    * ponytail: G-Wolves' web driver writes this exact table on the same
    * reference firmware, but nobody has captured Pulsar Fusion doing it yet.
    */
   async setButtonMapping(button: string, action: string): Promise<void> {
+    const info = this.deviceInfo ?? await this.readDeviceInfo();
+    const rightFlank = info.cid === 6 && PULSAR_NORDIC_RIGHT_FLANK_MIDS.has(info.mid);
     await this.withDeviceControl(() => teevolutionRemapButton(
       (address, length) => this.readFlash(address, length),
       (address, data) => this.writeFlash(address, data),
       button,
       action,
-      { actions: TEEVOLUTION_SHARED_BUTTON_OPTIONS },
+      rightFlank
+        ? { buttons: PULSAR_NORDIC_BUTTONS.length, names: PULSAR_NORDIC_BUTTONS, actions: TEEVOLUTION_SHARED_BUTTON_OPTIONS }
+        : { actions: TEEVOLUTION_SHARED_BUTTON_OPTIONS },
     ));
   }
 
@@ -329,7 +413,7 @@ export class PulsarHidClient {
     if (this.device.opened) await this.device.close();
   }
 
-  private async withDeviceControl<T>(operation: () => Promise<T>): Promise<T> {
+  protected async withDeviceControl<T>(operation: () => Promise<T>): Promise<T> {
     await this.setDeviceOnline(true);
     try {
       return await operation();
@@ -353,7 +437,7 @@ export class PulsarHidClient {
     if (enabled && response[5] !== 1) throw new Error("The Pulsar mouse is offline. Move it or click a button, then retry.");
   }
 
-  private async readFlash(address: number, length: number): Promise<Uint8Array> {
+  protected async readFlash(address: number, length: number): Promise<Uint8Array> {
     const result = new Uint8Array(length);
     for (let offset = 0; offset < length; offset += 10) {
       const count = Math.min(10, length - offset);
@@ -400,7 +484,7 @@ export class PulsarHidClient {
     return (await this.setVerifiedByte(address, enabled ? 1 : 0, label)) === 1;
   }
 
-  private async writeFlash(address: number, data: Uint8Array): Promise<void> {
+  protected async writeFlash(address: number, data: Uint8Array): Promise<void> {
     for (let offset = 0; offset < data.length; offset += 10) {
       const chunk = data.slice(offset, offset + 10);
       const packet = this.createPacket(COMMAND.writeFlashData);

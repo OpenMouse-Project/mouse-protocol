@@ -107,7 +107,7 @@ export class ModdoHidClient {
     for (const value of [dpi, dpiY]) {
       if (!isValidModdoDpi(value)) {
         throw new Error(
-          `moddoMOUSE DPI must be ${MODDO_DPI_MIN}–${MODDO_DPI_MAX.toLocaleString()} in ${MODDO_DPI_STEP} DPI steps.`,
+          `moddoMOUSE DPI must be ${MODDO_DPI_MIN}–${MODDO_DPI_MAX.toLocaleString("en-US")} in ${MODDO_DPI_STEP} DPI steps.`,
         );
       }
     }
@@ -116,7 +116,7 @@ export class ModdoHidClient {
     await this.writeConfig({ ...config, dpiX: dpi, dpiY });
     const confirmed = await this.confirmConfig((c) => c.dpiX === dpi && c.dpiY === dpiY);
     if (confirmed.dpiX !== dpi || confirmed.dpiY !== dpiY) {
-      throw new Error(`The mouse kept ${confirmed.dpiX.toLocaleString()} DPI instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed.dpiX.toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}.`);
     }
     return confirmed.dpiX;
   }
@@ -131,7 +131,7 @@ export class ModdoHidClient {
     const confirmed = await this.confirmConfig((c) => c.polling === rate);
     if (confirmed.polling !== rate) {
       throw new Error(
-        `The mouse kept ${confirmed.polling.toLocaleString()} Hz instead of ${rate.toLocaleString()} Hz.`,
+        `The mouse kept ${confirmed.polling.toLocaleString("en-US")} Hz instead of ${rate.toLocaleString("en-US")} Hz.`,
       );
     }
     return confirmed.polling;

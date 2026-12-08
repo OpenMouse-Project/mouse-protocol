@@ -13,7 +13,8 @@
  *
  * - G-Helper (seerge/g-helper, `app/Peripherals/Mouse/Models/*.cs`): product
  *   ids, stage counts, DPI ranges and steps, profile counts, zones, and which
- *   settings each model exposes.
+ *   settings each model exposes. The Harpe Ace Mini comes from
+ *   `Models/HarpeAceMini.cs`.
  * - libratbag (`data/devices/asus-*.device`): cross-checks for the Strix
  *   Impact III and Harpe Ace.
  * - OpenRGB (`AsusAuraMouseDevices.h`): lighting zones and effect order, and
@@ -35,7 +36,7 @@
  */
 
 /** Effect names, spelled as the shared `MouseLightingMode` values. */
-export type AsusLightingEffect = "Static" | "Breathing single" | "Cycling" | "Spectrum" | "Reactive" | "Wave";
+export type AsusLightingEffect = "Static" | "Breathing single" | "Cycling" | "Spectrum" | "Reactive" | "Wave" | "Battery" | "Off";
 
 export interface AsusMouseModel {
   name: string;
@@ -54,12 +55,26 @@ export interface AsusMouseModel {
   debounce: boolean;
   liftOff: boolean;
   battery: boolean;
+  /** Firmware exposes Gear Link's power page (`51 37`): sleep, warning, charge effect. */
+  powerConfig?: boolean;
+  /** Firmware exposes the -20..20 degree angle tuning field. */
+  angleTuning?: boolean;
+  /** Firmware exposes Gear Link's manual surface calibration (`51 35 01 00 ff`). */
+  surfaceCalibration?: boolean;
+  /** Firmware accepts Gear Link's per-button remap writes (`51 21`); the mapping is write-only. */
+  buttonMapping?: boolean;
+  /** `12 00` bytes 14..16 carry the mouse firmware version (verified on the Harpe Ace Mini). */
+  firmwareVersion?: boolean;
+  /** Firmware accepts Gear Link's "reset every profile" command (`50 04` + `51 36`). */
+  factoryReset?: boolean;
   /** Zone names in wire order. */
   zones: readonly string[];
   /** Wire byte for each effect the model offers, in display order. */
   lightingModes: Readonly<Partial<Record<AsusLightingEffect, number>>>;
   /** Older firmware scales brightness 0-4, newer 0-100. */
   brightnessMax: 4 | 100;
+  /** Firmware can hand the LEDs to Aura Sync / Windows Dynamic Lighting. */
+  lightingSync?: boolean;
   /** Older firmware answers `12 03 00` with every zone in one reply. */
   lightingAllZones?: boolean;
   verified: boolean;
@@ -89,6 +104,14 @@ const MODERN_MODES = {
   Reactive: 0x04,
 } as const;
 
+// Gear Link also offers a battery-level effect on the Harpe Ace Mini; captured
+// on hardware as wire mode 0x06. Its lighting master switch writes 0xF0.
+const HARPE_ACE_MINI_MODES = {
+  ...MODERN_MODES,
+  Battery: 0x06,
+  Off: 0xf0,
+} as const;
+
 const HARPE_ACE_AIM_LAB = {
   name: "ROG Harpe Ace Aim Lab Edition",
   dpiStages: 4,
@@ -105,6 +128,26 @@ const HARPE_ACE_AIM_LAB = {
   lightingModes: MODERN_MODES,
   brightnessMax: 100,
   verified: false,
+} as const;
+
+const HARPE_ACE_MINI = {
+  ...HARPE_ACE_AIM_LAB,
+  name: "ROG Harpe Ace Mini",
+  maxDpi: 42_000,
+  lightingModes: HARPE_ACE_MINI_MODES,
+  lightingSync: true,
+  powerConfig: true,
+  angleTuning: true,
+  surfaceCalibration: true,
+  buttonMapping: true,
+  firmwareVersion: true,
+  // Captured from Gear Link's "reset all profiles": 50 04 + 51 36 00 00 01 + 50 03.
+  factoryReset: true,
+  // The vendor tool has no debounce control for this model and no read path for
+  // one, so the field stays off even though the Aim Lab entry declares it. The
+  // setting is not reachable from any user-visible surface, which is why the
+  // settings block gives no evidence either way.
+  debounce: false,
 } as const;
 
 const TUF_M5 = {
@@ -178,6 +221,16 @@ export const ASUS_MICE: ReadonlyMap<number, AsusMouseModel> = new Map<number, As
   }],
   [0x1a92, { ...HARPE_ACE_AIM_LAB, wireless: false }],
   [0x1a94, { ...HARPE_ACE_AIM_LAB, wireless: true }],
+  // ROG Harpe Ace Mini (P716)
+  // Wired: 0x1b63. Omni pair-list id: 0x1b65; the receiver itself is 0x1ace (see omni.ts).
+  // Both PIDs verified on hardware. Wired 0x1b63: every read and setter round trip
+  // passed over the 64-byte report-0 channel. Omni 0x1b65: receiver firmware 7.00.08,
+  // the pair list returns 0x1b65 as report 3, and the same set passes there.
+  // Wireless polling is receiver-dependent: the bundled Omni receiver answers the
+  // booster read with byte 4 = 0 and tops out at 1000 Hz. A ROG 8K Omni receiver
+  // reports 1, which lifts the cap to 2000-8000 Hz; that receiver was not tested.
+  [0x1b63, { ...HARPE_ACE_MINI, wireless: false, verified: true }],
+  [0x1b65, { ...HARPE_ACE_MINI, wireless: true, verified: true }],
 ]);
 
 export const ASUS_PRODUCT_IDS: readonly number[] = [...ASUS_MICE.keys()];

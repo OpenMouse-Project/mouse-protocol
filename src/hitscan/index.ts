@@ -19,10 +19,10 @@ export const HITSCAN_NOTIFICATION = 0x0a;
 export const HITSCAN_VENDOR_ID = 0x3770;
 export const HITSCAN_PRODUCTS: ReadonlyMap<number, {
   transport: "wired" | "receiver" | "8k-receiver";
-  verified: false;
+  verified: boolean;
 }> = new Map([
-  [0x0100, {transport: "wired", verified: false}],
-  [0x0200, {transport: "receiver", verified: false}],
+  [0x0100, {transport: "wired", verified: true}],
+  [0x0200, {transport: "receiver", verified: true}],
   [0x0300, {transport: "8k-receiver", verified: false}],
 ]);
 /** MID is returned at runtime; the shipped file gives neither model a retail name. */
@@ -242,10 +242,9 @@ export class HitscanConfig {
 }
 
 /**
- * GetBatteryLevel (0x04) returns payload[5], payload[6] and BE16 payload[7..8].
- * The DLL does not name them; this is the same reply shape CompX mice use
- * (percent, charging flag, millivolts), and this command table, framing and
- * flash layout match CompX's byte for byte. Unverified on Hitscan hardware.
+ * GetBatteryLevel (0x04) returns percent, charging flag and BE16 millivolts at
+ * payload[5..8], the CompX shape. A Hyperlight answers `3c 01 0f a3` on the
+ * cable (60 %, charging, 4003 mV) and `23 00 0e ee` on battery (35 %, 3822 mV).
  */
 export function hitscanDecodeBattery(reply: Bytes): { percent: number | null; charging: boolean; millivolts: number | null } | null {
   if (!hitscanChecksumIsValid(reply) || reply[0] !== HITSCAN_COMMAND.battery) return null;

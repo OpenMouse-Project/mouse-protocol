@@ -34,9 +34,12 @@ import {
   lamzuAtlantisEncodeRequest,
   lamzuAtlantisFieldIsIntact,
   lamzuAtlantisLiftOffScale,
+  lamzuAtlantisModelFromProductName,
   lamzuAtlantisNearestLiftOffStop,
   lamzuAtlantisProduct,
   lamzuAtlantisSealField,
+  LAMZU_ATLANTIS_CID,
+  LAMZU_ATLANTIS_MODELS_BY_MID,
   type LamzuAtlantisDpiLayout,
   type LamzuAtlantisDpiStage,
   type LamzuAtlantisProduct,
@@ -48,15 +51,27 @@ import {
   teevolutionReadKeyTable,
   teevolutionRemapButton,
 } from "@openmouse/protocol/teevolution";
+import { SCYROX_HANDSHAKE_KEY, scyroxDecodeHandshake, scyroxEncodeHandshake } from "@openmouse/protocol/scyrox";
 
 const RESPONSE_TIMEOUT_MS = 600;
 const RESPONSE_ATTEMPTS = 3;
 /** How long Scyrox's configurator waits for the ClearSetting echo. */
 const RESTORE_TIMEOUT_MS = 6000;
 const DEBOUNCE_MAX_MS = 15;
+/** CompX's identity handshake; the reply carries the paired mouse's CID and MID. */
+const HANDSHAKE_COMMAND = 0x01;
+/** No new handshake before this, after one went unanswered (as Scyrox's client). */
+const IDENTIFY_RETRY_MS = 30_000;
 const ANGLE_TUNING_MAX_DEGREES = 30;
 
 type LiftOffDistance = NonNullable<MouseStatus["liftOffDistance"]>;
+
+/** One side of a linked pair of one-byte flags (turbo and performance mode). */
+interface LinkedFlag {
+  address: number;
+  field: "turboMode" | "performanceMode";
+  label: string;
+}
 
 /**
  * Lamzu's Atlantis generation (0x3554), which speaks CompX's report-8
@@ -92,6 +107,12 @@ export class LamzuAtlantisHidClient {
    */
   private stagesY: number[] = [];
   private readonly productOverride: LamzuAtlantisProduct | null;
+  /** The model the receiver's paired mouse named in the handshake, once it has. */
+  private handshakeModel: string | undefined;
+  private midSettled = false;
+  private nextMidQueryAt = 0;
+  /** Exposed so a test can retry without waiting. */
+  protected midRetryMs = IDENTIFY_RETRY_MS;
 
   constructor(device: HIDDevice, productOverride: LamzuAtlantisProduct | null = null) {
     this.device = device;
@@ -112,7 +133,7 @@ export class LamzuAtlantisHidClient {
       && LamzuAtlantisHidClient.hasConfigCollection(device);
   }
 
-  private product(): LamzuAtlantisProduct | undefined {
+  protected product(): LamzuAtlantisProduct | undefined {
     return this.productOverride ?? lamzuAtlantisProduct(this.device.vendorId, this.device.productId);
   }
 
@@ -165,6 +186,17 @@ export class LamzuAtlantisHidClient {
    */
   protected turboModeAddress(): number | null {
     return null;
+  }
+
+  /**
+   * Whether turbo and performance mode move together: turbo on turns
+   * performance mode on first, and performance mode off turns turbo off
+   * first. Off by default, where turbo on without performance mode is refused
+   * and performance mode is written on its own; a subclass opts in only where
+   * the vendor's own tool links the two.
+   */
+  protected linksTurboToPerformanceMode(): boolean {
+    return false;
   }
 
   protected minimumDpi(): number {
@@ -254,6 +286,10 @@ export class LamzuAtlantisHidClient {
   private async closeOnce(): Promise<void> {
     this.closed = true;
     this.lastStatus = null;
+    // A reopened receiver may be paired to another mouse by then.
+    this.midSettled = false;
+    this.handshakeModel = undefined;
+    this.nextMidQueryAt = 0;
     this.pending = null;
     const abort = this.abortPending;
     this.abortPending = null;
@@ -281,7 +317,23 @@ export class LamzuAtlantisHidClient {
 
   displayName(): string {
     const known = this.product();
-    return known ? `${known.brand ?? "Lamzu"} ${known.model}` : this.device.productName || "Lamzu";
+    if (!known) return this.device.productName || "Lamzu";
+    // The family shares product ids: a Maya's cable names it, and behind a
+    // receiver the paired mouse names itself in the handshake.
+    const model = known.wireless ? this.handshakeModel : lamzuAtlantisModelFromProductName(this.device.productName);
+    return `${known.brand ?? "Lamzu"} ${model ?? known.model}`;
+  }
+
+  /**
+   * The rate byte holds whatever the last transport wrote, and a cable runs at
+   * most its own top rate. A Maya whose 4K receiver had stored 0x20 (4,000 Hz)
+   * read 1,000 Hz in Lamzu's configurator on the cable, where the wired table
+   * alone would report 2,000 Hz, a rate the cable cannot run.
+   */
+  private decodePollingRate(raw: number): number | null {
+    const rate = lamzuAtlantisDecodePollingRate(raw, this.rateFamily());
+    if (rate === null || this.isWireless()) return rate;
+    return Math.min(rate, Math.max(...this.getSupportedPollingRates()));
   }
 
   deviceBrand(): MouseStatus["brand"] {
@@ -293,7 +345,7 @@ export class LamzuAtlantisHidClient {
   }
 
   getDebounceMaxMs(): number {
-    return DEBOUNCE_MAX_MS;
+    return this.debounceMaxMs();
   }
 
   getSleepOptions(): readonly number[] {
@@ -319,8 +371,17 @@ export class LamzuAtlantisHidClient {
   async readStatus(live = false): Promise<MouseStatus> {
     await this.open();
     return await this.transaction(async () => {
-      if (live && this.lastStatus) return await this.readLiveStatus(this.lastStatus);
+      if (live && this.lastStatus) {
+        // A mouse asleep at connect missed the handshake; live polling is the
+        // only read that follows, so it retries once the delay has passed.
+        // identify() so subclasses with their own handshake retry here too.
+        const named = this.displayName();
+        await this.identify();
+        if (this.displayName() === named) return await this.readLiveStatus(this.lastStatus);
+        // Newly identified: a full read publishes the model's own limits.
+      }
 
+      await this.identify();
       const battery = lamzuAtlantisDecodeBattery(await this.request(COMMAND.batteryLevel));
       const profileCount = this.onboardProfileCount();
       const activeProfile = profileCount > 0 ? (await this.request(COMMAND.getCurrentConfig))[0] ?? 0 : null;
@@ -351,16 +412,20 @@ export class LamzuAtlantisHidClient {
       }
 
       const liftOffMillimetres = this.product()?.liftOffMillimetres;
-      const liftOffRaw = this.supports("supportsLiftOffDistance") || liftOffMillimetres
+      const liftOffStopCodes = this.product()?.liftOffStopCodes;
+      const liftOffRaw = this.supports("supportsLiftOffDistance") || liftOffMillimetres || liftOffStopCodes
         ? (await this.readField(FLASH.liftOffDistance, 1))[0] ?? 0
         : null;
       const liftOffScale = liftOffMillimetres && liftOffRaw !== null
         ? lamzuAtlantisLiftOffScale(liftOffRaw, liftOffMillimetres)
         : undefined;
-      // A scale product's byte is a height code, not one of Lamzu's two stops.
-      const liftOffDistance = liftOffScale
-        ? lamzuAtlantisNearestLiftOffStop(liftOffScale.millimetres)
-        : liftOffRaw === null || liftOffMillimetres ? null : lamzuAtlantisDecodeLiftOffDistance(liftOffRaw);
+      // A scale product's byte is a height code, not one of Lamzu's two stops,
+      // and a stop-code product's byte is whatever its own table says.
+      const liftOffDistance = liftOffStopCodes
+        ? this.liftOffStopForCode(liftOffRaw)
+        : liftOffScale
+          ? lamzuAtlantisNearestLiftOffStop(liftOffScale.millimetres)
+          : liftOffRaw === null || liftOffMillimetres ? null : lamzuAtlantisDecodeLiftOffDistance(liftOffRaw);
       const debounceMs = (await this.readField(FLASH.debounceTime, 1))[0] ?? 0;
       const sleepRaw = this.supports("supportsSleepTimeout")
         ? (await this.readField(FLASH.sleepTime, 1))[0] ?? 0
@@ -417,7 +482,7 @@ export class LamzuAtlantisHidClient {
         dpiStages: stages,
         dpiStageColors: colors,
         activeDpiStage: stageIndex,
-        pollingRateHz: lamzuAtlantisDecodePollingRate(pollingRaw, this.rateFamily()) ?? this.getSupportedPollingRates()[0] ?? 1000,
+        pollingRateHz: this.decodePollingRate(pollingRaw) ?? this.getSupportedPollingRates()[0] ?? 1000,
         supportedPollingRates: this.getSupportedPollingRates(),
         // The profile byte is 0-based on the wire and 1-based in Lamzu's UI.
         activeProfile: activeProfile === null ? null : activeProfile + 1,
@@ -428,6 +493,9 @@ export class LamzuAtlantisHidClient {
         ...(sleepRaw !== null ? { sleepTimeout: sleepRaw > 0 ? sleepRaw * TIMER_STEP_SECONDS : null } : {}),
         liftOffDistance,
         ...(liftOffScale !== undefined ? { liftOffScale } : {}),
+        ...(liftOffStopCodes
+          ? { supportedLiftOffDistances: (["Low", "Medium", "High"] as const).filter((stop) => liftOffStopCodes[stop] !== undefined) }
+          : {}),
         ...(motionSync !== undefined ? { motionSync } : {}),
         ...(angleSnapping !== undefined ? { angleSnapping } : {}),
         ...(rippleControl !== undefined ? { rippleControl } : {}),
@@ -456,10 +524,11 @@ export class LamzuAtlantisHidClient {
     const dpi = stages[stageIndex];
     return this.lastStatus = {
       ...previous,
+      name: this.displayName(),
       batteryPercent: battery.percent,
       batteryVoltageMv: battery.millivolts,
       batteryState: battery.charging ? "Charging" : "Discharging",
-      pollingRateHz: lamzuAtlantisDecodePollingRate(pollingRaw, this.rateFamily()) ?? previous.pollingRateHz,
+      pollingRateHz: this.decodePollingRate(pollingRaw) ?? previous.pollingRateHz,
       ...(dpi === undefined ? {} : {
         activeDpiStage: stageIndex,
         dpi,
@@ -484,8 +553,31 @@ export class LamzuAtlantisHidClient {
     });
   }
 
+  private debounceMaxMs(): number {
+    return this.product()?.maxDebounceMs ?? DEBOUNCE_MAX_MS;
+  }
+
+  private liftOffStopForCode(code: number | null): LiftOffDistance | null {
+    const table = this.product()?.liftOffStopCodes;
+    if (!table || code === null) return null;
+    return (["Low", "Medium", "High"] as const).find((stop) => table[stop] === code) ?? null;
+  }
+
   async setLiftOffDistance(value: LiftOffDistance): Promise<LiftOffDistance> {
     return await this.transaction(async () => {
+      const stopCodes = this.product()?.liftOffStopCodes;
+      if (stopCodes) {
+        const code = stopCodes[value as "Low" | "Medium" | "High"];
+        if (code === undefined) {
+          throw new Error(`This mouse does not support a ${value.toLowerCase()} lift-off distance.`);
+        }
+        const confirmed = this.liftOffStopForCode(await this.writeByte(FLASH.liftOffDistance, code));
+        if (confirmed !== value) {
+          throw new Error(`The mouse kept a ${String(confirmed).toLowerCase()} lift-off distance instead of ${value.toLowerCase()}.`);
+        }
+        this.patch({ liftOffDistance: confirmed });
+        return confirmed;
+      }
       if (!this.supports("supportsLiftOffDistance")) {
         throw new Error("This mouse does not expose a configurable lift-off distance.");
       }
@@ -560,8 +652,9 @@ export class LamzuAtlantisHidClient {
 
   async setDebounceTime(milliseconds: number): Promise<number> {
     return await this.transaction(async () => {
-      if (!Number.isInteger(milliseconds) || milliseconds < 0 || milliseconds > DEBOUNCE_MAX_MS) {
-        throw new Error(`Debounce must be a whole number of milliseconds between 0 and ${DEBOUNCE_MAX_MS}.`);
+      const max = this.debounceMaxMs();
+      if (!Number.isInteger(milliseconds) || milliseconds < 0 || milliseconds > max) {
+        throw new Error(`Debounce must be a whole number of milliseconds between 0 and ${max}.`);
       }
       const confirmed = await this.writeByte(FLASH.debounceTime, milliseconds);
       if (confirmed !== milliseconds) {
@@ -616,7 +709,21 @@ export class LamzuAtlantisHidClient {
 
   async setPerformanceMode(enabled: boolean): Promise<boolean> {
     if (!this.supports("supportsPerformanceMode")) throw new Error("This mouse does not expose performance mode.");
-    return await this.setFlag(FLASH.performanceState, enabled, "performanceMode", "competition mode");
+    const turboAddress = this.turboModeAddress();
+    if (enabled || turboAddress === null || !this.linksTurboToPerformanceMode()) {
+      return await this.setFlag(FLASH.performanceState, enabled, "performanceMode", "competition mode");
+    }
+    // Linked: turbo only runs under performance mode, so switching that off
+    // takes turbo with it rather than leaving a stored turbo byte the mouse
+    // would act on later.
+    return await this.transaction(async () => {
+      await this.writeLinkedFlags(
+        { address: turboAddress, field: "turboMode", label: "turbo mode" },
+        { address: FLASH.performanceState, field: "performanceMode", label: "competition mode" },
+        false,
+      );
+      return false;
+    });
   }
 
   async setHyperMode(enabled: boolean): Promise<boolean> {
@@ -625,16 +732,25 @@ export class LamzuAtlantisHidClient {
   }
 
   /**
-   * 20,000 FPS sensor scanning, shown as the shared "turbo mode" switch. The
-   * vendor configurator refuses to enable it until Competitive Mode is on, and
-   * so does this, rather than flipping a second switch on the user's behalf.
+   * 20,000 FPS sensor scanning, shown as the shared "turbo mode" switch. It
+   * only runs under performance mode. Where the two are linked, turning turbo
+   * on turns performance mode on first; otherwise it is refused until
+   * performance mode is on.
    */
   async setTurboMode(enabled: boolean): Promise<boolean> {
     return await this.transaction(async () => {
       const address = this.turboModeAddress();
       if (address === null) throw new Error("This mouse does not expose a turbo frame-rate mode.");
       if (enabled && (await this.readField(FLASH.performanceState, 1))[0] !== 1) {
-        throw new Error("20,000 FPS mode requires performance mode to be turned on first.");
+        if (!this.linksTurboToPerformanceMode()) {
+          throw new Error("20,000 FPS mode requires performance mode to be turned on first.");
+        }
+        await this.writeLinkedFlags(
+          { address: FLASH.performanceState, field: "performanceMode", label: "competition mode" },
+          { address, field: "turboMode", label: "turbo mode" },
+          true,
+        );
+        return true;
       }
       const confirmed = (await this.writeByte(address, enabled ? 1 : 0)) === 1;
       if (confirmed !== enabled) throw new Error(`The mouse left turbo mode ${confirmed ? "on" : "off"}.`);
@@ -680,7 +796,7 @@ export class LamzuAtlantisHidClient {
     const stored = this.decodeDpiStage(await this.readRaw(address, this.dpiStageStride()));
     const confirmed = stored?.x ?? null;
     if (confirmed !== dpi) {
-      throw new Error(`The mouse kept ${confirmed?.toLocaleString() ?? "an unknown DPI"} instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed?.toLocaleString("en-US") ?? "an unknown DPI"} instead of ${dpi.toLocaleString("en-US")}.`);
     }
     const stages = this.lastStatus?.dpiStages?.slice();
     if (stages && stage < stages.length) stages[stage] = confirmed;
@@ -815,6 +931,41 @@ export class LamzuAtlantisHidClient {
   }
 
   /**
+   * Sets two linked one-byte flags to `value`, `first` then `second`, as one
+   * change. Each write is read back. If `second` does not take, `first` is put
+   * back to the byte it held before, so a failure never leaves one switch
+   * changed without the other. The caller holds the transaction.
+   */
+  private async writeLinkedFlags(first: LinkedFlag, second: LinkedFlag, value: boolean): Promise<void> {
+    const target = value ? 1 : 0;
+    const state = value ? "off" : "on";
+    const before = (await this.readRaw(first.address, 1))[0] ?? 0;
+    if ((await this.writeByte(first.address, target)) !== target) {
+      throw new Error(`The mouse left ${first.label} ${state}.`);
+    }
+    let secondTook = false;
+    let failure: unknown = null;
+    try {
+      secondTook = (await this.writeByte(second.address, target)) === target;
+    } catch (error) {
+      failure = error;
+    }
+    if (!secondTook) {
+      let restored = true;
+      try {
+        restored = (await this.writeByte(first.address, before)) === before;
+      } catch {
+        restored = false;
+      }
+      const cause = failure instanceof Error ? ` (${failure.message})` : "";
+      throw new Error(restored
+        ? `The mouse left ${second.label} ${state}${cause}, so ${first.label} was put back.`
+        : `The mouse left ${second.label} ${state}${cause}, and ${first.label} could not be put back.`);
+    }
+    this.patch({ [first.field]: value, [second.field]: value });
+  }
+
+  /**
    * Both angle fields must carry their seal, which is what the vendor
    * configurator checks before it shows the slider at all, so a firmware
    * without them reads as unsupported rather than as a 0 degree angle. The
@@ -891,8 +1042,38 @@ export class LamzuAtlantisHidClient {
     return await run;
   }
 
+  /**
+   * Runs at the start of every full status read, inside the transaction and
+   * before the name is computed, so a subclass can tell models apart that share
+   * a product id. The default has nothing to ask.
+   */
+  protected async identify(): Promise<void> {
+    await this.identifyModel();
+  }
+
   /** Unqueued: the caller already holds the transaction lock. */
-  private async request(command: number, address = 0, payload: readonly number[] = []): Promise<Uint8Array> {
+  private async identifyModel(): Promise<void> {
+    // Subclasses with their own catalog (Scyrox, Noir) are not Lamzu models,
+    // and a cable already names itself through its product string.
+    if (this.productOverride || this.midSettled || Date.now() < this.nextMidQueryAt) return;
+    if (!this.product()?.wireless) {
+      this.midSettled = true;
+      return;
+    }
+    try {
+      const reply = await this.request(HANDSHAKE_COMMAND, 0, scyroxEncodeHandshake(SCYROX_HANDSHAKE_KEY));
+      // Any reply settles it: asking again would get the same answer.
+      this.midSettled = true;
+      const identity = scyroxDecodeHandshake(reply);
+      if (identity?.cid === LAMZU_ATLANTIS_CID) this.handshakeModel = LAMZU_ATLANTIS_MODELS_BY_MID.get(identity.mid);
+    } catch {
+      // A mouse asleep behind its receiver does not answer; ask on a later read.
+      this.nextMidQueryAt = Date.now() + this.midRetryMs;
+    }
+  }
+
+  /** Unqueued: the caller already holds the transaction lock. */
+  protected async request(command: number, address = 0, payload: readonly number[] = []): Promise<Uint8Array> {
     return await this.exchange(command, address, payload);
   }
 

@@ -1,0 +1,153 @@
+{
+ "device": {
+  "vendorId": "0x3554",
+  "productId": "0xf50f",
+  "product": "LAMZU MAYA",
+  "manufacturer": "compx",
+  "release": "0x0124",
+  "usagePage": "0xff02",
+  "usage": "0x02",
+  "interface": 1
+ },
+ "capturedAt": "2026-11-30T23:32:27.356Z",
+ "exchanges": [
+  {
+   "label": "firmware version (0x12)",
+   "request": "12 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3b",
+   "reply": "12 00 00 00 02 01 24 00 00 00 00 00 00 00 00 14",
+   "checksumOk": true
+  },
+  {
+   "label": "battery (0x04)",
+   "request": "04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 49",
+   "reply": "04 00 00 00 02 64 01 10 65 00 00 00 00 00 00 6d",
+   "checksumOk": true
+  },
+  {
+   "label": "active profile (0x0e)",
+   "request": "0e 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3f",
+   "reply": "0e 00 00 00 01 00 00 00 00 00 00 00 00 00 00 3e",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @0",
+   "request": "08 00 00 00 0a 00 00 00 00 00 00 00 00 00 00 3b",
+   "reply": "08 00 00 00 0a 20 35 01 54 00 55 00 55 00 55 92",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @10",
+   "request": "08 00 00 0a 0a 00 00 00 00 00 00 00 00 00 00 31",
+   "reply": "08 00 00 0a 0a 01 54 1f 1f 00 17 0f 0f 00 37 32",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @20",
+   "request": "08 00 00 14 0a 00 00 00 00 00 00 00 00 00 00 27",
+   "reply": "08 00 00 14 0a 07 07 00 47 3f 3f 00 d7 7f 7f 7f",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @30",
+   "request": "08 00 00 1e 0a 00 00 00 00 00 00 00 00 00 00 1d",
+   "reply": "08 00 00 1e 0a 00 57 7f 7f 00 57 7f 7f 00 57 1c",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @40",
+   "request": "08 00 00 28 0a 00 00 00 00 00 00 00 00 00 00 13",
+   "reply": "08 00 00 28 0a 7f 7f 00 57 00 ff 00 56 00 ff 6a",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @50",
+   "request": "08 00 00 32 0a 00 00 00 00 00 00 00 00 00 00 09",
+   "reply": "08 00 00 32 0a ff 57 ff 00 00 56 ff ff ff 58 09",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @60",
+   "request": "08 00 00 3c 0a 00 00 00 00 00 00 00 00 00 00 ff",
+   "reply": "08 00 00 3c 0a ff ff 00 57 ff ff 00 57 ff ff 57",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @70",
+   "request": "08 00 00 46 0a 00 00 00 00 00 00 00 00 00 00 f5",
+   "reply": "08 00 00 46 0a 00 57 ff ff 00 57 02 53 80 d5 9f",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @80",
+   "request": "08 00 00 50 0a 00 00 00 00 00 00 00 00 00 00 eb",
+   "reply": "08 00 00 50 0a 03 52 00 55 ff 00 ff 57 00 55 97",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @90",
+   "request": "08 00 00 5a 0a 00 00 00 00 00 00 00 00 00 00 e1",
+   "reply": "08 00 00 5a 0a 80 d5 03 52 00 55 01 01 00 53 8d",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @100",
+   "request": "08 00 00 64 0a 00 00 00 00 00 00 00 00 00 00 d7",
+   "reply": "08 00 00 64 0a 01 02 00 52 01 04 00 50 01 08 24",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @110",
+   "request": "08 00 00 6e 0a 00 00 00 00 00 00 00 00 00 00 cd",
+   "reply": "08 00 00 6e 0a 00 4c 01 10 00 44 02 01 00 52 d7",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @120",
+   "request": "08 00 00 78 0a 00 00 00 00 00 00 00 00 00 00 c3",
+   "reply": "08 00 00 78 0a 02 02 00 51 02 03 00 50 07 00 12",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @130",
+   "request": "08 00 00 82 0a 00 00 00 00 00 00 00 00 00 00 b9",
+   "reply": "08 00 00 82 0a 00 4e 08 04 00 49 04 0a 03 44 c1",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @140",
+   "request": "08 00 00 8c 0a 00 00 00 00 00 00 00 00 00 00 af",
+   "reply": "08 00 00 8c 0a 00 00 00 55 00 00 00 55 00 00 05",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @150",
+   "request": "08 00 00 96 0a 00 00 00 00 00 00 00 00 00 00 a5",
+   "reply": "08 00 00 96 0a 00 55 00 00 00 55 00 00 00 55 a6",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @160",
+   "request": "08 00 00 a0 0a 00 00 00 00 00 00 00 00 00 00 9b",
+   "reply": "08 00 00 a0 0a 01 ff 00 00 07 09 45 00 55 04 ed",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @170",
+   "request": "08 00 00 aa 0a 00 00 00 00 00 00 00 00 00 00 91",
+   "reply": "08 00 00 aa 0a 51 01 54 06 4f 00 55 00 55 00 ec",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @180",
+   "request": "08 00 00 b4 0a 00 00 00 00 00 00 00 00 00 00 87",
+   "reply": "08 00 00 b4 0a 55 00 55 06 4f 00 55 0a 4b ff df",
+   "checksumOk": true
+  },
+  {
+   "label": "flash read @190",
+   "request": "08 00 00 be 0a 00 00 00 00 00 00 00 00 00 00 7d",
+   "reply": "08 00 00 be 0a ff ff ff ff ff ff ff ff ff ff 87",
+   "checksumOk": true
+  }
+ ]
+}

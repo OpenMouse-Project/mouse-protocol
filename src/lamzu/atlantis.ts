@@ -184,6 +184,16 @@ export interface LamzuAtlantisProduct {
    * `liftOffScale`, and the coarse `liftOffDistance` is the nearest stop.
    */
   liftOffMillimetres?: readonly number[];
+  /**
+   * When set, the lift-off byte holds one of these codes, each one of the
+   * shared stops, rather than Lamzu's two stops or a 1-to-n scale. The 3950
+   * codes its heights out of order (3, 1, 2 for 0.7, 1 and 2 mm), which only
+   * an explicit table describes. The status lists the keys as
+   * `supportedLiftOffDistances`.
+   */
+  liftOffStopCodes?: Readonly<Partial<Record<"Low" | "Medium" | "High", number>>>;
+  /** The longest debounce the vendor offers, in ms; the client default is 15. */
+  maxDebounceMs?: number;
   /** Controls below default to off: no Lamzu unit has exercised them. */
   supportsAngleTuning?: boolean;
   supportsFactoryReset?: boolean;
@@ -200,17 +210,22 @@ const RATES_4K = [125, 250, 500, 1000, 2000, 4000] as const;
 
 /**
  * Six models share these ids — Atlantis OG V2, Atlantis Mini, Atlantis Mini
- * Pro, Thorn, Maya and Paro of this generation — and nothing on the wire
- * separates them: same product id, same USB product string ("LAMZU Atlantis
- * Pro" on the cable, "LAMZU 4K Receiver" on the dongle), same firmware
- * version. Lamzu's own Windows configurator has the same problem and solves it
- * by making the user pick the model from a list, so this catalog names the
- * family rather than pretending to identify one model.
+ * Pro, Thorn, Maya and Paro of this generation — with the same product id and
+ * firmware version. An Atlantis Mini reported "LAMZU Atlantis Pro" on its
+ * cable, and Lamzu's configurator makes the user pick that model from a list,
+ * so this catalog names the family. The Maya's cable is the exception: it
+ * reports "LAMZU MAYA", which `lamzuAtlantisModelFromProductName` resolves.
+ * A receiver's string ("LAMZU 4K Receiver") does not say which mouse is paired
+ * to it; the mouse's MID in the handshake does (`LAMZU_ATLANTIS_MODELS_BY_MID`).
  *
  * 0xf50f (the mouse on its cable) is confirmed on hardware. The 1K receiver
- * still has only vendor-table evidence. F510 has partial wireless read/write
- * evidence and a corrected polling-rate family (docs/lamzu-atlantis-testing.md),
- * but its OpenMouse hardware-test round-trip failed, so it stays unverified.
+ * still has only vendor-table evidence. F510 is verified with a Maya behind
+ * it: reads, flash write round trips, and 4,000 -> 2,000 -> 4,000 Hz changes
+ * through OpenMouse (docs/lamzu-maya-testing.md). An earlier Atlantis OG V2
+ * run on F510 failed a round trip when its receiver reconnected after a rate
+ * write (docs/lamzu-atlantis-testing.md), and a Thorn on F510 did the same: a
+ * 2,000 -> 4,000 Hz write took effect, then the receiver re-enumerated and the
+ * restore was lost (docs/lamzu-thorn-testing.md). That cause is still unknown.
  *
  * 0xf517 was in that table too, but hardware showed it enumerating as a
  * "Scyrox Turbo 8k dongle" that speaks this same protocol; it moved to
@@ -219,7 +234,7 @@ const RATES_4K = [125, 250, 500, 1000, 2000, 4000] as const;
 export const LAMZU_ATLANTIS_PRODUCTS: ReadonlyMap<number, LamzuAtlantisProduct> = new Map([
   [0xf50f, { model: "Atlantis", wireless: false, pollingRates: RATES_WIRED, rateFamily: "wired", verified: true }],
   [0xf50d, { model: "Atlantis", wireless: true, pollingRates: RATES_WIRED, rateFamily: "wired", verified: false }],
-  [0xf510, { model: "Atlantis", wireless: true, pollingRates: RATES_4K, rateFamily: "pulsar", verified: false }],
+  [0xf510, { model: "Atlantis", wireless: true, pollingRates: RATES_4K, rateFamily: "pulsar", verified: true }],
 ]);
 
 /**
@@ -550,6 +565,44 @@ export function lamzuAtlantisDecodeBattery(payload: Uint8Array): LamzuAtlantisBa
 export function lamzuAtlantisDecodeFirmware(label: string, payload: Uint8Array): string | null {
   if (payload.length < 2) return null;
   return `${label} v${payload[0] ?? 0}.${(payload[1] ?? 0).toString(16).padStart(2, "0")}`;
+}
+
+/**
+ * The CID this family answers in CompX's command 0x01 handshake (the same
+ * exchange `../scyrox/index.ts` decodes; Scyrox answers 0x3e). Lamzu's
+ * Windows configurator lists it as `CID=11` in its Config.ini, and a Maya
+ * behind its 4K receiver answered 0x0b.
+ */
+export const LAMZU_ATLANTIS_CID = 0x0b;
+
+/**
+ * The handshake's MID names the model the shared product ids cannot. This is
+ * the `[DeviceN]` table of Lamzu's Windows configurator (Config.ini, version
+ * 1.5.0.43). MIDs 4 and 3 have been seen on hardware: a Maya and a Thorn,
+ * each behind its 4K receiver (docs/lamzu-maya-testing.md,
+ * docs/lamzu-thorn-testing.md). The rest are the vendor's own names, used
+ * only for the display name.
+ */
+export const LAMZU_ATLANTIS_MODELS_BY_MID: ReadonlyMap<number, string> = new Map([
+  [1, "Atlantis OG V2"],
+  [2, "Atlantis Mini"],
+  [3, "Thorn"],
+  [4, "Maya"],
+  [5, "Paro"],
+  [9, "Atlantis Nordic-R'lyeh"],
+]);
+
+/**
+ * The model a cable product string names, for the strings seen on hardware.
+ *
+ * A Maya on its cable (0x3554:0xf50f, firmware 1.24) enumerates as
+ * "LAMZU MAYA", and Lamzu's configurator names it Maya without asking. An
+ * Atlantis Mini reported "LAMZU Atlantis Pro", so that string names no single
+ * model and resolves to nothing, as does every receiver: a dongle's string
+ * says nothing about the mouse paired to it.
+ */
+export function lamzuAtlantisModelFromProductName(productName: string | undefined): string | undefined {
+  return productName?.trim().toUpperCase() === "LAMZU MAYA" ? "Maya" : undefined;
 }
 
 export function lamzuAtlantisProduct(vendorId: number, productId: number): LamzuAtlantisProduct | undefined {
