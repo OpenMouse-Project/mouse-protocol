@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { MchoseHidClient } from "./hid.ts";
+import { SUPPORTED_HID_FILTERS } from "../vendors.ts";
 import {
   MCHOSE_COMMAND,
   MCHOSE_LONG_REPORT_ID,
@@ -53,11 +54,11 @@ const A7_ULTRA_CONFIG = [
   ...CONFIG.slice(20),
 ];
 
-function a7UltraDevice(productId = 0x1020) {
+function a7UltraDevice(productId = 0x1020, productName = "MCHOSE A7 Ultra") {
   const fake = fakeDevice({
     vendorId: 0x5253,
     productId,
-    productName: "MCHOSE A7 Ultra",
+    productName,
   } as Partial<HIDDevice>);
   fake.state.config = [...A7_ULTRA_CONFIG];
   fake.state.emptyShortReplies = [MCHOSE_COMMAND.version, MCHOSE_COMMAND.battery];
@@ -93,6 +94,7 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
     mouseProductId: 0x4021,
     batteryPayload: null as number[] | null,
     identityPayload: IDENTITY,
+    versionPayload: VERSION,
     emptyShortReplies: [] as number[],
     emptyConfigReplies: false,
     buttonNames: {} as Record<number, string>,
@@ -187,7 +189,7 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
           return wireReply(id, pendingShort, new Array(MCHOSE_SHORT_TOKENS - 1).fill(0));
         }
         const payload = pendingShort === MCHOSE_COMMAND.identity ? state.identityPayload
-          : pendingShort === MCHOSE_COMMAND.version ? VERSION
+          : pendingShort === MCHOSE_COMMAND.version ? state.versionPayload
             : pendingShort === MCHOSE_COMMAND.battery
               ? state.batteryPayload ?? [...BATTERY.slice(0, 2), state.mouseProductId & 0xff, (state.mouseProductId >> 8) & 0xff, ...BATTERY.slice(4)]
               : [];
@@ -552,7 +554,8 @@ describe("MchoseHidClient", () => {
     assert.equal(status.name, "MCHOSE A7 V2 Ultra+", "identified by the mouse id in the battery reply");
     assert.equal(status.batteryPercent, 41);
     assert.equal(status.batteryState, "Discharging");
-    assert.deepEqual(status.dpiStages, [1600, 800, 1600, 3200, 6400, 42000]);
+    assert.deepEqual(status.dpiStages, [1600]);
+    assert.deepEqual(status.dpiStoredStages, [1600, 800, 1600, 3200, 6400, 42000]);
     assert.equal(status.activeDpiStage, 0);
     assert.equal(status.dpi, 1600, "the wireless link is on stage 0");
     assert.equal(status.pollingRateHz, 1000, "wireless byte 0x20 -> rate index 2");
@@ -613,7 +616,37 @@ describe("MchoseHidClient", () => {
     await client.readStatus();
     await client.setDpiStageValue(1, 12000);
     const status = await client.readStatus();
-    assert.deepEqual(status.dpiStages, [1600, 12000, 1600, 3200, 6400, 42000]);
+    assert.deepEqual(status.dpiStoredStages, [1600, 12000, 1600, 3200, 6400, 42000]);
+  });
+
+  it("shows only the stages the DPI button cycles, keeping the rest stored", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    state.config[16] = 4;
+    const status = await new MchoseHidClient(device).readStatus();
+    assert.deepEqual(status.dpiStages, [1600, 800, 1600, 3200]);
+    assert.deepEqual(status.dpiStoredStages, [1600, 800, 1600, 3200, 6400, 42000]);
+    assert.equal(status.activeDpiStage, 0);
+  });
+
+  it("adding a stage to the cycle and setting its DPI both stick", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    state.config[16] = 4;
+    const client = new MchoseHidClient(device);
+    await client.readStatus();
+    await client.setDpiStageCount(5);
+    await client.setDpiStageValue(4, 12000);
+    const status = await client.readStatus();
+    assert.deepEqual(status.dpiStages, [1600, 800, 1600, 3200, 12000]);
+  });
+
+  it("shows the whole table when the active stage is past the stored count", async () => {
+    const { device, state } = fakeDevice();
+    state.config[2] = (state.config[2]! & 0xf0) | 2;
+    const status = await new MchoseHidClient(device).readStatus();
+    assert.equal(status.dpiStages?.length, 6);
+    assert.equal(status.activeDpiStage, 2);
   });
 
   it("setDpiStageValue refuses a DPI above the model's ceiling", async () => {
@@ -735,6 +768,21 @@ describe("MchoseHidClient", () => {
     assert.equal(state.config[1], CONFIG[1], "wired link byte untouched");
     assert.equal(state.config[2], CONFIG[2], "wireless link byte untouched");
     assert.equal(state.config[4], CONFIG[4], "stage 0 untouched");
+  });
+
+  it("an A7 V2 Pro numbers its lift-off steps from 1, not 0", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    state.config[17] = (state.config[17]! & ~0x03) | 1;
+    const client = new MchoseHidClient(device);
+    assert.equal((await client.readStatus()).liftOffDistance, "Low");
+
+    await client.setLiftOffDistance("High");
+    assert.equal(state.config[17]! & 0x03, 2, "High is sent as index 2");
+    assert.equal((await client.readStatus()).liftOffDistance, "High");
+
+    await client.setLiftOffDistance("Low");
+    assert.equal(state.config[17]! & 0x03, 1, "Low is sent as index 1");
   });
 
   it("a two-step model rejects the middle lift-off step", async () => {
@@ -937,18 +985,34 @@ describe("MchoseHidClient", () => {
     assert.equal((await client.readStatus()).pollingRateHz, 500);
   });
 
-  it("treats the A7 Ultra's 0x5253:0x1011 cable link as wired", async () => {
-    const { device, state } = a7UltraDevice(0x1011);
-    state.config[1] = 0x10; // wired: rate index 1 (500 Hz), stage 0
-    state.config[2] = 0x33; // wireless: rate index 3, stage 3
-    const client = new MchoseHidClient(device);
-    const status = await client.readStatus();
-    assert.equal(status.connectionType, "Wired");
-    assert.equal(status.pollingRateHz, 500, "the wired byte, not the wireless one");
+  for (const productId of [0x0011, 0x1011]) {
+    it(`discovers the A7 Ultra on wired 5253:${productId.toString(16).padStart(4, "0")}`, async () => {
+      const { device, state } = a7UltraDevice(productId, "USB Gaming Mouse");
+      assert.ok(MchoseHidClient.isSupported(device));
+      assert.ok(SUPPORTED_HID_FILTERS.some((filter) => filter.vendorId === 0x5253
+        && filter.productId === productId && filter.usagePage === 0xff01 && filter.usage === 1));
+      state.config[1] = 0x10; // wired: rate index 1 (500 Hz), stage 0
+      state.config[2] = 0x33; // wireless: rate index 3, stage 3
+      const client = new MchoseHidClient(device);
+      const status = await client.readStatus();
+      assert.equal(status.name, "MCHOSE A7 Ultra");
+      assert.equal(status.connectionType, "Wired");
+      assert.equal(status.pollingRateHz, 500);
 
-    await client.setPollingRate(1000);
-    assert.equal(state.config[1] >> 4, 2, "wired rate index moved");
-    assert.equal(state.config[2], 0x33, "wireless byte untouched");
+      await client.setPollingRate(1000);
+      assert.equal(state.config[1] >> 4, 2);
+      assert.equal(state.config[2], 0x33, "wireless byte untouched");
+    });
+  }
+
+  it("labels the 5253:0011 version as mouse firmware on the cable", async () => {
+    const { device, state } = a7UltraDevice(0x0011);
+    state.emptyShortReplies = [MCHOSE_COMMAND.battery];
+    const version = new TextEncoder().encode("5.0.7.4");
+    state.versionPayload = [version.length, ...version];
+
+    const status = await new MchoseHidClient(device).readStatus();
+    assert.deepEqual(status.firmware, ["Mouse 5.0.7.4"]);
   });
 
   it("degrades to identity-only when the mouse never answers", async () => {
@@ -975,5 +1039,16 @@ describe("MchoseHidClient", () => {
 
   it("getDpiOptions is callable, as the app calls it for every client", () => {
     assert.deepEqual(new MchoseHidClient(fakeDevice().device).getDpiOptions(), []);
+  });
+
+  it("offers the model's DPI grid once identified, so the app accepts stage values", async () => {
+    const { device, state } = fakeDevice();
+    state.mouseProductId = 0x4018;
+    const client = new MchoseHidClient(device);
+    await client.readStatus();
+    const options = client.getDpiOptions();
+    assert.equal(options[0], 50);
+    assert.equal(options.at(-1), 26000);
+    assert.ok(options.includes(12000));
   });
 });

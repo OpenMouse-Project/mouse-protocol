@@ -12,6 +12,13 @@ import {
   ASUS_USAGE_PAGE,
   ASUS_VENDOR_ID,
 } from "../asus/index.ts";
+import {
+  HECATE_G3M_PRO_RECEIVER_ID,
+  HECATE_G3M_PRO_USAGE,
+  HECATE_G3M_PRO_USAGE_PAGE,
+  HECATE_G3M_PRO_WIRED_ID,
+  HECATE_VENDOR_ID
+} from "@openmouse/protocol/hecate";
 import { ATK_COMPX_PRODUCT_IDS } from "./atk/products.ts";
 import { MICROSOFT_PRODUCT_CLASSIC, MICROSOFT_PRODUCT_PRO, MICROSOFT_VENDOR_ID, MICROSOFT_CLASSIC_USAGE_PAGE, MICROSOFT_CLASSIC_USAGE, MICROSOFT_PRO_USAGE_PAGE, MICROSOFT_PRO_USAGE } from "../microsoft/index.ts";
 import { FINALMOUSE_SLX_DONGLE_PRODUCT_IDS } from "../finalmouse/index.ts";
@@ -21,6 +28,9 @@ import {
   ROCCAT_CONFIG_USAGE_PAGE,
   ROCCAT_KONE_PRO_AIR_WIRELESS_PID,
   ROCCAT_KONE_PRO_AIR_WIRED_PID,
+  ROCCAT_KONE_XP_PID,
+  ROCCAT_KONE_XP_USAGE,
+  ROCCAT_KONE_XP_USAGE_PAGE,
   ROCCAT_VENDOR_ID,
 } from "../roccat/index.ts";
 import { GLORIOUS_CORE2_PRODUCTS, GLORIOUS_CORE2_USAGE_PAGE, GLORIOUS_CORE2_VENDOR_ID } from "../glorious-core2/index.ts";
@@ -208,6 +218,7 @@ import {
   COOLERMASTER_VENDOR_ID,
 } from "@openmouse/protocol/coolermaster";
 import { AJAZZ_AK820_WIRED_PID } from "../ajazz/ak820.ts";
+import { BLOODY_PRODUCT_IDS, BLOODY_VENDOR_ID } from "../bloody/index.ts";
 import {
   INSTANT_PRODUCT_IDS,
   INSTANT_USAGE,
@@ -298,11 +309,13 @@ export const VENDOR_ID = {
   angryMiaoMediatek: AM35_VENDOR_ID,
   angryMiaoAlt: AM35_ALT_VENDOR_ID,
   hitscan: HITSCAN_VENDOR_ID,
+  bloody: BLOODY_VENDOR_ID,
   roccat: ROCCAT_VENDOR_ID,
   thermaltake: THERMALTAKE_VENDOR_ID,
   xiaomi: 0x2717,
   // A4Tech Bloody; the configuration collection is report 7 on page 0xFF32.
   a4tech: 0x09da,
+  hecate: HECATE_VENDOR_ID,
 } as const;
 
 /**
@@ -327,7 +340,7 @@ export const MCHOSE_A5_HID_FILTERS: HIDDeviceFilter[] = [
   })),
 ];
 
-/** Exact PID and report-8 command collection measured on the TM265 receiver. */
+/** Exact PIDs and the report-8 command collection measured on the TM265 and TM275DG receivers. */
 export const DAREU_HID_FILTERS: HIDDeviceFilter[] = [...DAREU_PRODUCT_IDS].map((productId) => ({
   vendorId: DAREU_VENDOR_ID,
   productId,
@@ -1038,6 +1051,8 @@ export const HYPERX_HID_FILTERS: HIDDeviceFilter[] = [
 export const ROCCAT_HID_FILTERS: HIDDeviceFilter[] = [
   { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRELESS_PID, usagePage: ROCCAT_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
   { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRED_PID, usagePage: ROCCAT_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
+  // Kone XP: feature reports on its own 0xFF01:0x0001 configuration interface.
+  { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_XP_PID, usagePage: ROCCAT_KONE_XP_USAGE_PAGE, usage: ROCCAT_KONE_XP_USAGE },
 ];
 export const RYUNIX_HID_FILTERS: HIDDeviceFilter[] = [...RYUNIX_PRODUCT_IDS].map((productId) => ({
   vendorId: RYUNIX_VENDOR_ID,
@@ -1067,6 +1082,10 @@ export const MOTOSPEED_HID_FILTERS: HIDDeviceFilter[] = MOTOSPEED_PRODUCTS.map((
 
 export const VAXEE_HID_FILTERS: HIDDeviceFilter[] = VAXEE_PRODUCT_IDS.map((productId) => ({
   vendorId: VAXEE_VENDOR_ID, productId, usagePage: VAXEE_USAGE_PAGE, usage: VAXEE_USAGE,
+}));
+
+export const BLOODY_HID_FILTERS: HIDDeviceFilter[] = BLOODY_PRODUCT_IDS.map((productId) => ({
+  vendorId: BLOODY_VENDOR_ID, productId, usagePage: 0xff00,
 }));
 
 export const KMART_HID_FILTERS: HIDDeviceFilter[] = KMART_PRODUCT_IDS.map((productId) => ({
@@ -1099,6 +1118,9 @@ export const A4TECH_HID_FILTERS: HIDDeviceFilter[] = [0xfa38].map((productId) =>
 }));
 
 export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
+  ...[HECATE_G3M_PRO_RECEIVER_ID, HECATE_G3M_PRO_WIRED_ID].map((productId) => ({
+    vendorId: VENDOR_ID.hecate, productId, usagePage: HECATE_G3M_PRO_USAGE_PAGE, usage: HECATE_G3M_PRO_USAGE,
+  })),
   SC590_PRO_WIRED_FILTER,
   SC590_PRO_RECEIVER_FILTER,
   {
@@ -1266,6 +1288,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   // 64-byte feature report 0 for control.hitscan.com).
   ...[...new Set([...HITSCAN_PRODUCTS.keys(), ...HITSCAN_XVI_PRODUCTS.keys()])]
     .map((productId) => ({ vendorId: VENDOR_ID.hitscan, productId })),
+  ...BLOODY_HID_FILTERS,
   ...XIAOMI_HID_FILTERS,
   // A4Tech ships mice, keyboards and audio under 0x09da, so this pins the
   // product id and the ff32 collection rather than the vendor id alone.

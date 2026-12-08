@@ -237,15 +237,34 @@ export const CORSAIR_BRAGI_MICE: ReadonlyMap<number, CorsairBragiMouse> = new Ma
     onboardProfileFs: true,
     lightingZones: CORSAIR_BRAGI_SCIMITAR_ZONES,
   }],
+  /**
+   * Read-only. On the cable and through the receiver it answers the product id,
+   * firmware, mode and battery GETs (see `captures/corsair-scimitar-elite-wireless-se/`);
+   * the polling rate answers on the cable only, and it has not answered GET 0x21/0x22
+   * on either path, so its DPI is not read. No SET has been sent. The report size (64)
+   * and command usage (0x01) are from the vendor interface's descriptor. The DPI range is
+   * the spec sheet's and is unused while the entry has no `verifiedWrites`.
+   */
+  [0x2b22, {
+    name: "SCIMITAR ELITE WIRELESS SE",
+    dpiMin: 100,
+    dpiMax: 33_000,
+    commandUsage: 0x01,
+  }],
 ]);
 
 /**
  * Receivers that relay to paired slots. 0x1bdc carried the ticket-0159
  * capture; 0x1b66 is the IRONCLAW's stock receiver in ckb-next (`usb.h`).
+ * 0x2b00 is the receiver that ships with the SCIMITAR ELITE WIRELESS SE. WebHID
+ * lists two 0xFF42 collections on it, usage 0x01 (commands) and 0x02 (input only), like the
+ * mouse's. On hardware the driver read the paired mouse in slot 1 through it (product id,
+ * firmware, mode, battery). Whether its 0x36 slot mask answers has not been seen.
  */
 export const CORSAIR_BRAGI_RECEIVERS: ReadonlyMap<number, string> = new Map([
   [0x1b66, "IRONCLAW RGB WIRELESS receiver"],
   [0x1bdc, "SLIPSTREAM WIRELESS USB Receiver"],
+  [0x2b00, "SLIPSTREAM WIRELESS USB Receiver"],
 ]);
 
 export const CORSAIR_BRAGI_PRODUCT_IDS: readonly number[] = [...CORSAIR_BRAGI_MICE.keys(), ...CORSAIR_BRAGI_RECEIVERS.keys()];

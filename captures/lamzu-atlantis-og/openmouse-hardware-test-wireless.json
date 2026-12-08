@@ -1,0 +1,147 @@
+{
+  "device": {
+    "present": true,
+    "brand": "Lamzu",
+    "name": "Lamzu Atlantis OG",
+    "vendorId": 9639,
+    "productId": 64124,
+    "productName": "Lamzu Atlantis OG",
+    "transport": "webhid",
+    "connectionType": "Wireless",
+    "pollingRateHz": 1000,
+    "supportedPollingRates": [
+      125,
+      250,
+      500,
+      1000
+    ],
+    "dpi": 1000,
+    "dpiStages": [
+      400,
+      1000,
+      1600,
+      3200,
+      6400
+    ],
+    "activeDpiStage": 1,
+    "batteryPercent": 100,
+    "batteryState": "Discharging",
+    "firmware": [
+      "Mouse firmware unavailable",
+      "Dongle firmware unavailable"
+    ],
+    "liftOffDistance": "Medium",
+    "driverFamily": "pulsar",
+    "deviceMode": null,
+    "collectionsSummary": "interfaces 0xFF03:0x0000, 0x000C:0x0001, 0xFF01:0x0000, 0xFF04:0x0002, 0xFF02:0x0002",
+    "signalStrength": null,
+    "receiverOnline": null,
+    "receiverRfId": null,
+    "pairingInProgress": false,
+    "receiverOnly": false
+  },
+  "results": [
+    {
+      "key": "connection",
+      "label": "Device connected",
+      "status": "pass",
+      "detail": "Connected through WebHID"
+    },
+    {
+      "key": "interface",
+      "label": "Control interface",
+      "status": "pass",
+      "detail": "interfaces 0xFF03:0x0000, 0x000C:0x0001, 0xFF01:0x0000, 0xFF04:0x0002, 0xFF02:0x0002"
+    },
+    {
+      "key": "identity",
+      "label": "Device identity",
+      "status": "pass",
+      "detail": "Lamzu Atlantis OG"
+    },
+    {
+      "key": "driver",
+      "label": "Driver identification",
+      "status": "pass",
+      "detail": "Lamzu pulsar"
+    },
+    {
+      "key": "dpi",
+      "label": "DPI read-back",
+      "status": "pass",
+      "detail": "1,000 DPI"
+    },
+    {
+      "key": "pollingRead",
+      "label": "Polling rate read-back",
+      "status": "pass",
+      "detail": "1000 Hz"
+    },
+    {
+      "key": "battery",
+      "label": "Battery read-back",
+      "status": "pass",
+      "detail": "100%"
+    },
+    {
+      "key": "firmware",
+      "label": "Firmware read-back",
+      "status": "pass",
+      "detail": "Mouse firmware unavailable, Dongle firmware unavailable"
+    },
+    {
+      "key": "liftOff",
+      "label": "Lift-off read-back",
+      "status": "pass",
+      "detail": "Medium"
+    },
+    {
+      "key": "dpiStages",
+      "label": "DPI stages read-back",
+      "status": "pass",
+      "detail": "400, 1,000, 1,600, 3,200, 6,400 DPI"
+    },
+    {
+      "key": "link",
+      "label": "Wireless link (receiver)",
+      "status": "pass",
+      "detail": "driver read the wireless connection over the RF link"
+    },
+    {
+      "key": "flashRead",
+      "label": "Flash / EEPROM read-back",
+      "status": "pass",
+      "detail": "decoded fields are in range (dpi, polling, lift-off, battery, dpi stages)"
+    },
+    {
+      "key": "brandWirelessBattery",
+      "label": "Lamzu wireless battery",
+      "status": "pass",
+      "detail": "100%"
+    },
+    {
+      "key": "sampling",
+      "label": "Polling rate sampling",
+      "status": "pass",
+      "detail": "avg 975 Hz · peak 1000 Hz · stability 99% · 4914 samples"
+    },
+    {
+      "key": "flashWrite",
+      "label": "Flash write round-trip",
+      "status": "pass",
+      "detail": "wrote 800 DPI → read back → restored 1,000 DPI · wrote 500 Hz → read back → restored 1,000 Hz · wrote High → read back → restored Medium"
+    }
+  ],
+  "verdict": "pass",
+  "durationMs": 18594.10000000149,
+  "runAt": "2026-12-06T18:53:52.706Z",
+  "build": "BETA · v2.0.1",
+  "supportedPage": {
+    "listed": false,
+    "status": null,
+    "label": null,
+    "matchedBy": null,
+    "pageModel": null,
+    "detail": "not listed on the supported-devices page"
+  }
+}

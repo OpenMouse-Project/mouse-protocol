@@ -233,9 +233,16 @@ MCHOSE's own firmware-version table cross-checks this: the Ultra reports
 **A7 Ultra** units enumerate under it as `5253:1020`, product string "MCHOSE A7
 Ultra". The interface is identical to the A7 V2's — same five collections, same
 report ids and sizes, byte-identical `0xff01` report descriptor — and it speaks
-the same inverted feature-report protocol. `0x1011` is the same mouse on its
-cable, per a user report, and is taken to be its mouse id because a cable link
-enumerates as the mouse itself; it has not been exercised here.
+the same inverted feature-report protocol.
+
+The original **A7 Ultra** also enumerates as `5253:0011` over USB. Windows
+identified the connected mouse by name and listed its `ff01:0001` configuration
+collection. M HUB's `main-D9jQQxmj.js` model table in the supplied HAR assigns
+decimal PID 17 (`0x0011`) to the original A7 Ultra, with 42000 DPI and an 8000 Hz
+ceiling. The driver also accepts `5253:1011`, the previously reported wired ID.
+A live WebHID read on `5253:0011` reported mouse firmware `5.0.7.4`, onboard
+profile 1, 1600 DPI and 2000 Hz. The driver tests also cover a wired polling
+write that preserves the receiver's setting.
 
 The **L7 Pro** uses the same `5253:1020` receiver and reports mouse id `0x00b0`
 in `0x06`, with 26000 DPI, lift-off 1 mm / 2 mm and 8K on the receiver
