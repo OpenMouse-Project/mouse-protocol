@@ -632,6 +632,7 @@ test("INPHIC IN9 (M9094) driver exposes verified controls and gates binary-only 
   assert.equal(status.ui?.family, "inphic-in9");
   assert.equal(status.ui?.valuesVerified, false);
   assert.equal(status.ui?.settingsReady, true);
+  assert.equal(status.lighting?.mode, null, "lighting mode stays unknown until written");
 
   // Binary-only features remain gated out until hardware-verified.
   assert.equal(client.setLiftOffDistance, undefined);

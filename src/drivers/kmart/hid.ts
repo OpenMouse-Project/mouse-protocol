@@ -78,8 +78,8 @@ export class KmartHidClient {
     brightness: 100,
     speed: 2,
   };
-  private in9LightingState: { mode: KmartIn9LightingMode; color: string; brightness: number; speed: number } = {
-    mode: "Breathing Loop",
+  private in9LightingState: { mode: KmartIn9LightingMode | null; color: string; brightness: number; speed: number } = {
+    mode: null,
     color: "#ff00ff",
     brightness: 50,
     speed: 2,
