@@ -688,6 +688,19 @@ test("reads a Harpe Ace receiver's DPI from the X/Y block, plus battery", async 
   assert.match(status.ui?.statusNote ?? "", /not been tested/);
 });
 
+test("every ASUS model in the table keeps its lighting out of the Advanced tab", async () => {
+  const { client: wired } = connect(0x1b63);
+  const { client: omni } = connectOmni();
+  const wiredStatus = await wired.readStatus();
+  const omniStatus = await omni.readStatus();
+
+  // The hint sits on the shared ui object, so it has to reach more than the model this change was written for.
+  assert.equal(wiredStatus.name, "ROG Harpe Ace Mini");
+  assert.equal(omniStatus.name, "ROG Harpe Ace Aim Lab Edition");
+  assert.equal(wiredStatus.ui?.hideAdvancedLighting, true, "the light shows once, in the Lighting tab");
+  assert.equal(omniStatus.ui?.hideAdvancedLighting, true, "the same hint reaches a second model in the table");
+});
+
 test("turns the Harpe Ace Mini lighting off with Gear Link's 0xF0 mode", async () => {
   const { fake, client } = connect(0x1b63);
   const status = await client.readStatus();
