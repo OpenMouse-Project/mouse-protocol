@@ -4,31 +4,30 @@ import {
   DAREU_BUTTONS,
   DAREU_COMMAND_USAGE,
   DAREU_COMMAND_USAGE_PAGE,
-  DAREU_DIRECT_PRODUCT_ID,
   DAREU_DPI_LED_BRIGHTNESS_RANGE,
   DAREU_DPI_LED_EFFECTS,
   DAREU_DPI_LED_SPEED_RANGE,
-  DAREU_DPI_MAX,
   DAREU_DPI_MIN,
   DAREU_DPI_STEP,
   DAREU_MAX_BUFFER_CHUNK,
   DAREU_MEMORY_ADDRESS,
   DAREU_PROFILE_COUNT,
   DAREU_PRODUCT_IDS,
-  DAREU_RECEIVER_PRODUCT_ID,
+  DAREU_PRODUCTS,
   DAREU_RECEIVER_USAGE,
   DAREU_RECEIVER_USAGE_PAGE,
   DAREU_REPORT_ID,
   DAREU_REPORT_SIZE,
   DAREU_SLEEP_TIMEOUT_SECONDS,
   DAREU_VENDOR_ID,
-  DAREU_WIRED_POLLING_RATES,
-  DAREU_WIRELESS_POLLING_RATES,
+  type DareuMouseModel,
+  type DareuProduct,
   dareuCheckActiveRequest,
   dareuChecksum,
   dareuDecodeActiveProfile,
   dareuDecodeBattery,
   dareuDecodeButtonAssignment,
+  dareuDecodeDeviceInfo,
   dareuDecodeDpiLedState,
   dareuDecodeFirmwareVersion,
   dareuDecodeReadBufferReply,
@@ -38,6 +37,7 @@ import {
   dareuEncodeDpiLedBrightness,
   dareuGetBatteryRequest,
   dareuGetActiveProfileRequest,
+  dareuGetDeviceInfoRequest,
   dareuGetMouseFirmwareRequest,
   dareuGetReceiverFirmwareRequest,
   dareuHasValidMemoryChecksum,
@@ -60,8 +60,9 @@ type DpiConfig = { stageCount: number; activeStage: number; stages: DpiStage[] }
 
 /**
  * Dareu's Jm channel uses report 8 directly through both the wired mouse and
- * the TM265 2.4 GHz receiver. Writes are exactly the vendor panel's bounded
- * memory records and are followed by a fresh read before being reported done.
+ * its 2.4 GHz receiver. Writes are exactly the vendor panel's bounded memory
+ * records and are followed by a fresh read before being reported done. The
+ * per-model limits come from `DAREU_PRODUCTS`.
  */
 export class DareuHidClient {
   readonly device: HIDDevice;
@@ -101,7 +102,7 @@ export class DareuHidClient {
   }
 
   isWirelessPath(): boolean {
-    return this.device.productId === DAREU_RECEIVER_PRODUCT_ID;
+    return this.product().transport === "receiver";
   }
 
   getSleepOptions(): number[] {
@@ -110,7 +111,7 @@ export class DareuHidClient {
 
   getDpiOptions(): number[] {
     const options: number[] = [];
-    for (let dpi = DAREU_DPI_MIN; dpi <= DAREU_DPI_MAX; dpi += DAREU_DPI_STEP) options.push(dpi);
+    for (let dpi = DAREU_DPI_MIN; dpi <= this.mouse().dpiMax; dpi += DAREU_DPI_STEP) options.push(dpi);
     return options;
   }
 
@@ -129,12 +130,15 @@ export class DareuHidClient {
   async readStatus(): Promise<MouseStatus> {
     return await this.serialized(async () => {
       await this.ensureActive();
+      const mouse = this.mouse();
+      const name = `Dareu ${mouse.name}`;
       const battery = await this.readBattery().catch(() => null);
       const activeProfile = await this.readActiveProfile().catch(() => null);
       const dpi = await this.readDpiConfig().catch(() => null);
       const polling = await this.readPollingRate().catch(() => null);
-      const lighting = await this.readDpiLighting().catch(() => null);
-      const dpiLedSleep = await this.readDpiLedSleepTimeout().catch(() => null);
+      // The indicator records still hold values on a model without the LED.
+      const lighting = mouse.hasDpiLed ? await this.readDpiLighting().catch(() => null) : null;
+      const dpiLedSleep = mouse.hasDpiLed ? await this.readDpiLedSleepTimeout().catch(() => null) : null;
       const sleep = await this.readSleepTimeout().catch(() => null);
       const buttons = await this.readButtons().catch(() => null);
       const mouseFirmware = await this.readMouseFirmware().catch(() => null);
@@ -144,7 +148,7 @@ export class DareuHidClient {
 
       return {
         brand: "Dareu",
-        name: "Dareu A950 PRO Mg",
+        name,
         ui: {
           family: "dareu",
           settingsReady: verified,
@@ -153,12 +157,12 @@ export class DareuHidClient {
           hideSleepCard: sleep === null,
           showAdvancedSection: lighting !== null || sleep !== null,
           powerOverview: lighting !== null || sleep !== null,
-          defaultDisplayName: "Dareu A950 PRO Mg",
+          defaultDisplayName: name,
           dpiStageEditor: dpi ? {
             maxStages: MAX_DPI_STAGES,
             countEditable: true,
             minDpi: DAREU_DPI_MIN,
-            maxDpi: DAREU_DPI_MAX,
+            maxDpi: mouse.dpiMax,
             stepDpi: DAREU_DPI_STEP,
           } : undefined,
           dpiLighting: lighting ? {
@@ -171,14 +175,14 @@ export class DareuHidClient {
         batteryPercent: battery?.percent ?? null,
         batteryState: battery ? this.batteryState(battery.percent, battery.status) : "Unknown",
         dpi: dpi?.stages[dpi.activeStage]?.x ?? 0,
-        // TM271F declares DpiXOnly. Its legacy records share one high byte,
-        // so exposing separate axes would create combinations the vendor UI
-        // itself cannot encode.
+        // TM271F and TM275D declare DpiXOnly. Their legacy records share one
+        // high byte, so exposing separate axes would create combinations the
+        // vendor UI itself cannot encode.
         supportsSeparateDpiAxes: false,
         dpiStages: dpi?.stages.map((stage) => stage.x),
         activeDpiStage: dpi?.activeStage,
         pollingRateHz: polling ?? 0,
-        supportedPollingRates: wireless ? [...DAREU_WIRELESS_POLLING_RATES] : [...DAREU_WIRED_POLLING_RATES],
+        supportedPollingRates: [...this.pollingRates()],
         activeProfile,
         profileCount: activeProfile === null ? undefined : DAREU_PROFILE_COUNT,
         buttonMappings: buttons?.mappings,
@@ -203,7 +207,7 @@ export class DareuHidClient {
   async setPollingRate(rate: number): Promise<number> {
     return await this.serialized(async () => {
       await this.ensureActive();
-      const id = dareuPollingRateId(rate, this.transport());
+      const id = dareuPollingRateId(rate, this.pollingRates());
       if (id === null) throw new Error(`${rate.toLocaleString("en-US")} Hz is unavailable on this Dareu connection.`);
       await this.readPollingRate();
       await this.writeBuffer(DAREU_MEMORY_ADDRESS.pollingRate, dareuWithMemoryChecksum(new Uint8Array([id])));
@@ -271,7 +275,7 @@ export class DareuHidClient {
   async setProfile(profile: number): Promise<void> {
     return await this.serialized(async () => {
       await this.ensureActive();
-      await this.exchange(dareuSetActiveProfileRequest(profile));
+      await this.exchange(dareuSetActiveProfileRequest(profile, this.mouse().profileTarget));
       const confirmed = await this.readActiveProfile();
       if (confirmed !== profile) throw new Error(`The mouse kept profile ${confirmed} instead of ${profile}.`);
     });
@@ -280,6 +284,7 @@ export class DareuHidClient {
   async setDpiLighting(mode: number, brightness: number, speed: number): Promise<void> {
     return await this.serialized(async () => {
       await this.ensureActive();
+      this.assertDpiLed();
       if (!dareuIsValidDpiLedSetting(mode, brightness, speed)) throw new Error("Unsupported Dareu DPI indicator setting.");
       await this.readDpiLighting();
       if (mode === 0) {
@@ -302,6 +307,7 @@ export class DareuHidClient {
   async setDpiLedSleepTimeout(seconds: number): Promise<number> {
     return await this.serialized(async () => {
       await this.ensureActive();
+      this.assertDpiLed();
       if (!dareuIsValidSleepTimeout(seconds)) throw new Error("Unsupported Dareu DPI indicator sleep timeout.");
       await this.readDpiLedSleepTimeout();
       await this.writeBuffer(DAREU_MEMORY_ADDRESS.dpiLedSleep, dareuWithMemoryChecksum(new Uint8Array([seconds / 10])));
@@ -331,7 +337,7 @@ export class DareuHidClient {
   async setButtonMapping(button: string, action: string): Promise<void> {
     return await this.serialized(async () => {
       await this.ensureActive();
-      const index = DAREU_BUTTONS.findIndex((candidate) => candidate.name === button);
+      const index = this.buttons().findIndex((candidate) => candidate.name === button);
       const encoded = dareuEncodeButtonAssignment(action);
       if (index < 0 || !encoded) throw new Error("This Dareu button mapping is read-only.");
       const current = await this.readBuffer(DAREU_MEMORY_ADDRESS.buttonAssignments + index * 4, 4);
@@ -379,8 +385,8 @@ export class DareuHidClient {
     for (let stage = 0; stage < stageCount; stage += 1) {
       const raw = data.slice(stage * 4, stage * 4 + 4);
       if (!dareuHasValidMemoryChecksum(raw)) throw new Error(`Dareu DPI stage ${stage + 1} has an invalid checksum.`);
-      const x = dareuDpiFromId(raw[0]! | raw[2]! << 8);
-      const y = dareuDpiFromId(raw[1]! | raw[2]! << 8);
+      const x = dareuDpiFromId(raw[0]! | raw[2]! << 8, this.mouse().dpiMax);
+      const y = dareuDpiFromId(raw[1]! | raw[2]! << 8, this.mouse().dpiMax);
       if (x === null || y === null) throw new Error(`Dareu DPI stage ${stage + 1} is invalid.`);
       stages.push({ x, y });
     }
@@ -390,7 +396,7 @@ export class DareuHidClient {
   private async readPollingRate(): Promise<number> {
     const data = await this.readBuffer(DAREU_MEMORY_ADDRESS.pollingRate, 2);
     if (!dareuHasValidMemoryChecksum(data)) throw new Error("The Dareu polling-rate checksum is invalid.");
-    const rate = dareuPollingRateHz(data[0]!, this.transport());
+    const rate = dareuPollingRateHz(data[0]!, this.pollingRates());
     if (rate === null) throw new Error("The Dareu polling-rate value is unsupported on this connection.");
     return rate;
   }
@@ -423,10 +429,11 @@ export class DareuHidClient {
   }
 
   private async readButtons(): Promise<{ mappings: Record<string, string>; fixed: string[] }> {
-    const data = await this.readBuffer(DAREU_MEMORY_ADDRESS.buttonAssignments, DAREU_BUTTONS.length * 4);
+    const buttons = this.buttons();
+    const data = await this.readBuffer(DAREU_MEMORY_ADDRESS.buttonAssignments, buttons.length * 4);
     const mappings: Record<string, string> = {};
     const fixed: string[] = [];
-    DAREU_BUTTONS.forEach((button, index) => {
+    buttons.forEach((button, index) => {
       const action = dareuDecodeButtonAssignment(data.slice(index * 4, index * 4 + 4));
       mappings[button.name] = action ?? "Custom (read-only)";
       if (!action) fixed.push(button.name);
@@ -436,8 +443,9 @@ export class DareuHidClient {
 
   private async writeDpiStage(config: DpiConfig, stage: number, dpi: number): Promise<void> {
     this.assertStage(config, stage);
-    const id = dareuDpiId(dpi);
-    if (id === null) throw new Error(`Dareu DPI must be ${DAREU_DPI_MIN}–${DAREU_DPI_MAX.toLocaleString("en-US")} in ${DAREU_DPI_STEP}-DPI steps.`);
+    const maxDpi = this.mouse().dpiMax;
+    const id = dareuDpiId(dpi, maxDpi);
+    if (id === null) throw new Error(`Dareu DPI must be ${DAREU_DPI_MIN}–${maxDpi.toLocaleString("en-US")} in ${DAREU_DPI_STEP}-DPI steps.`);
     const data = new Uint8Array([id & 0xff, id & 0xff, id >> 8, 0]);
     data[3] = dareuChecksum(data);
     await this.writeBuffer(DAREU_MEMORY_ADDRESS.dpiLegacyStages + stage * 4, data);
@@ -446,6 +454,14 @@ export class DareuHidClient {
   private async ensureActive(): Promise<void> {
     const response = await this.exchange(dareuCheckActiveRequest());
     if (response[5] !== 1) throw new Error("The Dareu mouse is offline. Wake it or pair it to this receiver, then retry.");
+    // A receiver that Dareu ships with several mice must be carrying the
+    // model this driver knows, or its limits would be applied to another one.
+    const pairing = this.product().pairing;
+    if (!pairing) return;
+    const info = dareuDecodeDeviceInfo(await this.exchange(dareuGetDeviceInfoRequest()));
+    if (info?.cid !== pairing.cid || info.mid !== pairing.mid) {
+      throw new Error(`This Dareu receiver is paired with a mouse other than the ${this.mouse().name}, which is not supported yet.`);
+    }
   }
 
   private async readBuffer(address: number, length: number): Promise<Uint8Array> {
@@ -504,8 +520,27 @@ export class DareuHidClient {
     if (!Number.isInteger(stage) || stage < 0 || stage >= config.stageCount) throw new Error(`DPI stage must be between 1 and ${config.stageCount}.`);
   }
 
-  private transport(): "wired" | "receiver" {
-    return this.device.productId === DAREU_DIRECT_PRODUCT_ID ? "wired" : "receiver";
+  private product(): DareuProduct {
+    const product = DAREU_PRODUCTS.get(this.device.productId);
+    if (!product) throw new Error("This Dareu product is not supported.");
+    return product;
+  }
+
+  private mouse(): DareuMouseModel {
+    return this.product().mouse;
+  }
+
+  private pollingRates(): readonly number[] {
+    const mouse = this.mouse();
+    return this.isWirelessPath() ? mouse.wirelessPollingRates : mouse.wiredPollingRates;
+  }
+
+  private buttons(): (typeof DAREU_BUTTONS)[number][] {
+    return DAREU_BUTTONS.slice(0, this.mouse().buttonCount);
+  }
+
+  private assertDpiLed(): void {
+    if (!this.mouse().hasDpiLed) throw new Error(`The ${this.mouse().name} has no DPI indicator.`);
   }
 
   private range([minimum, maximum]: readonly [number, number]): number[] {
