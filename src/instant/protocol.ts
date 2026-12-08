@@ -121,6 +121,300 @@ export const INSTANT_DPI_GEARS: readonly number[] = [
 
 export const INSTANT_POLLING_RATES: readonly number[] = [125, 250, 500, 1000];
 
+export const INSTANT_SETTINGS_ADDR = {
+  profile: 0x0001,
+  dpiHighBits: 0x0013,
+  dpiStagesLow: 0x0015,
+  activeDpiStage: 0x0018,
+  dpiStageEnable: 0x0019,
+  lightingMode: 0x001c,
+  pollingRate: 0x001e,
+  stageColors: 0x0020,
+  lightingEnable: 0x0033,
+  lightingBrightness: 0x003f,
+  rangeStart: 0x0000,
+  rangeLength: 0x0040,
+} as const;
+
+export const INSTANT_MAX_DPI_STAGES = 6;
+
+/**
+ * 5-bit wire codes for `INSTANT_DPI_GEARS` (1..10 for 200..2000, 12..24 for
+ * 2400..12800; code 11 is skipped by the A825 firmware).
+ */
+export const INSTANT_DPI_CODES: readonly number[] = [
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+  24,
+];
+
+export const INSTANT_POLLING_RATE_CODES: Readonly<Record<number, number>> = {
+  125: 0x07,
+  250: 0x03,
+  500: 0x01,
+  1000: 0x00,
+};
+
+export function instantDpiCode(dpi: number): number | null {
+  const index = INSTANT_DPI_GEARS.indexOf(dpi);
+  return index < 0 ? null : INSTANT_DPI_CODES[index]!;
+}
+
+export function instantDpiFromCode(code: number): number | null {
+  const index = INSTANT_DPI_CODES.indexOf(code);
+  return index < 0 ? null : INSTANT_DPI_GEARS[index]!;
+}
+
+export function decodeInstantPollingRate(code: number): number | null {
+  for (const [hz, value] of Object.entries(INSTANT_POLLING_RATE_CODES)) {
+    if (value === code) return Number(hz);
+  }
+  return null;
+}
+
+export function encodeInstantPollingRate(hz: number): number {
+  const code = INSTANT_POLLING_RATE_CODES[hz];
+  if (code === undefined) {
+    throw new RangeError(`Unsupported A825 polling rate: ${hz}`);
+  }
+  return code;
+}
+
+export interface InstantDpiStageConfig {
+  /** All 6 stage DPI values (0 if a slot holds an unknown code). */
+  stages: number[];
+  /** Number of enabled stages (1..6). */
+  enabledCount: number;
+  /** Active stage index (0..5). */
+  activeStage: number;
+  /** Raw byte at 0x0018 so upper flag bits can be preserved on write. */
+  rawActiveByte: number;
+}
+
+/**
+ * Decode the 6 DPI stages, enabled count, and active stage from a slice
+ * covering `0x0013..0x0019` (at `baseAddress`).
+ */
+export function decodeInstantDpiStages(
+  bytes: Uint8Array,
+  baseAddress = 0,
+): InstantDpiStageConfig | null {
+  const off = (addr: number) => addr - baseAddress;
+  const iHigh = off(INSTANT_SETTINGS_ADDR.dpiHighBits);
+  const iLow = off(INSTANT_SETTINGS_ADDR.dpiStagesLow);
+  const iActive = off(INSTANT_SETTINGS_ADDR.activeDpiStage);
+  const iEnable = off(INSTANT_SETTINGS_ADDR.dpiStageEnable);
+  if (iHigh < 0 || iEnable >= bytes.length) return null;
+
+  const highBits = bytes[iHigh]!;
+  const stages: number[] = [];
+  for (let stage = 0; stage < INSTANT_MAX_DPI_STAGES; stage += 1) {
+    const packed = bytes[iLow + (stage >> 1)]!;
+    const lowNibble = stage % 2 === 0 ? (packed >>> 4) & 0x0f : packed & 0x0f;
+    const highBit = (highBits >>> stage) & 1;
+    const code = (highBit << 4) | lowNibble;
+    stages.push(instantDpiFromCode(code) ?? 0);
+  }
+
+  const enableMask = bytes[iEnable]! & 0x3f;
+  let enabledCount = 1;
+  for (let bit = INSTANT_MAX_DPI_STAGES - 1; bit >= 0; bit -= 1) {
+    if ((enableMask >>> bit) & 1) {
+      enabledCount = bit + 1;
+      break;
+    }
+  }
+
+  const rawActiveByte = bytes[iActive]!;
+  const activeStage = Math.min(rawActiveByte & 0x07, enabledCount - 1);
+  return { stages, enabledCount, activeStage, rawActiveByte };
+}
+
+/** Encode 6 DPI values into `0x0013` (high bits) and `0x0015..0x0017` (nibbles). */
+export function encodeInstantDpiStages(stages: readonly number[]): {
+  highBits: number;
+  lowBytes: [number, number, number];
+} {
+  if (stages.length !== INSTANT_MAX_DPI_STAGES) {
+    throw new RangeError(`Expected ${INSTANT_MAX_DPI_STAGES} A825 DPI stages, got ${stages.length}`);
+  }
+  let highBits = 0;
+  const lowBytes: [number, number, number] = [0, 0, 0];
+  for (let stage = 0; stage < INSTANT_MAX_DPI_STAGES; stage += 1) {
+    const dpi = stages[stage]!;
+    const code = instantDpiCode(dpi);
+    if (code == null) {
+      throw new RangeError(`Unsupported A825 DPI: ${dpi}`);
+    }
+    if ((code >>> 4) & 1) highBits |= 1 << stage;
+    const nibble = code & 0x0f;
+    const byteIndex = stage >> 1;
+    if (stage % 2 === 0) {
+      lowBytes[byteIndex] |= nibble << 4;
+    } else {
+      lowBytes[byteIndex] |= nibble;
+    }
+  }
+  return { highBits, lowBytes };
+}
+
+function formatHexColor(r: number, g: number, b: number): string {
+  const hex = (v: number) => v.toString(16).padStart(2, "0");
+  return `#${hex(r)}${hex(g)}${hex(b)}`;
+}
+
+function parseHexColor(color: string): { r: number; g: number; b: number } {
+  const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color.trim());
+  if (!match) {
+    throw new RangeError(`Invalid RGB hex color: ${color}`);
+  }
+  return {
+    r: Number.parseInt(match[1]!, 16),
+    g: Number.parseInt(match[2]!, 16),
+    b: Number.parseInt(match[3]!, 16),
+  };
+}
+
+/**
+ * Decode 6 DPI stage colors from `0x0020..0x0031` (3 bytes per stage: G, R, B
+ * in active-low 4-bit nibbles `0x0f - nibble`).
+ */
+export function decodeInstantDpiStageColors(
+  bytes: Uint8Array,
+  baseAddress = 0,
+): string[] | null {
+  const start = INSTANT_SETTINGS_ADDR.stageColors - baseAddress;
+  if (start < 0 || start + INSTANT_MAX_DPI_STAGES * 3 > bytes.length) return null;
+  const colors: string[] = [];
+  for (let stage = 0; stage < INSTANT_MAX_DPI_STAGES; stage += 1) {
+    const gNib = 0x0f - (bytes[start + stage * 3]! & 0x0f);
+    const rNib = 0x0f - (bytes[start + stage * 3 + 1]! & 0x0f);
+    const bNib = 0x0f - (bytes[start + stage * 3 + 2]! & 0x0f);
+    colors.push(formatHexColor(rNib * 17, gNib * 17, bNib * 17));
+  }
+  return colors;
+}
+
+/** Encode one DPI stage color into 3 bytes (G, R, B), preserving high nibbles. */
+export function encodeInstantDpiStageColor(
+  prevBytes: readonly [number, number, number],
+  color: string,
+): [number, number, number] {
+  const { r, g, b } = parseHexColor(color);
+  const toNib = (v: number) => 0x0f - Math.round(v / 17);
+  return [
+    (prevBytes[0] & 0xf0) | (toNib(g) & 0x0f),
+    (prevBytes[1] & 0xf0) | (toNib(r) & 0x0f),
+    (prevBytes[2] & 0xf0) | (toNib(b) & 0x0f),
+  ];
+}
+
+export const INSTANT_LIGHTING_MODES = {
+  "Breathing single": 0x08,
+  "Breathing Loop": 0x09,
+  "Static DPI": 0x0a,
+  Neon: 0x0e,
+  Wave: 0x0f,
+  Off: 0x0d,
+} as const;
+
+export type InstantLightingModeName = keyof typeof INSTANT_LIGHTING_MODES;
+
+export const INSTANT_BRIGHTNESS_LEVELS: readonly number[] = [
+  15, 30, 45, 60, 75, 90, 100,
+];
+
+export const INSTANT_SPEEDS: readonly number[] = [1, 2, 3, 4, 5, 6];
+
+export function decodeInstantLighting(
+  bytes: Uint8Array,
+  baseAddress = 0,
+): {
+  mode: InstantLightingModeName | null;
+  speed: number;
+  brightness: number;
+  rawModeByte: number;
+  rawEnableByte: number;
+  rawBrightnessByte: number;
+} | null {
+  const iMode = INSTANT_SETTINGS_ADDR.lightingMode - baseAddress;
+  const iEnable = INSTANT_SETTINGS_ADDR.lightingEnable - baseAddress;
+  const iBright = INSTANT_SETTINGS_ADDR.lightingBrightness - baseAddress;
+  if (iMode < 0 || iBright >= bytes.length) return null;
+
+  const rawModeByte = bytes[iMode]!;
+  const rawEnableByte = bytes[iEnable]!;
+  const rawBrightnessByte = bytes[iBright]!;
+
+  const off = (rawEnableByte & 0x80) !== 0 || (rawModeByte >>> 4) === 0x0d;
+  let mode: InstantLightingModeName | null = off ? "Off" : null;
+  if (!off) {
+    const hi = rawModeByte >>> 4;
+    for (const [name, code] of Object.entries(INSTANT_LIGHTING_MODES)) {
+      if (code === hi) {
+        mode = name as InstantLightingModeName;
+        break;
+      }
+    }
+  }
+  const speed = Math.min(Math.max((rawModeByte & 0x0f) + 1, 1), 6);
+  const brightStep = (rawBrightnessByte >>> 4) & 0x07;
+  const brightIndex = Math.min(Math.max(6 - brightStep, 0), 6);
+  return {
+    mode,
+    speed,
+    brightness: INSTANT_BRIGHTNESS_LEVELS[brightIndex]!,
+    rawModeByte,
+    rawEnableByte,
+    rawBrightnessByte,
+  };
+}
+
+export function encodeInstantLighting(options: {
+  mode: InstantLightingModeName;
+  speed: number;
+  brightness: number;
+  prevEnableByte: number;
+  prevBrightnessByte?: number;
+}): {
+  modeByte: number;
+  enableByte: number;
+  brightnessByte: number;
+  liveFrame: Uint8Array;
+} {
+  const modeHi = INSTANT_LIGHTING_MODES[options.mode];
+  const rawSpeed = Number.isFinite(options.speed) ? options.speed : 3;
+  const speedIdx = Math.min(Math.max(Math.round(rawSpeed) - 1, 0), 5);
+  const modeByte = ((modeHi & 0x0f) << 4) | speedIdx;
+
+  const rawBrightness = Number.isFinite(options.brightness) ? options.brightness : 100;
+  let nearestIdx = 6;
+  let bestDiff = Infinity;
+  for (let i = 0; i < INSTANT_BRIGHTNESS_LEVELS.length; i += 1) {
+    const diff = Math.abs(INSTANT_BRIGHTNESS_LEVELS[i]! - rawBrightness);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      nearestIdx = i;
+    }
+  }
+  const brightStep = 6 - nearestIdx;
+  const prevBrightOther = (options.prevBrightnessByte ?? 0) & 0x8f;
+  const brightnessByte = prevBrightOther | ((brightStep & 0x07) << 4);
+  const isOff = options.mode === "Off";
+  const enableByte = isOff
+    ? options.prevEnableByte | 0x80
+    : options.prevEnableByte & ~0x80;
+  const liveModeByte = isOff ? 0x54 : modeByte;
+  const liveFrame = instantFrame(INSTANT_COMMAND.notice, [
+    0x00,
+    liveModeByte,
+    0x07,
+    brightnessByte,
+    0x03,
+    0xff,
+  ]);
+  return { modeByte, enableByte, brightnessByte, liveFrame };
+}
+
 export function instantDpiGearIndex(dpi: number): number | null {
   const index = INSTANT_DPI_GEARS.indexOf(dpi);
   return index < 0 ? null : index + 1;
