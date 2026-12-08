@@ -308,6 +308,10 @@
       "types": "./dist/hitscan/index.d.ts",
       "import": "./dist/hitscan/index.js"
     },
+    "./bloody": {
+      "types": "./dist/bloody/index.d.ts",
+      "import": "./dist/bloody/index.js"
+    },
     "./roccat": {
       "types": "./dist/roccat/index.d.ts",
       "import": "./dist/roccat/index.js"

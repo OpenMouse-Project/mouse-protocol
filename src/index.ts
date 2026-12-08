@@ -63,3 +63,4 @@ export * as roccat from "./roccat/index.js";
 export * as ajazzAj200p from "./ajazz/aj200p.js";
 export * as xiaomi from "./xiaomi/index.js";
 export * as inphic from "./inphic/index.js";
+export * as bloody from "./bloody/index.js";

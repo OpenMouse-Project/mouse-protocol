@@ -216,6 +216,7 @@ import {
   COOLERMASTER_VENDOR_ID,
 } from "@openmouse/protocol/coolermaster";
 import { AJAZZ_AK820_WIRED_PID } from "../ajazz/ak820.ts";
+import { BLOODY_PRODUCT_IDS, BLOODY_VENDOR_ID } from "../bloody/index.ts";
 import {
   INSTANT_PRODUCT_IDS,
   INSTANT_USAGE,
@@ -306,6 +307,7 @@ export const VENDOR_ID = {
   angryMiaoMediatek: AM35_VENDOR_ID,
   angryMiaoAlt: AM35_ALT_VENDOR_ID,
   hitscan: HITSCAN_VENDOR_ID,
+  bloody: BLOODY_VENDOR_ID,
   roccat: ROCCAT_VENDOR_ID,
   thermaltake: THERMALTAKE_VENDOR_ID,
   xiaomi: 0x2717,
@@ -1084,6 +1086,10 @@ export const VAXEE_HID_FILTERS: HIDDeviceFilter[] = VAXEE_PRODUCT_IDS.map((produ
   vendorId: VAXEE_VENDOR_ID, productId, usagePage: VAXEE_USAGE_PAGE, usage: VAXEE_USAGE,
 }));
 
+export const BLOODY_HID_FILTERS: HIDDeviceFilter[] = BLOODY_PRODUCT_IDS.map((productId) => ({
+  vendorId: BLOODY_VENDOR_ID, productId, usagePage: 0xff00,
+}));
+
 export const KMART_HID_FILTERS: HIDDeviceFilter[] = KMART_PRODUCT_IDS.map((productId) => ({
   vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
 }));
@@ -1284,6 +1290,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   // 64-byte feature report 0 for control.hitscan.com).
   ...[...new Set([...HITSCAN_PRODUCTS.keys(), ...HITSCAN_XVI_PRODUCTS.keys()])]
     .map((productId) => ({ vendorId: VENDOR_ID.hitscan, productId })),
+  ...BLOODY_HID_FILTERS,
   ...XIAOMI_HID_FILTERS,
   // A4Tech ships mice, keyboards and audio under 0x09da, so this pins the
   // product id and the ff32 collection rather than the vendor id alone.
