@@ -74,6 +74,8 @@ import {
   withSoftwareId,
 } from "@openmouse/protocol/logitech";
 
+export { claimSecondarySoftwareId } from "@openmouse/protocol/logitech";
+
 export {
   collapseBoltPeers,
   hasHidppBluetoothCollection,
