@@ -87,7 +87,7 @@ export class AmketteXsFlowHidClient {
       name: "XS Flow",
       ui: {
         family: "amkette-xs-flow",
-        settingsReady: false,
+        settingsReady: true, // connected and listening; read-only is said by the note, not as "unavailable"
         valuesVerified: false,
         hidePollingCard: true,
         hideProcessingCard: true,

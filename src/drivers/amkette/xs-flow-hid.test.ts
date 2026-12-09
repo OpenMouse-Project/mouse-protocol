@@ -92,7 +92,7 @@ test("the XS Flow follows DPI presses from unknown, ignores wake reports, and ne
   assert.deepEqual(status.dpiStages, [400, 800, 1600, 2400, 3200]);
   assert.equal(status.dpi, 0, "unknown until the first press");
   assert.equal("activeDpiStage" in status, false);
-  assert.equal(status.ui?.settingsReady, false);
+  assert.equal(status.ui?.settingsReady, true);
   assert.match(status.ui?.statusNote ?? "", /only when its DPI button is pressed/);
 
   transport.emit(WAKE);
