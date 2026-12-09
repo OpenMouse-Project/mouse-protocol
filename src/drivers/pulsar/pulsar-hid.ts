@@ -1,4 +1,5 @@
 import type { MouseStatus } from "../mouse-types.ts";
+import { isFantechCompxReceiver } from "../vendors.ts";
 import { PULSAR_MODEL_NAMES, PULSAR_NORDIC_RIGHT_FLANK_MIDS, pulsarNordicModelName } from "./model-names.ts";
 import {
   PULSAR_COMMAND as COMMAND,
@@ -105,7 +106,8 @@ export class PulsarHidClient {
 
   static isSupported(device: HIDDevice): boolean {
     const vendorSupported = device.vendorId === PULSAR_VENDOR_ID
-      || (device.vendorId === VGN_VENDOR_ID && !CLAIMED_VGN_PRODUCT_IDS.has(device.productId));
+      || (device.vendorId === VGN_VENDOR_ID
+        && (!CLAIMED_VGN_PRODUCT_IDS.has(device.productId) || isFantechCompxReceiver(device)));
     return vendorSupported && PulsarHidClient.hasConfigCollection(device);
   }
 

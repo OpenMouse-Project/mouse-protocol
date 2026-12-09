@@ -796,6 +796,10 @@ export const RAZER_DEATHADDER_V2_FILTERS: HIDDeviceFilter[] = [0x0084].map(
 
 export const TEEVOLUTION_PRODUCT_IDS = [0xf520, 0xf523, 0xf5bb, 0xf522] as const;
 
+export function isFantechCompxReceiver(device: HIDDevice): boolean {
+  return device.vendorId === VENDOR_ID.teevolution && device.productId === 0xf523 && /^fantech\b/i.test(device.productName ?? "");
+}
+
 // Logitech HID++ control interfaces addressed through a receiver slot.
 // 0xc54d is the GPX2/DEX receiver, 0xc543 the G PRO 2 receiver, 0xc547 the
 // Superlight 1 / old-Generic receiver, 0xc539 is HERO-era Lightspeed, 0xc0a8
