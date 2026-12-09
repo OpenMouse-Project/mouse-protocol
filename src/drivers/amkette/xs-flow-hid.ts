@@ -131,6 +131,7 @@ export class AmketteXsFlowHidClient {
         hideSingleDpi: true,
         defaultDisplayName: "XS Flow",
         statusNote,
+        ...(bluetooth ? { bluetoothBattery: true } : {}),
       },
       batteryPercent: null,
       batteryState: "Unknown",

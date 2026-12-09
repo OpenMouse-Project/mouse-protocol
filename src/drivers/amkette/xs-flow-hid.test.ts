@@ -133,6 +133,7 @@ test("pairing moves between the receiver and Bluetooth, and each side says so", 
   const onReceiver = new AmketteXsFlowHidClient(receiver.device);
   let changes = 0;
   await onReceiver.startNotifications(() => { changes += 1; });
+  const idleBefore = await onReceiver.readStatus();
   receiver.emit(DPI_PRESS(4));
   assert.equal((await onReceiver.readStatus()).activeDpiStage, 4);
 
@@ -142,6 +143,8 @@ test("pairing moves between the receiver and Bluetooth, and each side says so", 
   assert.equal(overBluetooth.connectionDetail, "Bluetooth");
   assert.equal("activeDpiStage" in overBluetooth, false, "no DPI events over Bluetooth");
   assert.match(overBluetooth.ui?.statusNote ?? "", /Over Bluetooth/);
+  assert.equal(overBluetooth.ui?.bluetoothBattery, true, "battery is in the BLE Battery Service");
+  assert.equal(idleBefore.ui?.bluetoothBattery, undefined, "the receiver has no Bluetooth battery");
   const idle = await onReceiver.readStatus();
   assert.equal(idle.connectionDetail, "2.4 GHz receiver (idle)");
   assert.equal("activeDpiStage" in idle, false, "a stage from before the switch is not shown as current");
