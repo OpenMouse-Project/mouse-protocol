@@ -19,8 +19,10 @@ CompX OEM protocol of the Redragon M719RGB-PRO, M991 and M913, and is served by
   `0x0004` (1, 2, 1, 0, 1); the table did not move.
 - **DPI edit**: editing the 800 DPI stage to 1000 in the vendor software changed
   only `0x0010`, from `09 09 00 43` to `0b 0b 00 3f` (read back over the
-  receiver), the same bytes `aqirysPolarisEncodeDpiStage(1000)` produces. The
-  packet itself was not captured, so a hiByte above 5000 DPI is still unseen.
+  receiver), the same bytes `aqirysPolarisEncodeDpiStage(1000)` produces. A second edit,
+  to 6000 DPI, read back `47 47 00 c7`: code `0x47` from the M913 table with
+  **hiByte 0** (the M913 encoder would write 1 above 5000). The packets
+  themselves were not captured.
 - **Tests**: `src/drivers/redragon/polaris.test.ts` replays bytes from those
   captures: packet checksums, the handshake, the start-up EEPROM image, the
   lighting writes and the Forward-button write.
@@ -54,10 +56,9 @@ CompX OEM protocol of the Redragon M719RGB-PRO, M991 and M913, and is served by
 
 ## Not known yet
 
-- **DPI writes above 5000**: the stored result of a 1000 DPI edit matches the
-  encoder, but no packet and no value above 5000 DPI has been seen. Changing
-  the DPI stage with the button produces only an unsolicited `0x0a` event
-  (`01 01 61`). The table is now confirmed by reads (400/800/1600 = `04`/`09`/`12`); the hiByte-0 encoding for writes is not.
+- **DPI writes**: only the stored results are known (1000 and 6000 DPI above),
+  not the packets. Changing the DPI stage with the button produces only an
+  unsolicited `0x0a` event (`01 01 61`).
 - **Receiver writes**: reads over `25a7:fa0f` work; no write has been sent to it.
 - **Stage count**: `0x0002` holds the number of enabled stages (`01` in the
   cable capture, `03` on the owner's profile); the model's own maximum is not

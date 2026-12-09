@@ -117,6 +117,13 @@ test("the vendor software stores 1000 DPI exactly as the driver encodes it", () 
   assert.equal(aqirysPolarisDecodeDpiStage(bytes("0b 0b 00 3f")), 1000);
 });
 
+// Stage 2 edited to 6000 DPI in the vendor software: hiByte stays 0 above 5000
+// DPI (the M913 encoder would write 1), so the Polaris encoder keeps it 0.
+test("the vendor software stores 6000 DPI with hiByte 0", () => {
+  assert.deepEqual([...aqirysPolarisEncodeDpiStage(6000)], [...bytes("47 47 00 c7")]);
+  assert.equal(aqirysPolarisDecodeDpiStage(bytes("47 47 00 c7")), 6000);
+});
+
 test("the lighting record at 0x00a0 round-trips the captured writes", () => {
   assert.equal(redragonM719ProDecodeRgbLighting(LAUNCH_EEPROM.subarray(0xa0, 0xa7)).effect, REDRAGON_M719_PRO_RGB_EFFECT.off);
   const writes = [
