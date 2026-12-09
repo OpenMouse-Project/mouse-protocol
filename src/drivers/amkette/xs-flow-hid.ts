@@ -31,6 +31,18 @@ type Link = "receiver" | "bluetooth";
 let activeLink: Link | null = null;
 
 /**
+ * Tells the driver which HID devices exist now (call it after each scan). The
+ * Bluetooth device going away is the only sign the mouse left Bluetooth, so
+ * the receiver is no longer idle; which link is live is unknown until it reports.
+ */
+export function amketteXsFlowDevicesPresent(devices: readonly { vendorId: number; productId: number }[]): void {
+  const bluetooth = devices.some(
+    (d) => d.vendorId === AMKETTE_XS_FLOW_VENDOR_ID && d.productId === AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID,
+  );
+  if (activeLink === "bluetooth" && !bluetooth) activeLink = null;
+}
+
+/**
  * Amkette XS Flow (first generation), through its 2.4 GHz receiver or over
  * Bluetooth. Listen-only: the command protocol is unknown, so nothing is ever
  * sent to the device and the client has no setters. Through the receiver it
@@ -59,7 +71,7 @@ export class AmketteXsFlowHidClient {
     const stage = amketteXsFlowDpiStage(event.reportId, body);
     let changed = activeLink !== this.link;
     // DPI presses made on the other pairing were not heard, so the stage is unknown again.
-    if (changed && activeLink !== null) this.stage = null;
+    if (changed) this.stage = null;
     activeLink = this.link;
     if (stage !== null && stage !== this.stage) {
       this.stage = stage;
@@ -109,7 +121,8 @@ export class AmketteXsFlowHidClient {
     await this.open();
     const bluetooth = this.link === "bluetooth";
     const idle = !bluetooth && activeLink === "bluetooth";
-    const stage = bluetooth || idle ? null : this.stage;
+    // A stage heard before the mouse last left this link may be out of date.
+    const stage = activeLink === this.link ? this.stage : null;
     const statusNote = idle
       ? "The mouse is paired over Bluetooth right now; this receiver is idle until you switch the mouse back to it."
       : bluetooth

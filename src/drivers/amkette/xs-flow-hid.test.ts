@@ -4,7 +4,7 @@ import test from "node:test";
 import { AMKETTE_XS_FLOW_DPI_STAGES, amketteXsFlowDpiStage } from "../../amkette/index.ts";
 import { createSupportedClient, deviceBrand } from "../registry.ts";
 import { AMKETTE_XS_FLOW_HID_FILTERS, SUPPORTED_HID_FILTERS } from "../vendors.ts";
-import { AmketteXsFlowHidClient } from "./xs-flow-hid.ts";
+import { AmketteXsFlowHidClient, amketteXsFlowDevicesPresent } from "./xs-flow-hid.ts";
 
 /** Reports captured listen-only on the receiver, report id first. */
 const DPI_PRESS = (stage: number) => Uint8Array.of(0xb5, 0x66, 0xbc, 0x2f, 0x2c, 0xe0, 0x40, stage);
@@ -161,6 +161,20 @@ test("pairing moves between the receiver and Bluetooth, and each side says so", 
   assert.equal("activeDpiStage" in back, false, "presses made over Bluetooth were not heard, so the stage is unknown again");
   receiver.emit(DPI_PRESS(1));
   assert.equal((await onReceiver.readStatus()).activeDpiStage, 1);
+
+  // Over to Bluetooth and back once more, this time with no link report from the
+  // receiver: the Bluetooth device vanishing from a scan is what ends the idle state.
+  await onBluetooth.readStatus();
+  const devices = [receiver.device, bluetooth.device];
+  amketteXsFlowDevicesPresent(devices);
+  assert.match((await onReceiver.readStatus()).ui?.statusNote ?? "", /paired over Bluetooth/, "still on Bluetooth while it is listed");
+  amketteXsFlowDevicesPresent([receiver.device]);
+  const left = await onReceiver.readStatus();
+  assert.equal(left.connectionDetail, "2.4 GHz receiver");
+  assert.doesNotMatch(left.ui?.statusNote ?? "", /paired over Bluetooth/);
+  assert.equal("activeDpiStage" in left, false, "the stage from before Bluetooth is not shown as current");
+  receiver.emit(DPI_PRESS(2));
+  assert.equal((await onReceiver.readStatus()).activeDpiStage, 2);
   assert.deepEqual([receiver.sent, bluetooth.sent], [[], []], "nothing is sent either way");
   await onReceiver.close();
   await onBluetooth.close();
