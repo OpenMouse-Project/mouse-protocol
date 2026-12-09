@@ -249,8 +249,8 @@ Two things this does **not** settle:
 
 - `0x00c3` is the same model on a second product id and inherits
   `MODERN_RECEIVER` unchanged. Likely the same, unmeasured.
-- Six other products still pair `highRatePolling: true` with a 1000 Hz ceiling
-  (`0x007b`, `0x007d`, `0x00a8`, `0x00ab`, `0x00b0`, `0x00c3`), and so does
+- Five other products still pair `highRatePolling: true` with a 1000 Hz ceiling
+  (`0x007b`, `0x00a8`, `0x00ab`, `0x00b0`, `0x00c3`), and so does
   `0x00a6`, which is marked verified. The 499 Hz `pointerrawupdate` measurement
   below belongs to the Viper V3 Pro (`0x00c1`) on a genuinely 8K-capable
   dongle — no measurement covers `0x00a6`, so it should not be read as proof
