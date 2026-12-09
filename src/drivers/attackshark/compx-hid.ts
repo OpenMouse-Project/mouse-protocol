@@ -143,8 +143,20 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     return spec ? `Attack Shark ${spec.model}` : "Attack Shark Mouse";
   }
 
+  private async ensureReceiverIdentified(): Promise<void> {
+    if (!this.resolvedSpec() && this.device.productId === ATTACK_SHARK_COMPX_RECEIVER_PID) {
+      await this.transaction(async () => {
+        await this.identify();
+      });
+    }
+  }
+
   protected override turboModeAddress(): number | null {
-    return this.resolvedSpec()?.turboModeAddress ?? super.turboModeAddress();
+    const spec = this.resolvedSpec();
+    if (!spec && this.device.productId === ATTACK_SHARK_COMPX_RECEIVER_PID) {
+      return null;
+    }
+    return spec?.turboModeAddress ?? super.turboModeAddress();
   }
 
   protected override supportsLongDistanceCommand(): boolean {
@@ -167,7 +179,23 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     return this.resolvedSpec()?.supportsSeparateDpiAxes === true;
   }
 
+  override async setSensorMode(mode: "Eco" | "High" | "Ultra"): Promise<"Eco" | "High" | "Ultra"> {
+    await this.ensureReceiverIdentified();
+    return await super.setSensorMode(mode);
+  }
+
+  override async setTurboMode(enabled: boolean): Promise<boolean> {
+    await this.ensureReceiverIdentified();
+    return await super.setTurboMode(enabled);
+  }
+
+  override async setLongRangeMode(enabled: boolean): Promise<boolean> {
+    await this.ensureReceiverIdentified();
+    return await super.setLongRangeMode(enabled);
+  }
+
   async setDpiStageAxes(stage: number, x: number, y: number): Promise<{ x: number; y: number }> {
+    await this.ensureReceiverIdentified();
     if (!this.supportsSeparateDpiAxes()) {
       throw new Error("This mouse does not support separate X/Y DPI axes.");
     }

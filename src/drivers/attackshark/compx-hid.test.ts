@@ -216,3 +216,130 @@ test("the V2 Air encodes and decodes independent X/Y DPI axes across 3955 bands"
   assert.deepEqual(lamzuAtlantisDecodeDpiStage3955(high), { x: 50000, y: 60000 });
 });
 
+class MockV2AirClient extends AttackSharkCompxHidClient {
+  writes: Array<{ address: number; data: number[] }> = [];
+  requests: Array<{ command: number; address: number; payload: number[] }> = [];
+  failNextReadRaw = false;
+  failIdentify = false;
+  pollingRateByte = 0x04; // 1000 Hz
+  flash = new Map<number, number>();
+
+  constructor(dev: HIDDevice, private readonly midReply = Uint8Array.of(0x59, 0x7e, 0x47, 0x68, 0x7c, 0x13, 0x05, 0, 0, 0)) {
+    super(dev);
+  }
+
+  protected override async request(command: number, address = 0, payload: readonly number[] = []): Promise<Uint8Array> {
+    this.requests.push({ command, address, payload: [...payload] });
+    if (command === 0x01 && this.failIdentify) {
+      throw new Error("device asleep");
+    }
+    if (command === 0x01) return this.midReply;
+    return new Uint8Array(10);
+  }
+
+  protected override async readField(address: number, length: number): Promise<Uint8Array> {
+    if (address === 0 && length === 1) return Uint8Array.of(this.pollingRateByte);
+    const out = new Uint8Array(length);
+    for (let i = 0; i < length; i += 1) out[i] = this.flash.get(address + i) ?? 0;
+    return out;
+  }
+
+  protected override async readRaw(address: number, length: number): Promise<Uint8Array> {
+    if (this.failNextReadRaw) {
+      this.failNextReadRaw = false;
+      throw new Error("verification read timeout");
+    }
+    const out = new Uint8Array(length);
+    for (let i = 0; i < length; i += 1) out[i] = this.flash.get(address + i) ?? 0;
+    return out;
+  }
+
+  protected override async write(address: number, data: readonly number[]): Promise<void> {
+    this.writes.push({ address, data: [...data] });
+    data.forEach((byte, offset) => this.flash.set(address + offset, byte));
+  }
+
+  protected override async writeByte(address: number, value: number): Promise<number> {
+    this.writes.push({ address, data: [value] });
+    this.flash.set(address, value);
+    return value;
+  }
+
+  setCachedStatusForTest(status: Record<string, unknown>, stagesY: number[]): void {
+    (this as unknown as { lastStatus: unknown; stagesY: number[] }).lastStatus = status;
+    (this as unknown as { stagesY: number[] }).stagesY = stagesY;
+  }
+
+  getCachedStateForTest(): { lastStatus: Record<string, unknown> | null; stagesY: number[]; longRangeState: boolean | undefined } {
+    const internal = this as unknown as {
+      lastStatus: Record<string, unknown> | null;
+      stagesY: number[];
+      longRangeState: boolean | undefined;
+    };
+    return {
+      lastStatus: internal.lastStatus,
+      stagesY: internal.stagesY,
+      longRangeState: internal.longRangeState,
+    };
+  }
+}
+
+test("an unidentified V2 Air receiver identifies before setTurboMode writes flash 225 and never falls back to flash 8", async () => {
+  const unresolved = new MockV2AirClient(device(0xf517, "ATTACK SHARK Mouse"));
+  unresolved.failIdentify = true;
+  assert.equal((unresolved as unknown as { turboModeAddress(): number | null }).turboModeAddress(), null);
+  await assert.rejects(unresolved.setTurboMode(false), /does not expose a turbo frame-rate mode/);
+  assert.equal(unresolved.writes.length, 0);
+
+  const receiver = new MockV2AirClient(device(0xf517, "ATTACK SHARK Mouse"));
+  const confirmed = await receiver.setTurboMode(false);
+  assert.equal(confirmed, false);
+  assert.equal(receiver.requests.some((entry) => entry.command === 0x01), true);
+  assert.deepEqual(receiver.writes, [{ address: 225, data: [0] }]);
+});
+
+test("V2 Air rejects manual sensor mode changes when locked on wired or >= 2000 Hz wireless", async () => {
+  const wired = new MockV2AirClient(device(0xf515, "V2 Air"));
+  await assert.rejects(wired.setSensorMode("Eco"), /locked to Corded over a wired connection/);
+  assert.equal(wired.writes.length, 0);
+
+  const wireless2k = new MockV2AirClient(device(0xf517, "ATTACK SHARK Mouse"));
+  wireless2k.pollingRateByte = 0x10; // 2000 Hz
+  await assert.rejects(wireless2k.setSensorMode("Eco"), /locked to Corded at 2,000 Hz or higher/);
+  assert.equal(wireless2k.writes.length, 0);
+
+  const wireless1k = new MockV2AirClient(device(0xf517, "ATTACK SHARK Mouse"));
+  wireless1k.pollingRateByte = 0x01; // 1000 Hz
+  assert.equal(await wireless1k.setSensorMode("Eco"), "Eco");
+  assert.deepEqual(wireless1k.writes, [{ address: 185, data: [0] }]);
+});
+
+test("scalar DPI writes update dpiStagesY and verification failure invalidates cached stages", async () => {
+  const client = new MockV2AirClient(device(0xf515, "V2 Air"));
+  client.setCachedStatusForTest(
+    { activeDpiStage: 0, dpi: 1600, dpiY: 2400, dpiStages: [1600, 3200], dpiStagesY: [2400, 3200] },
+    [2400, 3200],
+  );
+
+  await client.setDpiStageValue(0, 800);
+  const afterScalar = client.getCachedStateForTest();
+  assert.deepEqual(afterScalar.lastStatus?.dpiStages, [800, 3200]);
+  assert.deepEqual(afterScalar.lastStatus?.dpiStagesY, [800, 3200]);
+  assert.deepEqual(afterScalar.stagesY, [800, 3200]);
+
+  client.failNextReadRaw = true;
+  await assert.rejects(client.setDpiStageAxes(0, 1200, 2400), /verification read timeout/);
+  const afterFail = client.getCachedStateForTest();
+  assert.equal(afterFail.lastStatus, null);
+  assert.deepEqual(afterFail.stagesY, []);
+});
+
+test("closing the V2 Air client clears cached longRangeState", async () => {
+  const client = new MockV2AirClient(device(0xf517, "ATTACK SHARK Mouse"));
+  await client.setLongRangeMode(true);
+  assert.equal(client.getCachedStateForTest().longRangeState, true);
+
+  await client.close();
+  assert.equal(client.getCachedStateForTest().longRangeState, undefined);
+});
+

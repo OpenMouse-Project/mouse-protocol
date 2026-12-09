@@ -319,6 +319,8 @@ export class LamzuAtlantisHidClient {
   private async closeOnce(): Promise<void> {
     this.closed = true;
     this.lastStatus = null;
+    this.stagesY = [];
+    this.longRangeState = undefined;
     // A reopened receiver may be paired to another mouse by then.
     this.midSettled = false;
     this.handshakeModel = undefined;
@@ -799,13 +801,21 @@ export class LamzuAtlantisHidClient {
       throw new Error("Corded mode is automatic at 2,000 Hz or higher and cannot be selected manually.");
     }
     return await this.transaction(async () => {
+      if (!this.isWireless()) {
+        throw new Error("Sensor performance mode is locked to Corded over a wired connection.");
+      }
+      const pollingRaw = (await this.readField(FLASH.reportRate, 1))[0] ?? 0;
+      const pollingRateHz = this.decodePollingRate(pollingRaw) ?? this.getSupportedPollingRates()[0] ?? 1000;
+      if (pollingRateHz >= 2000) {
+        throw new Error("Sensor performance mode is locked to Corded at 2,000 Hz or higher.");
+      }
       const target = mode === "Eco" ? 0 : 1;
       const stored = await this.writeByte(FLASH.highPerformance, target);
       const confirmed: "Eco" | "High" = stored === 0 ? "Eco" : "High";
       if (stored !== target) {
         throw new Error(`The mouse left sensor mode on ${confirmed === "Eco" ? "LP" : "HP"}.`);
       }
-      this.patch({ sensorMode: confirmed });
+      this.patch({ sensorMode: confirmed, sensorModeEditable: true });
       return confirmed;
     });
   }
@@ -873,22 +883,28 @@ export class LamzuAtlantisHidClient {
       const record = this.isSensor3955()
         ? lamzuAtlantisEncodeDpiStage3955(dpiX, dpiY)
         : lamzuAtlantisEncodeDpiStage(dpiX);
-      await this.write(address, record);
-      const stored = this.decodeDpiStage(await this.readRaw(address, this.dpiStageStride()));
-      if (!stored || stored.x !== dpiX || stored.y !== dpiY) {
-        throw new Error(`The mouse stored ${stored ? `${stored.x}×${stored.y}` : "an invalid stage"} instead of ${dpiX}×${dpiY} DPI.`);
+      try {
+        await this.write(address, record);
+        const stored = this.decodeDpiStage(await this.readRaw(address, this.dpiStageStride()));
+        if (!stored || stored.x !== dpiX || stored.y !== dpiY) {
+          throw new Error(`The mouse stored ${stored ? `${stored.x}×${stored.y}` : "an invalid stage"} instead of ${dpiX}×${dpiY} DPI.`);
+        }
+        const stages = this.lastStatus?.dpiStages ? [...this.lastStatus.dpiStages] : undefined;
+        if (stages && stage < stages.length) stages[stage] = stored.x;
+        if (stage < this.stagesY.length) this.stagesY[stage] = stored.y;
+        const stagesY = this.lastStatus?.dpiStagesY ? [...this.lastStatus.dpiStagesY] : undefined;
+        if (stagesY && stage < stagesY.length) stagesY[stage] = stored.y;
+        this.patch({
+          ...(stages ? { dpiStages: stages } : {}),
+          ...(stagesY ? { dpiStagesY: stagesY } : {}),
+          ...(this.lastStatus?.activeDpiStage === stage ? { dpi: stored.x, dpiY: stored.y } : {}),
+        });
+        return stored;
+      } catch (error) {
+        this.lastStatus = null;
+        this.stagesY = [];
+        throw error;
       }
-      const stages = this.lastStatus?.dpiStages ? [...this.lastStatus.dpiStages] : undefined;
-      if (stages && stage < stages.length) stages[stage] = stored.x;
-      if (stage < this.stagesY.length) this.stagesY[stage] = stored.y;
-      const stagesY = this.lastStatus?.dpiStagesY ? [...this.lastStatus.dpiStagesY] : undefined;
-      if (stagesY && stage < stagesY.length) stagesY[stage] = stored.y;
-      this.patch({
-        ...(stages ? { dpiStages: stages } : {}),
-        ...(stagesY ? { dpiStagesY: stagesY } : {}),
-        ...(this.lastStatus?.activeDpiStage === stage ? { dpi: stored.x, dpiY: stored.y } : {}),
-      });
-      return stored;
     });
   }
 
@@ -912,21 +928,30 @@ export class LamzuAtlantisHidClient {
     const record = this.isSensor3955()
       ? lamzuAtlantisEncodeDpiStage3955(dpi)
       : lamzuAtlantisEncodeDpiStage(dpi);
-    await this.write(address, record);
-    const stored = this.decodeDpiStage(await this.readRaw(address, this.dpiStageStride()));
-    const confirmed = stored?.x ?? null;
-    if (confirmed !== dpi) {
-      throw new Error(`The mouse kept ${confirmed?.toLocaleString("en-US") ?? "an unknown DPI"} instead of ${dpi.toLocaleString("en-US")}.`);
+    try {
+      await this.write(address, record);
+      const stored = this.decodeDpiStage(await this.readRaw(address, this.dpiStageStride()));
+      const confirmed = stored?.x ?? null;
+      if (confirmed !== dpi) {
+        throw new Error(`The mouse kept ${confirmed?.toLocaleString("en-US") ?? "an unknown DPI"} instead of ${dpi.toLocaleString("en-US")}.`);
+      }
+      const stages = this.lastStatus?.dpiStages?.slice();
+      if (stages && stage < stages.length) stages[stage] = confirmed;
+      // The encoder wrote one value to both axes, so Y moved with X.
+      if (stage < this.stagesY.length) this.stagesY[stage] = confirmed;
+      const stagesY = this.lastStatus?.dpiStagesY?.slice();
+      if (stagesY && stage < stagesY.length) stagesY[stage] = confirmed;
+      this.patch({
+        ...(stages ? { dpiStages: stages } : {}),
+        ...(stagesY ? { dpiStagesY: stagesY } : {}),
+        ...(this.lastStatus?.activeDpiStage === stage ? { dpi: confirmed, dpiY: confirmed } : {}),
+      });
+      return confirmed;
+    } catch (error) {
+      this.lastStatus = null;
+      this.stagesY = [];
+      throw error;
     }
-    const stages = this.lastStatus?.dpiStages?.slice();
-    if (stages && stage < stages.length) stages[stage] = confirmed;
-    // The encoder wrote one value to both axes, so Y moved with X.
-    if (stage < this.stagesY.length) this.stagesY[stage] = confirmed;
-    this.patch({
-      ...(stages ? { dpiStages: stages } : {}),
-      ...(this.lastStatus?.activeDpiStage === stage ? { dpi: confirmed, dpiY: confirmed } : {}),
-    });
-    return confirmed;
   }
 
   async setActiveDpiStage(stage: number): Promise<number> {
@@ -1158,7 +1183,7 @@ export class LamzuAtlantisHidClient {
    * nesting, run inline, and overwrite the in-flight exchange's reply
    * callback.
    */
-  private async transaction<T>(operation: () => Promise<T>): Promise<T> {
+  protected async transaction<T>(operation: () => Promise<T>): Promise<T> {
     const run = this.queue.then(operation, operation);
     this.queue = run.catch(() => undefined);
     return await run;
