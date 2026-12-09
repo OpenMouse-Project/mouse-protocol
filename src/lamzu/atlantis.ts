@@ -445,18 +445,24 @@ export function lamzuAtlantisDecodeDpiStage3955(field: Uint8Array): LamzuAtlanti
  * y comes back symmetric; asymmetric records are not attempted without
  * hardware to confirm the flags layout for them.
  */
-export function lamzuAtlantisEncodeDpiStage3955(dpi: number): number[] {
-  let band = SENSOR3955_DPI_RANGES.length - 1;
-  while (band > 0 && dpi < SENSOR3955_DPI_RANGES[band].min) band -= 1;
-  const range = SENSOR3955_DPI_RANGES[band];
-  const value = Math.floor(dpi / sensor3955BandMultiplier(range.flags)) - 1;
-  const extraBits = value >> 16;
-  const flags = (extraBits << 2) | (extraBits << 6) | range.flags | (range.flags << 4);
+export function lamzuAtlantisEncodeDpiStage3955(dpiX: number, dpiY: number = dpiX): number[] {
+  const encodeAxis = (dpi: number) => {
+    let band = SENSOR3955_DPI_RANGES.length - 1;
+    while (band > 0 && dpi < SENSOR3955_DPI_RANGES[band].min) band -= 1;
+    const range = SENSOR3955_DPI_RANGES[band];
+    const value = Math.floor(dpi / sensor3955BandMultiplier(range.flags)) - 1;
+    const extraBits = value >> 16;
+    const nibble = (extraBits << 2) | (range.flags & 0x03);
+    return { value, nibble };
+  };
+  const x = encodeAxis(dpiX);
+  const y = encodeAxis(dpiY);
+  const flags = (x.nibble & 0x0f) | ((y.nibble & 0x0f) << 4);
   return lamzuAtlantisSealField([
-    value & 0xff,
-    (value >> 8) & 0xff,
-    value & 0xff,
-    (value >> 8) & 0xff,
+    x.value & 0xff,
+    (x.value >> 8) & 0xff,
+    y.value & 0xff,
+    (y.value >> 8) & 0xff,
     flags & 0xff,
   ]);
 }
