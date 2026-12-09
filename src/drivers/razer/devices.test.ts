@@ -394,6 +394,8 @@ const EXPECTED_DIVERGENCE: ReadonlyMap<number, { ours: number; openRazer: number
   // same electronics under a different shell — unverified either way.
   [0x00ef, { ours: 0x1f, openRazer: 0xff, why: "not yet in OpenRazer; assumed same generation as 0x00be" }],
   [0x00f0, { ours: 0x1f, openRazer: 0xff, why: "not yet in OpenRazer; assumed same generation as 0x00bf" }],
+  [0x00e7, { ours: 0x1f, openRazer: 0xff, why: "OpenRazer PRs #2904 and #2945 (unmerged) group it with the Naga V2 Pro 0x00a7" }],
+  [0x00e8, { ours: 0x1f, openRazer: 0xff, why: "OpenRazer PRs #2904 and #2945 (unmerged) group it with the Naga V2 Pro 0x00a8" }],
 ]);
 
 test("every transaction id matches OpenRazer, or is a divergence with a reason", () => {
@@ -515,5 +517,17 @@ test("the catch-all filter does not widen a filter that was deliberately narrowe
   for (const productId of RAZER_PRODUCT_IDS) {
     if (RAZER_PRODUCTS.get(productId)?.nativeOnly) continue;
     assert.ok(offered.includes(productId), `0x${productId.toString(16)} is not offered in the picker`);
+  }
+});
+
+test("the Naga V3 Pro follows the Naga V2 Pro transport on cable and receiver", () => {
+  for (const [productId, wireless] of [[0x00e7, false], [0x00e8, true]] as const) {
+    const product = RAZER_PRODUCTS.get(productId);
+    assert.ok(product);
+    assert.equal(product.wireless, wireless);
+    assert.equal(product.transactionId, RAZER_TRANSACTION_ID);
+    assert.equal(product.maxDpi, 50000);
+    assert.deepEqual(product.pollingRates, RATES_1K);
+    assert.equal(product.verified, false);
   }
 });
