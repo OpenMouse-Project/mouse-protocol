@@ -245,6 +245,7 @@ const TRANSACTION_1F: readonly number[] = [
   // groups them the same way, receiver id one above the mouse id), so it
   // shares that pair's transaction id — not independently audited.
   0x00ef, 0x00f0,
+  0x00e7, 0x00e8,
 ];
 
 /**
@@ -652,6 +653,8 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   [0x009c, { model: "DeathAdder V2 X HyperSpeed", ...LEGACY_RECEIVER, maxDpi: 14_000 }],
   [0x00a7, { model: "Naga V2 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, verified: true }],
   [0x00a8, { model: "Naga V2 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO, verified: true }],
+  [0x00e7, { model: "Naga V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: 50_000 }],
+  [0x00e8, { model: "Naga V3 Pro", ...MODERN_RECEIVER, maxDpi: 50_000 }],
   [0x00aa, { model: "Basilisk V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO }],
   [0x00ab, { model: "Basilisk V3 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO }],
   [0x00af, { model: "Cobra Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO }],
