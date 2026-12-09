@@ -43,7 +43,9 @@ settings changed elsewhere (this matches the reference).
 reference, which saw polling changes ignored on the receiver at 15 ms. A burst
 takes about 2.5 s on the receiver. The wired 15 ms value was not validated, and
 the reference's own analysis of the vendor app suggests it may use 500 ms on
-wired too. Macro chunks use 15 ms on both.
+wired too. Macro chunks use 15 ms on both. The vendor cross-check above traced
+wired sends as single-shot with no ACK wait and 200 ms between macro chunks;
+wired pacing is still unvalidated on our hardware either way.
 
 ## Buttons, macros, profiles
 
@@ -77,8 +79,12 @@ identification source.
 
 ## Unknowns
 
-Wired identification, factory `0x3C` slots, power byte 8 `0xFF`, whether a commit is needed after a macro upload,
-LOD naming (Low = 1 mm, High = 2 mm), battery scale and charging bit.
+Wired identification in OpenMouse (the vendor app selects `fa61` by PID only;
+the library still needs a wired identification source), factory `0x3C` slots,
+power byte 8 `0xFF` (the vendor emits profile byte `+0x95e` there; why the
+library hard-codes `0xFF` is unconfirmed), whether a commit is needed after a
+macro upload, LOD naming (Low = 1 mm, High = 2 mm), battery scale and
+charging bit.
 
 ## Steps for a tester with a real X3 (through Bridge)
 
