@@ -2,15 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  EGG_CPI_DOWNSHIFT_OPTIONS,
   EGG_DEVICE_PROFILES,
   EGG_OFFSET,
+  EGG_SMOOTHING_TUNING_OPTIONS,
   eggButtonControlOffset,
   eggButtonMappingOffset,
   eggClampCpi,
   eggDecodeButtonAction,
+  eggDecodeCpiDownshift,
+  eggDecodeSmoothingTuning,
   eggDpiOptions,
   eggExposedFeatures,
   eggEncodeButtonAction,
+  eggEncodeCpiDownshift,
+  eggEncodeSmoothingTuning,
   eggFormatFirmwareVersion,
   eggIsValidCpi,
   eggLodOptions,
@@ -23,16 +29,19 @@ import {
 const op1 = EGG_DEVICE_PROFILES.get(0x1964)!;
 const purple = EGG_DEVICE_PROFILES.get(0x1976)!;
 const op1v2 = EGG_DEVICE_PROFILES.get(0x1978)!;
+const el1 = EGG_DEVICE_PROFILES.get(0x1988)!;
 
-test("all ten Endgame Gear OP1-protocol devices have explicit capability profiles", () => {
+test("all eleven Endgame Gear OP1-protocol devices have explicit capability profiles", () => {
   assert.deepEqual(
     [...EGG_DEVICE_PROFILES.keys()],
-    [0x1964, 0x1966, 0x1976, 0x1978, 0x1980, 0x1972, 0x1968, 0x1984, 0x1982, 0x1970],
+    [0x1964, 0x1966, 0x1976, 0x1978, 0x1980, 0x1988, 0x1972, 0x1968, 0x1984, 0x1982, 0x1970],
   );
   assert.equal(op1.motionSyncAt8k, false);
   assert.equal(EGG_DEVICE_PROFILES.get(0x1966)!.motionSyncAt8k, false);
   assert.equal(purple.motionSyncAt8k, true);
   assert.equal(op1v2.motionSyncAt8k, true);
+  assert.equal(el1.motionSyncAt8k, true);
+  assert.equal(el1.maxPollingHz, 8000);
 });
 
 test("OP1w 4K v2 wireless models are capped at 4000 Hz while wired 8K models keep 8000 Hz", () => {
@@ -65,6 +74,35 @@ test("CPI ranges and quantization follow each sensor generation", () => {
   assert.equal(eggIsValidCpi(op1v2, 1_605), false);
   assert.deepEqual(eggDpiOptions(op1v2).slice(0, 3), [10, 20, 30]);
   assert.deepEqual(eggDpiOptions(op1v2).slice(-3), [29_900, 29_950, 30_000]);
+  assert.equal(eggClampCpi(el1, 0), 1);
+  assert.equal(eggClampCpi(el1, 1_603), 1_603);
+  assert.equal(eggClampCpi(el1, 45_000), 40_000);
+  assert.equal(eggIsValidCpi(el1, 1_603), true);
+  assert.equal(eggIsValidCpi(el1, 40_000), true);
+  assert.equal(eggIsValidCpi(el1, 40_001), false);
+});
+
+test("EL1 exposes 5-step LOD, CPI downshift, and smoothing tuning without hidden glass/jitter controls", () => {
+  assert.deepEqual(eggLodOptions(el1, false), ["0.7 mm", "1.0 mm", "1.2 mm", "1.5 mm", "1.7 mm"]);
+  assert.equal(el1.lodGlass, null);
+  assert.deepEqual(el1.lodWireValues, [0xc2, 0xc7, 0xce, 0xd2, 0xd9]);
+  const features = eggExposedFeatures(el1);
+  assert.equal(features.includes("glass-mode"), false);
+  assert.equal(features.includes("motion-jitter-filter"), false);
+  assert.equal(features.includes("ripple-control"), false);
+  assert.equal(features.includes("cpi-downshift-tuning"), true);
+  assert.equal(features.includes("smoothing-tuning"), true);
+
+  for (const downshift of EGG_CPI_DOWNSHIFT_OPTIONS) {
+    for (const smoothing of EGG_SMOOTHING_TUNING_OPTIONS) {
+      let byte = 0xa0; // upper nibble must be preserved
+      byte = eggEncodeCpiDownshift(byte, downshift);
+      byte = eggEncodeSmoothingTuning(byte, smoothing);
+      assert.equal(byte & 0xf0, 0xa0);
+      assert.equal(eggDecodeCpiDownshift(byte), downshift);
+      assert.equal(eggDecodeSmoothingTuning(byte), smoothing);
+    }
+  }
 });
 
 test("a generic CPI change updates every enabled stage without touching disabled stages", () => {

@@ -163,6 +163,13 @@ import {
 } from "@openmouse/protocol/ryunix";
 import { AMKETTE_XS_PRODUCT_IDS, AMKETTE_XS_USAGE } from "@openmouse/protocol/amkette";
 import {
+  AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID,
+  AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
+  AMKETTE_XS_FLOW_USAGE,
+  AMKETTE_XS_FLOW_USAGE_PAGE,
+  AMKETTE_XS_FLOW_VENDOR_ID,
+} from "../amkette/index.ts";
+import {
   RAPOO_CONFIG_USAGE,
   RAPOO_CONFIG_USAGE_PAGE,
   RAPOO_PRODUCT_IDS,
@@ -182,6 +189,7 @@ import {
   REDRAGON_M719_PRO_PRODUCT_IDS,
   REDRAGON_M719_PRO_VENDOR_ID,
   REDRAGON_M991_PRODUCT_IDS,
+  AQIRYS_POLARIS_PRODUCT_IDS,
   REDRAGON_PRODUCT_IDS,
   REDRAGON_VENDOR_ID,
 } from "@openmouse/protocol/redragon";
@@ -241,6 +249,8 @@ export const VENDOR_ID = {
   // Amkette's XS series shares the 0x04F3 OEM firmware and IDs with Ryunix; the
   // two drivers are kept apart by the configuration collection's usage.
   amkette: RYUNIX_VENDOR_ID,
+  // The first-generation XS Flow is a different chip with its own vendor id.
+  amketteXsFlow: AMKETTE_XS_FLOW_VENDOR_ID,
   rapoo: RAPOO_VENDOR_ID,
   motospeed: MOTOSPEED_VENDOR_ID,
   pulsar: 0x3710,
@@ -391,9 +401,10 @@ export const REDRAGON_M690_PRO_HID_FILTERS: HIDDeviceFilter[] = REDRAGON_M690_PR
  * Redragon M719RGB-PRO (INVADER PRO, Compx/Areson 0x25a7): cable (0xfab0) and
  * 2.4 GHz receiver (0xfa7e), offering both the 0xff02:0x0002 command feature
  * report collection and the 0xff01:0x0001 response/notify collection. The
- * Redragon M991 (cable 0xfa08, receiver 0xfa07) uses the same collections.
+ * Redragon M991 (cable 0xfa08, receiver 0xfa07) and AQIRYS Polaris (cable
+ * 0xfa0c, receiver 0xfa0f) use the same collections.
  */
-export const REDRAGON_M719_PRO_HID_FILTERS: HIDDeviceFilter[] = [...REDRAGON_M719_PRO_PRODUCT_IDS, ...REDRAGON_M991_PRODUCT_IDS].flatMap((productId) => [
+export const REDRAGON_M719_PRO_HID_FILTERS: HIDDeviceFilter[] = [...REDRAGON_M719_PRO_PRODUCT_IDS, ...REDRAGON_M991_PRODUCT_IDS, ...AQIRYS_POLARIS_PRODUCT_IDS].flatMap((productId) => [
   {
     vendorId: REDRAGON_M719_PRO_VENDOR_ID,
     productId,
@@ -796,6 +807,10 @@ export const RAZER_DEATHADDER_V2_FILTERS: HIDDeviceFilter[] = [0x0084].map(
 
 export const TEEVOLUTION_PRODUCT_IDS = [0xf520, 0xf523, 0xf5bb, 0xf522] as const;
 
+export function isFantechCompxReceiver(device: HIDDevice): boolean {
+  return device.vendorId === VENDOR_ID.teevolution && device.productId === 0xf523 && /^fantech\b/i.test(device.productName ?? "");
+}
+
 // Logitech HID++ control interfaces addressed through a receiver slot.
 // 0xc54d is the GPX2/DEX receiver, 0xc543 the G PRO 2 receiver, 0xc547 the
 // Superlight 1 / old-Generic receiver, 0xc539 is HERO-era Lightspeed, 0xc0a8
@@ -1080,6 +1095,13 @@ export const AMKETTE_XS_HID_FILTERS: HIDDeviceFilter[] = [...AMKETTE_XS_PRODUCT_
   usagePage: RYUNIX_USAGE_PAGE,
   usage: AMKETTE_XS_USAGE,
 }));
+/** Amkette XS Flow (first generation): the receiver's 0xFFB5 vendor collection, and the mouse over Bluetooth. */
+export const AMKETTE_XS_FLOW_HID_FILTERS: HIDDeviceFilter[] = [{
+  vendorId: AMKETTE_XS_FLOW_VENDOR_ID,
+  productId: AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
+  usagePage: AMKETTE_XS_FLOW_USAGE_PAGE,
+  usage: AMKETTE_XS_FLOW_USAGE,
+}, { vendorId: AMKETTE_XS_FLOW_VENDOR_ID, productId: AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID }];
 
 // Both the 2.4 GHz receiver and the mouse on its cable answer on the same
 // usage page and usage, so one filter per product id covers the family.
@@ -1296,6 +1318,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...ROCCAT_HID_FILTERS,
   ...RYUNIX_HID_FILTERS,
   ...AMKETTE_XS_HID_FILTERS,
+  ...AMKETTE_XS_FLOW_HID_FILTERS,
   ...RAPOO_HID_FILTERS,
   { vendorId: VENDOR_ID.coolermaster, usagePage: COOLERMASTER_USAGE_PAGE, usage: COOLERMASTER_USAGE },
   { vendorId: VENDOR_ID.ajazz, productId: AJAZZ_AK820_WIRED_PID, usagePage: 0xff00 },

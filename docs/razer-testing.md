@@ -249,8 +249,8 @@ Two things this does **not** settle:
 
 - `0x00c3` is the same model on a second product id and inherits
   `MODERN_RECEIVER` unchanged. Likely the same, unmeasured.
-- Six other products still pair `highRatePolling: true` with a 1000 Hz ceiling
-  (`0x007b`, `0x007d`, `0x00a8`, `0x00ab`, `0x00b0`, `0x00c3`), and so does
+- Five other products still pair `highRatePolling: true` with a 1000 Hz ceiling
+  (`0x007b`, `0x00a8`, `0x00ab`, `0x00b0`, `0x00c3`), and so does
   `0x00a6`, which is marked verified. The 499 Hz `pointerrawupdate` measurement
   below belongs to the Viper V3 Pro (`0x00c1`) on a genuinely 8K-capable
   dongle — no measurement covers `0x00a6`, so it should not be read as proof
@@ -331,8 +331,67 @@ choices. No lift-off card is shown.
 
 Not exercised: lift-off. The class `0x0b` read answers `00 00 01 01` with
 status OK, but an OK reply is not proof of the feature (see the Basilisk X
-HyperSpeed above), so `liftOff` stays `false`. Side-button mapping is tracked
-separately in issue #263.
+HyperSpeed above), so `liftOff` stays `false`. Button mapping is covered in
+the next section.
+
+### Naga V2 HyperSpeed buttons (`1532:00b4`, firmware 1.1)
+
+Tested on macOS over the stock receiver, from Node over hidapi and then through
+the panel in Chrome. Ids and action layouts follow issue #263's notes (after
+Sidearm's MIT-licensed Naga catalog); every claim below was checked on this
+mouse.
+
+Twenty-one controls answer class `0x02`/`0x8c` on both layers: left, right and
+middle click (`0x01`–`0x03`), wheel up/down (`0x09`/`0x0a`), top buttons
+(`0x0b`/`0x0c`), wheel tilt (`0x34`/`0x35`) and the side grid (`0x40`–`0x4b`).
+
+**Layer reads are honoured.** Unlike the Viper Mini, a Hypershift read returns
+that layer's own record (the side grid read `1`…`=` on Hypershift and the
+Synapse assignments on Standard). **The echoed layer byte is not:** it reports
+whichever layer was written last, so replies are matched on profile and
+control only, and a write is confirmed by its action bytes.
+
+**Both transaction ids work for the write.** F13 written under `0x10` and F16
+under `0x1f` each played from side button 12, so the shared write command,
+pinned to `0x10`, is used unchanged.
+
+| Action | Bytes from the type on | Checked by |
+| --- | --- | --- |
+| Keyboard key | `02 02 <mods> <usage>` | F13/F16/F17/F18/F19/F20 pressed; Ctrl+Shift+Alt+Meta all arrived |
+| Mouse button | `01 01 <index>` | Middle click pressed from a side button |
+| Media key | `0a 02 00 <usage>` | Mute muted the host |
+| DPI step | `06 01 <op>` | DPI Up moved the active stage 3 → 4 |
+| Hypershift | `0c 01 01` | Held: another button played its Hypershift key; released: back |
+| Disabled | `00 00` | Side button sent nothing |
+| Wheel tilt | `0e 01 <68\|69> 00 14` | Factory record written back verbatim; Tilt Left on a side button scrolled sideways while held |
+| Scroll | `01 01 <09\|0a>` | Scroll Down on a side button scrolled down |
+
+Top button 1, wheel tilt left and wheel down were remapped to keys and played
+them, so they are ordinary controls. Every write survived a power cycle. A
+write from the panel (Ctrl+Alt+P on side 12's Hypershift layer) read back as
+`02 02 05 13` with the Standard record untouched.
+
+Synapse stores Hypershift keys as `02 01 00 <usage>`: a declared length of 1
+over two value bytes. They play, and the decoder accepts that form.
+
+A record the driver cannot name (a macro, say) is shown as "Unrecognised
+action" with its bytes and never written by the driver. Keyboard records with
+right-hand modifier bits (`0x10`–`0x80`) are treated the same way, since the
+label has no name for them.
+
+**Connect time.** Each record read costs about 110 ms on the receiver, so
+reading both layers at connect took 5.4 s. The client reads Standard at
+connect (3.2 s measured, against 0.75 s for a status read without buttons) and
+the Hypershift layer ten controls per refresh over the next two (about 1.8 s
+each), after which a refresh is back to 0.75 s. A control whose read fails is
+retried a few per refresh rather than hidden for the session.
+
+The whole-layer keymap read (`0x02`/`0x8e`) that the Viper Mini uses does
+answer here, but with a different layout: eight-byte records
+`[control, type, len, value…]`, only nine controls per reply, and Hypershift
+contents that disagree with the per-control reads. It is not used.
+
+Not exercised: the Bridge path (Windows/Linux).
 
 ## Transaction ids, audited against OpenRazer
 

@@ -17,10 +17,22 @@ export interface MouseUiHints {
   receiverOnly?: boolean;
   /** Stable driver id, e.g. "egg-we". */
   family?: string;
+  /**
+   * The battery is not in any HID report, only in the mouse's Bluetooth LE
+   * Battery Service; a host with Bluetooth access can read it there.
+   */
+  bluetoothBattery?: boolean;
+  /**
+   * While this (Bluetooth) connection exists the mouse is in use over it, so
+   * the same mouse's receiver has no mouse behind it: show one device, not two.
+   */
+  supersedesReceiver?: boolean;
   /** When false, core settings grid stays hidden. Default true. */
   settingsReady?: boolean;
   /** The confirmed X11 firmware returned an editable button table. */
   x11MacroBindings?: boolean;
+  /** The device exposes per-button Areson JM03 onboard macros (0x0300 + slot * 0x0180). */
+  aresonMacros?: boolean;
   /** This X11 can load its configuration on request. */
   x11ConfigurationAvailable?: boolean;
   /** This connection has seen a live X11 receiver message and can load once on connect. */
@@ -295,7 +307,7 @@ export interface MouseStatus {
     dynamicDpi: KeychronDynamicDpi | null;
     factoryReset: boolean;
   };
-  brand: "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "XINMENG" | "Angry Miao" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "AJAZZ" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech" | "INPHIC" | "HECATE" | "Bloody" | "Royal Kludge";
+  brand: "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "XINMENG" | "Angry Miao" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "AJAZZ" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech" | "INPHIC" | "HECATE" | "Bloody" | "AQIRYS" | "Royal Kludge";
   name: string;
   /** Optional LunaFury controls, populated only after successful device reads. */
   lunafury?: import("../lamzu/lunafury.js").LunaFurySettings;
@@ -543,7 +555,10 @@ export interface MouseStatus {
    * names. Undefined on a model that has not been confirmed to support the
    * class `0x02` write at all. A control whose reply the driver cannot decode
    * (a keyboard shortcut, Hypershift data, an index nothing here knows) is
-   * omitted rather than guessed at.
+   * omitted rather than guessed at. The Naga V2 HyperSpeed's client keys this
+   * by its own controls (`razerButtonControls`), reports keys by
+   * `razerKeyLabel`, and shows a record it cannot name as
+   * "Unrecognised action (…)" rather than omitting the control.
    */
   razerButtonMappings?: Record<string, string>;
   /**
@@ -553,15 +568,21 @@ export interface MouseStatus {
    */
   razerButtonOptions?: string[];
   /**
-   * What this session has written to the Hypershift layer, keyed like
-   * `razerButtonMappings`. It is deliberately not a read: this firmware answers
-   * a class `0x02` read with whichever layer was written last, ignoring the
-   * layer argument, so a "read" of Hypershift returns the Standard value. Only
-   * a value written here is known.
+   * The Hypershift layer, keyed like `razerButtonMappings`. On the Viper Mini it
+   * is deliberately not a read: that firmware answers a class `0x02` read with
+   * whichever layer was written last, ignoring the layer argument, so only a
+   * value written this session is known. The Naga V2 HyperSpeed honours the
+   * layer, so its client reports a real read.
    */
   razerHypershiftMappings?: Record<string, string>;
   /** True when the driver accepts writes to the Hypershift layer. */
   razerHypershiftWritable?: boolean;
+  /**
+   * The controls this model's Buttons card lists, in order, as
+   * `RazerButtonControl` names. Absent on models whose card uses the shared
+   * Viper order.
+   */
+  razerButtonControls?: string[];
   /** Keychron Nape Pro user layer currently running on the device (1–8).
    * Matches firmware get/set. Undefined when the layer commands were not answered.
    */

@@ -75,6 +75,16 @@ import {
   type RedragonM719ProDpiLedMode,
   type RedragonM719ProRgb,
   type RedragonM719ProRgbEffectCode,
+  AQIRYS_POLARIS_BUTTONS,
+  AQIRYS_POLARIS_DPI_MAX,
+  AQIRYS_POLARIS_DPI_MIN,
+  AQIRYS_POLARIS_DPI_OPTIONS,
+  AQIRYS_POLARIS_HANDSHAKE_KEY,
+  AQIRYS_POLARIS_PRODUCT_IDS,
+  AQIRYS_POLARIS_WIRED_PRODUCT_ID,
+  aqirysPolarisDecodeDpiStage,
+  aqirysPolarisEncodeDpiStage,
+  aqirysPolarisNearestDpi,
   REDRAGON_M991_BUTTONS,
   REDRAGON_M991_DPI_MAX,
   REDRAGON_M991_DPI_MIN,
@@ -91,6 +101,11 @@ import {
 /** What differs between the CompX mice that share this wire protocol and EEPROM layout. */
 interface CompxModel {
   name: string;
+  brand: MouseStatus["brand"];
+  /** First byte of the handshake key when the OEM build differs from Redragon's 0x05. */
+  handshakeKey?: number;
+  /** Cfg.ini ShowDpiEffect=0: no configurable DPI-indicator LED zone. */
+  mainLightingOnly?: boolean;
   wiredProductId: number;
   dpiMin: number;
   dpiMax: number;
@@ -103,6 +118,7 @@ interface CompxModel {
 }
 
 const M719_PRO_MODEL: CompxModel = {
+  brand: "Redragon",
   name: "Redragon M719RGB-PRO",
   wiredProductId: REDRAGON_M719_PRO_WIRED_PRODUCT_ID,
   dpiMin: REDRAGON_M719_PRO_DPI_MIN,
@@ -116,6 +132,7 @@ const M719_PRO_MODEL: CompxModel = {
 };
 
 const M991_MODEL: CompxModel = {
+  brand: "Redragon",
   name: "Redragon M991",
   wiredProductId: REDRAGON_M991_WIRED_PRODUCT_ID,
   dpiMin: REDRAGON_M991_DPI_MIN,
@@ -129,6 +146,7 @@ const M991_MODEL: CompxModel = {
 };
 
 const M913_MODEL: CompxModel = {
+  brand: "Redragon",
   name: "Redragon Impact Elite",
   wiredProductId: REDRAGON_M913_WIRED_PRODUCT_ID,
   dpiMin: REDRAGON_M913_DPI_MIN,
@@ -139,6 +157,22 @@ const M913_MODEL: CompxModel = {
   encodeDpiStage: redragonM913EncodeDpiStage,
   decodeDpiStage: redragonM913DecodeDpiStage,
   buttons: REDRAGON_M913_BUTTONS,
+};
+
+const POLARIS_MODEL: CompxModel = {
+  brand: "AQIRYS",
+  handshakeKey: AQIRYS_POLARIS_HANDSHAKE_KEY,
+  mainLightingOnly: true,
+  name: "AQIRYS Polaris",
+  wiredProductId: AQIRYS_POLARIS_WIRED_PRODUCT_ID,
+  dpiMin: AQIRYS_POLARIS_DPI_MIN,
+  dpiMax: AQIRYS_POLARIS_DPI_MAX,
+  dpiStep: 100,
+  dpiOptions: AQIRYS_POLARIS_DPI_OPTIONS,
+  nearestDpi: aqirysPolarisNearestDpi,
+  encodeDpiStage: aqirysPolarisEncodeDpiStage,
+  decodeDpiStage: aqirysPolarisDecodeDpiStage,
+  buttons: AQIRYS_POLARIS_BUTTONS,
 };
 
 function isM913Product(productId: number, productName = ""): boolean {
@@ -157,6 +191,7 @@ function compxModel(productId: number, productName = ""): CompxModel | undefined
     return M991_MODEL;
   }
 
+  if (AQIRYS_POLARIS_PRODUCT_IDS.includes(productId)) return POLARIS_MODEL;
   if (REDRAGON_M719_PRO_PRODUCTS.has(productId)) return M719_PRO_MODEL;
   if (REDRAGON_M991_PRODUCTS.has(productId)) return M991_MODEL;
   return undefined;
@@ -459,10 +494,10 @@ export class RedragonM719ProHidClient {
   }
 
   /**
-   * Return the canonical brand identifier (`"Redragon"`).
+   * Return the canonical brand identifier (`"Redragon"`, or `"AQIRYS"` for the Polaris).
    */
-  deviceBrand(): "Redragon" {
-    return "Redragon";
+  deviceBrand(): MouseStatus["brand"] {
+    return this.model.brand;
   }
 
   /**
@@ -667,7 +702,7 @@ export class RedragonM719ProHidClient {
       const dpiIndicatorLighting = this.buildDpiIndicatorLighting(snapshot.dpiLedMode, activeColorHex);
 
       return {
-        brand: "Redragon",
+        brand: this.model.brand,
         name: this.displayName(),
         ui: {
           family: "redragon",
@@ -713,7 +748,7 @@ export class RedragonM719ProHidClient {
         lighting: mainLighting,
          // M913 has no configurable DPI-indicator LED zone. Its indicator
          // colours are fixed by firmware, so do not expose the M719 control.
-         lightingZones: this.isM913() ? [mainLighting] : [mainLighting, dpiIndicatorLighting],
+         lightingZones: this.isM913() || this.model.mainLightingOnly ? [mainLighting] : [mainLighting, dpiIndicatorLighting],
         firmware: [],
       };
     });
@@ -855,7 +890,7 @@ export class RedragonM719ProHidClient {
     if (mode !== 0 && mode !== 1 && mode !== 2) {
       throw new RangeError(`${this.model.name} DPI indicator mode must be 0, 1, or 2.`);
     }
-    if (this.isM913()) throw new Error("M913 has no configurable DPI-indicator LED mode.");
+    if (this.isM913() || this.model.mainLightingOnly) throw new Error(`${this.model.name} has no configurable DPI-indicator LED mode.`);
     return await this.serialized(async () => {
       await this.requireReady();
       const activeStage = await this.readActiveStageIndex();
@@ -1253,7 +1288,7 @@ export class RedragonM719ProHidClient {
   private unreadyStatus(statusNote: string): MouseStatus {
     const wireless = this.isWireless();
     return {
-      brand: "Redragon",
+      brand: this.model.brand,
       name: this.displayName(),
       ui: {
         family: "redragon",
@@ -1370,7 +1405,7 @@ export class RedragonM719ProHidClient {
     const challenge: [number, number, number, number] = [0x17, 0x2a, 0x3d, 0x50];
     try {
       const reply = await this.exchange(redragonM719ProEncodeHandshake(challenge));
-      if (redragonM719ProVerifyHandshakeReply(challenge, reply)) {
+      if (redragonM719ProVerifyHandshakeReply(challenge, reply, this.model.handshakeKey)) {
         await this.sendOnly(redragonM719ProEncodeTellDriverStatus(true)).catch(() => undefined);
       }
     } catch {

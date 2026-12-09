@@ -1,5 +1,5 @@
 import type { MouseStatus } from "../mouse-types.ts";
-import { VENDOR_ID } from "../vendors.ts";
+import { isFantechCompxReceiver, VENDOR_ID } from "../vendors.ts";
 import {
   TEEVOLUTION_BUTTON_OPTIONS,
   TEEVOLUTION_COMMAND,
@@ -98,6 +98,7 @@ export class TeevolutionHidClient {
   static isSupported(device: HIDDevice): boolean {
     return device.vendorId === VENDOR_ID.teevolution
       && TEEVOLUTION_PRODUCT_IDS.has(device.productId)
+      && !isFantechCompxReceiver(device)
       && device.collections.some((collection) =>
         collection.inputReports.length === 1
         && collection.outputReports.length === 1

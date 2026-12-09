@@ -29,6 +29,7 @@ mapping, left-handed mode, factory reset, firmware version.
 | OP1 8K v2 (+ RIN, same PID) | 0x1978 | + glass mode, angle tuning, force max FPS, LED lift-off disable | same + CPI-downshift/smoothing presets (primitives exposed) |
 | XM2 8K | 0x1966 | motion-jitter filter | same as OP1 8K |
 | XM2 8K v2 | 0x1980 | same v2 set as OP1 8K v2 | same as OP1 8K v2 |
+| EL1 | 0x1988 | 1–40,000 CPI (1-step), 5-step LOD (0.7/1.0/1.2/1.5/1.7 mm), angle tuning, force max FPS, LED lift-off disable, CPI downshift tuning, smoothing tuning (no glass mode, no motion-jitter filter) | — |
 | OP1w 4K | 0x1972 + dongle 0x1970 | motion-jitter filter (no glass, no v2 controls) | pairing UI, battery display, on-board profiles, LED |
 | XM2w 4K | 0x1968 + dongle 0x1970 | same as OP1w 4K | same |
 | OP1w 4K v2 | 0x1984 + dongle 0x1970 | v2 set + glass mode, no jitter filter | same |
@@ -36,7 +37,7 @@ mapping, left-handed mode, factory reset, firmware version.
 | 4K dongle (neutral) | 0x1970 | resolves to the paired mouse's profile via mouse-info | — |
 
 Polling caps: 8000 Hz wired, 4000 Hz wireless. CPI: 50–26,000 (v1, 50-step),
-10–30,000 (v2, 10-step ≤10K, 50 above).
+10–30,000 (v2, 10-step ≤10K, 50 above), 1–40,000 (EL1, 1-step).
 
 ## WE platform — EggWeHidClient (`endgame-gear-we`)
 
