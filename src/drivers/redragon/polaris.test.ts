@@ -110,6 +110,13 @@ test("the receiver's stage table decodes to the owner's 400/800/1600 profiles", 
   records.forEach((record, i) => assert.deepEqual([...aqirysPolarisEncodeDpiStage(dpis[i]!)], [...bytes(record)]));
 });
 
+// Stage 2 edited from 800 to 1000 DPI in the vendor software; the receiver then
+// read back `0b 0b 00 3f` at 0x0010 (the only bytes that changed).
+test("the vendor software stores 1000 DPI exactly as the driver encodes it", () => {
+  assert.deepEqual([...aqirysPolarisEncodeDpiStage(1000)], [...bytes("0b 0b 00 3f")]);
+  assert.equal(aqirysPolarisDecodeDpiStage(bytes("0b 0b 00 3f")), 1000);
+});
+
 test("the lighting record at 0x00a0 round-trips the captured writes", () => {
   assert.equal(redragonM719ProDecodeRgbLighting(LAUNCH_EEPROM.subarray(0xa0, 0xa7)).effect, REDRAGON_M719_PRO_RGB_EFFECT.off);
   const writes = [
