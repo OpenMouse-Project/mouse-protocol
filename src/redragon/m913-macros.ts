@@ -37,7 +37,14 @@ function checksum(bytes: ArrayLike<number>): number {
 }
 
 /** Encode the complete 384-byte region written by the OEM configurator. */
-export function redragonM913EncodeMacro(macro: RedragonM913Macro): Uint8Array {
+export function redragonM913EncodeMacro(
+  macro: RedragonM913Macro,
+  options?: { minDelayMs?: number },
+): Uint8Array {
+  const minDelayMs = options?.minDelayMs ?? REDRAGON_M913_MACRO_MIN_DELAY_MS;
+  if (!Number.isInteger(minDelayMs) || minDelayMs < 0 || minDelayMs > 0xffff) {
+    throw new RangeError("M913 macro minimum delay must be between 0 and 65535 ms.");
+  }
   const name = macro.name.trim();
   if (name.length > 15) throw new RangeError("M913 macro names may contain at most 15 characters.");
   if (macro.events.length > REDRAGON_M913_MACRO_MAX_EVENTS) {
@@ -62,7 +69,7 @@ export function redragonM913EncodeMacro(macro: RedragonM913Macro): Uint8Array {
       throw new RangeError("M913 macro delays must be between 0 and 65535 ms.");
     }
     const at = 0x20 + index * 5;
-    const delay = Math.max(REDRAGON_M913_MACRO_MIN_DELAY_MS, event.delayMs);
+    const delay = Math.max(minDelayMs, event.delayMs);
     out[at] = (event.press ? 0x80 : 0x40) | kind;
     out[at + 1] = event.code;
     out[at + 3] = delay >> 8;

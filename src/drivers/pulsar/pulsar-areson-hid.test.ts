@@ -23,12 +23,22 @@ const LAMZU_ATLANTIS_CABLE_IDENTIFICATION = [0x01, 0x00, 0x00, 0x00, 0x08, 0x40,
 
 // `identification`: the 0x01 answer, or null for firmware that stays silent.
 function aresonDevice(productId = 0xfa7c, identification: number[] | null = [0x01, ...new Array<number>(15).fill(0)]) {
-  const flash = new Uint8Array(0xc0);
+  const flash = new Uint8Array(0x0c00);
+  flash.fill(0xff, 0x0300);
   const checked = (address: number, value: number) => flash.set([value, (0x55 - value) & 0xff], address);
   checked(0, 1); // 1 kHz
   checked(4, 0); // stage 1 active
   checked(10, 1); // 1 mm
   flash.set(pulsarVgnEncodeDpi(800), 12);
+  // Default 6-button table: Left, Right, Middle, Backward, Forward, DPI Loop.
+  flash.set([
+    0x01, 0x01, 0x00, 0x53,
+    0x01, 0x02, 0x00, 0x52,
+    0x01, 0x04, 0x00, 0x50,
+    0x01, 0x08, 0x00, 0x4c,
+    0x01, 0x10, 0x00, 0x44,
+    0x02, 0x01, 0x00, 0x52,
+  ], 0x60);
   // The Pantera Pro's factory lighting: Streaming, #ff00ff, speed 3, brightness 252.
   flash.set([0x00, 0xff, 0x00, 0xff, 0x03, 0xfc, 0x58], 0xa0);
   let listener: ((event: HIDInputReportEvent) => void) | null = null;
@@ -334,4 +344,118 @@ test("resolves device identity before Lamzu capability checks when called right 
   assert.equal(await pulsarClient.setSleepTimeout(6), 6);
   assert.equal(await pulsarClient.setPerformanceMode(true), true);
   assert.equal(flash[0xb5], 0);
+});
+
+test("reads, writes, verifies and clears Lamzu Atlantis OG onboard macros", async () => {
+  const { device, flash } = aresonDevice(0xfa7c, LAMZU_ATLANTIS_RECEIVER_IDENTIFICATION);
+  // Captured Slot 3 (Back, 0x0780) written by LAMZU Gaming Mouse v1.0:
+  // name "1", 8 events (A down 50ms, A up 0ms, Left down 30ms, Left up 0ms,
+  // Right down/up 0ms, Middle down/up 0ms), checksum 0xcd.
+  const capturedSlot3 = [
+    0x02, 0x31, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08,
+    0x81, 0x04, 0x00, 0x00, 0x32,
+    0x41, 0x04, 0x00, 0x00, 0x00,
+    0x84, 0x01, 0x00, 0x00, 0x1e,
+    0x44, 0x01, 0x00, 0x00, 0x00,
+    0x84, 0x02, 0x00, 0x00, 0x00,
+    0x44, 0x02, 0x00, 0x00, 0x00,
+    0x84, 0x04, 0x00, 0x00, 0x00,
+    0x44, 0x04, 0x00, 0x00, 0x00,
+    0xcd, 0x00, 0x00, 0x00,
+  ];
+  flash.set(capturedSlot3, 0x0780);
+  flash.set([0x06, 0x03, 0x03, 0x49], 0x6c); // Back -> slot 3, repeat 3
+  // Leftover bytes in Slot 4 (Forward) while 0x70 is still bound to Forward:
+  // getMacros() must ignore unbound leftover slots.
+  flash.set(capturedSlot3, 0x0900);
+
+  const client = new PulsarAresonHidClient(device);
+  const status = await client.readStatus();
+  assert.equal(status.ui?.aresonMacros, true);
+  assert.equal(status.buttonMappings?.Back, "Macro");
+  assert.equal(status.buttonMappings?.Forward, "Forward");
+  assert.equal(status.buttonMappings?.Left, "Left Click");
+
+  const macros = await client.getMacros();
+  assert.equal(macros.length, 6);
+  assert.equal(macros[0], null);
+  assert.equal(macros[4], null);
+  assert.deepEqual(macros[3], {
+    name: "1",
+    repeat: 3,
+    events: [
+      { kind: "key", code: 0x04, press: true, delayMs: 50 },
+      { kind: "key", code: 0x04, press: false, delayMs: 0 },
+      { kind: "mouse", code: 0x01, press: true, delayMs: 30 },
+      { kind: "mouse", code: 0x01, press: false, delayMs: 0 },
+      { kind: "mouse", code: 0x02, press: true, delayMs: 0 },
+      { kind: "mouse", code: 0x02, press: false, delayMs: 0 },
+      { kind: "mouse", code: 0x04, press: true, delayMs: 0 },
+      { kind: "mouse", code: 0x04, press: false, delayMs: 0 },
+    ],
+  });
+
+  // Hold (0xfe) and toggle (0xff) repeat codes decode from the button record.
+  flash.set([0x06, 0x03, 0xfe, 0x4e], 0x6c);
+  assert.equal((await client.getMacros())[3]?.repeat, "hold");
+  flash.set([0x06, 0x03, 0xff, 0x4d], 0x6c);
+  assert.equal((await client.getMacros())[3]?.repeat, "toggle");
+
+  // Writing a macro to Forward writes slot 4 (0x0900) and binds 0x70, preserving 0 ms delays.
+  await client.setMacro("Forward", {
+    name: "CtrlC",
+    repeat: "hold",
+    events: [
+      { kind: "modifier", code: 0x01, press: true, delayMs: 10 },
+      { kind: "key", code: 0x06, press: true, delayMs: 0 },
+      { kind: "key", code: 0x06, press: false, delayMs: 0 },
+      { kind: "modifier", code: 0x01, press: false, delayMs: 0 },
+    ],
+  });
+  assert.deepEqual([...flash.slice(0x70, 0x74)], [0x06, 0x04, 0xfe, 0x4d]);
+  const updated = await client.getMacros();
+  assert.equal(updated[4]?.name, "CtrlC");
+  assert.equal(updated[4]?.repeat, "hold");
+  assert.equal(updated[4]?.events.length, 4);
+  assert.equal(updated[4]?.events[1]?.delayMs, 0);
+
+  // Never allow replacing the only Left Click button with a macro.
+  await assert.rejects(client.setMacro("Left", {
+    name: "Bad",
+    repeat: 1,
+    events: [{ kind: "key", code: 0x04, press: true, delayMs: 10 }],
+  }), /Left Click/);
+
+  // Empty macro and unknown buttons are rejected.
+  await assert.rejects(client.setMacro("Forward", { name: "Empty", repeat: 1, events: [] }), /clearMacro/);
+  await assert.rejects(client.setMacro("Side9", {
+    name: "Bad",
+    repeat: 1,
+    events: [{ kind: "key", code: 0x04, press: true, delayMs: 10 }],
+  }), /Unknown button/);
+
+  // Clearing writes the 40-byte checksummed empty record (count=0, checksum=0x55)
+  // so getMacros returns null for that slot.
+  await client.clearMacro("Forward");
+  assert.equal(flash.slice(0x0900, 0x0920).every((byte) => byte === 0), true);
+  assert.equal(flash[0x0920], 0x55);
+  assert.equal(flash.slice(0x0921, 0x0928).every((byte) => byte === 0), true);
+  assert.equal((await client.getMacros())[4], null);
+});
+
+test("rejects onboard macros on Pulsar X2 and Fallen Pantera Pro without writing flash", async () => {
+  for (const id of [[0x01, ...new Array<number>(15).fill(0)], FALLEN_IDENTIFICATION]) {
+    const { device, commands } = aresonDevice(0xfa7c, id);
+    const client = new PulsarAresonHidClient(device);
+    await client.open();
+    await assert.rejects(client.getMacros(), /onboard macros/);
+    await assert.rejects(client.setMacro("Back", {
+      name: "Test",
+      repeat: 1,
+      events: [{ kind: "key", code: 0x04, press: true, delayMs: 10 }],
+    }), /onboard macros/);
+    await assert.rejects(client.clearMacro("Back"), /onboard macros/);
+    assert.equal(commands.includes(0x07), false);
+  }
 });
