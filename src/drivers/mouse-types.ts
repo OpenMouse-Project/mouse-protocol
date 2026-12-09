@@ -7,8 +7,12 @@ import type { AtkDeviceFeatures } from "./atk/device-catalog.generated.js";
 import type { LeobogGm3Macro } from "../leobog/index.js";
 import type { Rival650ButtonMappings } from "../steelseries/rival650.js";
 import type { AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
+import type { LogitechForceButton } from "../logitech/options.js";
+import type { RazerLayoutControl, RazerScrollMode } from "../razer/buttons.js";
 
 export type { AsusButtonAction, AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
+export type { LogitechForceButton } from "../logitech/options.js";
+export type { RazerLayoutControl, RazerScrollMode } from "../razer/buttons.js";
 
 export interface MouseUiHints {
   /** This connection is carried by a receiver with its own configurable controls. */
@@ -583,6 +587,24 @@ export interface MouseStatus {
    * Viper order.
    */
   razerButtonControls?: string[];
+  /**
+   * Physical button layout catalog for class `0x02` (`0x8c`/`0x0c`) structured
+   * button remapping on this Razer model family (left, right, middle, side
+   * buttons, wheel tilt, clutch, DPI, Naga 12-button grid). Populated from the
+   * product registry without extra HID traffic; read/write mappings on demand
+   * with `readLayoutButtonActions()` / `setButtonAction()`.
+   */
+  razerButtonLayout?: RazerLayoutControl[];
+  /**
+   * Razer HyperScroll wheel controls (class `0x02`: `0x14`/`0x94`, `0x16`/`0x96`,
+   * `0x17`/`0x97`) on models that advertise `scrollWheelControl` (Basilisk V3
+   * family). Undefined on models without HyperScroll control.
+   */
+  razerScrollMode?: RazerScrollMode | null;
+  razerScrollAcceleration?: boolean | null;
+  razerScrollSmartReel?: boolean | null;
+  /** Onboard profile slots reported by Razer class `0x05` when queried. */
+  razerOnboardProfiles?: { totalSlots: number; enabledProfiles: number[] } | null;
   /** Keychron Nape Pro user layer currently running on the device (1–8).
    * Matches firmware get/set. Undefined when the layer commands were not answered.
    */
@@ -738,6 +760,22 @@ export interface MouseStatus {
   hapticEnabled?: boolean | null;
   /** Logitech 0x19B0 byte 0 bit 1 — the device's own haptic battery saver. */
   hapticBatterySaving?: boolean | null;
+  /**
+   * True when the Logitech device exposes HID++ `0x1C00` PERSISTENT REMAPPABLE
+   * ACTION (onboard NVM button/key/media remapping). Mappings are read on
+   * demand via `readPersistentButtons()` rather than on every status poll.
+   */
+  logitechPersistentButtonsSupported?: boolean;
+  /**
+   * Logitech `0x19C0` Force Sensing Buttons (e.g. MX Master 4 thumb panel
+   * press threshold). Undefined on devices without `0x19C0`.
+   */
+  logitechForceButtons?: LogitechForceButton[] | null;
+  /**
+   * Logitech `0x2205` Pointer Speed (`0x002E`–`0x01FF`, `256 = 1.0x`) on
+   * Options mice that expose speed scaling instead of `0x2201` Adjustable DPI.
+   */
+  logitechPointerSpeed?: number | null;
   gamingSurfaceMode?: "On" | "Off" | "Auto" | null;
   lightforceSwitchMode?: "Hybrid" | "Optical" | null;
   /** Razer lighting zones. */

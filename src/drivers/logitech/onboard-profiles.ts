@@ -1,3 +1,8 @@
+import {
+  formatLogitechKeyChord,
+  logitechConsumerUsageName,
+} from "@openmouse/protocol/logitech";
+
 /**
  * HID++ 0x8100 onboard profile decoding.
  *
@@ -416,11 +421,23 @@ export type LogitechButtonAction =
   | "Disabled" | "Left click" | "Right click" | "Middle click" | "Back" | "Forward"
   | "Tilt left" | "Tilt right" | "Next DPI" | "Previous DPI" | "Cycle DPI"
   | "Default DPI" | "DPI Shift" | "Next profile" | "Previous profile"
-  | "Cycle profiles" | "G-Shift" | "Battery indicator";
+  | "Cycle profiles" | "G-Shift" | "Battery indicator"
+  | "Toggle performance mode" | "Host button" | "Scroll down" | "Scroll up";
+
+export type DecodedOnboardButtonBinding =
+  | { kind: "action"; action: LogitechButtonAction }
+  | { kind: "keyboard"; key: number; modifiers: number; label: string }
+  | { kind: "consumer"; usage: number; label: string }
+  | { kind: "macro"; button: number; sector: number; offset: number; label: string }
+  | { kind: "custom"; raw: readonly number[]; label: string };
 
 export interface OnboardButtonAssignment {
   button: number;
   action: LogitechButtonAction | "Custom";
+  /** Structured decode of keyboard chords, consumer/media usages, macros, and known actions. */
+  binding?: DecodedOnboardButtonBinding;
+  /** Human-readable description even for keyboard shortcuts, media keys, and macros. */
+  label?: string;
   raw: readonly number[];
 }
 
@@ -486,6 +503,7 @@ export const LOGITECH_BUTTON_ACTIONS: readonly LogitechButtonAction[] = [
   "Disabled", "Left click", "Right click", "Middle click", "Back", "Forward",
   "Tilt left", "Tilt right", "Next DPI", "Previous DPI", "Cycle DPI", "Default DPI",
   "DPI Shift", "Next profile", "Previous profile", "Cycle profiles", "G-Shift", "Battery indicator",
+  "Toggle performance mode", "Host button", "Scroll down", "Scroll up",
 ];
 
 const ACTION_RECORDS: Readonly<Record<LogitechButtonAction, readonly number[]>> = {
@@ -507,16 +525,49 @@ const ACTION_RECORDS: Readonly<Record<LogitechButtonAction, readonly number[]>> 
   "Cycle profiles": [0x90, 0x0a, 0x00, 0x00],
   "G-Shift": [0x90, 0x0b, 0x00, 0x00],
   "Battery indicator": [0x90, 0x0c, 0x00, 0x00],
+  "Toggle performance mode": [0x90, 0x0e, 0x00, 0x00],
+  "Host button": [0x90, 0x0f, 0x00, 0x00],
+  "Scroll down": [0x90, 0x10, 0x00, 0x00],
+  "Scroll up": [0x90, 0x11, 0x00, 0x00],
 };
+
+/**
+ * Decodes a 4-byte onboard-profile button record into its structured action,
+ * keyboard chord, HID consumer usage, macro sector pointer, or custom bytes.
+ */
+export function decodeOnboardButtonBinding(raw: readonly number[]): DecodedOnboardButtonBinding {
+  const knownAction = (Object.entries(ACTION_RECORDS) as Array<[LogitechButtonAction, readonly number[]]>)
+    .find(([, record]) => record.every((value, index) => value === raw[index]))?.[0];
+  if (knownAction) return { kind: "action", action: knownAction };
+
+  if (raw[0] === 0x80 && raw[1] === 0x02) {
+    const modifiers = raw[2] ?? 0;
+    const key = raw[3] ?? 0;
+    return { kind: "keyboard", key, modifiers, label: formatLogitechKeyChord(modifiers, key) };
+  }
+  if (raw[0] === 0x80 && raw[1] === 0x03) {
+    const usage = ((raw[2] ?? 0) << 8) | (raw[3] ?? 0);
+    return { kind: "consumer", usage, label: logitechConsumerUsageName(usage) };
+  }
+  if (raw[0] === 0x00 && (raw[2] ?? 0) > 0) {
+    const button = raw[1] ?? 0;
+    const sector = raw[2] ?? 0;
+    const offset = raw[3] ?? 0;
+    return { kind: "macro", button, sector, offset, label: `Macro (sector ${sector})` };
+  }
+  const hex = raw.map((byte) => byte.toString(16).padStart(2, "0")).join(" ");
+  return { kind: "custom", raw: [...raw], label: `Custom (${hex})` };
+}
 
 function decodeButtonAssignments(bytes: Uint8Array, component: ComponentSpec): OnboardButtonAssignment[] {
   const result: OnboardButtonAssignment[] = [];
   for (let button = 0; button < component.size / 4; button += 1) {
     const raw = [...bytes.slice(component.offset + button * 4, component.offset + button * 4 + 4)];
     if (raw.length < 4) break;
-    const action = (Object.entries(ACTION_RECORDS) as Array<[LogitechButtonAction, readonly number[]]>)
-      .find(([, record]) => record.every((value, index) => value === raw[index]))?.[0] ?? "Custom";
-    result.push({ button, action, raw });
+    const binding = decodeOnboardButtonBinding(raw);
+    const action = binding.kind === "action" ? binding.action : "Custom";
+    const label = binding.kind === "action" ? binding.action : binding.label;
+    result.push({ button, action, binding, label, raw });
   }
   return result;
 }

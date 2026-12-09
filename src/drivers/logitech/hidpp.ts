@@ -12,18 +12,51 @@ import {
   resolveBoltReportDevice,
 } from "./bolt.ts";
 import {
+  LOGITECH_ANGLE_SNAPPING,
   LOGITECH_CHANGE_HOST,
+  LOGITECH_FORCE_BUTTON,
   LOGITECH_FRIENDLY_NAME,
+  LOGITECH_HIRES_SCROLLING_LEGACY,
   LOGITECH_KEY_FLAG,
+  LOGITECH_MAPPING_FLAG,
+  LOGITECH_PERSISTENT_CURRENT_HOST,
+  LOGITECH_PERSISTENT_REMAP,
+  LOGITECH_POINTER_SPEED,
   LOGITECH_REPROG_CONTROLS,
+  LOGITECH_REPROG_EVENT,
+  buildAngleSnappingWrite,
   buildControlDiversionClearWrite,
   buildControlRemapWrite,
+  buildControlReportingWrite,
+  buildForceButtonWrite,
+  buildLegacyHiresScrollingWrite,
+  buildPersistentRemapActionRead,
+  buildPersistentRemapControlIdRead,
+  buildPersistentRemapReset,
+  buildPersistentRemapWrite,
+  buildPointerSpeedWrite,
+  decodeAngleSnapping,
   decodeControlInfo,
   decodeControlReporting,
+  decodeDivertedButtonsEvent,
+  decodeDivertedRawXyEvent,
+  decodeForceButtonCount,
+  decodeForceButtonInfo,
+  decodeForceButtonValue,
+  decodeLegacyHiresScrolling,
+  decodePersistentRemapAction,
+  decodePersistentRemapCapabilities,
+  decodePersistentRemapControlId,
+  decodePersistentRemapCount,
+  decodePointerSpeed,
+  encodePersistentRemapActionBytes,
   logitechControlName,
   logitechTaskName,
   remappableControlTargets,
   type LogitechControlInfo,
+  type LogitechForceButton,
+  type LogitechPersistentAction,
+  type LogitechPersistentRemapEntry,
   type LogitechReprogrammableControl,
   LOGITECH_HAPTIC,
   LOGITECH_HAPTIC_EFFECTS,
@@ -339,14 +372,19 @@ const FEATURE = {
   onboardProfiles: 0x8100,
   analogButtons: 0x1b0c,
   haptic: 0x19b0,
+  forceSensingButton: 0x19c0,
   smartShift: 0x2111,
   smartShiftLegacy: 0x2110,
   hiresWheel: 0x2121,
+  hiresScrollingLegacy: 0x2120,
   thumbWheel: 0x2150,
+  pointerSpeed: 0x2205,
+  angleSnapping: 0x2230,
   friendlyName: 0x0007,
   hostsInfo: 0x1815,
   changeHost: 0x1814,
   reprogControls: 0x1b04,
+  persistentRemappableAction: 0x1c00,
   hostBunnyHop: 0x80e0,
   buttonListener: 0x8110,
 } as const;
@@ -468,6 +506,9 @@ export class LogitechHidppClient {
   private readonly analogPressListeners = new Set<(left: number, right: number) => void>();
   private buttonListenerFeatureIndex: number | null = null;
   private readonly buttonChangeListeners = new Set<(buttons: number) => void>();
+  private reprogControlsFeatureIndex: number | null = null;
+  private readonly divertedButtonsListeners = new Set<(controlIds: number[]) => void>();
+  private readonly divertedRawXyListeners = new Set<(delta: { dx: number; dy: number }) => void>();
   private supportedPollingRatesCache: number[] | null = null;
   private livePollingRateHz: number | null = null;
   /** Discovered by resolveDeviceIndex; null until the mouse has answered. */
@@ -536,6 +577,16 @@ export class LogitechHidppClient {
     // The button listener pushes the buttons held right now as a bitmask in event 0.
     if (report[0] === this.deviceIndex && report[1] === this.buttonListenerFeatureIndex && report[2] === 0x00) {
       this.buttonChangeListeners.forEach((listener) => listener(report[4] ?? 0));
+    }
+    // 0x1B04 REPROG CONTROLS V4 notifications: event 0 = diverted buttons held, event 1 = raw XY deltas.
+    if (report[0] === this.deviceIndex && report[1] === this.reprogControlsFeatureIndex) {
+      if (report[2] === LOGITECH_REPROG_EVENT.divertedButtons && this.divertedButtonsListeners.size > 0) {
+        const pressed = decodeDivertedButtonsEvent(report.slice(3));
+        this.divertedButtonsListeners.forEach((listener) => listener(pressed));
+      } else if (report[2] === LOGITECH_REPROG_EVENT.divertedRawXy && this.divertedRawXyListeners.size > 0) {
+        const delta = decodeDivertedRawXyEvent(report.slice(3));
+        if (delta) this.divertedRawXyListeners.forEach((listener) => listener(delta));
+      }
     }
     const matchingIndex = this.waiters.findIndex(
       (waiter) => report[0] === this.deviceIndex
@@ -863,6 +914,10 @@ export class LogitechHidppClient {
       ? await this.readAnalogButtonTuning(analogButtonsFeature.index)
       : undefined;
     const haptics = await this.readHapticConfig();
+    const forceButtons = await this.readForceButtons().catch(() => []);
+    const pointerSpeed = await this.readPointerSpeed().catch(() => null);
+    const standaloneAngleSnapping = await this.readAngleSnapping().catch(() => null);
+    const persistentButtonsFeature = await this.getFeature(FEATURE.persistentRemappableAction).catch(() => ({ index: 0, version: 0 }));
     const friendly = await this.readFriendlyName();
     const hosts = await this.readHostState();
     const wheel = await this.readWheelState();
@@ -960,6 +1015,10 @@ export class LogitechHidppClient {
       hapticIntensity: haptics?.intensity ?? null,
       hapticEnabled: haptics?.enabled ?? null,
       hapticBatterySaving: haptics?.batterySaving ?? null,
+      ...(persistentButtonsFeature.index ? { logitechPersistentButtonsSupported: true } : {}),
+      ...(forceButtons.length ? { logitechForceButtons: forceButtons } : {}),
+      ...(pointerSpeed !== null ? { logitechPointerSpeed: pointerSpeed } : {}),
+      ...(standaloneAngleSnapping !== null ? { angleSnapping: standaloneAngleSnapping } : {}),
       gamingSurfaceMode: modeStatus === null || !hasLiveLiftOffControl || isPowerOnlyModeStatus(identity.modelId)
         ? null
         : decodeModeStatus(modeStatus, MODE_STATUS.gamingSurface),
@@ -1005,6 +1064,7 @@ export class LogitechHidppClient {
 
   async close(): Promise<void> {
     this.buttonListenerFeatureIndex = null;
+    this.reprogControlsFeatureIndex = null;
     if (this.rgbClaimed) {
       const rgb = await this.getFeature(FEATURE.rgbEffects).catch(() => ({ index: 0, version: 0 }));
       if (rgb.index) await this.request(rgb.index, 0x50, 0x01, 0x00, 0x00).catch(() => undefined);
@@ -2563,6 +2623,12 @@ export class LogitechHidppClient {
 
       const stateReply = await this.request(wheel.index, LOGITECH_HIRES_WHEEL.ratchetState).catch(() => null);
       wheelRatchetEngaged = stateReply ? (stateReply[3] ?? 0) === 1 : null;
+    } else {
+      const legacyWheel = await this.getFeature(FEATURE.hiresScrollingLegacy);
+      if (legacyWheel.index) {
+        const reply = await this.request(legacyWheel.index, LOGITECH_HIRES_SCROLLING_LEGACY.get).catch(() => null);
+        hiResScroll = reply ? decodeLegacyHiresScrolling(reply.slice(3)) : null;
+      }
     }
 
     const thumb = await this.readThumbWheelState();
@@ -2664,9 +2730,19 @@ export class LogitechHidppClient {
   }
 
   async setHiResScroll(enabled: boolean): Promise<boolean> {
-    const mode = decodeHiresWheelMode(await this.writeWheelModeBit(LOGITECH_HIRES_WHEEL_BIT.hiRes, enabled));
-    if (mode.hiRes !== enabled) throw new Error("The mouse kept its previous scrolling mode.");
-    return mode.hiRes;
+    const wheel = await this.getFeature(FEATURE.hiresWheel);
+    if (wheel.index) {
+      const mode = decodeHiresWheelMode(await this.writeWheelModeBit(LOGITECH_HIRES_WHEEL_BIT.hiRes, enabled));
+      if (mode.hiRes !== enabled) throw new Error("The mouse kept its previous scrolling mode.");
+      return mode.hiRes;
+    }
+    const legacy = await this.getFeature(FEATURE.hiresScrollingLegacy);
+    if (!legacy.index) throw new Error("This mouse has no hi-resolution wheel feature.");
+    await this.request(legacy.index, LOGITECH_HIRES_SCROLLING_LEGACY.set, ...buildLegacyHiresScrollingWrite(enabled));
+    const reply = await this.request(legacy.index, LOGITECH_HIRES_SCROLLING_LEGACY.get);
+    const confirmed = decodeLegacyHiresScrolling(reply.slice(3));
+    if (confirmed !== enabled) throw new Error("The mouse kept its previous scrolling mode.");
+    return confirmed;
   }
 
   async setInvertScroll(inverted: boolean): Promise<boolean> {
@@ -2851,6 +2927,7 @@ export class LogitechHidppClient {
   async readButtons(): Promise<LogitechReprogrammableControl[]> {
     const feature = await this.getFeature(FEATURE.reprogControls);
     if (!feature.index) return [];
+    this.reprogControlsFeatureIndex = feature.index;
 
     if (this.controlInfoCache === undefined) {
       const count = (await this.request(feature.index, LOGITECH_REPROG_CONTROLS.count))[3] ?? 0;
@@ -2967,6 +3044,245 @@ export class LogitechHidppClient {
       }
     }
     return after;
+  }
+
+  /**
+   * Sets temporary diversion (and optional raw-XY reporting) on a single 0x1B04
+   * control and confirms via read-back. Refuses persistent diversion unless
+   * explicitly allowed, matching `familiar` and OpenMouse safety rules.
+   */
+  async setButtonDiversion(
+    controlId: number,
+    options: { diverted: boolean; rawXy?: boolean },
+  ): Promise<LogitechReprogrammableControl[]> {
+    const feature = await this.getFeature(FEATURE.reprogControls);
+    if (!feature.index) throw new Error("This mouse does not expose reprogrammable controls.");
+    this.reprogControlsFeatureIndex = feature.index;
+
+    let setFlags = 0;
+    let clearFlags = 0;
+    if (options.diverted) setFlags |= LOGITECH_MAPPING_FLAG.diverted;
+    else clearFlags |= LOGITECH_MAPPING_FLAG.diverted;
+    if (options.rawXy === true) setFlags |= LOGITECH_MAPPING_FLAG.rawXy;
+    else if (options.rawXy === false) clearFlags |= LOGITECH_MAPPING_FLAG.rawXy;
+
+    await this.requestLong(
+      feature.index,
+      LOGITECH_REPROG_CONTROLS.setReporting,
+      buildControlReportingWrite(controlId, { setFlags, clearFlags }),
+    );
+    return this.readButtons();
+  }
+
+  /** Subscribes to 0x1B04 event 0 diverted-button notifications. */
+  onDivertedButtons(listener: (controlIds: number[]) => void): () => void {
+    this.divertedButtonsListeners.add(listener);
+    return () => {
+      this.divertedButtonsListeners.delete(listener);
+    };
+  }
+
+  /** Subscribes to 0x1B04 event 1 diverted raw-XY gesture movement notifications. */
+  onDivertedRawXy(listener: (delta: { dx: number; dy: number }) => void): () => void {
+    this.divertedRawXyListeners.add(listener);
+    return () => {
+      this.divertedRawXyListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Reads 0x1C00 PERSISTENT REMAPPABLE ACTION capabilities bitmask, or null
+   * when the device does not expose feature 0x1C00.
+   */
+  async readPersistentButtonCapabilities(): Promise<number | null> {
+    const feature = await this.getFeature(FEATURE.persistentRemappableAction);
+    if (!feature.index) return null;
+    const reply = await this.request(feature.index, LOGITECH_PERSISTENT_REMAP.capabilities);
+    return decodePersistentRemapCapabilities(reply.slice(3));
+  }
+
+  /**
+   * Reads every onboard persistent button/key mapping via 0x1C00
+   * PERSISTENT REMAPPABLE ACTION (used by Logi Options+ mice such as M720
+   * Triathlon, MX Vertical, Lift, Signature M650, Pop Mouse, etc.).
+   */
+  async readPersistentButtons(
+    host: number = LOGITECH_PERSISTENT_CURRENT_HOST,
+  ): Promise<LogitechPersistentRemapEntry[]> {
+    const feature = await this.getFeature(FEATURE.persistentRemappableAction);
+    if (!feature.index) return [];
+
+    const countReply = await this.request(feature.index, LOGITECH_PERSISTENT_REMAP.count);
+    const count = decodePersistentRemapCount(countReply.slice(3)) ?? 0;
+    const entries: LogitechPersistentRemapEntry[] = [];
+
+    for (let index = 0; index < count; index += 1) {
+      const cidReply = await this.requestLong(
+        feature.index,
+        LOGITECH_PERSISTENT_REMAP.controlId,
+        buildPersistentRemapControlIdRead(index, host),
+      );
+      const cid = decodePersistentRemapControlId(cidReply.slice(3));
+      if (cid === null) continue;
+      const actionReply = await this.requestLong(
+        feature.index,
+        LOGITECH_PERSISTENT_REMAP.getAction,
+        buildPersistentRemapActionRead(cid, host),
+      );
+      const entry = decodePersistentRemapAction(actionReply.slice(3), cid);
+      if (entry) entries.push(entry);
+    }
+    return entries;
+  }
+
+  /**
+   * Persistently remaps a button/key in onboard NVM via 0x1C00 and verifies
+   * the stored action by reading it back.
+   */
+  async setPersistentButtonAction(
+    controlId: number,
+    action: LogitechPersistentAction,
+    host: number = LOGITECH_PERSISTENT_CURRENT_HOST,
+  ): Promise<LogitechPersistentRemapEntry> {
+    const feature = await this.getFeature(FEATURE.persistentRemappableAction);
+    if (!feature.index) {
+      throw new Error("This mouse does not expose 0x1C00 persistent button remapping.");
+    }
+    await this.requestLong(
+      feature.index,
+      LOGITECH_PERSISTENT_REMAP.setAction,
+      buildPersistentRemapWrite(controlId, action, host),
+    );
+    const reply = await this.requestLong(
+      feature.index,
+      LOGITECH_PERSISTENT_REMAP.getAction,
+      buildPersistentRemapActionRead(controlId, host),
+    );
+    const confirmed = decodePersistentRemapAction(reply.slice(3), controlId);
+    if (!confirmed) {
+      throw new Error(`The mouse did not confirm the persistent remap for ${logitechControlName(controlId)}.`);
+    }
+    const [expectedActionId, expectedHi, expectedLo, expectedMods] = encodePersistentRemapActionBytes(action);
+    const expectedValue = (expectedHi << 8) | expectedLo;
+    if (
+      confirmed.actionId !== expectedActionId
+      || confirmed.value !== expectedValue
+      || confirmed.modifiers !== expectedMods
+    ) {
+      throw new Error(
+        `The mouse kept ${confirmed.label} for ${logitechControlName(controlId)} instead of the requested action.`,
+      );
+    }
+    return confirmed;
+  }
+
+  /**
+   * Resets a button/key's 0x1C00 persistent remap back to its factory default
+   * and returns the refreshed entry.
+   */
+  async resetPersistentButtonAction(
+    controlId: number,
+    host: number = LOGITECH_PERSISTENT_CURRENT_HOST,
+  ): Promise<LogitechPersistentRemapEntry | null> {
+    const feature = await this.getFeature(FEATURE.persistentRemappableAction);
+    if (!feature.index) {
+      throw new Error("This mouse does not expose 0x1C00 persistent button remapping.");
+    }
+    await this.requestLong(
+      feature.index,
+      LOGITECH_PERSISTENT_REMAP.resetAction,
+      buildPersistentRemapReset(controlId, host),
+    );
+    const reply = await this.requestLong(
+      feature.index,
+      LOGITECH_PERSISTENT_REMAP.getAction,
+      buildPersistentRemapActionRead(controlId, host),
+    );
+    return decodePersistentRemapAction(reply.slice(3), controlId);
+  }
+
+  /**
+   * Reads force-sensing buttons via 0x19C0 (e.g. MX Master 4 thumb panel
+   * actuation threshold), or an empty list when unsupported.
+   */
+  async readForceButtons(): Promise<LogitechForceButton[]> {
+    const feature = await this.getFeature(FEATURE.forceSensingButton);
+    if (!feature.index) return [];
+    const countReply = await this.request(feature.index, LOGITECH_FORCE_BUTTON.count);
+    const count = decodeForceButtonCount(countReply.slice(3)) ?? 0;
+    const buttons: LogitechForceButton[] = [];
+    for (let index = 0; index < count; index += 1) {
+      const infoReply = await this.request(feature.index, LOGITECH_FORCE_BUTTON.info, index);
+      const info = decodeForceButtonInfo(index, infoReply.slice(3));
+      if (!info) continue;
+      const valueReply = await this.request(feature.index, LOGITECH_FORCE_BUTTON.get, index);
+      const currentForce = decodeForceButtonValue(valueReply.slice(3));
+      if (currentForce === null) continue;
+      buttons.push({ ...info, currentForce });
+    }
+    return buttons;
+  }
+
+  /** Sets the press threshold on a 0x19C0 force-sensing button and reads it back. */
+  async setForceButton(index: number, force: number): Promise<number> {
+    const feature = await this.getFeature(FEATURE.forceSensingButton);
+    if (!feature.index) throw new Error("This mouse has no 0x19C0 force-sensing button feature.");
+    const buttons = await this.readForceButtons();
+    const target = buttons.find((candidate) => candidate.index === index);
+    if (!target) throw new Error(`Force-sensing button ${index} does not exist on this mouse.`);
+    if (!target.changeable) throw new Error(`Force-sensing button ${index} is not adjustable.`);
+    if (!Number.isInteger(force) || force < target.minForce || force > target.maxForce) {
+      throw new Error(`Force threshold must be between ${target.minForce} and ${target.maxForce}.`);
+    }
+    await this.request(feature.index, LOGITECH_FORCE_BUTTON.set, ...buildForceButtonWrite(index, force));
+    const reply = await this.request(feature.index, LOGITECH_FORCE_BUTTON.get, index);
+    const confirmed = decodeForceButtonValue(reply.slice(3));
+    if (confirmed !== force) {
+      throw new Error(`The mouse kept force threshold ${confirmed ?? "unknown"} instead of ${force}.`);
+    }
+    return confirmed;
+  }
+
+  /** Reads 0x2205 POINTER SPEED (256 = 1.0x), or null when unsupported. */
+  async readPointerSpeed(): Promise<number | null> {
+    const feature = await this.getFeature(FEATURE.pointerSpeed);
+    if (!feature.index) return null;
+    const reply = await this.request(feature.index, LOGITECH_POINTER_SPEED.get);
+    return decodePointerSpeed(reply.slice(3));
+  }
+
+  /** Sets 0x2205 POINTER SPEED and confirms via read-back. */
+  async setPointerSpeed(speed: number): Promise<number> {
+    const feature = await this.getFeature(FEATURE.pointerSpeed);
+    if (!feature.index) throw new Error("This mouse has no 0x2205 pointer-speed feature.");
+    await this.request(feature.index, LOGITECH_POINTER_SPEED.set, ...buildPointerSpeedWrite(speed));
+    const reply = await this.request(feature.index, LOGITECH_POINTER_SPEED.get);
+    const confirmed = decodePointerSpeed(reply.slice(3));
+    if (confirmed !== speed) {
+      throw new Error(`The mouse kept pointer speed ${confirmed ?? "unknown"} instead of ${speed}.`);
+    }
+    return confirmed;
+  }
+
+  /** Reads standalone 0x2230 ANGLE SNAPPING state, or null when unsupported. */
+  async readAngleSnapping(): Promise<boolean | null> {
+    const feature = await this.getFeature(FEATURE.angleSnapping);
+    if (!feature.index) return null;
+    const reply = await this.request(feature.index, LOGITECH_ANGLE_SNAPPING.get);
+    return decodeAngleSnapping(reply.slice(3));
+  }
+
+  /** Sets standalone 0x2230 ANGLE SNAPPING state and confirms via read-back. */
+  async setAngleSnapping(enabled: boolean): Promise<boolean> {
+    const feature = await this.getFeature(FEATURE.angleSnapping);
+    if (!feature.index) throw new Error("This mouse has no 0x2230 angle-snapping feature.");
+    await this.request(feature.index, LOGITECH_ANGLE_SNAPPING.set, ...buildAngleSnappingWrite(enabled));
+    const reply = await this.request(feature.index, LOGITECH_ANGLE_SNAPPING.get);
+    const confirmed = decodeAngleSnapping(reply.slice(3));
+    if (confirmed !== enabled) {
+      throw new Error(`The mouse kept angle snapping ${confirmed ? "on" : "off"}.`);
+    }
+    return confirmed;
   }
 
   /** Sets haptic strength, leaving the flag byte as the device reports it. */

@@ -5,13 +5,17 @@ import { openRazerDevice } from "./hid-open.ts";
 import {
   RAZER_BACKLIGHT_BRIGHTNESS_READ,
   RAZER_BUTTON_CONTROLS,
+  RAZER_BUTTON_LAYOUTS,
   RAZER_LED,
   RAZER_BUTTON_CONTROL_LABEL,
   RAZER_LANDING_MAX,
   RAZER_LANDING_MIN,
   RAZER_LIFT_OFF_MAX,
   RAZER_LIFT_OFF_MIN,
+  RAZER_PHYSICAL_BUTTON_LABELS,
+  RAZER_PROFILE_READ,
   RAZER_READ,
+  RAZER_STANDARD_LAYER,
   RAZER_TOGGLE_CONTROLS,
   RAZER_TOGGLE_CONTROL_INFO,
   RAZER_REPORT_ID,
@@ -31,16 +35,31 @@ import {
   decodeLegacyPollingRate,
   decodeLiftOff,
   decodeLowPowerThreshold,
+  decodeRazerProfileList,
   decodeRazerResponse,
+  decodeRazerScrollAcceleration,
+  decodeRazerScrollMode,
+  decodeRazerScrollSmartReel,
   decodeSerial,
   decodeSleepTimeout,
   encodeRazerRequest,
   isRazerGetter,
+  razerBuildButtonReadCommand,
+  razerBuildButtonWriteCommand,
+  razerButtonActionMatches,
+  razerDecodeAction,
   razerDecodeButtonMapping,
   razerDecodeToggleControl,
+  razerFormatAction,
   razerReadButtonMappingCommand,
+  razerReadScrollAccelerationCommand,
+  razerReadScrollModeCommand,
+  razerReadScrollSmartReelCommand,
   razerReadToggleControlCommand,
   razerSetButtonMappingCommand,
+  razerSetScrollAccelerationCommand,
+  razerSetScrollModeCommand,
+  razerSetScrollSmartReelCommand,
   razerSetToggleControlCommand,
   razerReadDpiCommand,
   razerReadDpiStagesCommand,
@@ -63,13 +82,16 @@ import {
   razerReadExtendedBrightnessCommand,
   razerSetExtendedBrightnessCommand,
   razerSetExtendedEffectCommand,
+  type RazerButtonAction,
   type RazerButtonControl,
   type RazerButtonMapping,
   type RazerCommand,
   type RazerDpi,
   type RazerExtendedEffect,
+  type RazerLayoutControl,
   type RazerLiftOff,
   type RazerReactiveSpeed,
+  type RazerScrollMode,
   type RazerStandardEffect,
   type RazerToggleControl,
   type RazerTrackingDistance,
@@ -383,6 +405,10 @@ export class RazerHidClient {
       : lighting && this.profile()?.oneRowCustomFrameLedCount
         ? [lighting, ...this.perLedLightingFromCache()]
         : null;
+    const scrollWheel = this.profile()?.scrollWheelControl === true
+      ? await this.readScrollWheelConfig()
+      : null;
+    const buttonLayout = this.getButtonLayout();
     return {
       brand: "Razer",
       name: this.displayName(),
@@ -449,6 +475,14 @@ export class RazerHidClient {
         }
         : null,
       razerButtonMappings: buttonMappings ?? undefined,
+      ...(buttonLayout ? { razerButtonLayout: [...buttonLayout] } : {}),
+      ...(scrollWheel
+        ? {
+          razerScrollMode: scrollWheel.mode,
+          razerScrollAcceleration: scrollWheel.acceleration,
+          razerScrollSmartReel: scrollWheel.smartReel,
+        }
+        : {}),
       lighting: lighting ?? lightingZones?.[0],
       lightingZones: lightingZones ?? undefined,
       // Writable through `setDpiStageValue`/`setActiveDpiStage`, which rewrite
@@ -542,6 +576,141 @@ export class RazerHidClient {
     }
     this.buttonMappings = { ...this.buttonMappings, [control]: confirmed };
     this.buttonMappingsKnown = true;
+    return confirmed;
+  }
+
+  /** Returns the physical button layout known for this product, or null when unlisted. */
+  getButtonLayout(): readonly RazerLayoutControl[] | null {
+    const layoutId = this.profile()?.buttonLayout;
+    return layoutId ? RAZER_BUTTON_LAYOUTS[layoutId] : null;
+  }
+
+  /**
+   * Reads a single button's structured class `0x02`/`0x8c` action across any
+   * physical button ID, onboard profile (0 = volatile, 1..5 = onboard), and
+   * layer (Standard or Hypershift).
+   */
+  async readButtonAction(
+    buttonId: number,
+    options: { profile?: number; layer?: number } = {},
+  ): Promise<{ action: RazerButtonAction; label: string }> {
+    const reply = await this.request(razerBuildButtonReadCommand(buttonId, options));
+    const action = razerDecodeAction(reply);
+    return { action, label: razerFormatAction(action) };
+  }
+
+  /**
+   * Reads every physical control in this product's known `buttonLayout` on the
+   * requested profile and layer. Returns null when the model has no layout or
+   * no control answered.
+   */
+  async readLayoutButtonActions(
+    options: { profile?: number; layer?: number } = {},
+  ): Promise<Array<{ control: RazerLayoutControl; action: RazerButtonAction; label: string }> | null> {
+    const layout = this.getButtonLayout();
+    if (!layout) return null;
+    const results: Array<{ control: RazerLayoutControl; action: RazerButtonAction; label: string }> = [];
+    for (const control of layout) {
+      const read = await this.readButtonAction(control.id, options).catch(() => null);
+      if (read) results.push({ control, ...read });
+    }
+    return results.length > 0 ? results : null;
+  }
+
+  /**
+   * Writes any structured `RazerButtonAction` (mouse button, keyboard chord,
+   * media/consumer key, DPI step/clutch, profile switch, Hypershift, turbo,
+   * scroll mode switch, or macro) to any physical button ID and verifies every
+   * action byte by reading it back.
+   */
+  async setButtonAction(
+    buttonId: number,
+    action: RazerButtonAction,
+    options: { profile?: number; layer?: number; transactionId?: number } = {},
+  ): Promise<{ action: RazerButtonAction; label: string }> {
+    const command = razerBuildButtonWriteCommand(buttonId, action, options);
+    await this.request(command);
+    const readCommand = razerBuildButtonReadCommand(buttonId, {
+      profile: options.profile ?? RAZER_STORAGE,
+      layer: options.layer ?? RAZER_STANDARD_LAYER,
+    });
+    const reply = await this.request(readCommand);
+    const decoded = razerDecodeAction(reply);
+    if (!razerButtonActionMatches(command, reply)) {
+      const name = RAZER_PHYSICAL_BUTTON_LABELS[buttonId] ?? `Button 0x${buttonId.toString(16)}`;
+      throw new Error(
+        `The mouse kept ${razerFormatAction(decoded)} for ${name} instead of ${razerFormatAction(action)}.`,
+      );
+    }
+    return { action: decoded, label: razerFormatAction(decoded) };
+  }
+
+  /**
+   * Reads enabled onboard profile slots (class `0x05`: `0x80` available count
+   * + `0x81` profile list), or null when unsupported.
+   */
+  async readOnboardProfiles(): Promise<{ totalSlots: number; enabledProfiles: number[] } | null> {
+    const countReply = await this.request(RAZER_PROFILE_READ.availableCount).catch(() => null);
+    const listReply = await this.request(RAZER_PROFILE_READ.list).catch(() => null);
+    if (!listReply) return null;
+    return decodeRazerProfileList(listReply, countReply?.[0]);
+  }
+
+  /**
+   * Reads HyperScroll wheel configuration (mode, acceleration, Smart-Reel) on
+   * models that advertise `scrollWheelControl` (Basilisk V3 family).
+   */
+  async readScrollWheelConfig(): Promise<{
+    mode: RazerScrollMode | null;
+    acceleration: boolean | null;
+    smartReel: boolean | null;
+  } | null> {
+    if (this.profile()?.scrollWheelControl !== true) return null;
+    const [modeReply, accelReply, smartReply] = await Promise.all([
+      this.request(razerReadScrollModeCommand()).catch(() => null),
+      this.request(razerReadScrollAccelerationCommand()).catch(() => null),
+      this.request(razerReadScrollSmartReelCommand()).catch(() => null),
+    ]);
+    return {
+      mode: modeReply ? decodeRazerScrollMode(modeReply) : null,
+      acceleration: accelReply ? decodeRazerScrollAcceleration(accelReply) : null,
+      smartReel: smartReply ? decodeRazerScrollSmartReel(smartReply) : null,
+    };
+  }
+
+  async setScrollMode(mode: RazerScrollMode): Promise<RazerScrollMode> {
+    if (this.profile()?.scrollWheelControl !== true) {
+      throw new Error("This mouse does not support HyperScroll wheel mode control.");
+    }
+    await this.request(razerSetScrollModeCommand(mode));
+    const confirmed = decodeRazerScrollMode(await this.request(razerReadScrollModeCommand()));
+    if (confirmed !== mode) {
+      throw new Error(`The mouse kept scroll mode ${confirmed ?? "unknown"} instead of ${mode}.`);
+    }
+    return confirmed;
+  }
+
+  async setScrollAcceleration(enabled: boolean): Promise<boolean> {
+    if (this.profile()?.scrollWheelControl !== true) {
+      throw new Error("This mouse does not support scroll acceleration control.");
+    }
+    await this.request(razerSetScrollAccelerationCommand(enabled));
+    const confirmed = decodeRazerScrollAcceleration(await this.request(razerReadScrollAccelerationCommand()));
+    if (confirmed !== enabled) {
+      throw new Error(`The mouse kept scroll acceleration ${confirmed ? "on" : "off"}.`);
+    }
+    return confirmed;
+  }
+
+  async setScrollSmartReel(enabled: boolean): Promise<boolean> {
+    if (this.profile()?.scrollWheelControl !== true) {
+      throw new Error("This mouse does not support Smart-Reel control.");
+    }
+    await this.request(razerSetScrollSmartReelCommand(enabled));
+    const confirmed = decodeRazerScrollSmartReel(await this.request(razerReadScrollSmartReelCommand()));
+    if (confirmed !== enabled) {
+      throw new Error(`The mouse kept Smart-Reel ${confirmed ? "on" : "off"}.`);
+    }
     return confirmed;
   }
 

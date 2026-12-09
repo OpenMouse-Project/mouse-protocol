@@ -375,6 +375,9 @@ const OPENRAZER_TRANSACTION_IDS: ReadonlyMap<number, number> = new Map([
     // Not a divergence — but a pending PR is weaker provenance than the rest of
     // this table, and still no substitute for connecting one.
     0x00de, 0x00df,
+    // Cobra HyperSpeed and Orochi V2 (2026), audited against OpenRazer
+    // `razer_attr_read_firmware_version`.
+    0x00da, 0x00db, 0x00e0,
   ].map((id) => [id, 0x1f] as const),
 ]);
 

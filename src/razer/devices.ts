@@ -50,6 +50,7 @@ import {
   RAZER_TRANSACTION_ID_3F,
   RAZER_TRANSACTION_ID_FF,
 } from "./codec.js";
+import type { RazerButtonLayoutId } from "./buttons.js";
 
 /**
  * OpenRazer's transport families. They differ in response timing, control
@@ -91,6 +92,18 @@ export interface RazerProduct {
    * comes back populated.
    */
   buttonMapping?: boolean;
+  /**
+   * Physical button layout family for class `0x02` (`0x8c`/`0x0c`) structured
+   * remapping (from `razerqdhid`, `Sidearm`, and OpenMouse captures). Separate
+   * from `buttonMapping` so unverified models never auto-expose the legacy
+   * Viper-only allowlist while still exposing their known physical button map.
+   */
+  buttonLayout?: RazerButtonLayoutId;
+  /**
+   * OpenRazer HyperScroll wheel commands (`0x02/0x14` scroll mode, `0x02/0x16`
+   * acceleration, `0x02/0x17` Smart-Reel), present on the Basilisk V3 family.
+   */
+  scrollWheelControl?: boolean;
   /**
    * The older Chroma lighting commands (class `0x03`: the `0x0a` effect write
    * and the backlight brightness pair). OpenRazer drives some Chroma-era mice
@@ -240,6 +253,9 @@ const TRANSACTION_1F: readonly number[] = [
   // name. The SE reference separately mentions `0xff`, but only for the
   // HyperPolling dongle indicator command, which this driver does not send.
   0x00de, 0x00df,
+  // Cobra HyperSpeed (`0x00da`/`0x00db`) and Orochi V2 2026 (`0x00e0`), audited
+  // against OpenRazer `razer_attr_read_firmware_version`.
+  0x00da, 0x00db, 0x00e0,
   // DeathAdder V4 Pro Carbon Fiber Edition. Same electronics as `0x00be`/
   // `0x00bf` under a cosmetic SKU (Razer's own live `AvailableDevices.json`
   // groups them the same way, receiver id one above the mouse id), so it
@@ -403,6 +419,7 @@ const VIPER_V2_PRO = {
   pollingRates: RATES_1K,
   liftOff: true,
   asymmetricLiftOff: true,
+  buttonLayout: "standard5",
   verified: true,
 } as const;
 
@@ -416,6 +433,7 @@ const VIPER_V3_PRO = {
   // on the shared preset rather than on one product id. It sat on `0x00c1`
   // alone while only the receiver had been exercised.
   buttonMapping: true,
+  buttonLayout: "standard5",
   verified: true,
 } as const;
 
@@ -482,6 +500,7 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   // OpenRazer's standard-matrix commands and has not been tried on it yet.
   [0x004c, { model: "Diamondback Chroma", ...STANDARD, verified: true, standardMatrixLighting: true, oneRowCustomFrameLedCount: 21 }],
   [0x004f, { model: "DeathAdder 2000", ...STANDARD, maxDpi: 2000 }],
+  [0x005f, { model: "DeathAdder 2000 (Alt)", ...STANDARD, maxDpi: 2000 }],
   [0x0050, { model: "Naga Hex V2", ...STANDARD }],
   [0x0053, { model: "Naga Chroma", ...STANDARD }],
   [0x0054, { model: "DeathAdder 3500", ...STANDARD, maxDpi: 3500 }],
@@ -538,16 +557,17 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
     connectionLabel: "HyperPolling Wireless Dongle",
   }],
   // ---- index3: wired, control channel on USB interface 3 --------------------
-  [0x0096, { model: "Naga X", ...INDEX3, maxDpi: 18_000 }],
+  [0x0096, { model: "Naga X", ...INDEX3, maxDpi: 18_000, buttonLayout: "naga12" }],
   // Lighting follows OpenRazer's extended-matrix commands for these two ids
   // (wave, spectrum, static and brightness on the all/scroll/logo leds, all on
   // 0x1f) and has not been tried on hardware yet.
-  [0x0099, { model: "Basilisk V3", ...INDEX3, maxDpi: 26_000, extendedMatrixLighting: true }],
-  [0x00cb, { model: "Basilisk V3 35K", ...INDEX3, maxDpi: DPI_FOCUS_PRO_35K, extendedMatrixLighting: true }],
+  [0x0099, { model: "Basilisk V3", ...INDEX3, maxDpi: 26_000, extendedMatrixLighting: true, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
+  [0x00cb, { model: "Basilisk V3 35K", ...INDEX3, maxDpi: DPI_FOCUS_PRO_35K, extendedMatrixLighting: true, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
 
   // ---- atheris-receiver: longer receiver wait -------------------------------
   [0x0062, { model: "Atheris", ...ATHERIS_RECEIVER, maxDpi: 7200 }],
-  [0x0094, { model: "Orochi V2", ...ATHERIS_RECEIVER, maxDpi: 18_000 }],
+  [0x0094, { model: "Orochi V2", ...ATHERIS_RECEIVER, maxDpi: 18_000, buttonLayout: "standard6" }],
+  [0x00e0, { model: "Orochi V2 (2026)", ...ATHERIS_RECEIVER, maxDpi: 18_000, buttonLayout: "standard6" }],
 
   // ---- viper-receiver -------------------------------------------------------
   [0x007a, { model: "Viper Ultimate (Wired)", ...VIPER_RECEIVER_WIRED }],
@@ -650,22 +670,24 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   [0x0090, { model: "Naga Pro", ...LEGACY_RECEIVER }],
   [0x009a, { model: "Pro Click Mini", ...LEGACY_RECEIVER, maxDpi: 12_000 }],
   [0x009c, { model: "DeathAdder V2 X HyperSpeed", ...LEGACY_RECEIVER, maxDpi: 14_000 }],
-  [0x00a7, { model: "Naga V2 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, verified: true }],
-  [0x00a8, { model: "Naga V2 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO, verified: true }],
-  [0x00aa, { model: "Basilisk V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO }],
-  [0x00ab, { model: "Basilisk V3 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO }],
-  [0x00af, { model: "Cobra Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO }],
-  [0x00b0, { model: "Cobra Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO }],
+  [0x00a7, { model: "Naga V2 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, buttonLayout: "naga12", verified: true }],
+  [0x00a8, { model: "Naga V2 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO, buttonLayout: "naga12", verified: true }],
+  [0x00aa, { model: "Basilisk V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
+  [0x00ab, { model: "Basilisk V3 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
+  [0x00af, { model: "Cobra Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, buttonLayout: "standard6" }],
+  [0x00b0, { model: "Cobra Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO, buttonLayout: "standard6" }],
+  [0x00da, { model: "Cobra HyperSpeed (Wired)", ...MODERN_WIRED, maxDpi: 26_000, buttonLayout: "standard6" }],
+  [0x00db, { model: "Cobra HyperSpeed", ...MODERN_RECEIVER, maxDpi: 26_000, buttonLayout: "standard6" }],
   // Verified on firmware 1.1 with the stock HyperSpeed receiver: the extended
   // polling read (`0x00`/`0xc0`) is refused with `0x05`, so the legacy group
   // default is right. DPI, polling, auto sleep and low power were written from
   // the panel and re-read as written after a power cycle. It runs on an AA
   // cell, and the charging read (`0x07`/`0x84`) is refused the same way.
-  [0x00b4, { model: "Naga V2 HyperSpeed", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO, verified: true }],
+  [0x00b4, { model: "Naga V2 HyperSpeed", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO, buttonLayout: "naga12", verified: true }],
   // Verified on firmware 2.1 over the cable: same 13 write/read-back steps as
   // the receiver below, polling measured (126 Hz peak at 125), battery reads
   // "Charging" and climbs while plugged in.
-  [0x00b6, { model: "DeathAdder V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, verified: true }],
+  [0x00b6, { model: "DeathAdder V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, buttonLayout: "standard5", verified: true }],
   // Hardware report: the extended command is accepted and reads back, but the
   // measured report rate stays at 1000 Hz whatever is written. This model ships
   // with the stock 1000 Hz HyperSpeed receiver, not the 8000 Hz HyperPolling
@@ -678,8 +700,8 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   // round-tripped AND measured (124 Hz and 842 Hz peak `pointerrawupdate` at
   // 125 and 1000), DPI, auto sleep and low power persisted across a reconnect
   // and a power cycle. The wired `0x00b6` above was verified the same way.
-  [0x00b7, { model: "DeathAdder V3 Pro", ...MODERN_RECEIVER, highRatePolling: false, maxDpi: DPI_FOCUS_PRO, verified: true }],
-  [0x00b9, { model: "Basilisk V3 X HyperSpeed", ...LEGACY_RECEIVER, maxDpi: 18_000 }],
+  [0x00b7, { model: "DeathAdder V3 Pro", ...MODERN_RECEIVER, highRatePolling: false, maxDpi: DPI_FOCUS_PRO, buttonLayout: "standard5", verified: true }],
+  [0x00b9, { model: "Basilisk V3 X HyperSpeed", ...LEGACY_RECEIVER, maxDpi: 18_000, buttonLayout: "basilisk" }],
   // Was nativeOnly: the control channel used to sit on a Chrome-protected
   // collection (with Synapse fully stopped the diagnostics harness got "no
   // feature report channel" on every interface, wired and wireless both —
@@ -691,28 +713,28 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   // 8000 Hz on this model (the wired half is not capped at MODERN_WIRED's
   // usual 1000 Hz — a HyperPolling receiver ships in the box, so the cable
   // gets the same ceiling as the dongle).
-  [0x00be, { model: "DeathAdder V4 Pro (Wired)", ...MODERN_WIRED, pollingRates: RATES_8K, highRatePolling: true, maxDpi: DPI_DEATHADDER_V4_PRO }],
-  [0x00bf, { model: "DeathAdder V4 Pro", ...HYPERPOLLING_RECEIVER, maxDpi: DPI_DEATHADDER_V4_PRO }],
+  [0x00be, { model: "DeathAdder V4 Pro (Wired)", ...MODERN_WIRED, pollingRates: RATES_8K, highRatePolling: true, maxDpi: DPI_DEATHADDER_V4_PRO, buttonLayout: "standard5" }],
+  [0x00bf, { model: "DeathAdder V4 Pro", ...HYPERPOLLING_RECEIVER, maxDpi: DPI_DEATHADDER_V4_PRO, buttonLayout: "standard5" }],
   // Carbon Fiber Edition — cosmetic SKU on its own product ids, listed
   // alongside 0x00be/0x00bf in Razer's live AvailableDevices.json
   // (productId 239/240). Not independently hardware-tested; same specs
   // assumed as the standard edition until proven otherwise.
-  [0x00ef, { model: "DeathAdder V4 Pro Carbon Fiber Edition (Wired)", ...MODERN_WIRED, pollingRates: RATES_8K, highRatePolling: true, maxDpi: DPI_DEATHADDER_V4_PRO }],
-  [0x00f0, { model: "DeathAdder V4 Pro Carbon Fiber Edition", ...HYPERPOLLING_RECEIVER, maxDpi: DPI_DEATHADDER_V4_PRO }],
-  [0x00c2, { model: "DeathAdder V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO }],
-  [0x00c3, { model: "DeathAdder V3 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO }],
-  [0x00c4, { model: "DeathAdder V3 HyperSpeed (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO }],
-  [0x00c5, { model: "DeathAdder V3 HyperSpeed", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO }],
+  [0x00ef, { model: "DeathAdder V4 Pro Carbon Fiber Edition (Wired)", ...MODERN_WIRED, pollingRates: RATES_8K, highRatePolling: true, maxDpi: DPI_DEATHADDER_V4_PRO, buttonLayout: "standard5" }],
+  [0x00f0, { model: "DeathAdder V4 Pro Carbon Fiber Edition", ...HYPERPOLLING_RECEIVER, maxDpi: DPI_DEATHADDER_V4_PRO, buttonLayout: "standard5" }],
+  [0x00c2, { model: "DeathAdder V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, buttonLayout: "standard5" }],
+  [0x00c3, { model: "DeathAdder V3 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO, buttonLayout: "standard5" }],
+  [0x00c4, { model: "DeathAdder V3 HyperSpeed (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, buttonLayout: "standard5" }],
+  [0x00c5, { model: "DeathAdder V3 HyperSpeed", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO, buttonLayout: "standard5" }],
   [0x00c7, { model: "Pro Click V2 Vertical Edition (Wired)", ...MODERN_WIRED }],
   [0x00c8, { model: "Pro Click V2 Vertical Edition", ...LEGACY_RECEIVER }],
-  [0x00cc, { model: "Basilisk V3 Pro 35K (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO_35K }],
-  [0x00cd, { model: "Basilisk V3 Pro 35K", ...HYPERPOLLING_RECEIVER }],
+  [0x00cc, { model: "Basilisk V3 Pro 35K (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO_35K, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
+  [0x00cd, { model: "Basilisk V3 Pro 35K", ...HYPERPOLLING_RECEIVER, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
   [0x00d0, { model: "Pro Click V2 (Wired)", ...MODERN_WIRED }],
   [0x00d1, { model: "Pro Click V2", ...LEGACY_RECEIVER }],
-  [0x00d3, { model: "Basilisk Mobile (Wired)", ...MODERN_WIRED, maxDpi: 18_000 }],
-  [0x00d4, { model: "Basilisk Mobile", ...LEGACY_RECEIVER, maxDpi: 18_000 }],
-  [0x00d6, { model: "Basilisk V3 Pro 35K Phantom Green (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO_35K }],
-  [0x00d7, { model: "Basilisk V3 Pro 35K Phantom Green", ...HYPERPOLLING_RECEIVER }],
+  [0x00d3, { model: "Basilisk Mobile (Wired)", ...MODERN_WIRED, maxDpi: 18_000, buttonLayout: "basilisk" }],
+  [0x00d4, { model: "Basilisk Mobile", ...LEGACY_RECEIVER, maxDpi: 18_000, buttonLayout: "basilisk" }],
+  [0x00d6, { model: "Basilisk V3 Pro 35K Phantom Green (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO_35K, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
+  [0x00d7, { model: "Basilisk V3 Pro 35K Phantom Green", ...HYPERPOLLING_RECEIVER, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
 ];
 
 /**
