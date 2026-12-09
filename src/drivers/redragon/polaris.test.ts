@@ -6,6 +6,7 @@ import {
   AQIRYS_POLARIS_HANDSHAKE_KEY,
   AQIRYS_POLARIS_VENDOR_ID,
   AQIRYS_POLARIS_WIRED_PRODUCT_ID,
+  AQIRYS_POLARIS_WIRELESS_ALT_PRODUCT_ID,
   AQIRYS_POLARIS_WIRELESS_PRODUCT_ID,
   REDRAGON_M719_PRO_COMMAND,
   REDRAGON_M719_PRO_COMMAND_REPORT_ID,
@@ -141,8 +142,8 @@ test("the lighting record at 0x00a0 round-trips the captured writes", () => {
 });
 
 test("the five mouse buttons sit where the capture wrote them", () => {
-  assert.deepEqual(AQIRYS_POLARIS_BUTTONS.map(({ offset }) => offset), [0x60, 0x64, 0x68, 0x6c, 0x70]);
-  const forward = AQIRYS_POLARIS_BUTTONS[4];
+  assert.deepEqual(AQIRYS_POLARIS_BUTTONS.map(({ offset }) => offset), [0x60, 0x64, 0x68, 0x70, 0x6c]);
+  const forward = AQIRYS_POLARIS_BUTTONS[3];
   assert.deepEqual([...LAUNCH_EEPROM.subarray(forward.offset, forward.offset + 4)], [0x01, 0x10, 0x00, 0x44]);
   assert.equal(redragonM719ProVerifyDataChecksum([0x01, 0x04, 0x00, 0x50]), true);
 });
@@ -213,13 +214,13 @@ class FakePolaris {
 }
 
 test("registry and request filters pick the Polaris cable and receiver", () => {
-  for (const productId of [AQIRYS_POLARIS_WIRELESS_PRODUCT_ID, AQIRYS_POLARIS_WIRED_PRODUCT_ID]) {
+  for (const productId of [AQIRYS_POLARIS_WIRELESS_PRODUCT_ID, AQIRYS_POLARIS_WIRELESS_ALT_PRODUCT_ID, AQIRYS_POLARIS_WIRED_PRODUCT_ID]) {
     const device = new FakePolaris(productId) as unknown as HIDDevice;
     const client = createSupportedClient(device);
     assert.ok(client instanceof RedragonM719ProHidClient);
     assert.equal(deviceBrand(client), "AQIRYS");
     assert.equal(client.displayName(), "AQIRYS Polaris");
-    assert.equal(client.isWireless(), productId === AQIRYS_POLARIS_WIRELESS_PRODUCT_ID);
+    assert.equal(client.isWireless(), productId !== AQIRYS_POLARIS_WIRED_PRODUCT_ID);
     assert.ok(REDRAGON_M719_PRO_HID_FILTERS.some((filter) => filter.productId === productId));
   }
 });
@@ -235,6 +236,8 @@ test("reads the Polaris start-up state and completes the handshake", async () =>
   assert.equal(status.pollingRateHz, 1000);
   assert.equal(status.dpiStages?.[0], 800);
   assert.equal(status.ui?.dpiStageEditor?.maxDpi, 16000);
+  // Cfg.ini ShowDpiEffect=0: the main zone only, no DPI-indicator zone.
+  assert.equal(status.lightingZones?.length, 1);
   // The 0x02 "driver online" notice only follows a handshake that verified.
   assert.ok(fake.commands.includes(REDRAGON_M719_PRO_COMMAND.tellDriverStatus));
 });

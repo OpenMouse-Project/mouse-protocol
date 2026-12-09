@@ -23,6 +23,17 @@ CompX OEM protocol of the Redragon M719RGB-PRO, M991 and M913, and is served by
   to 6000 DPI, read back `47 47 00 c7`: code `0x47` from the M913 table with
   **hiByte 0** (the M913 encoder would write 1 above 5000). The packets
   themselves were not captured.
+- **Writes over the receiver** (`25a7:fa0f`): with the vendor sequence (`0x03`
+  ready check, `0x07` write, `0x08` read-back) a test value was written to an
+  unused DPI stage (`0x0020`, 10000 -> 1200 -> restored) and to the lighting
+  record (`0x00a0`, off -> steady -> restored). The mouse echoed each write,
+  the read-back matched, and memory was byte-identical to a backup afterwards.
+- **Vendor tool files** (`Cfg.ini`, `text.xml` in its install folder):
+  `Sensor=0x3335`, `PSD=7,0,0,0` (the handshake key), `PID=0xFA0C`,
+  `PID2=0xFA0B,0xFA0F` (0xfa0b is an extra receiver id, untested), `DM=7`
+  stages, default stages 400/800/1600/3200/8000/10000/16000, `ShowMainEffect=1`,
+  `ShowDpiEffect=0`, `ShowLOD=1`. Lighting effects listed: Steady, Respiration,
+  Neon, Streaming, OFF.
 - **Tests**: `src/drivers/redragon/polaris.test.ts` replays bytes from those
   captures: packet checksums, the handshake, the start-up EEPROM image, the
   lighting writes and the Forward-button write.
@@ -59,15 +70,16 @@ CompX OEM protocol of the Redragon M719RGB-PRO, M991 and M913, and is served by
 - **DPI writes**: only the stored results are known (1000 and 6000 DPI above),
   not the packets. Changing the DPI stage with the button produces only an
   unsolicited `0x0a` event (`01 01 61`).
-- **Receiver writes**: reads over `25a7:fa0f` work; no write has been sent to it.
 - **Stage count**: `0x0002` holds the number of enabled stages (`01` in the
   cable capture, `03` on the owner's profile); the model's own maximum is not
   known, the client uses 5.
 - **Buttons**: slots 5-9 hold records of types `02`-`07` (`04 28 03 26`,
   `02 01 00 52`, `07 00 00 4e`, `03 02 00 50`, `05 00 00 50`). Only the five mouse
   buttons are mapped.
-- **Lighting**: the client offers the M719 effects (Static, Breathing, Neon, Off).
-  The software's own effect names are not recorded.
+- **Lighting**: the client offers Static, Breathing, Neon and Off (codes 2, 1, 0,
+  4), which are the tool's Steady, Respiration, Neon and OFF. Its fifth effect,
+  "Streaming", has never been captured (code probably 3) and is not offered.
+- **Stages**: the mouse takes 7 (`DM=7`); this client handles the M719 family's 5.
 - **Descriptor**: the collection holding input report `0x09` was not dumped. The
   client matches on report ids and usage pages, so it does not need it.
 

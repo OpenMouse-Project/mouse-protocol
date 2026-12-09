@@ -104,6 +104,8 @@ interface CompxModel {
   brand: MouseStatus["brand"];
   /** First byte of the handshake key when the OEM build differs from Redragon's 0x05. */
   handshakeKey?: number;
+  /** Cfg.ini ShowDpiEffect=0: no configurable DPI-indicator LED zone. */
+  mainLightingOnly?: boolean;
   wiredProductId: number;
   dpiMin: number;
   dpiMax: number;
@@ -160,6 +162,7 @@ const M913_MODEL: CompxModel = {
 const POLARIS_MODEL: CompxModel = {
   brand: "AQIRYS",
   handshakeKey: AQIRYS_POLARIS_HANDSHAKE_KEY,
+  mainLightingOnly: true,
   name: "AQIRYS Polaris",
   wiredProductId: AQIRYS_POLARIS_WIRED_PRODUCT_ID,
   dpiMin: AQIRYS_POLARIS_DPI_MIN,
@@ -745,7 +748,7 @@ export class RedragonM719ProHidClient {
         lighting: mainLighting,
          // M913 has no configurable DPI-indicator LED zone. Its indicator
          // colours are fixed by firmware, so do not expose the M719 control.
-         lightingZones: this.isM913() ? [mainLighting] : [mainLighting, dpiIndicatorLighting],
+         lightingZones: this.isM913() || this.model.mainLightingOnly ? [mainLighting] : [mainLighting, dpiIndicatorLighting],
         firmware: [],
       };
     });
@@ -887,7 +890,7 @@ export class RedragonM719ProHidClient {
     if (mode !== 0 && mode !== 1 && mode !== 2) {
       throw new RangeError(`${this.model.name} DPI indicator mode must be 0, 1, or 2.`);
     }
-    if (this.isM913()) throw new Error("M913 has no configurable DPI-indicator LED mode.");
+    if (this.isM913() || this.model.mainLightingOnly) throw new Error(`${this.model.name} has no configurable DPI-indicator LED mode.`);
     return await this.serialized(async () => {
       await this.requireReady();
       const activeStage = await this.readActiveStageIndex();

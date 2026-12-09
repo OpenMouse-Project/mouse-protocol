@@ -14,8 +14,14 @@
  * - the main lighting record at 0x00a0 uses the M719 effect codes (0 neon,
  *   1 breathing, 2 steady, 4 off).
  *
- * Not captured yet: any DPI write, the 2.4 GHz receiver, macros, the meaning
- * of the buttons in slots 5-9, and the model's own stage count.
+ * The vendor tool's Cfg.ini confirms the rest: `Sensor=0x3335` (PAW3335),
+ * `PSD=7,0,0,0` (the handshake key), `PID=0xFA0C`, `PID2=0xFA0B,0xFA0F`,
+ * `DM=7` stages, default stages 400/800/1600/3200/8000/10000/16000,
+ * `ShowMainEffect=1` and `ShowDpiEffect=0` (one lighting zone), `ShowLOD=1`.
+ * This client still handles 5 stages (shared constant of the M719 family).
+ *
+ * Not captured yet: macros, the meaning of the buttons in slots 5-9, and the
+ * lighting effect the vendor tool calls "Streaming" (code probably 3).
  */
 import {
   REDRAGON_M719_PRO_CHECKSUM_TARGET,
@@ -28,8 +34,11 @@ import {
 export const AQIRYS_POLARIS_VENDOR_ID = 0x25a7;
 export const AQIRYS_POLARIS_WIRELESS_PRODUCT_ID = 0xfa0f;
 export const AQIRYS_POLARIS_WIRED_PRODUCT_ID = 0xfa0c;
+/** Second receiver id the vendor tool lists (Cfg.ini `PID2=0xFA0B,0xFA0F`); not seen on hardware. */
+export const AQIRYS_POLARIS_WIRELESS_ALT_PRODUCT_ID = 0xfa0b;
 export const AQIRYS_POLARIS_PRODUCT_IDS: readonly number[] = [
   AQIRYS_POLARIS_WIRELESS_PRODUCT_ID,
+  AQIRYS_POLARIS_WIRELESS_ALT_PRODUCT_ID,
   AQIRYS_POLARIS_WIRED_PRODUCT_ID,
 ];
 /** First byte of the 0x01 handshake key; the Redragon builds of the tool use 0x05. */
@@ -57,6 +66,6 @@ export const AQIRYS_POLARIS_BUTTONS = [
   { label: "Left (1)", slot: 0, offset: 0x0060 },
   { label: "Right (2)", slot: 1, offset: 0x0064 },
   { label: "Wheel click (3)", slot: 2, offset: 0x0068 },
-  { label: "Back (4)", slot: 3, offset: 0x006c },
-  { label: "Forward (5)", slot: 4, offset: 0x0070 },
+  { label: "Forward (4)", slot: 4, offset: 0x0070 },
+  { label: "Back (5)", slot: 3, offset: 0x006c },
 ] as const;
