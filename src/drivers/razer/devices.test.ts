@@ -160,6 +160,12 @@ test("the wired DeathAdder V3 writes polling on the extended command", () => {
   }
 });
 
+test("the DeathAdder V2 Pro receiver writes polling on the legacy command", () => {
+  const wireless = RAZER_PRODUCTS.get(0x007d);
+  assert.equal(wireless?.highRatePolling, false);
+  assert.deepEqual(wireless?.pollingRates, RATES_1K);
+});
+
 test("the wireless Viper V3 Pro commits polling with selector 0x01", () => {
   // Issue #228: the extended write applied live but the rate reverted after the
   // mouse powered off. OpenRazer sends a second selector-`0x01` write on `0x1f`
