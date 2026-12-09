@@ -5,6 +5,7 @@ import { AttackSharkCompxHidClient } from "./compx-hid.ts";
 import { ScyroxHidClient } from "../scyrox/hid.ts";
 import { createSupportedClient, deviceBrand } from "../registry.ts";
 import { SCYROX_HANDSHAKE_KEY, scyroxEncodeHandshake } from "@openmouse/protocol/scyrox";
+import { lamzuAtlantisDecodeDpiStage3955, lamzuAtlantisEncodeDpiStage3955 } from "@openmouse/protocol/lamzu";
 
 function device(productId: number, productName: string, vendorId = 0x3554): HIDDevice {
   const collection = {
@@ -39,17 +40,20 @@ class HandshakeClient extends AttackSharkCompxHidClient {
 }
 
 test("Attack Shark CompX profile claims its exact wired name and generic receiver", () => {
-  const wired = device(0xf515, "RS3 Ultra");
+  const wiredRs3 = device(0xf515, "RS3 Ultra");
+  const wiredV2Air = device(0xf515, "V2 Air");
   const receiver = device(0xf517, "ATTACK SHARK Mouse");
 
-  assert.equal(AttackSharkCompxHidClient.isSupported(wired), true);
+  assert.equal(AttackSharkCompxHidClient.isSupported(wiredRs3), true);
+  assert.equal(AttackSharkCompxHidClient.isSupported(wiredV2Air), true);
   assert.equal(AttackSharkCompxHidClient.isSupported(receiver), true);
-  assert.equal(new AttackSharkCompxHidClient(wired).displayName(), "Attack Shark RS3 Ultra");
+  assert.equal(new AttackSharkCompxHidClient(wiredRs3).displayName(), "Attack Shark RS3 Ultra");
+  assert.equal(new AttackSharkCompxHidClient(wiredV2Air).displayName(), "Attack Shark V2 Air");
   assert.equal(new AttackSharkCompxHidClient(receiver).displayName(), "Attack Shark Mouse");
 });
 
 test("the registry routes Attack Shark CompX devices to an Attack Shark profile", () => {
-  for (const candidate of [device(0xf515, "RS3 Ultra"), device(0xf517, "ATTACK SHARK Mouse")]) {
+  for (const candidate of [device(0xf515, "RS3 Ultra"), device(0xf515, "V2 Air"), device(0xf517, "ATTACK SHARK Mouse")]) {
     const client = createSupportedClient(candidate);
     assert.ok(client instanceof AttackSharkCompxHidClient);
     assert.equal(deviceBrand(client), "Attack Shark");
@@ -140,5 +144,75 @@ test("Attack Shark keeps the V8S control implementation under its own identity",
   assert.equal(AttackSharkCompxHidClient.prototype.setButtonMapping, ScyroxHidClient.prototype.setButtonMapping);
   assert.equal(AttackSharkCompxHidClient.prototype.setDpiStageColor, ScyroxHidClient.prototype.setDpiStageColor);
   assert.equal(AttackSharkCompxHidClient.prototype.setProfile, ScyroxHidClient.prototype.setProfile);
+});
+
+test("the V2 Air wired profile uses its 60,000 DPI ceiling and dual 8K rates", async () => {
+  const client = new AttackSharkCompxHidClient(device(0xf515, "V2 Air"));
+  assert.equal(client.displayName(), "Attack Shark V2 Air");
+  assert.equal(client.maxDpi(), 60000);
+  assert.equal(client.getDpiOptions().at(-1), 60000);
+  assert.equal(client.getDpiOptions().includes(42002), true);
+  assert.equal(client.getDpiOptions().includes(42003), false);
+  assert.deepEqual(client.getSupportedPollingRates(), [125, 250, 500, 1000, 2000, 4000, 8000]);
+  await assert.rejects(client.setDpiStageValue(0, 42003), /2-DPI steps/);
+});
+
+test("the receiver handshake identifies the V2 Air and unlocks its 60,000 DPI profile", async () => {
+  const client = new HandshakeClient(
+    device(0xf517, "ATTACK SHARK Mouse"),
+    // Hardware-verified payload for V2 Air: CID 0x7c, MID 0x13, type 0x05.
+    Uint8Array.of(0x18, 0x00, 0xfa, 0x53, 0x7c, 0x13, 0x05, 0, 0, 0),
+  );
+
+  await client.identifyForTest();
+
+  assert.equal(client.displayName(), "Attack Shark V2 Air");
+  assert.equal(client.maxDpi(), 60000);
+  assert.equal(client.getDpiOptions().at(-1), 60000);
+  assert.equal(client.getDpiOptions().includes(42003), false);
+
+  await client.close();
+  assert.equal(client.displayName(), "Attack Shark Mouse");
+});
+
+test("the V2 Air uses flash address 225 for 20K FPS Scan Rate instead of Scyrox's address 8", async () => {
+  const wired = new AttackSharkCompxHidClient(device(0xf515, "V2 Air")) as unknown as {
+    turboModeAddress(): number | null;
+    supportsLongDistanceCommand(): boolean;
+    supportsSensorPerformanceMode(): boolean;
+    linksTurboToPerformanceMode(): boolean;
+    requiresPerformanceModeForTurbo(): boolean;
+  };
+  assert.equal(wired.turboModeAddress(), 225);
+  assert.equal(wired.supportsLongDistanceCommand(), true);
+  assert.equal(wired.supportsSensorPerformanceMode(), true);
+  assert.equal(wired.linksTurboToPerformanceMode(), false);
+  assert.equal(wired.requiresPerformanceModeForTurbo(), false);
+
+  const rs3 = new AttackSharkCompxHidClient(device(0xf515, "RS3 Ultra")) as unknown as {
+    turboModeAddress(): number | null;
+    supportsLongDistanceCommand(): boolean;
+    supportsSensorPerformanceMode(): boolean;
+    linksTurboToPerformanceMode(): boolean;
+    requiresPerformanceModeForTurbo(): boolean;
+  };
+  assert.equal(rs3.turboModeAddress(), 8);
+  assert.equal(rs3.supportsLongDistanceCommand(), false);
+  assert.equal(rs3.supportsSensorPerformanceMode(), false);
+  assert.equal(rs3.linksTurboToPerformanceMode(), true);
+  assert.equal(rs3.requiresPerformanceModeForTurbo(), true);
+});
+
+test("the V2 Air rejects manual Corded selection for sensor performance mode", async () => {
+  const client = new AttackSharkCompxHidClient(device(0xf515, "V2 Air"));
+  await assert.rejects(client.setSensorMode("Ultra"), /Corded mode is automatic/);
+});
+
+test("the V2 Air encodes and decodes independent X/Y DPI axes across 3955 bands", () => {
+  const record = Uint8Array.from(lamzuAtlantisEncodeDpiStage3955(1600, 48000));
+  assert.deepEqual(lamzuAtlantisDecodeDpiStage3955(record), { x: 1600, y: 48000 });
+
+  const high = Uint8Array.from(lamzuAtlantisEncodeDpiStage3955(50000, 60000));
+  assert.deepEqual(lamzuAtlantisDecodeDpiStage3955(high), { x: 50000, y: 60000 });
 });
 

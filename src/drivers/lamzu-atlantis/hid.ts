@@ -111,6 +111,7 @@ export class LamzuAtlantisHidClient {
   private handshakeModel: string | undefined;
   private midSettled = false;
   private nextMidQueryAt = 0;
+  private longRangeState: boolean | undefined;
   /** Exposed so a test can retry without waiting. */
   protected midRetryMs = IDENTIFY_RETRY_MS;
 
@@ -195,6 +196,38 @@ export class LamzuAtlantisHidClient {
    * and performance mode is written on its own; a subclass opts in only where
    * the vendor's own tool links the two.
    */
+  private async resolveSensorPerformanceState(
+    pollingRateHz: number,
+    wireless: boolean,
+  ): Promise<{ sensorMode: "Eco" | "High" | "Ultra"; sensorModeEditable: boolean } | null> {
+    if (!this.supportsSensorPerformanceMode()) return null;
+    const raw = (await this.readField(FLASH.highPerformance, 1))[0] ?? 0;
+    if (!wireless || pollingRateHz >= 2000) {
+      return { sensorMode: "Ultra", sensorModeEditable: false };
+    }
+    return { sensorMode: raw === 0 ? "Eco" : "High", sensorModeEditable: true };
+  }
+
+  /** Whether flash 185 holds the CompX LP/HP sensor mode enum. */
+  protected supportsSensorPerformanceMode(): boolean {
+    return false;
+  }
+
+  /** Whether this model supports CompX command 0x16 (Long Distance Mode). */
+  protected supportsLongDistanceCommand(): boolean {
+    return false;
+  }
+
+  /** Whether this model exposes separate X/Y DPI stage editing. */
+  protected supportsSeparateDpiAxes(): boolean {
+    return false;
+  }
+
+  /** Whether turbo mode requires performance mode to be enabled first. */
+  protected requiresPerformanceModeForTurbo(): boolean {
+    return true;
+  }
+
   protected linksTurboToPerformanceMode(): boolean {
     return false;
   }
@@ -445,17 +478,22 @@ export class LamzuAtlantisHidClient {
       const hyperMode = this.supports("supportsHyperMode")
         ? (await this.readField(FLASH.highPerformance, 1))[0] === 1
         : undefined;
+      const pollingRateHz = this.decodePollingRate(pollingRaw) ?? this.getSupportedPollingRates()[0] ?? 1000;
+      const wireless = this.isWireless();
+      const sensorState = await this.resolveSensorPerformanceState(pollingRateHz, wireless);
       const turboAddress = this.turboModeAddress();
       const turboMode = turboAddress === null
         ? undefined
         : (await this.readRaw(turboAddress, 1))[0] !== 0;
+      const longRangeMode = this.supportsLongDistanceCommand()
+        ? (this.longRangeState ?? false)
+        : undefined;
       const angleTuning = this.product()?.supportsAngleTuning === true
         ? await this.readAngleTuning()
         : undefined;
       const keys =await teevolutionReadKeyTable((address, length) => this.readRaw(address, length));
       const buttonMappings = teevolutionDecodeButtonMappings(keys, 0);
 
-      const wireless = this.isWireless();
       this.stagesY = stagesY;
       return this.lastStatus = {
         brand: this.deviceBrand(),
@@ -480,9 +518,10 @@ export class LamzuAtlantisHidClient {
         dpi: stages[stageIndex] ?? stages[0] ?? this.minimumDpi(),
         dpiY: stagesY[stageIndex] ?? stagesY[0] ?? this.minimumDpi(),
         dpiStages: stages,
+        ...(this.supportsSeparateDpiAxes() ? { dpiStagesY: stagesY } : {}),
         dpiStageColors: colors,
         activeDpiStage: stageIndex,
-        pollingRateHz: this.decodePollingRate(pollingRaw) ?? this.getSupportedPollingRates()[0] ?? 1000,
+        pollingRateHz,
         supportedPollingRates: this.getSupportedPollingRates(),
         // The profile byte is 0-based on the wire and 1-based in Lamzu's UI.
         activeProfile: activeProfile === null ? null : activeProfile + 1,
@@ -501,7 +540,9 @@ export class LamzuAtlantisHidClient {
         ...(rippleControl !== undefined ? { rippleControl } : {}),
         ...(performanceMode !== undefined ? { performanceMode } : {}),
         ...(hyperMode !== undefined ? { hyperMode } : {}),
+        ...(sensorState ?? {}),
         ...(turboMode !== undefined ? { turboMode } : {}),
+        ...(longRangeMode !== undefined ? { longRangeMode } : {}),
         ...(angleTuning !== undefined ? { angleTuning } : {}),
         buttonMappings,
         buttonOptions: TEEVOLUTION_SHARED_BUTTON_OPTIONS,
@@ -522,13 +563,18 @@ export class LamzuAtlantisHidClient {
       Math.max(stages.length - 1, 0),
     );
     const dpi = stages[stageIndex];
+    const pollingRateHz = this.decodePollingRate(pollingRaw) ?? previous.pollingRateHz;
+    const sensorState = pollingRateHz !== previous.pollingRateHz
+      ? await this.resolveSensorPerformanceState(pollingRateHz, this.isWireless())
+      : null;
     return this.lastStatus = {
       ...previous,
       name: this.displayName(),
       batteryPercent: battery.percent,
       batteryVoltageMv: battery.millivolts,
       batteryState: battery.charging ? "Charging" : "Discharging",
-      pollingRateHz: this.decodePollingRate(pollingRaw) ?? previous.pollingRateHz,
+      pollingRateHz,
+      ...(sensorState ?? {}),
       ...(dpi === undefined ? {} : {
         activeDpiStage: stageIndex,
         dpi,
@@ -548,7 +594,8 @@ export class LamzuAtlantisHidClient {
       if (confirmed !== pollingRateHz) {
         throw new Error(`The mouse kept ${confirmed ?? "an unknown rate"} instead of ${pollingRateHz} Hz.`);
       }
-      this.patch({ pollingRateHz: confirmed });
+      const sensorState = await this.resolveSensorPerformanceState(confirmed, this.isWireless());
+      this.patch({ pollingRateHz: confirmed, ...(sensorState ?? {}) });
       return confirmed;
     });
   }
@@ -646,6 +693,7 @@ export class LamzuAtlantisHidClient {
       }
       this.lastStatus = null;
       this.stagesY = [];
+      this.longRangeState = undefined;
       await this.exchange(CLEAR_SETTINGS, 0, [], { timeoutMs: RESTORE_TIMEOUT_MS, attempts: 1 });
     });
   }
@@ -707,6 +755,18 @@ export class LamzuAtlantisHidClient {
     return await this.setFlag(FLASH.rippleControl, enabled, "rippleControl", "ripple control");
   }
 
+  async setLongRangeMode(enabled: boolean): Promise<boolean> {
+    if (!this.supportsLongDistanceCommand()) {
+      throw new Error("This mouse does not expose a long-distance mode.");
+    }
+    return await this.transaction(async () => {
+      await this.request(0x16, 0, [enabled ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+      this.longRangeState = enabled;
+      this.patch({ longRangeMode: enabled });
+      return enabled;
+    });
+  }
+
   async setPerformanceMode(enabled: boolean): Promise<boolean> {
     if (!this.supports("supportsPerformanceMode")) throw new Error("This mouse does not expose performance mode.");
     const turboAddress = this.turboModeAddress();
@@ -731,6 +791,25 @@ export class LamzuAtlantisHidClient {
     return await this.setFlag(FLASH.highPerformance, enabled, "hyperMode", "high performance");
   }
 
+  async setSensorMode(mode: "Eco" | "High" | "Ultra"): Promise<"Eco" | "High" | "Ultra"> {
+    if (!this.supportsSensorPerformanceMode()) {
+      throw new Error("This mouse does not expose a sensor performance mode.");
+    }
+    if (mode === "Ultra") {
+      throw new Error("Corded mode is automatic at 2,000 Hz or higher and cannot be selected manually.");
+    }
+    return await this.transaction(async () => {
+      const target = mode === "Eco" ? 0 : 1;
+      const stored = await this.writeByte(FLASH.highPerformance, target);
+      const confirmed: "Eco" | "High" = stored === 0 ? "Eco" : "High";
+      if (stored !== target) {
+        throw new Error(`The mouse left sensor mode on ${confirmed === "Eco" ? "LP" : "HP"}.`);
+      }
+      this.patch({ sensorMode: confirmed });
+      return confirmed;
+    });
+  }
+
   /**
    * 20,000 FPS sensor scanning, shown as the shared "turbo mode" switch. It
    * only runs under performance mode. Where the two are linked, turning turbo
@@ -741,7 +820,11 @@ export class LamzuAtlantisHidClient {
     return await this.transaction(async () => {
       const address = this.turboModeAddress();
       if (address === null) throw new Error("This mouse does not expose a turbo frame-rate mode.");
-      if (enabled && (await this.readField(FLASH.performanceState, 1))[0] !== 1) {
+      if (
+        enabled
+        && this.requiresPerformanceModeForTurbo()
+        && (await this.readField(FLASH.performanceState, 1))[0] !== 1
+      ) {
         if (!this.linksTurboToPerformanceMode()) {
           throw new Error("20,000 FPS mode requires performance mode to be turned on first.");
         }
@@ -770,6 +853,43 @@ export class LamzuAtlantisHidClient {
 
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
     return await this.transaction(() => this.writeStage(stage, dpi));
+  }
+
+  protected async writeStageAxes(stage: number, dpiX: number, dpiY: number): Promise<{ x: number; y: number }> {
+    return await this.transaction(async () => {
+      const maxStages = this.maximumDpiStages();
+      if (!Number.isInteger(stage) || stage < 0 || stage >= maxStages) {
+        throw new Error(`This mouse has no DPI stage ${stage + 1}.`);
+      }
+      const minDpi = this.minimumDpi();
+      const maxDpi = this.maximumDpi();
+      const dpiStep = this.dpiStep();
+      for (const value of [dpiX, dpiY]) {
+        if (!Number.isInteger(value) || value < minDpi || value > maxDpi || (value - minDpi) % dpiStep !== 0) {
+          throw new Error(`DPI must be between ${minDpi} and ${maxDpi} in ${dpiStep}-DPI steps.`);
+        }
+      }
+      const address = this.dpiStageAddress(stage);
+      const record = this.isSensor3955()
+        ? lamzuAtlantisEncodeDpiStage3955(dpiX, dpiY)
+        : lamzuAtlantisEncodeDpiStage(dpiX);
+      await this.write(address, record);
+      const stored = this.decodeDpiStage(await this.readRaw(address, this.dpiStageStride()));
+      if (!stored || stored.x !== dpiX || stored.y !== dpiY) {
+        throw new Error(`The mouse stored ${stored ? `${stored.x}×${stored.y}` : "an invalid stage"} instead of ${dpiX}×${dpiY} DPI.`);
+      }
+      const stages = this.lastStatus?.dpiStages ? [...this.lastStatus.dpiStages] : undefined;
+      if (stages && stage < stages.length) stages[stage] = stored.x;
+      if (stage < this.stagesY.length) this.stagesY[stage] = stored.y;
+      const stagesY = this.lastStatus?.dpiStagesY ? [...this.lastStatus.dpiStagesY] : undefined;
+      if (stagesY && stage < stagesY.length) stagesY[stage] = stored.y;
+      this.patch({
+        ...(stages ? { dpiStages: stages } : {}),
+        ...(stagesY ? { dpiStagesY: stagesY } : {}),
+        ...(this.lastStatus?.activeDpiStage === stage ? { dpi: stored.x, dpiY: stored.y } : {}),
+      });
+      return stored;
+    });
   }
 
   private async writeStage(stage: number, dpi: number): Promise<number> {
@@ -843,6 +963,7 @@ export class LamzuAtlantisHidClient {
       // would describe a stage list that no longer exists.
       this.lastStatus = null;
       this.stagesY = [];
+      this.longRangeState = undefined;
       const confirmed = await this.writeByte(FLASH.dpiStageCount, count);
       if (confirmed !== count) {
         throw new Error(`The mouse kept ${confirmed} DPI stages instead of ${count}.`);
@@ -907,6 +1028,7 @@ export class LamzuAtlantisHidClient {
       // cannot leave the old profile's settings looking current.
       this.lastStatus = null;
       this.stagesY = [];
+      this.longRangeState = undefined;
       await this.request(WRITE_ACTIVE_PROFILE, 0, [profile - 1]);
       const confirmed = ((await this.request(COMMAND.getCurrentConfig))[0] ?? 0) + 1;
       if (confirmed !== profile) {
@@ -919,7 +1041,7 @@ export class LamzuAtlantisHidClient {
   private async setFlag(
     address: number,
     enabled: boolean,
-    field: "motionSync" | "angleSnapping" | "rippleControl" | "performanceMode" | "hyperMode",
+    field: "motionSync" | "angleSnapping" | "rippleControl" | "performanceMode" | "hyperMode" | "longRangeMode",
     label: string,
   ): Promise<boolean> {
     return await this.transaction(async () => {
