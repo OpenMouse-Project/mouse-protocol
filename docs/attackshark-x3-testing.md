@@ -79,8 +79,9 @@ identification source.
 
 ## Unknowns
 
-Wired identification in OpenMouse (the vendor app selects `fa61` by PID only;
-the library still needs a wired identification source), factory `0x3C` slots,
+Wired identification in OpenMouse (the vendor app selects `fa61` by PID only,
+but R1 wired also uses `fa61`; the library still needs a wired identification
+source / distinguishing evidence), factory `0x3C` slots,
 power byte 8 `0xFF` (the vendor emits profile byte `+0x95e` there; why the
 library hard-codes `0xFF` is unconfirmed), whether a commit is needed after a
 macro upload, LOD naming (Low = 1 mm, High = 2 mm), battery scale and

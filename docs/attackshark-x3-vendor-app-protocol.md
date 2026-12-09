@@ -22,10 +22,14 @@ interface, then calls `Set_VIDPID(0x1d57, 0xfa60)` on `hiddriver_1` and opens
 both again. Each instance records its own success flag; the trace establishes
 attempt order, not a retry only on failure, and whether both can be active at
 once was not resolved. Vendor selection is PID-only, with no
-model-identification message, so wired units are the `fa61` PID on the vendor
-side. That does **not** resolve wired identification in OpenMouse: the library
-still gates X3 on the receiver model id `0x4d`, which a wired unit cannot
-send (see "Model id question" in the testing notes).
+model-identification message, so the vendor app treats `fa61` as its wired
+path. `fa61` alone does not identify an X3 in OpenMouse: the driver records
+that R1 wired also enumerates as `fa61` (and X3/X6 share the `fa60` receiver),
+so no 1d57 PID names a model by itself. Wired X3 identification therefore
+stays unresolved — the library still gates X3 on the receiver model id
+`0x4d`, which a wired unit cannot send, and additional evidence (a wired
+model-identifying message/string) would be needed to distinguish models
+(see "Model id question" in the testing notes).
 
 The vendor opener (`hiddriver`) enumerates HID interfaces with SetupDi, opens
 each candidate, and fingerprints it by `HidD_GetAttributes` VID/PID plus a caps
@@ -164,8 +168,13 @@ the vendor app: `0→8` (125 Hz), `1→4` (250 Hz), `2→2` (500 Hz),
 20-byte-stride table (match dword type key, emit bytes at `tbl`, `tbl+4`,
 `tbl+8`; unmapped types emit `00 00 00`). Two special cases were traced:
 type `0x10` carries entry-specific bytes rather than a pure table translation,
-and macro-type slots emit `[0x00][slotIndex+1]`, referencing the cmd-`0x09`
-macro block for that slot. The table contents themselves were not traced, so
+and the traced macro special case emits `[0x00][slotIndex+1]`, referencing the
+cmd-`0x09` macro block for that slot. That traced emit specifies only two
+bytes: the third byte and the exact positions within the 3-byte entry were
+not established. For comparison, the library emits `[0x12, 0x00, slot]`
+(`x3MacroAction`, slot default 2); whether the vendor entry matches that
+framing or instead references the macro by button index needs a
+changing-apply capture. The table contents themselves were not traced, so
 the claim that the documented fixed slots (`0D`, `3C`, `0F`, `3C` — never
 remapped by the library UI) are vendor table entries the vendor app also
 writes through is **inferred**, not observed. Note both sides write all 18
@@ -233,9 +242,10 @@ Resolved or recorded here:
 2. Checksum byte order (big-endian) and summed ranges are recorded in
    [Framing and checksum](#framing-and-checksum) above (the codec already
    stores them big-endian).
-3. Vendor-side `fa61` selection is PID-only (see Identity). OpenMouse wired
+3. Vendor-side `fa61` selection is PID-only (see Identity), but `fa61` alone
+   also matches R1 wired and cannot name an X3. OpenMouse wired
    identification stays on the testing notes' Unknowns list: the library
-   still needs a wired identification source.
+   still needs a wired identification source / distinguishing evidence.
 
 Still to hardware-test:
 
@@ -245,7 +255,8 @@ Still to hardware-test:
    with 200 ms macro chunks, versus current single-send 500/15 ms pacing.
 5. Whether cmd `0x0c` must lead every burst (vendor: profile mode 1 only).
 6. Macro chunk byte 2 (`0x08` hard-coded in the codec versus vendor
-   `buttonIndex`), the wired final chunk transfer length, and delay-record
-   encoding (scale constants unresolved).
+   `buttonIndex`), the complete vendor macro entry in `0x08` (third byte /
+   positions versus library `[0x12, 0x00, slot]`), the wired final chunk
+   transfer length, and delay-record encoding (scale constants unresolved).
 7. Cmd `0x05` hard-coded bytes versus vendor profile fields, including
    power byte 8.
