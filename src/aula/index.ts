@@ -53,7 +53,7 @@ export function decodeSc380ProReply(reply: Uint8Array, command: number, argument
   throw new Error("Unexpected AULA SC380 Pro reply.");
 }
 
-export function decodeSc380ProSettings(block: Uint8Array) {
+export function decodeSc380ProSettings(block: Uint8Array, maxDpi = SC380_PRO_MAX_DPI) {
   if (block.length !== SC380_PRO_SETTINGS_LENGTH) throw new Error("Unexpected AULA SC380 Pro settings block.");
   const count = block[3]! & 0x0f;
   const active = (block[3]! >> 4) - 1;
@@ -68,22 +68,29 @@ export function decodeSc380ProSettings(block: Uint8Array) {
     (view.getUint16(start + 2 * stage, true) + 1) * SC380_PRO_DPI_STEP);
   const x = readStages(DPI_X_OFFSET);
   const y = readStages(DPI_Y_OFFSET);
-  if ([...x, ...y].some((dpi) => dpi > SC380_PRO_MAX_DPI)) {
+  if ([...x, ...y].some((dpi) => dpi > maxDpi)) {
     throw new Error("Unexpected AULA SC380 Pro DPI value.");
   }
   return { active, polling, x, y };
 }
 
-export function setSc380ProStageDpi(block: Uint8Array, stage: number, x: number, y: number): void {
-  const { x: stages } = decodeSc380ProSettings(block);
+export function setSc380ProStageDpi(
+  block: Uint8Array,
+  stage: number,
+  x: number,
+  y: number,
+  maxDpi = SC380_PRO_MAX_DPI,
+): void {
+  const { x: stages } = decodeSc380ProSettings(block, maxDpi);
   if (!Number.isInteger(stage) || stage < 0 || stage >= stages.length) {
     throw new Error("Invalid AULA SC380 Pro DPI stage.");
   }
   if ([x, y].some((dpi) => !Number.isInteger(dpi) || dpi < SC380_PRO_DPI_STEP
-      || dpi > SC380_PRO_MAX_DPI || dpi % SC380_PRO_DPI_STEP !== 0)) {
+      || dpi > maxDpi || dpi % SC380_PRO_DPI_STEP !== 0)) {
     throw new Error("Invalid AULA SC380 Pro DPI value.");
   }
   const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
   view.setUint16(DPI_X_OFFSET + 2 * stage, x / SC380_PRO_DPI_STEP - 1, true);
   view.setUint16(DPI_Y_OFFSET + 2 * stage, y / SC380_PRO_DPI_STEP - 1, true);
 }
+

@@ -136,10 +136,10 @@ export interface DeviceDriver {
 
 export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   { brand: "AULA", supports: (device) => AulaSc590ProHidClient.isSupported(device), create: (device) => new AulaSc590ProHidClient(device), score: () => 9 },
-  // The AULA SC380 Pro and the LEOBOG GM3 share 258a:0136/0138 and their
-  // report-9 collection; only the model signature tells them apart, so one
-  // client reads it and hands off to the right model (sinowealth-520/hid.ts).
-  { brand: "AULA / LEOBOG", supports: (device) => Sinowealth520HidClient.isSupported(device), create: (device) => new Sinowealth520HidClient(device), score: () => 9 },
+  // The AULA SC380 Pro, LEOBOG GM3 and Royal Kludge M30 share 258a:0136/0138
+  // and their report-9 collection; only the model signature tells them apart,
+  // so one client reads it and hands off to the right model (sinowealth-520/hid.ts).
+  { brand: "SinoWealth", supports: (device) => Sinowealth520HidClient.isSupported(device), create: (device) => new Sinowealth520HidClient(device), score: () => 9 },
   { brand: "Redgear", supports: (device) => RedgearX13HidClient.isSupported(device), create: (device) => new RedgearX13HidClient(device), score: () => 7 },
   { brand: "IPI", supports: (device) => BytechHidClient.isSupported(device), create: (device) => new BytechHidClient(device), score: () => 9 },
   {brand: "ASUS",supports: (device) => AsusHidClient.isSupported(device), create: (device) => new AsusHidClient(device), score: () => 10,},
@@ -362,6 +362,7 @@ export function deviceBrand(client: SupportedClient): string {
   if (client instanceof KmartHidClient) return client.deviceBrand();
   if (client instanceof AttackSharkHidClient) return client.deviceBrand();
   if (client instanceof AmketteXsHidClient) return client.deviceBrand();
+  if (client instanceof Sinowealth520HidClient) return client.deviceBrand();
   if (client instanceof RedragonM719ProHidClient) return client.deviceBrand();
   if (client instanceof KsnakeHidClient && isNoirM2NexDevice(client.device)) return "Noir Gear";
   return driverFor(client.device)?.brand ?? "Unknown";
