@@ -386,9 +386,29 @@ export class PulsarAresonHidClient extends PulsarHidClient {
         throw new Error("Keep Left Click on at least one button before assigning a macro to this one.");
       }
 
+      const previousBinding = Uint8Array.from(
+        buttonTable.subarray(
+          entry.index * TEEVOLUTION_KEY_RECORD_LENGTH,
+          (entry.index + 1) * TEEVOLUTION_KEY_RECORD_LENGTH,
+        ),
+      );
       const previousRegion = Uint8Array.from(await this.readFlash(base, REDRAGON_M913_MACRO_STRIDE));
-      const restorePrevious = async (originalError: unknown): Promise<never> => {
-        let restorationDetail = "";
+      const restorePrevious = async (originalError: unknown, restoreBinding: boolean): Promise<never> => {
+        const details: string[] = [];
+        if (restoreBinding) {
+          try {
+            await this.writeFlash(bindingAddress, previousBinding);
+            const restoredBinding = await this.readFlash(bindingAddress, previousBinding.length);
+            let bindingMismatch = restoredBinding.length !== previousBinding.length;
+            for (let i = 0; !bindingMismatch && i < previousBinding.length; i += 1) {
+              if (restoredBinding[i] !== previousBinding[i]) bindingMismatch = true;
+            }
+            if (bindingMismatch) details.push("Original button binding restoration readback did not match.");
+          } catch (restoreError) {
+            const detail = restoreError instanceof Error ? restoreError.message : String(restoreError);
+            details.push(`Original button binding restoration failed: ${detail}`);
+          }
+        }
         try {
           await this.writeFlash(base, previousRegion);
           const restored = await this.readFlash(base, previousRegion.length);
@@ -396,13 +416,13 @@ export class PulsarAresonHidClient extends PulsarHidClient {
           for (let i = 0; !mismatch && i < previousRegion.length; i += 1) {
             if (restored[i] !== previousRegion[i]) mismatch = true;
           }
-          if (mismatch) restorationDetail = " Original macro restoration readback did not match.";
+          if (mismatch) details.push("Original macro restoration readback did not match.");
         } catch (restoreError) {
           const detail = restoreError instanceof Error ? restoreError.message : String(restoreError);
-          restorationDetail = ` Original macro restoration failed: ${detail}`;
+          details.push(`Original macro restoration failed: ${detail}`);
         }
         const originalDetail = originalError instanceof Error ? originalError.message : String(originalError);
-        if (restorationDetail) throw new Error(`${originalDetail}${restorationDetail}`);
+        if (details.length > 0) throw new Error(`${originalDetail} ${details.join(" ")}`);
         throw originalError;
       };
 
@@ -415,7 +435,7 @@ export class PulsarAresonHidClient extends PulsarHidClient {
           }
         }
       } catch (error) {
-        await restorePrevious(error);
+        await restorePrevious(error, false);
       }
 
       try {
@@ -427,7 +447,7 @@ export class PulsarAresonHidClient extends PulsarHidClient {
           }
         }
       } catch (error) {
-        await restorePrevious(error);
+        await restorePrevious(error, true);
       }
     });
   }

@@ -444,6 +444,37 @@ test("reads, writes, verifies and clears Lamzu Atlantis OG onboard macros", asyn
   assert.equal((await client.getMacros())[4], null);
 });
 
+test("restores both binding and macro body when binding verification fails after commit", async () => {
+  const { device, flash } = aresonDevice(0xfa7c, LAMZU_ATLANTIS_RECEIVER_IDENTIFICATION);
+  const originalBinding = [...flash.slice(0x70, 0x74)]; // Forward: 01 10 00 44
+  const originalBody = [...flash.slice(0x0900, 0x0900 + 0x0180)];
+  const send = device.sendFeatureReport.bind(device);
+  let sawBindingWrite = false;
+  let failedReadbackOnce = false;
+  Object.defineProperty(device, "sendFeatureReport", {
+    value: async (reportId: number, data: Uint8Array) => {
+      const address = (data[2]! << 8) | data[3]!;
+      if (data[0] === 0x07 && address === 0x70) sawBindingWrite = true;
+      if (sawBindingWrite && !failedReadbackOnce && data[0] === 0x08 && address === 0x70) {
+        failedReadbackOnce = true;
+        throw new Error("Simulated binding readback failure");
+      }
+      await send(reportId, data);
+    },
+  });
+
+  const client = new PulsarAresonHidClient(device);
+  await assert.rejects(client.setMacro("Forward", {
+    name: "Broken",
+    repeat: "toggle",
+    events: [{ kind: "key", code: 0x04, press: true, delayMs: 0 }],
+  }), /Simulated binding readback failure/);
+
+  assert.equal(failedReadbackOnce, true);
+  assert.deepEqual([...flash.slice(0x70, 0x74)], originalBinding);
+  assert.deepEqual([...flash.slice(0x0900, 0x0900 + 0x0180)], originalBody);
+});
+
 test("rejects onboard macros on Pulsar X2 and Fallen Pantera Pro without writing flash", async () => {
   for (const id of [[0x01, ...new Array<number>(15).fill(0)], FALLEN_IDENTIFICATION]) {
     const { device, commands } = aresonDevice(0xfa7c, id);
