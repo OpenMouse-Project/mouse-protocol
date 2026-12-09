@@ -76,3 +76,15 @@ from" link: the Bluetooth device appearing marks the receiver idle, and any
 receiver report (movement, a DPI press, the `b5 67` link report sent on
 switching back) makes it current again. The DPI stage is forgotten on each
 switch, since presses made on the other pairing are not heard.
+
+## Bluetooth GATT (read-only survey)
+
+Device Information names the chip vendor as Beijing OnMicro Electronics
+(hardware `S201x/S202`, software `SVN13562_V121`, PnP ID `02 c2 32 21 66 01 00`:
+the PID 0x6621 matches OnMicro's OM6621). Battery Service reports the level
+(95% when read). The other services are a Nordic-style Secure DFU service
+(`FE59`, control point `8EC90001…`, packet `8EC90002…`): firmware update,
+never to be written; and a vendor service `2EB70001-C5F5-4F60-9FB8-838830DAEA50`
+whose one characteristic (`2EB70002…`) is read/notify only. So Bluetooth offers
+no settings channel. On the receiver, sending the mouse's own DPI event back
+(`b5 66 bc 2f 2c e0 40 01`) changed nothing (the receiver answered with `b5 67`).
