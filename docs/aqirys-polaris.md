@@ -71,8 +71,8 @@ CompX OEM protocol of the Redragon M719RGB-PRO, M991 and M913, and is served by
   not the packets. Changing the DPI stage with the button produces only an
   unsolicited `0x0a` event (`01 01 61`).
 - **Stage count**: `0x0002` holds the number of enabled stages (`01` in the
-  cable capture, `03` on the owner's profile); the model's own maximum is not
-  known, the client uses 5.
+  cable capture, `03` on the owner's profile); the mouse's maximum is 7
+  (`DM=7`), the client uses 5.
 - **Buttons**: slots 5-9 hold records of types `02`-`07` (`04 28 03 26`,
   `02 01 00 52`, `07 00 00 4e`, `03 02 00 50`, `05 00 00 50`). Only the five mouse
   buttons are mapped.
