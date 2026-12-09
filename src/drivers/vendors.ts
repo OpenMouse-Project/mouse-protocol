@@ -163,6 +163,13 @@ import {
 } from "@openmouse/protocol/ryunix";
 import { AMKETTE_XS_PRODUCT_IDS, AMKETTE_XS_USAGE } from "@openmouse/protocol/amkette";
 import {
+  AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID,
+  AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
+  AMKETTE_XS_FLOW_USAGE,
+  AMKETTE_XS_FLOW_USAGE_PAGE,
+  AMKETTE_XS_FLOW_VENDOR_ID,
+} from "../amkette/index.ts";
+import {
   RAPOO_CONFIG_USAGE,
   RAPOO_CONFIG_USAGE_PAGE,
   RAPOO_PRODUCT_IDS,
@@ -241,6 +248,8 @@ export const VENDOR_ID = {
   // Amkette's XS series shares the 0x04F3 OEM firmware and IDs with Ryunix; the
   // two drivers are kept apart by the configuration collection's usage.
   amkette: RYUNIX_VENDOR_ID,
+  // The first-generation XS Flow is a different chip with its own vendor id.
+  amketteXsFlow: AMKETTE_XS_FLOW_VENDOR_ID,
   rapoo: RAPOO_VENDOR_ID,
   motospeed: MOTOSPEED_VENDOR_ID,
   pulsar: 0x3710,
@@ -1084,6 +1093,13 @@ export const AMKETTE_XS_HID_FILTERS: HIDDeviceFilter[] = [...AMKETTE_XS_PRODUCT_
   usagePage: RYUNIX_USAGE_PAGE,
   usage: AMKETTE_XS_USAGE,
 }));
+/** Amkette XS Flow (first generation): the receiver's 0xFFB5 vendor collection, and the mouse over Bluetooth. */
+export const AMKETTE_XS_FLOW_HID_FILTERS: HIDDeviceFilter[] = [{
+  vendorId: AMKETTE_XS_FLOW_VENDOR_ID,
+  productId: AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
+  usagePage: AMKETTE_XS_FLOW_USAGE_PAGE,
+  usage: AMKETTE_XS_FLOW_USAGE,
+}, { vendorId: AMKETTE_XS_FLOW_VENDOR_ID, productId: AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID }];
 
 // Both the 2.4 GHz receiver and the mouse on its cable answer on the same
 // usage page and usage, so one filter per product id covers the family.
@@ -1300,6 +1316,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...ROCCAT_HID_FILTERS,
   ...RYUNIX_HID_FILTERS,
   ...AMKETTE_XS_HID_FILTERS,
+  ...AMKETTE_XS_FLOW_HID_FILTERS,
   ...RAPOO_HID_FILTERS,
   { vendorId: VENDOR_ID.coolermaster, usagePage: COOLERMASTER_USAGE_PAGE, usage: COOLERMASTER_USAGE },
   { vendorId: VENDOR_ID.ajazz, productId: AJAZZ_AK820_WIRED_PID, usagePage: 0xff00 },
