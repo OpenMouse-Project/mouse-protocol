@@ -3,6 +3,8 @@ export * from "./dpi.js";
 export * from "./friendly-name.js";
 export * from "./haptics.js";
 export * from "./hosts.js";
+export * from "./options.js";
+export * from "./persistent-remapping.js";
 export * from "./wheel.js";
 
 // HID++ reserves software ID 0 for device-originated notifications. Using a
