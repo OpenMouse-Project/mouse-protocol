@@ -22,6 +22,11 @@ export interface MouseUiHints {
    * Battery Service; a host with Bluetooth access can read it there.
    */
   bluetoothBattery?: boolean;
+  /**
+   * While this (Bluetooth) connection exists the mouse is in use over it, so
+   * the same mouse's receiver has no mouse behind it: show one device, not two.
+   */
+  supersedesReceiver?: boolean;
   /** When false, core settings grid stays hidden. Default true. */
   settingsReady?: boolean;
   /** The confirmed X11 firmware returned an editable button table. */
