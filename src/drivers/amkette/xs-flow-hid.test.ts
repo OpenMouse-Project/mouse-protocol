@@ -67,7 +67,8 @@ test("XS Flow DPI events decode to the five fixed stages; other reports do not",
 
 test("the XS Flow receiver is matched by id and vendor collection, and offered in the picker", () => {
   assert.equal(AmketteXsFlowHidClient.isSupported(fakeDevice().device), true);
-  assert.equal(AmketteXsFlowHidClient.isSupported(fakeDevice({ productId: 0x6621 }).device), false, "Bluetooth has no vendor channel");
+  assert.equal(AmketteXsFlowHidClient.isSupported(fakeDevice({ productId: 0x6621, collections: [collections()[0]!] }).device), true, "Bluetooth, pointer only");
+  assert.equal(AmketteXsFlowHidClient.isSupported(fakeDevice({ productId: 0x0067 }).device), false);
   assert.equal(AmketteXsFlowHidClient.isSupported(fakeDevice({ vendorId: 0x04f3 }).device), false);
   assert.equal(AmketteXsFlowHidClient.isSupported(fakeDevice({ collections: collections(0xff00) }).device), false);
   assert.equal(AmketteXsFlowHidClient.isSupported(fakeDevice({ collections: [collections()[0]!] }).device), false);
@@ -75,7 +76,10 @@ test("the XS Flow receiver is matched by id and vendor collection, and offered i
   const client = createSupportedClient(fakeDevice().device);
   assert.ok(client instanceof AmketteXsFlowHidClient);
   assert.equal(deviceBrand(client), "Amkette");
-  assert.deepEqual(AMKETTE_XS_FLOW_HID_FILTERS, [{ vendorId: 0x32c2, productId: 0x0066, usagePage: 0xffb5, usage: 0x01 }]);
+  assert.deepEqual(AMKETTE_XS_FLOW_HID_FILTERS, [
+    { vendorId: 0x32c2, productId: 0x0066, usagePage: 0xffb5, usage: 0x01 },
+    { vendorId: 0x32c2, productId: 0x6621 },
+  ]);
   for (const filter of AMKETTE_XS_FLOW_HID_FILTERS) assert.ok(SUPPORTED_HID_FILTERS.includes(filter));
 });
 
@@ -96,7 +100,9 @@ test("the XS Flow follows DPI presses from unknown, ignores wake reports, and ne
   assert.match(status.ui?.statusNote ?? "", /only when its DPI button is pressed/);
 
   transport.emit(WAKE);
-  assert.equal(changes, 0);
+  assert.equal(changes, 1, "hearing the receiver marks the mouse as paired to it");
+  transport.emit(WAKE);
+  assert.equal(changes, 1, "a repeat is no change");
   assert.equal("activeDpiStage" in (await client.readStatus()), false);
 
   // Five presses from the default 1600 DPI, as measured: 3, 4, 0, 1, 2.
@@ -108,7 +114,7 @@ test("the XS Flow follows DPI presses from unknown, ignores wake reports, and ne
     seen.push([status.activeDpiStage, status.dpi]);
   }
   assert.deepEqual(seen, [[3, 2400], [4, 3200], [0, 400], [1, 800], [2, 1600]]);
-  assert.equal(changes, 5);
+  assert.equal(changes, 6);
   assert.match(status.ui?.statusNote ?? "", /follows the mouse's DPI button/);
 
   for (const setter of ["setDpi", "setActiveDpiStage", "setDpiStageValue", "setPollingRate", "setLiftOffDistance"]) {
@@ -119,4 +125,38 @@ test("the XS Flow follows DPI presses from unknown, ignores wake reports, and ne
   await client.close();
   assert.equal(transport.listenerAttached(), false);
   assert.equal(transport.device.opened, false);
+});
+
+test("pairing moves between the receiver and Bluetooth, and each side says so", async () => {
+  const receiver = fakeDevice();
+  const bluetooth = fakeDevice({ productId: 0x6621, productName: "AMK XS Flow1", collections: [collections()[0]!] });
+  const onReceiver = new AmketteXsFlowHidClient(receiver.device);
+  let changes = 0;
+  await onReceiver.startNotifications(() => { changes += 1; });
+  receiver.emit(DPI_PRESS(4));
+  assert.equal((await onReceiver.readStatus()).activeDpiStage, 4);
+
+  // The pairing button moves the mouse to Bluetooth: its HID device appears.
+  const onBluetooth = new AmketteXsFlowHidClient(bluetooth.device);
+  const overBluetooth = await onBluetooth.readStatus();
+  assert.equal(overBluetooth.connectionDetail, "Bluetooth");
+  assert.equal("activeDpiStage" in overBluetooth, false, "no DPI events over Bluetooth");
+  assert.match(overBluetooth.ui?.statusNote ?? "", /Over Bluetooth/);
+  const idle = await onReceiver.readStatus();
+  assert.equal(idle.connectionDetail, "2.4 GHz receiver (idle)");
+  assert.equal("activeDpiStage" in idle, false, "a stage from before the switch is not shown as current");
+  assert.match(idle.ui?.statusNote ?? "", /paired over Bluetooth/);
+
+  // Back to the receiver: it sends its link report.
+  const before = changes;
+  receiver.emit(WAKE);
+  assert.equal(changes, before + 1);
+  const back = await onReceiver.readStatus();
+  assert.equal(back.connectionDetail, "2.4 GHz receiver");
+  assert.equal("activeDpiStage" in back, false, "presses made over Bluetooth were not heard, so the stage is unknown again");
+  receiver.emit(DPI_PRESS(1));
+  assert.equal((await onReceiver.readStatus()).activeDpiStage, 1);
+  assert.deepEqual([receiver.sent, bluetooth.sent], [[], []], "nothing is sent either way");
+  await onReceiver.close();
+  await onBluetooth.close();
 });

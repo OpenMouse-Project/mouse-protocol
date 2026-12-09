@@ -1,5 +1,6 @@
 import type { MouseStatus } from "../mouse-types.ts";
 import {
+  AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID,
   AMKETTE_XS_FLOW_DPI_STAGES,
   AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
   AMKETTE_XS_FLOW_REPORT_ID,
@@ -17,11 +18,24 @@ function hasVendorCollection(collections: readonly HIDCollectionInfo[]): boolean
     || hasVendorCollection(collection.children));
 }
 
+type Link = "receiver" | "bluetooth";
+
 /**
- * Amkette XS Flow (first generation) through its 2.4 GHz receiver. Listen-only:
- * the command protocol is unknown, so nothing is ever sent to the device and the
- * client has no setters. It follows the DPI stage the mouse announces when its
- * DPI button is pressed; until then the stage is unknown.
+ * Which way the mouse is paired right now, shared by the receiver's client and
+ * the Bluetooth one: it is one mouse, and its pairing button moves it between
+ * them. Neither side says when the mouse leaves (the receiver stays plugged in
+ * and sends nothing), so the last side heard from wins: the Bluetooth device
+ * existing at all, or any report from the receiver (moving, a DPI press, the
+ * link report sent when the mouse switches back).
+ */
+let activeLink: Link | null = null;
+
+/**
+ * Amkette XS Flow (first generation), through its 2.4 GHz receiver or over
+ * Bluetooth. Listen-only: the command protocol is unknown, so nothing is ever
+ * sent to the device and the client has no setters. Through the receiver it
+ * follows the DPI stage the mouse announces when its DPI button is pressed;
+ * until then, and always over Bluetooth, the stage is unknown.
  */
 export class AmketteXsFlowHidClient {
   private stage: number | null = null;
@@ -31,17 +45,27 @@ export class AmketteXsFlowHidClient {
   public constructor(public readonly device: HIDDevice) {}
 
   public static isSupported(device: HIDDevice): boolean {
-    return device.vendorId === AMKETTE_XS_FLOW_VENDOR_ID
-      && device.productId === AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID
-      && hasVendorCollection(device.collections);
+    if (device.vendorId !== AMKETTE_XS_FLOW_VENDOR_ID) return false;
+    if (device.productId === AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID) return true;
+    return device.productId === AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID && hasVendorCollection(device.collections);
+  }
+
+  private get link(): Link {
+    return this.device.productId === AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID ? "bluetooth" : "receiver";
   }
 
   private readonly onInputReport = (event: HIDInputReportEvent): void => {
     const body = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
     const stage = amketteXsFlowDpiStage(event.reportId, body);
-    if (stage === null) return;
-    this.stage = stage;
-    this.onChange?.();
+    let changed = activeLink !== this.link;
+    // DPI presses made on the other pairing were not heard, so the stage is unknown again.
+    if (changed && activeLink !== null) this.stage = null;
+    activeLink = this.link;
+    if (stage !== null && stage !== this.stage) {
+      this.stage = stage;
+      changed = true;
+    }
+    if (changed) this.onChange?.();
   };
 
   public async open(): Promise<void> {
@@ -49,6 +73,8 @@ export class AmketteXsFlowHidClient {
       throw new Error("The Amkette XS Flow receiver's vendor collection is unavailable.");
     }
     if (!this.device.opened) await this.device.open();
+    // A Bluetooth HID device only exists while the mouse is paired that way.
+    if (this.link === "bluetooth") activeLink = "bluetooth";
     if (!this.listening) {
       this.device.addEventListener("inputreport", this.onInputReport);
       this.listening = true;
@@ -64,7 +90,7 @@ export class AmketteXsFlowHidClient {
     if (this.device.opened) await this.device.close();
   }
 
-  /** The mouse reports only DPI-button presses, so this never polls. */
+  /** Calls `onChange` on a DPI press or a pairing change; never polls. */
   public async startNotifications(onChange?: () => void): Promise<boolean> {
     await this.open();
     this.onChange = onChange ?? null;
@@ -81,7 +107,16 @@ export class AmketteXsFlowHidClient {
 
   public async readStatus(): Promise<MouseStatus> {
     await this.open();
-    const stage = this.stage;
+    const bluetooth = this.link === "bluetooth";
+    const idle = !bluetooth && activeLink === "bluetooth";
+    const stage = bluetooth || idle ? null : this.stage;
+    const statusNote = idle
+      ? "The mouse is paired over Bluetooth right now; this receiver is idle until you switch the mouse back to it."
+      : bluetooth
+        ? "Read-only. Over Bluetooth the mouse does not report its DPI stage; settings cannot be changed from here."
+        : stage === null
+          ? "Read-only. The mouse reports its DPI stage only when its DPI button is pressed; settings cannot be changed from here."
+          : "Read-only. DPI follows the mouse's DPI button; settings cannot be changed from here.";
     return {
       brand: "Amkette",
       name: "XS Flow",
@@ -95,9 +130,7 @@ export class AmketteXsFlowHidClient {
         hideSleepCard: true,
         hideSingleDpi: true,
         defaultDisplayName: "XS Flow",
-        statusNote: stage === null
-          ? "Read-only. The mouse reports its DPI stage only when its DPI button is pressed; settings cannot be changed from here."
-          : "Read-only. DPI follows the mouse's DPI button; settings cannot be changed from here.",
+        statusNote,
       },
       batteryPercent: null,
       batteryState: "Unknown",
@@ -108,7 +141,7 @@ export class AmketteXsFlowHidClient {
       activeProfile: null,
       liftOffDistance: null,
       connectionType: "Wireless",
-      connectionDetail: "2.4 GHz receiver",
+      connectionDetail: bluetooth ? "Bluetooth" : idle ? "2.4 GHz receiver (idle)" : "2.4 GHz receiver",
       firmware: [],
     };
   }

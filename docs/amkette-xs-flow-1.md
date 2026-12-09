@@ -66,3 +66,13 @@ No battery, polling rate or settings data was ever seen.
 - The command protocol behind the 7-byte output report `0xB5`. Nothing has been
   sent to it, and nothing should be until a capture of a vendor tool exists.
 - Whether other units report the same constant bytes.
+
+## Pairing
+
+The driver also claims the Bluetooth device (`0x6621`) so the mouse shows up
+when paired that way; it reports no DPI there. The receiver never says when the
+mouse leaves it, so the receiver and Bluetooth clients share one "last heard
+from" link: the Bluetooth device appearing marks the receiver idle, and any
+receiver report (movement, a DPI press, the `b5 67` link report sent on
+switching back) makes it current again. The DPI stage is forgotten on each
+switch, since presses made on the other pairing are not heard.

@@ -163,6 +163,7 @@ import {
 } from "@openmouse/protocol/ryunix";
 import { AMKETTE_XS_PRODUCT_IDS, AMKETTE_XS_USAGE } from "@openmouse/protocol/amkette";
 import {
+  AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID,
   AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
   AMKETTE_XS_FLOW_USAGE,
   AMKETTE_XS_FLOW_USAGE_PAGE,
@@ -1088,13 +1089,13 @@ export const AMKETTE_XS_HID_FILTERS: HIDDeviceFilter[] = [...AMKETTE_XS_PRODUCT_
   usagePage: RYUNIX_USAGE_PAGE,
   usage: AMKETTE_XS_USAGE,
 }));
-/** Amkette XS Flow (first generation) receiver: its 0xFFB5 vendor collection only. Bluetooth has none. */
+/** Amkette XS Flow (first generation): the receiver's 0xFFB5 vendor collection, and the mouse over Bluetooth. */
 export const AMKETTE_XS_FLOW_HID_FILTERS: HIDDeviceFilter[] = [{
   vendorId: AMKETTE_XS_FLOW_VENDOR_ID,
   productId: AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
   usagePage: AMKETTE_XS_FLOW_USAGE_PAGE,
   usage: AMKETTE_XS_FLOW_USAGE,
-}];
+}, { vendorId: AMKETTE_XS_FLOW_VENDOR_ID, productId: AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID }];
 
 // Both the 2.4 GHz receiver and the mouse on its cable answer on the same
 // usage page and usage, so one filter per product id covers the family.

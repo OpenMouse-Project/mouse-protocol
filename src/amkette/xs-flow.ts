@@ -6,8 +6,10 @@
  */
 
 export const AMKETTE_XS_FLOW_VENDOR_ID = 0x32c2;
-/** The 2.4 GHz receiver ("2.4G Wireless"). Bluetooth LE (0x6621) has no vendor collection. */
+/** The 2.4 GHz receiver ("2.4G Wireless"). */
 export const AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID = 0x0066;
+/** The mouse itself over Bluetooth LE: pointer only, no vendor collection, so no DPI events. */
+export const AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID = 0x6621;
 export const AMKETTE_XS_FLOW_USAGE_PAGE = 0xffb5;
 export const AMKETTE_XS_FLOW_USAGE = 0x01;
 /** 7-byte input (and output) report on the vendor collection. */
