@@ -507,6 +507,11 @@ export class RazerHidClient {
    * `RAZER_BUTTON_TRANSACTION_ID`.
    */
   async setButtonMapping(control: RazerButtonControl, mapping: RazerButtonMapping): Promise<RazerButtonMapping> {
+    // Only the controls `readButtonMappings` reads: another model's control
+    // name (a replayed profile, say) must not reach this mouse's wire.
+    if (!RAZER_BUTTON_CONTROLS.includes(control)) {
+      throw new Error(`The ${this.displayName()} has no ${RAZER_BUTTON_CONTROL_LABEL[control] ?? String(control)} control.`);
+    }
     await this.request(razerSetButtonMappingCommand(control, mapping));
     const reply = await this.request(razerReadButtonMappingCommand(control));
     const confirmed = razerDecodeButtonMapping(reply);
@@ -1135,7 +1140,7 @@ export class RazerHidClient {
     return started;
   }
 
-  private async request(command: RazerCommand, transactionId?: number): Promise<Uint8Array> {
+  protected async request(command: RazerCommand, transactionId?: number): Promise<Uint8Array> {
     const run = this.queue.then(
       () => this.exchange(command, transactionId),
       () => this.exchange(command, transactionId),

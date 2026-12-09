@@ -112,7 +112,9 @@ export const RAZER_READ = {
    * several controls back to back and always getting that control's own data.
    * `layer` is not honored the same way: requesting Hypershift (`0x01`) for a
    * control whose Standard mapping was just read back returned the Standard
-   * value again. Only Standard-layer reads are trusted.
+   * value again. Only Standard-layer reads are trusted on the Viper models.
+   * The Naga V2 HyperSpeed is the exception: it answers the requested layer,
+   * though the layer byte its reply echoes is whichever layer was last written.
    */
   buttonMapping: { commandClass: 0x02, commandId: 0x8c, dataSize: 0x0a },
 } as const satisfies Record<string, RazerCommand>;
@@ -138,8 +140,10 @@ export const RAZER_WRITE = {
   lowPowerThreshold: { commandClass: 0x07, commandId: 0x01, dataSize: 0x02 },
   /**
    * Silently rejects `RAZER_TRANSACTION_ID` — see `RAZER_BUTTON_TRANSACTION_ID`.
-   * `razerSetButtonMappingCommand` and `razerSetToggleControlCommand` are the
-   * only places that should build this.
+   * `razerSetButtonMappingCommand`, `razerSetKeyboardMappingCommand`,
+   * `razerSetToggleControlCommand` and `razerSetNagaButtonCommand` are the only
+   * places that should build this. The Naga V2 HyperSpeed honours it on `0x1f`
+   * too, but takes this id as well, so the pin stays.
    *
    * **Stored in device memory, not volatile.** Confirmed on a Viper V3 Pro
    * (`0x00c1`): Mouse Button 4 was disabled, the host application closed, the
@@ -883,8 +887,31 @@ export function decodeExtendedPollingRate(args: Uint8Array): number {
  * and Hypershift remain unshipped: Scroll Click's index is known but this
  * driver's own write to it has only been physically checked against the wrong
  * action, and Hypershift's read does not honour a requested layer at all.
+ *
+ * The union is shared by every model's control set, so which names a client
+ * accepts is per model: `RAZER_BUTTON_CONTROLS` on the shared client,
+ * `VIPER_MINI_BUTTON_CONTROLS` and `NAGA_V2_HYPERSPEED_BUTTON_CONTROLS` on
+ * theirs. Each client refuses a name outside its own list.
  */
-export type RazerButtonControl = "leftClick" | "scrollClick" | "rightClick" | "mouse4" | "mouse5" | "dpiButton";
+export type RazerButtonControl =
+  | "leftClick"
+  | "scrollClick"
+  | "rightClick"
+  | "mouse4"
+  | "mouse5"
+  | "dpiButton"
+  | RazerNagaButtonControl;
+
+/** The Naga V2 HyperSpeed's controls beyond the shared ones — see `NAGA_V2_HYPERSPEED_BUTTON_CONTROLS`. */
+export type RazerNagaButtonControl =
+  | "wheelUp"
+  | "wheelDown"
+  | "tiltLeft"
+  | "tiltRight"
+  | "topButton1"
+  | "topButton2"
+  | "side1" | "side2" | "side3" | "side4" | "side5" | "side6"
+  | "side7" | "side8" | "side9" | "side10" | "side11" | "side12";
 
 /** Layer argument of the class `0x02` commands: 0 is Standard, 1 is Hypershift. */
 export const RAZER_STANDARD_LAYER = 0x00;
@@ -913,7 +940,11 @@ export const VIPER_MINI_BUTTON_CONTROLS: readonly RazerButtonControl[] = [
 
 /** The index a control occupies in the class `0x02` commands and the table. */
 export function razerButtonControlIndex(control: RazerButtonControl): number {
-  return RAZER_BUTTON_CONTROL_INDEX[control];
+  // A name from outside the union (a saved profile from another model, say)
+  // would otherwise encode as control byte 0x00 and still go out on the wire.
+  const index = RAZER_BUTTON_CONTROL_INDEX[control];
+  if (index === undefined) throw new RazerProtocolError(`"${String(control)}" is not a button control.`);
+  return index;
 }
 
 const RAZER_BUTTON_CONTROL_INDEX: Record<RazerButtonControl, number> = {
@@ -923,11 +954,33 @@ const RAZER_BUTTON_CONTROL_INDEX: Record<RazerButtonControl, number> = {
   mouse4: 0x04,
   mouse5: 0x05,
   dpiButton: 0x60,
+  wheelUp: 0x09,
+  wheelDown: 0x0a,
+  topButton1: 0x0b,
+  topButton2: 0x0c,
+  tiltLeft: 0x34,
+  tiltRight: 0x35,
+  side1: 0x40,
+  side2: 0x41,
+  side3: 0x42,
+  side4: 0x43,
+  side5: 0x44,
+  side6: 0x45,
+  side7: 0x46,
+  side8: 0x47,
+  side9: 0x48,
+  side10: 0x49,
+  side11: 0x4a,
+  side12: 0x4b,
 };
 
 /** Every mapping the panel can offer: each control's own action, plus Disabled. */
 export const RAZER_BUTTON_MAPPINGS = ["Left Click", "Right Click", "Mouse Button 4", "Mouse Button 5", "Disabled"] as const;
-export type RazerButtonMapping = (typeof RAZER_BUTTON_MAPPINGS)[number] | "Middle Click" | "Hypershift";
+export type RazerButtonMapping =
+  | (typeof RAZER_BUTTON_MAPPINGS)[number]
+  | "Middle Click"
+  | "Hypershift"
+  | RazerNagaButtonMapping;
 
 /**
  * The Viper Mini's option list. Two entries are here and nowhere else:
@@ -960,6 +1013,24 @@ export const RAZER_BUTTON_CONTROL_LABEL: Record<RazerButtonControl, string> = {
   mouse4: "Mouse Button 4",
   mouse5: "Mouse Button 5",
   dpiButton: "DPI Button",
+  wheelUp: "Wheel Up",
+  wheelDown: "Wheel Down",
+  tiltLeft: "Wheel Tilt Left",
+  tiltRight: "Wheel Tilt Right",
+  topButton1: "Top Button 1",
+  topButton2: "Top Button 2",
+  side1: "Side Button 1",
+  side2: "Side Button 2",
+  side3: "Side Button 3",
+  side4: "Side Button 4",
+  side5: "Side Button 5",
+  side6: "Side Button 6",
+  side7: "Side Button 7",
+  side8: "Side Button 8",
+  side9: "Side Button 9",
+  side10: "Side Button 10",
+  side11: "Side Button 11",
+  side12: "Side Button 12",
 };
 
 /**
@@ -1077,9 +1148,12 @@ export function razerDecodeKeymapTable(
   return seen >= 2 && table.size > 0 ? table : null;
 }
 
-/** Only the Standard layer is trusted for reads — see `RAZER_READ.buttonMapping`. */
+/**
+ * Only the Standard layer is trusted for reads on the Viper — see
+ * `RAZER_READ.buttonMapping`. The Naga V2 HyperSpeed honours the layer.
+ */
 export function razerReadButtonMappingCommand(control: RazerButtonControl, layer: number = RAZER_STANDARD_LAYER): RazerCommand {
-  return { ...RAZER_READ.buttonMapping, args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], layer] };
+  return { ...RAZER_READ.buttonMapping, args: [0x01, razerButtonControlIndex(control), layer] };
 }
 
 /**
@@ -1104,7 +1178,7 @@ export function razerSetButtonMappingCommand(
   const [type, len, value] = razerEncodeButtonMapping(mapping);
   return {
     ...RAZER_WRITE.buttonMapping,
-    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], layer, type, len, value, 0x00, 0x00, 0x00, 0x00],
+    args: [0x01, razerButtonControlIndex(control), layer, type, len, value, 0x00, 0x00, 0x00, 0x00],
   };
 }
 
@@ -1207,9 +1281,18 @@ export function razerSetKeyboardMappingCommand(
       `${RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]} is fixed on the Standard layer and cannot be reassigned or disabled.`,
     );
   }
+  // One byte each on the wire: a larger usage would be truncated into a
+  // different key, and modifiers beyond the four left-hand bits have never been
+  // written by this driver.
+  if (!Number.isInteger(key.usage) || key.usage < 0x01 || key.usage > 0xff) {
+    throw new RazerProtocolError(`Key usage ${key.usage} is not a single HID keyboard usage.`);
+  }
+  if (!Number.isInteger(key.mods) || key.mods < 0 || key.mods > 0x0f) {
+    throw new RazerProtocolError(`Modifier mask ${key.mods} is outside Ctrl, Shift, Alt and Meta.`);
+  }
   return {
     ...RAZER_WRITE.buttonMapping,
-    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], layer, 0x02, 0x02, key.mods, key.usage, 0x00, 0x00, 0x00],
+    args: [0x01, razerButtonControlIndex(control), layer, 0x02, 0x02, key.mods, key.usage, 0x00, 0x00, 0x00],
   };
 }
 
@@ -1243,6 +1326,200 @@ export function razerDecodeKeyboardMapping(args: Uint8Array): RazerKeyAction | n
   // The reply echoes the three request args, so the action starts at index 3:
   // type, length, modifier, usage.
   return { mods: args[5] ?? 0, usage: args[6] ?? 0 };
+}
+
+/**
+ * The Naga V2 HyperSpeed's (`0x00b4`) whole button set, in the order the panel
+ * shows it. Ids come from issue #263's notes (after Sidearm's MIT-licensed
+ * Naga catalog), and every one was read on both layers on firmware 1.1 over
+ * the stock receiver. Writes were pressed, not just read back: side buttons 1,
+ * 7–10 and 12, top button 1, wheel tilt left and wheel down each produced the
+ * written action, and every change survived a power cycle.
+ *
+ * No `mouse4`/`mouse5` here: this mouse has no dedicated back/forward
+ * controls, it maps those actions onto side buttons instead.
+ */
+export const NAGA_V2_HYPERSPEED_BUTTON_CONTROLS: readonly RazerButtonControl[] = [
+  "leftClick",
+  "scrollClick",
+  "rightClick",
+  "wheelUp",
+  "wheelDown",
+  "tiltLeft",
+  "tiltRight",
+  "topButton1",
+  "topButton2",
+  "side1",
+  "side2",
+  "side3",
+  "side4",
+  "side5",
+  "side6",
+  "side7",
+  "side8",
+  "side9",
+  "side10",
+  "side11",
+  "side12",
+];
+
+export type RazerNagaButtonMapping =
+  | "Scroll Up"
+  | "Scroll Down"
+  | "Tilt Left"
+  | "Tilt Right"
+  | "Volume Up"
+  | "Volume Down"
+  | "Mute"
+  | "Play/Pause"
+  | "Next Track"
+  | "Previous Track"
+  | "DPI Up"
+  | "DPI Down"
+  | "DPI Up Wrap";
+
+/**
+ * Every action the Naga panel offers, with the bytes it writes from the action
+ * type on. Each one is either a write that was pressed on hardware or a record
+ * the mouse itself held from Synapse and played in use:
+ *
+ * - `01 01 <index>` mouse buttons. Middle Click and Scroll Down were each
+ *   written to a side button, which then middle-clicked and scrolled down;
+ *   Back/Forward and Scroll Up are the factory records of side buttons and the
+ *   wheel.
+ * - `0e 01 <68|69> 00 14` wheel tilt. Captured verbatim from the tilt controls
+ *   and written back verbatim; Tilt Left written to a side button scrolled
+ *   sideways, repeating while held. Nothing else about this type is known, so
+ *   it is matched and written as an opaque record.
+ * - `0a 02 00 <usage>` HID consumer usages. Mute was written to a side button
+ *   and muted the host; the rest are the records Synapse left on the top and
+ *   side buttons.
+ * - `06 01 <op>` DPI steps, the same operation ids `razerDecodeDpiAction`
+ *   reads. DPI Up was written to a side button and moved the active stage up
+ *   one; DPI Down and DPI Up Wrap are Synapse's records.
+ * - `0c 01 01` Hypershift. Written to a side button: holding it switched another
+ *   button to its Hypershift-layer key, and releasing it switched back.
+ * - `00 00` Disabled. Written to a side button, which then sent nothing.
+ */
+const NAGA_ACTIONS: ReadonlyArray<readonly [RazerButtonMapping, readonly number[]]> = [
+  ["Left Click", [0x01, 0x01, 0x01]],
+  ["Right Click", [0x01, 0x01, 0x02]],
+  ["Middle Click", [0x01, 0x01, 0x03]],
+  ["Mouse Button 4", [0x01, 0x01, 0x04]],
+  ["Mouse Button 5", [0x01, 0x01, 0x05]],
+  ["Scroll Up", [0x01, 0x01, 0x09]],
+  ["Scroll Down", [0x01, 0x01, 0x0a]],
+  ["Tilt Left", [0x0e, 0x01, 0x68, 0x00, 0x14]],
+  ["Tilt Right", [0x0e, 0x01, 0x69, 0x00, 0x14]],
+  ["Volume Up", [0x0a, 0x02, 0x00, 0xe9]],
+  ["Volume Down", [0x0a, 0x02, 0x00, 0xea]],
+  ["Mute", [0x0a, 0x02, 0x00, 0xe2]],
+  ["Play/Pause", [0x0a, 0x02, 0x00, 0xcd]],
+  ["Next Track", [0x0a, 0x02, 0x00, 0xb5]],
+  ["Previous Track", [0x0a, 0x02, 0x00, 0xb6]],
+  ["DPI Up", [0x06, 0x01, 0x01]],
+  ["DPI Down", [0x06, 0x01, 0x02]],
+  ["DPI Up Wrap", [0x06, 0x01, 0x06]],
+  ["Hypershift", [0x0c, 0x01, 0x01]],
+  ["Disabled", [0x00, 0x00]],
+];
+
+const NAGA_ACTION_BYTES: ReadonlyMap<RazerButtonMapping, readonly number[]> = new Map(NAGA_ACTIONS);
+
+/** The Naga's option list, in display order. Keyboard keys are offered separately. */
+export const NAGA_V2_HYPERSPEED_BUTTON_MAPPINGS: readonly RazerButtonMapping[] = NAGA_ACTIONS.map(([label]) => label);
+
+/** Size of a button record's action, from the type byte to the end of the 10-byte record. */
+const BUTTON_ACTION_LENGTH = 7;
+const BUTTON_RECORD_LENGTH = 3 + BUTTON_ACTION_LENGTH;
+
+/**
+ * Whether a class `0x02`/`0x8c` reply is a whole record for `control`. The
+ * layer byte is deliberately not checked: the Naga echoes whichever layer was
+ * written last, not the one that was asked for.
+ */
+export function razerButtonRecordIsFor(record: Uint8Array, control: RazerButtonControl): boolean {
+  return record.length >= BUTTON_RECORD_LENGTH && record[0] === 0x01 && record[1] === razerButtonControlIndex(control);
+}
+
+/** Whether a record read back holds exactly the action a write command sent. */
+export function razerButtonActionMatches(command: RazerCommand, record: Uint8Array): boolean {
+  const sent = command.args ?? [];
+  for (let index = 3; index < BUTTON_RECORD_LENGTH; index += 1) {
+    if (record[index] !== (sent[index] ?? 0)) return false;
+  }
+  return true;
+}
+
+/**
+ * Decodes one Naga button record (`[profile, control, layer, ...action]`) to a
+ * label, or null when it is not one of the actions above or a keyboard key —
+ * a macro, say. A null is never rewritten by the driver.
+ *
+ * Matching is exact, trailing zeros included, so a variant of a known type
+ * with different bytes stays unknown instead of being relabelled.
+ *
+ * Keyboard records are accepted in the two forms seen on this mouse:
+ * `02 02 <mods> <usage>`, and `02 01 00 <usage>` — Synapse writes Hypershift
+ * keys with a declared length of 1, and they play. Modifier bits above the
+ * four left-hand ones (the right-hand Ctrl/Shift/Alt/Meta) are not decoded,
+ * because `razerKeyLabel` cannot name them and the key would read as unmodified.
+ */
+export function razerDecodeNagaButtonAction(args: Uint8Array): string | null {
+  if (args.length < BUTTON_RECORD_LENGTH) return null;
+  const action = args.subarray(3, BUTTON_RECORD_LENGTH);
+  if (action[0] === 0x02) {
+    const [, length, mods, usage] = action;
+    const shortForm = length === 0x01 && mods === 0x00;
+    const longForm = length === 0x02 && (mods! & 0xf0) === 0;
+    if (!(shortForm || longForm) || usage === 0 || !action.subarray(4).every((byte) => byte === 0)) return null;
+    return razerKeyLabel({ mods: mods!, usage: usage! });
+  }
+  for (const [label, bytes] of NAGA_ACTIONS) {
+    if (action.every((byte, index) => byte === (bytes[index] ?? 0))) return label;
+  }
+  return null;
+}
+
+function assertNagaControl(control: RazerButtonControl, layer: number): void {
+  if (!NAGA_V2_HYPERSPEED_BUTTON_CONTROLS.includes(control)) {
+    throw new RazerProtocolError(`The Naga V2 HyperSpeed has no ${RAZER_BUTTON_CONTROL_LABEL[control] ?? String(control)}.`);
+  }
+  if (layer !== RAZER_STANDARD_LAYER && layer !== RAZER_HYPERSHIFT_LAYER) {
+    throw new RazerProtocolError(`Layer ${layer} is neither Standard nor Hypershift.`);
+  }
+}
+
+/**
+ * Writes one of `NAGA_V2_HYPERSPEED_BUTTON_MAPPINGS` to a Naga control on
+ * either layer. Left Click can only be given its own action back, and only on
+ * the Standard layer: its Hypershift slot has never been written, so it is not
+ * offered at all.
+ */
+export function razerSetNagaButtonCommand(
+  control: RazerButtonControl,
+  mapping: RazerButtonMapping,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
+  assertNagaControl(control, layer);
+  if (control === RAZER_LOCKED_BUTTON_CONTROL && (mapping !== "Left Click" || layer !== RAZER_STANDARD_LAYER)) {
+    throw new RazerProtocolError("Left Click is fixed and cannot be reassigned or disabled.");
+  }
+  const action = NAGA_ACTION_BYTES.get(mapping);
+  if (!action) throw new RazerProtocolError(`"${mapping}" is not a button mapping this driver can send.`);
+  const args = [0x01, razerButtonControlIndex(control), layer, ...action];
+  while (args.length < BUTTON_RECORD_LENGTH) args.push(0x00);
+  return { ...RAZER_WRITE.buttonMapping, args };
+}
+
+/** A keyboard key on a Naga control: the shared key write, limited to this mouse's controls. */
+export function razerSetNagaKeyboardCommand(
+  control: RazerButtonControl,
+  key: RazerKeyAction,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
+  assertNagaControl(control, layer);
+  return razerSetKeyboardMappingCommand(control, key, layer);
 }
 
 /**
