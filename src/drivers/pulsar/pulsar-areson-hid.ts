@@ -8,6 +8,28 @@ import {
   fallenEncodeRgb,
   type FallenRgbEffect,
 } from "@openmouse/protocol/fallen";
+import {
+  REDRAGON_M913_MACRO_BASE,
+  REDRAGON_M913_MACRO_MAX_EVENTS,
+  REDRAGON_M913_MACRO_STRIDE,
+  redragonM913DecodeMacro,
+  redragonM913DecodeMacroAction,
+  redragonM913EncodeMacro,
+  redragonM913EncodeMacroAction,
+  redragonM913MacroRepeatFromCode,
+  redragonM913MacroWrittenLength,
+  type RedragonM913Macro,
+} from "@openmouse/protocol/redragon";
+import {
+  TEEVOLUTION_BUTTONS,
+  TEEVOLUTION_FLASH,
+  TEEVOLUTION_KEY_RECORD_LENGTH,
+  TEEVOLUTION_KEY_TABLE_LENGTH,
+  teevolutionDecodeKeyFunction,
+  teevolutionFindButton,
+  teevolutionKeyFunctionAddress,
+  teevolutionKeyTableHasLeftClick,
+} from "@openmouse/protocol/teevolution";
 import { AttackSharkHidClient } from "../attackshark/hid.ts";
 import { PulsarHidClient, type PulsarDeviceInfo } from "./pulsar-hid.ts";
 
@@ -44,6 +66,8 @@ interface AresonModel {
   supportsSleepTimeout?: boolean;
   /** False when 0xB5 is not a user-configurable boolean performance switch. */
   supportsPerformanceMode?: boolean;
+  /** Per-button JM03 onboard macros at 0x0300 + slot * 0x0180 (class 0x06 binding). */
+  supportsMacros?: boolean;
   /** The main RGB zone speaks the Fallen lighting codec at 0x00a0. */
   fallenLighting?: boolean;
 }
@@ -86,6 +110,7 @@ const ARESON_MODELS: ReadonlyMap<number, AresonModel> = new Map([
     maxDpiStages: 5,
     supportsSleepTimeout: false,
     supportsPerformanceMode: false,
+    supportsMacros: true,
   }],
 ]);
 
@@ -132,9 +157,14 @@ export class PulsarAresonHidClient extends PulsarHidClient {
       : null;
     const hideSleep = model?.supportsSleepTimeout === false;
     const hidePerformance = model?.supportsPerformanceMode === false;
+    const supportsMacros = model?.supportsMacros === true;
+    const buttonMappings = supportsMacros && this.lastFlash && status.buttonMappings
+      ? this.labelMacroButtons(status.buttonMappings, this.lastFlash)
+      : status.buttonMappings;
     const ui: MouseStatus["ui"] = {
       ...status.ui,
       ...(hideSleep ? { hideSleepCard: true } : {}),
+      ...(supportsMacros ? { aresonMacros: true } : {}),
       ...(onboardStages ? {
         dpiStageEditor: {
           maxStages: model!.maxDpiStages!,
@@ -151,6 +181,7 @@ export class PulsarAresonHidClient extends PulsarHidClient {
       ...(lighting ? { lighting } : {}),
       ...(hideSleep ? { sleepTimeout: undefined } : {}),
       ...(hidePerformance ? { performanceMode: undefined } : {}),
+      ...(buttonMappings ? { buttonMappings } : {}),
       ...(onboardStages ? {
         dpi: onboardStages.dpiStages[onboardStages.activeDpiStage] ?? status.dpi,
         dpiStages: onboardStages.dpiStages,
@@ -289,6 +320,162 @@ export class PulsarAresonHidClient extends PulsarHidClient {
     });
   }
 
+  /**
+   * Read active per-button JM03 macros (slots 0..5 at `0x0300 + slot * 0x0180`).
+   * Only buttons whose `0x0060 + slot * 4` record is a valid class-`0x06` macro
+   * binding for their own slot are returned; unbound slots return `null` even if
+   * leftover bytes from a previous macro remain in flash.
+   */
+  async getMacros(): Promise<(RedragonM913Macro | null)[]> {
+    await this.requireMacrosSupport();
+    return await this.withDeviceControl(async () => {
+      const buttonTable = await this.readFlash(TEEVOLUTION_FLASH.keyFunction, TEEVOLUTION_KEY_TABLE_LENGTH);
+      const macros: (RedragonM913Macro | null)[] = [];
+      for (const { index } of TEEVOLUTION_BUTTONS) {
+        const offset = index * TEEVOLUTION_KEY_RECORD_LENGTH;
+        const record = buttonTable.slice(offset, offset + TEEVOLUTION_KEY_RECORD_LENGTH);
+        const binding = teevolutionDecodeKeyFunction(record).checksumValid
+          ? redragonM913DecodeMacroAction(record)
+          : null;
+        if (!binding || binding.slot !== index) {
+          macros.push(null);
+          continue;
+        }
+        const base = REDRAGON_M913_MACRO_BASE + index * REDRAGON_M913_MACRO_STRIDE;
+        const header = await this.readFlash(base, 0x20);
+        const count = header[0x1f] ?? 0;
+        if (count === 0 || count > REDRAGON_M913_MACRO_MAX_EVENTS) {
+          macros.push(null);
+          continue;
+        }
+        const tailLength = redragonM913MacroWrittenLength(count) - 0x20;
+        const region = new Uint8Array(0x20 + tailLength);
+        region.set(header, 0);
+        region.set(await this.readFlash(base + 0x20, tailLength), 0x20);
+        const macro = redragonM913DecodeMacro(region);
+        macros.push(macro ? { ...macro, repeat: redragonM913MacroRepeatFromCode(binding.repeat) } : null);
+      }
+      return macros;
+    });
+  }
+
+  /**
+   * Write a JM03 macro into a button's own slot (`0x0300 + slot * 0x0180`) and
+   * bind that button to it with a class-`0x06` record. Verifies the macro body
+   * before installing the binding and restores the previous slot on failure.
+   */
+  async setMacro(button: string, macro: RedragonM913Macro): Promise<void> {
+    await this.requireMacrosSupport();
+    const entry = teevolutionFindButton(button);
+    if (!entry) throw new Error(`Unknown button: ${button}.`);
+    if (macro.events.length === 0) {
+      throw new Error(`Cannot write empty ${button} macro; use clearMacro() instead.`);
+    }
+    // LAMZU's JM03 configurator writes 0 ms directly for un-delayed steps.
+    const region = redragonM913EncodeMacro(macro, { minDelayMs: 0 });
+    const written = redragonM913MacroWrittenLength(macro.events.length);
+    const action = redragonM913EncodeMacroAction(entry.index, macro.repeat);
+    const base = REDRAGON_M913_MACRO_BASE + entry.index * REDRAGON_M913_MACRO_STRIDE;
+    const bindingAddress = teevolutionKeyFunctionAddress(entry.index);
+
+    await this.withDeviceControl(async () => {
+      const buttonTable = await this.readFlash(TEEVOLUTION_FLASH.keyFunction, TEEVOLUTION_KEY_TABLE_LENGTH);
+      const nextTable = new Uint8Array(buttonTable);
+      nextTable.set(action, entry.index * TEEVOLUTION_KEY_RECORD_LENGTH);
+      if (!teevolutionKeyTableHasLeftClick(nextTable, TEEVOLUTION_BUTTONS.length)) {
+        throw new Error("Keep Left Click on at least one button before assigning a macro to this one.");
+      }
+
+      const previousBinding = Uint8Array.from(
+        buttonTable.subarray(
+          entry.index * TEEVOLUTION_KEY_RECORD_LENGTH,
+          (entry.index + 1) * TEEVOLUTION_KEY_RECORD_LENGTH,
+        ),
+      );
+      const previousRegion = Uint8Array.from(await this.readFlash(base, REDRAGON_M913_MACRO_STRIDE));
+      const restorePrevious = async (originalError: unknown, restoreBinding: boolean): Promise<never> => {
+        const details: string[] = [];
+        if (restoreBinding) {
+          try {
+            await this.writeFlash(bindingAddress, previousBinding);
+            const restoredBinding = await this.readFlash(bindingAddress, previousBinding.length);
+            let bindingMismatch = restoredBinding.length !== previousBinding.length;
+            for (let i = 0; !bindingMismatch && i < previousBinding.length; i += 1) {
+              if (restoredBinding[i] !== previousBinding[i]) bindingMismatch = true;
+            }
+            if (bindingMismatch) details.push("Original button binding restoration readback did not match.");
+          } catch (restoreError) {
+            const detail = restoreError instanceof Error ? restoreError.message : String(restoreError);
+            details.push(`Original button binding restoration failed: ${detail}`);
+          }
+        }
+        try {
+          await this.writeFlash(base, previousRegion);
+          const restored = await this.readFlash(base, previousRegion.length);
+          let mismatch = restored.length !== previousRegion.length;
+          for (let i = 0; !mismatch && i < previousRegion.length; i += 1) {
+            if (restored[i] !== previousRegion[i]) mismatch = true;
+          }
+          if (mismatch) details.push("Original macro restoration readback did not match.");
+        } catch (restoreError) {
+          const detail = restoreError instanceof Error ? restoreError.message : String(restoreError);
+          details.push(`Original macro restoration failed: ${detail}`);
+        }
+        const originalDetail = originalError instanceof Error ? originalError.message : String(originalError);
+        if (details.length > 0) throw new Error(`${originalDetail} ${details.join(" ")}`);
+        throw originalError;
+      };
+
+      try {
+        await this.writeFlash(base, region.subarray(0, written));
+        const confirmedRegion = await this.readFlash(base, written);
+        for (let i = 0; i < written; i += 1) {
+          if (confirmedRegion[i] !== region[i]) {
+            throw new Error(`The mouse did not confirm the ${button} macro contents.`);
+          }
+        }
+      } catch (error) {
+        await restorePrevious(error, false);
+      }
+
+      try {
+        await this.writeFlash(bindingAddress, action);
+        const confirmedAction = await this.readFlash(bindingAddress, TEEVOLUTION_KEY_RECORD_LENGTH);
+        for (let i = 0; i < TEEVOLUTION_KEY_RECORD_LENGTH; i += 1) {
+          if (confirmedAction[i] !== action[i]) {
+            throw new Error(`The mouse did not confirm the ${button} macro binding.`);
+          }
+        }
+      } catch (error) {
+        await restorePrevious(error, true);
+      }
+    });
+  }
+
+  /**
+   * Clear a button's macro slot by writing an empty checksummed JM03 macro
+   * header (40 bytes: 32 zero bytes, `0x55` checksum at `0x20`, 7 padding bytes).
+   * Remap the button via `setButtonMapping` to restore its normal click action.
+   */
+  async clearMacro(button: string): Promise<void> {
+    await this.requireMacrosSupport();
+    const entry = teevolutionFindButton(button);
+    if (!entry) throw new Error(`Unknown button: ${button}.`);
+    const base = REDRAGON_M913_MACRO_BASE + entry.index * REDRAGON_M913_MACRO_STRIDE;
+    // On Lamzu's JM03 firmware, an unaligned 0x20-byte zero write is ignored;
+    // a 40-byte checksummed empty record (count = 0, checksum = 0x55) commits.
+    const empty = redragonM913EncodeMacro({ name: "", repeat: 1, events: [] }, { minDelayMs: 0 });
+    const written = redragonM913MacroWrittenLength(0);
+    const payload = empty.subarray(0, written);
+    await this.withDeviceControl(async () => {
+      await this.writeFlash(base, payload);
+      const confirmed = await this.readFlash(base, written);
+      if (confirmed.length !== payload.length || confirmed.some((byte, index) => byte !== payload[index])) {
+        throw new Error(`The mouse did not clear the ${button} macro.`);
+      }
+    });
+  }
+
   private model(): AresonModel | undefined {
     const info = this.deviceInfo;
     return info ? ARESON_MODELS.get((info.cid << 8) | info.mid) : undefined;
@@ -303,6 +490,28 @@ export class PulsarAresonHidClient extends PulsarHidClient {
     const maxStages = (await this.resolvedModel())?.maxDpiStages;
     if (!maxStages) throw new Error("This mouse does not support editing DPI stages yet.");
     return maxStages;
+  }
+
+  private async requireMacrosSupport(): Promise<void> {
+    if (!(await this.resolvedModel())?.supportsMacros) {
+      throw new Error("This mouse does not support onboard macros yet.");
+    }
+  }
+
+  private labelMacroButtons(mappings: Record<string, string>, flash: Uint8Array): Record<string, string> {
+    const updated = { ...mappings };
+    for (const { name, index } of TEEVOLUTION_BUTTONS) {
+      const offset = TEEVOLUTION_FLASH.keyFunction + index * TEEVOLUTION_KEY_RECORD_LENGTH;
+      if (flash.length < offset + TEEVOLUTION_KEY_RECORD_LENGTH) continue;
+      const record = flash.slice(offset, offset + TEEVOLUTION_KEY_RECORD_LENGTH);
+      const binding = teevolutionDecodeKeyFunction(record).checksumValid
+        ? redragonM913DecodeMacroAction(record)
+        : null;
+      if (binding !== null && binding.slot === index) {
+        updated[name] = "Macro";
+      }
+    }
+    return updated;
   }
 
   private readOnboardDpiStages(flash: Uint8Array, maxStages: number): {

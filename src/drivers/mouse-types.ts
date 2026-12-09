@@ -31,6 +31,8 @@ export interface MouseUiHints {
   settingsReady?: boolean;
   /** The confirmed X11 firmware returned an editable button table. */
   x11MacroBindings?: boolean;
+  /** The device exposes per-button Areson JM03 onboard macros (0x0300 + slot * 0x0180). */
+  aresonMacros?: boolean;
   /** This X11 can load its configuration on request. */
   x11ConfigurationAvailable?: boolean;
   /** This connection has seen a live X11 receiver message and can load once on connect. */
