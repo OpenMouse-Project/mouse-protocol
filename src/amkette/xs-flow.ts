@@ -1,8 +1,8 @@
 /**
  * Amkette XS Flow (first generation, Bluetooth name "AMK XS Flow1"). A different
  * chip from the XS Flow 2 Speed in `xs.ts`, with no Amkette configurator. Only
- * what one owned unit's receiver sent unprompted is known; nothing has been
- * written to it. See `docs/amkette-xs-flow-1.md`.
+ * what one owned unit's receiver sent unprompted is known; apart from one write
+ * probe that changed nothing, it was only listened to. See `docs/amkette-xs-flow-1.md`.
  */
 
 export const AMKETTE_XS_FLOW_VENDOR_ID = 0x32c2;

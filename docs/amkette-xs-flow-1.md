@@ -4,7 +4,9 @@ The first-generation Amkette XS Flow (Bluetooth name `AMK XS Flow1`) is a
 different chip and firmware from the XS Flow 2 Speed (`0x04F3`, see
 `amkette-xs-flow-testing.md`). Amkette publishes no configurator for it, so its
 command protocol is unknown. Everything below comes from one owned unit on
-macOS, observed listen-only: nothing has been written to the device.
+macOS, observed listen-only, apart from a single write probe (one output report,
+described under Bluetooth GATT below) that changed nothing. The driver itself
+never writes.
 
 `src/amkette/xs-flow.ts` holds the identity and the one decoded event;
 `src/drivers/amkette/xs-flow-hid.ts` (`AmketteXsFlowHidClient`) is a
@@ -32,8 +34,9 @@ right, middle, back, forward), X/Y as 12-bit values packed into 3 bytes, wheel
 (int8) and AC pan (int8).
 
 Over Bluetooth LE the mouse exposes only pointer (`0x01`), keyboard (`0x02`),
-consumer (`0x03`) and system (`0x04`) reports and no vendor collection, so it is
-not registered: there is nothing for a driver to listen to.
+consumer (`0x03`) and system (`0x04`) reports and no vendor collection. The
+driver still recognises it (product id `0x6621`) for pairing status and the
+battery hint, but it reports no DPI.
 
 ## Observed input reports (receiver, report `0xB5`)
 
@@ -63,8 +66,9 @@ No battery, polling rate or settings data was ever seen.
 ## Unknown
 
 - The meaning of the `0x67` report and of bytes 2-6.
-- The command protocol behind the 7-byte output report `0xB5`. Nothing has been
-  sent to it, and nothing should be until a capture of a vendor tool exists.
+- The command protocol behind the 7-byte output report `0xB5`. Apart from the
+  one probe above, nothing has been sent to it, and nothing more should be until
+  a capture of a vendor tool exists.
 - Whether other units report the same constant bytes.
 
 ## Pairing

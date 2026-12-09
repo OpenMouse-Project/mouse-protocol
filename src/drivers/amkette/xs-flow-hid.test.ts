@@ -139,7 +139,11 @@ test("pairing moves between the receiver and Bluetooth, and each side says so", 
 
   // The pairing button moves the mouse to Bluetooth: its HID device appears.
   const onBluetooth = new AmketteXsFlowHidClient(bluetooth.device);
+  const beforeBluetooth = changes;
   const overBluetooth = await onBluetooth.readStatus();
+  assert.equal(changes, beforeBluetooth + 1, "the receiver's subscriber hears it is idle now");
+  await onBluetooth.readStatus();
+  assert.equal(changes, beforeBluetooth + 1, "reopening the same link is silent");
   assert.equal(overBluetooth.connectionDetail, "Bluetooth");
   assert.equal("activeDpiStage" in overBluetooth, false, "no DPI events over Bluetooth");
   assert.match(overBluetooth.ui?.statusNote ?? "", /Over Bluetooth/);
@@ -168,13 +172,19 @@ test("pairing moves between the receiver and Bluetooth, and each side says so", 
   const devices = [receiver.device, bluetooth.device];
   amketteXsFlowDevicesPresent(devices);
   assert.match((await onReceiver.readStatus()).ui?.statusNote ?? "", /paired over Bluetooth/, "still on Bluetooth while it is listed");
+  const beforeLeaving = changes;
   amketteXsFlowDevicesPresent([receiver.device]);
+  assert.equal(changes, beforeLeaving + 1, "the receiver's subscriber hears Bluetooth went away");
   const left = await onReceiver.readStatus();
   assert.equal(left.connectionDetail, "2.4 GHz receiver");
   assert.doesNotMatch(left.ui?.statusNote ?? "", /paired over Bluetooth/);
   assert.equal("activeDpiStage" in left, false, "the stage from before Bluetooth is not shown as current");
   receiver.emit(DPI_PRESS(2));
   assert.equal((await onReceiver.readStatus()).activeDpiStage, 2);
+
+  // A closed client hears no presses, so it forgets its stage.
+  await onReceiver.close();
+  assert.equal("activeDpiStage" in (await onReceiver.readStatus()), false, "a reopened client waits for a new press");
   assert.deepEqual([receiver.sent, bluetooth.sent], [[], []], "nothing is sent either way");
   await onReceiver.close();
   await onBluetooth.close();

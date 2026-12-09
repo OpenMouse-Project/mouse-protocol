@@ -29,6 +29,14 @@ type Link = "receiver" | "bluetooth";
  * link report sent when the mouse switches back).
  */
 let activeLink: Link | null = null;
+/** The `onChange` of every client with notifications on: a link change touches all of them. */
+const watchers = new Set<() => void>();
+
+function setLink(link: Link | null): void {
+  if (activeLink === link) return;
+  activeLink = link;
+  for (const watcher of watchers) watcher();
+}
 
 /**
  * Tells the driver which HID devices exist now (call it after each scan). The
@@ -39,7 +47,7 @@ export function amketteXsFlowDevicesPresent(devices: readonly { vendorId: number
   const bluetooth = devices.some(
     (d) => d.vendorId === AMKETTE_XS_FLOW_VENDOR_ID && d.productId === AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID,
   );
-  if (activeLink === "bluetooth" && !bluetooth) activeLink = null;
+  if (activeLink === "bluetooth" && !bluetooth) setLink(null);
 }
 
 /**
@@ -69,15 +77,13 @@ export class AmketteXsFlowHidClient {
   private readonly onInputReport = (event: HIDInputReportEvent): void => {
     const body = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
     const stage = amketteXsFlowDpiStage(event.reportId, body);
-    let changed = activeLink !== this.link;
+    const linkChanged = activeLink !== this.link;
     // DPI presses made on the other pairing were not heard, so the stage is unknown again.
-    if (changed) this.stage = null;
-    activeLink = this.link;
-    if (stage !== null && stage !== this.stage) {
-      this.stage = stage;
-      changed = true;
-    }
-    if (changed) this.onChange?.();
+    if (linkChanged) this.stage = null;
+    const stageChanged = stage !== null && stage !== this.stage;
+    if (stageChanged) this.stage = stage;
+    if (linkChanged) setLink(this.link); // tells every watcher, this one included
+    else if (stageChanged) this.onChange?.();
   };
 
   public async open(): Promise<void> {
@@ -86,7 +92,7 @@ export class AmketteXsFlowHidClient {
     }
     if (!this.device.opened) await this.device.open();
     // A Bluetooth HID device only exists while the mouse is paired that way.
-    if (this.link === "bluetooth") activeLink = "bluetooth";
+    if (this.link === "bluetooth") setLink("bluetooth");
     if (!this.listening) {
       this.device.addEventListener("inputreport", this.onInputReport);
       this.listening = true;
@@ -98,15 +104,23 @@ export class AmketteXsFlowHidClient {
       this.device.removeEventListener("inputreport", this.onInputReport);
       this.listening = false;
     }
-    this.onChange = null;
+    this.watch(null);
+    // DPI presses while closed were not heard: a reopened client waits for a new one.
+    this.stage = null;
     if (this.device.opened) await this.device.close();
   }
 
   /** Calls `onChange` on a DPI press or a pairing change; never polls. */
   public async startNotifications(onChange?: () => void): Promise<boolean> {
     await this.open();
-    this.onChange = onChange ?? null;
+    this.watch(onChange ?? null);
     return true;
+  }
+
+  private watch(onChange: (() => void) | null): void {
+    if (this.onChange) watchers.delete(this.onChange);
+    this.onChange = onChange;
+    if (onChange) watchers.add(onChange);
   }
 
   public getDpiOptions(): number[] {
