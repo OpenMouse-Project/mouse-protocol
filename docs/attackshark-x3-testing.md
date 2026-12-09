@@ -7,6 +7,9 @@ Settings are HID feature reports on the config collection (usage page `0x000B`,
 interface MI_02), which browsers cannot reach, so this runs through OpenMouse
 Bridge or the desktop app.
 
+Independent cross-check against the vendor Windows application:
+[attackshark-x3-vendor-app-protocol.md](attackshark-x3-vendor-app-protocol.md).
+
 ## Identity
 
 | Path | VID:PID | Config collection | Battery collection |
@@ -74,8 +77,7 @@ identification source.
 
 ## Unknowns
 
-Wired identification, factory `0x3C` slots, byte 49 `0x01` and trailing zeros of
-`0x04`, power byte 8 `0xFF`, whether a commit is needed after a macro upload,
+Wired identification, factory `0x3C` slots, power byte 8 `0xFF`, whether a commit is needed after a macro upload,
 LOD naming (Low = 1 mm, High = 2 mm), battery scale and charging bit.
 
 ## Steps for a tester with a real X3 (through Bridge)
