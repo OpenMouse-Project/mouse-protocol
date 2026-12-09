@@ -8,10 +8,20 @@ export * from "./wheel.js";
 // HID++ reserves software ID 0 for device-originated notifications. Using a
 // nonzero ID keeps command replies distinct from asynchronous mouse events.
 const SOFTWARE_ID = 0x05;
+export const SECONDARY_SOFTWARE_ID = 0x0f;
+let softwareId = SOFTWARE_ID;
+
+export function claimSecondarySoftwareId(): void {
+  softwareId = SECONDARY_SOFTWARE_ID;
+}
+
+export function secondarySoftwareIdClaimed(): boolean {
+  return softwareId === SECONDARY_SOFTWARE_ID;
+}
 
 /** Add this client's HID++ software ID while preserving the function nibble. */
 export function withSoftwareId(functionId: number): number {
-  return (functionId & 0xf0) | SOFTWARE_ID;
+  return (functionId & 0xf0) | softwareId;
 }
 
 /**

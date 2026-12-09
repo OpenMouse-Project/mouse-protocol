@@ -3,6 +3,8 @@ import {
   HIDPP_USAGE_PAGE,
   hidpp10ErrorMessage,
   hidppErrorMessage,
+  SECONDARY_SOFTWARE_ID,
+  secondarySoftwareIdClaimed,
   withSoftwareId,
 } from "../../logitech/index.ts";
 
@@ -193,7 +195,7 @@ export class LogitechSharedReceiver {
       if (until <= now) this.staleReplies.delete(key);
     }
     for (let attempt = 0; attempt < 15; attempt += 1) {
-      this.softwareId = (this.softwareId % 15) + 1;
+      this.softwareId = secondarySoftwareIdClaimed() ? SECONDARY_SOFTWARE_ID : (this.softwareId % 14) + 1;
       const address = fn | this.softwareId;
       if (feature === DEVICE_CONNECTION && (address === 0x11 || address === 0x0c)) continue;
       const key = (slot << 16) | (feature << 8) | address;
