@@ -379,15 +379,29 @@ export interface BitmouseProduct {
   /** True for a receiver, which relays configuration to the mouse on target 1. */
   receiver: boolean;
   sensor: keyof typeof BITMOUSE_DPI_RANGES;
+  /** Wired product whose ATK HUB capability flags also apply over the receiver. */
+  catalogProductId?: number;
+  maxPollingHz?: number;
+  sharedReceiver?: boolean;
   /** The cid,mid pair the mouse answers with, for confirming the model. */
   cidMid: string;
 }
+
+const A9_PLUS_2_0 = {
+  name: "ATK A9 Plus 2.0+",
+  sensor: "PAW3395Ultra",
+  cidMid: "2,13",
+  catalogProductId: 0x1263,
+  maxPollingHz: 1000,
+} as const;
 
 /**
  * Products confirmed on hardware. The vendor software drives many more models
  * over this protocol; each one needs its own hardware check before it is added.
  */
-export const BITMOUSE_PRODUCTS: ReadonlyMap<number, BitmouseProduct> = new Map([
+export const BITMOUSE_PRODUCTS: ReadonlyMap<number, BitmouseProduct> = new Map<number, BitmouseProduct>([
+  [0x1263, { ...A9_PLUS_2_0, receiver: false }],
+  [0x1216, { ...A9_PLUS_2_0, receiver: true, sharedReceiver: true }],
   [0x1154, { name: "ATK ZERO", receiver: false, sensor: "PAW3950Ultra", cidMid: "1,1" }],
   [0x1155, { name: "ATK ZERO", receiver: true, sensor: "PAW3950Ultra", cidMid: "1,1" }],
 ] as const);
@@ -403,6 +417,7 @@ export interface BitmouseDpiRange {
 
 /** Sensor DPI ranges, as the vendor configurator states them. */
 export const BITMOUSE_DPI_RANGES = {
+  PAW3395Ultra: { min: 100, max: 30000, segments: [{ until: 30001, step: 50 }] },
   PAW3950Ultra: {
     min: 10,
     max: 42000,

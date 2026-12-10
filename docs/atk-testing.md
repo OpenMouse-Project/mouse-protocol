@@ -383,3 +383,24 @@ validate it, so OpenMouse does not claim that field as an integrity check.
 
 Firmware parsing is read-only. Entering boot mode, erase preparation, chunk
 transfers, factory reset, and macro clearing remain intentionally unavailable.
+
+
+## ATK A9 Plus 2.0+ (BITMOUSE)
+
+The wired mouse `373b:1263` and the `373b:1216` NearLink Nano receiver
+both expose `ff05:0001` with input/output report 8. Windows reports USB
+revision 0800 on both. The wired USB name is `ATK A9 PLUS 2.0 NK`.
+
+On this unit the mouse answered BITMOUSE command 74 with
+`00 02 0d 00 00 00` over both paths (CID/MID 2,13). Address the wired
+mouse on target 0 and the relayed mouse on target 1. The receiver replies
+with target 0. Its own command 137 returned six zero bytes, so use the
+relayed identity before applying this profile through the shared receiver.
+
+Mouse firmware was 1.0.14 and receiver firmware 1.0.20. The config read
+returned 1,000 Hz, 2 ms debounce and 120 s sleep. The DPI block had one
+populated slot: index 0, X and Y both 800, matching the owner's ATK HUB
+settings. The stage table stores DPI directly in little-endian integers.
+The owner identifies the sensor as PAW3395 Ultra; the vendor catalog labels
+PID 1263 as PAW3950Ultra. These reads do not identify the optical chip.
+The profile uses the narrower PAW3395 Ultra range.

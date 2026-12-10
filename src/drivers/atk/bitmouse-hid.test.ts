@@ -14,6 +14,8 @@ const {
 interface FakeBitmouseOptions {
   /** Whether the fake's DPI block survives writes; a rejected write does not move the stage. */
   ignoreWrites?: boolean;
+  productId?: number;
+  mouseIdentity?: number[];
 }
 
 /**
@@ -50,8 +52,8 @@ function fakeBitmouse(currentIndex: number, values: number[], options: FakeBitmo
   };
 
   const device = {
-    vendorId: 0x25a0,
-    productId: 0x1154,
+    vendorId: 0x373b,
+    productId: options.productId ?? 0x1154,
     productName: "ATK ZERO",
     opened: true,
     collections: [{ usagePage: 0xff05, usage: 0x0001, children: [], featureReports: [], inputReports: [], outputReports: [] }],
@@ -66,6 +68,11 @@ function fakeBitmouse(currentIndex: number, values: number[], options: FakeBitmo
       const frame = new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
       sent.push(frame);
       const commandId = frame[5];
+      if (commandId === BITMOUSE_COMMAND.mouseCidMid && options.mouseIdentity) {
+        // The 1216 receiver replies on target 0 even for a target-1 mouse read.
+        emitReply(commandId, 0, options.mouseIdentity);
+        return;
+      }
       // getAddressData echoes its address and length, then the requested bytes.
       if (commandId === BITMOUSE_COMMAND.getAddressData) {
         const address = frame[BITMOUSE_PAYLOAD_OFFSET] | (frame[BITMOUSE_PAYLOAD_OFFSET + 1] << 8);
@@ -130,4 +137,36 @@ test("setActiveDpiStage reports a mouse that refuses to move", async () => {
   const { client } = fakeBitmouse(0, [400, 800, 1600, 3200, 6400], { ignoreWrites: true });
 
   await assert.rejects(() => client.setActiveDpiStage(4), /stayed on stage 1 instead of 5/);
+});
+
+test("A9 Plus 2.0+ exposes a 1K transport and one reported 800 DPI stage on both USB paths", async () => {
+  for (const productId of [0x1263, 0x1216]) {
+    const { client, sent } = fakeBitmouse(0, [800], { productId, mouseIdentity: [0, 2, 13, 0, 0, 0] });
+    const status = await client.readStatus();
+    assert.equal(status.name, "ATK A9 Plus 2.0+");
+    assert.equal(status.ui?.family, "atk-bitmouse");
+    assert.deepEqual(status.dpiStages, [800]);
+    assert.equal(status.dpi, 800);
+    assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000]);
+    assert.equal(status.connectionDetail, productId === 0x1216 ? "NearLink receiver" : "Wired USB");
+    assert.equal(status.ui?.dpiStageEditor?.stepDpi, 50);
+    assert.equal(status.longRangeMode, null);
+    if (productId === 0x1216) assert.deepEqual([...sent[0]!.slice(4, 7)], [1, BITMOUSE_COMMAND.mouseCidMid, 6]);
+    sent.length = 0;
+    await assert.rejects(client.setPollingRate(8000), /support/);
+    await assert.rejects(client.setDpi(810), /DPI/);
+    await assert.rejects(client.setLongRangeMode(true), /long-range/);
+    await assert.rejects(client.setSensorMode("Ultra"), /sensor mode/);
+    await assert.rejects(client.setDebounceTime(0), /debounce/);
+    assert.equal(sent.length, 0);
+  }
+});
+
+test("an unknown or unreachable paired mouse cannot inherit A9 settings through the Nano receiver", async () => {
+  for (const mouseIdentity of [undefined, [0, 2, 34, 0, 0, 0]]) {
+    const { client, sent } = fakeBitmouse(0, [800], { productId: 0x1216, mouseIdentity });
+    await assert.rejects(client.readStatus(), /paired mouse/);
+    await assert.rejects(client.setPollingRate(500), /paired mouse/);
+    assert.deepEqual(sent.map(frame => frame[5]), [BITMOUSE_COMMAND.mouseCidMid, BITMOUSE_COMMAND.mouseCidMid]);
+  }
 });
