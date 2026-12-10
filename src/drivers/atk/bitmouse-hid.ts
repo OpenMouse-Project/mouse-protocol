@@ -41,6 +41,7 @@ import {
   type BitmouseRequest,
 } from "@openmouse/protocol/bitmouse";
 import type { MouseStatus } from "../mouse-types.ts";
+import { atkDeviceForHid } from "./device-catalog.generated.ts";
 import { VENDOR_ID } from "../vendors.ts";
 
 /**
@@ -104,6 +105,11 @@ export class AtkBitmouseHidClient {
     return BITMOUSE_PRODUCTS.get(this.device.productId) ?? null;
   }
 
+  private get features() {
+    const pid = this.product?.catalogProductId;
+    return pid === undefined ? undefined : atkDeviceForHid(this.device.vendorId, pid)?.features;
+  }
+
   /** A receiver relays configuration to the mouse on target 1. */
   private get target(): number {
     return this.product?.receiver ? BITMOUSE_TARGET.mouseBehindReceiver : BITMOUSE_TARGET.device;
@@ -144,8 +150,16 @@ export class AtkBitmouseHidClient {
     return DEBOUNCE_MAX_MS;
   }
 
+  getDebounceOptions(): number[] {
+    const min = this.features?.noZeroKeyDebounce ? 1 : 0;
+    return Array.from({ length: DEBOUNCE_MAX_MS - min + 1 }, (_, i) => min + i);
+  }
+
   getSupportedPollingRates(): number[] {
-    return BITMOUSE_POLLING_RATES.map(([, hertz]) => hertz).sort((left, right) => left - right);
+    const max = this.product?.maxPollingHz ?? Infinity;
+    return BITMOUSE_POLLING_RATES.map(([, hertz]) => hertz)
+      .filter((hertz) => hertz <= max)
+      .sort((left, right) => left - right);
   }
 
   getDpiOptions(): number[] {
@@ -154,6 +168,7 @@ export class AtkBitmouseHidClient {
 
   async readStatus(live = false): Promise<MouseStatus> {
     await this.open();
+    await this.checkPairedMouse();
     const config = await this.readConfig();
     const battery = await this.readByte(BITMOUSE_COMMAND.getBatteryLevel, BITMOUSE_LENGTHS.getBatteryLevel);
     const charging = await this.readByte(
@@ -178,7 +193,7 @@ export class AtkBitmouseHidClient {
     const sensorMode = bitmouseDecodeSensorMode(
       await this.readAddressByte(BITMOUSE_ADDRESS.sensorModel) ?? -1,
     );
-    const longRangeByte = await this.readAddressByte(BITMOUSE_ADDRESS.farDistance);
+    const longRangeByte = this.features?.noFarDistance ? null : await this.readAddressByte(BITMOUSE_ADDRESS.farDistance);
     const longRange = longRangeByte === null ? null : longRangeByte === 1;
 
     const usable = this.dpiBlock ? bitmouseEnabledStages(this.dpiBlock) : [];
@@ -188,6 +203,7 @@ export class AtkBitmouseHidClient {
       : undefined;
     return this.lastStatus = {
       brand: "ATK",
+      atkCatalogFeatures: this.features,
       name: this.displayName(),
       ui: {
         family: "atk-bitmouse",
@@ -200,7 +216,7 @@ export class AtkBitmouseHidClient {
             countEditable: false,
             minDpi: BITMOUSE_DPI_RANGES[this.product?.sensor ?? "PAW3950Ultra"].min,
             maxDpi: this.maxDpi(),
-            stepDpi: 10,
+            stepDpi: BITMOUSE_DPI_RANGES[this.product?.sensor ?? "PAW3950Ultra"].segments[0].step,
           }
           : undefined,
       },
@@ -214,7 +230,7 @@ export class AtkBitmouseHidClient {
       supportedPollingRates: this.getSupportedPollingRates(),
       activeProfile: config ? config.profile : null,
       connectionType: this.isWireless() ? "Wireless" : "Wired",
-      connectionDetail: this.isWireless() ? "2.4 GHz receiver" : "Wired USB",
+      connectionDetail: this.isWireless() ? (this.features?.isNearlink ? "NearLink receiver" : "2.4 GHz receiver") : "Wired USB",
       motionSync: config?.motionSync ?? null,
       rippleControl: config?.rippleControl ?? null,
       debounceMs: config?.debounceMs ?? null,
@@ -233,7 +249,9 @@ export class AtkBitmouseHidClient {
 
   async setPollingRate(pollingRateHz: number): Promise<number> {
     const code = bitmouseEncodePollingRate(pollingRateHz);
-    if (code === null) throw new Error(`This mouse does not support ${pollingRateHz} Hz.`);
+    if (code === null || !this.getSupportedPollingRates().includes(pollingRateHz)) {
+      throw new Error(`This mouse does not support ${pollingRateHz} Hz.`);
+    }
     await this.write(bitmouseSetFlagRequest(
       BITMOUSE_COMMAND.setReportRate,
       BITMOUSE_LENGTHS.setReportRate,
@@ -293,7 +311,8 @@ export class AtkBitmouseHidClient {
 
   private async writeStage(index: number, dpi: number): Promise<number> {
     const range = BITMOUSE_DPI_RANGES[this.product?.sensor ?? "PAW3950Ultra"];
-    if (!Number.isInteger(dpi) || dpi < range.min || dpi > range.max) {
+    if (!Number.isInteger(dpi) || dpi < range.min || dpi > range.max
+      || (this.product?.sensor === "PAW3395Ultra" && (dpi - range.min) % range.segments[0].step !== 0)) {
       throw new Error(`${dpi.toLocaleString("en-US")} is not a supported DPI value.`);
     }
     if (!this.dpiBlock) this.dpiBlock = await this.readDpiBlock();
@@ -394,6 +413,7 @@ export class AtkBitmouseHidClient {
 
   /** ATK's "Ultra Long Range": more radio range for less battery life. */
   async setLongRangeMode(enabled: boolean): Promise<boolean> {
+    if (this.features?.noFarDistance) throw new Error("This mouse does not support long-range mode.");
     await this.write(bitmouseSetFarDistanceRequest(enabled));
     const byte = await this.readAddressByte(BITMOUSE_ADDRESS.farDistance);
     const confirmed = byte === null ? null : byte === 1;
@@ -406,7 +426,9 @@ export class AtkBitmouseHidClient {
 
   async setSensorMode(mode: "Eco" | "High" | "Ultra"): Promise<"Eco" | "High" | "Ultra"> {
     const code = bitmouseEncodeSensorMode(mode);
-    if (code === null) throw new Error(`This mouse does not support a ${mode} sensor mode.`);
+    if (code === null || (mode === "Ultra" && this.features?.noAthleticsMax)) {
+      throw new Error(`This mouse does not support a ${mode} sensor mode.`);
+    }
     await this.write(bitmouseSetSensorModeRequest(code));
     const confirmed = bitmouseDecodeSensorMode(
       await this.readAddressByte(BITMOUSE_ADDRESS.sensorModel) ?? -1,
@@ -447,8 +469,8 @@ export class AtkBitmouseHidClient {
   }
 
   async setDebounceTime(milliseconds: number): Promise<number> {
-    if (!Number.isInteger(milliseconds) || milliseconds < 0 || milliseconds > DEBOUNCE_MAX_MS) {
-      throw new Error(`Debounce must be a whole number of milliseconds between 0 and ${DEBOUNCE_MAX_MS}.`);
+    if (!this.getDebounceOptions().includes(milliseconds)) {
+      throw new Error(`Unsupported debounce time: ${milliseconds} ms.`);
     }
     await this.write(bitmouseSetFlagRequest(
       BITMOUSE_COMMAND.setStabilizationTime,
@@ -573,7 +595,17 @@ export class AtkBitmouseHidClient {
     return actual === null ? null : actual === expected;
   }
 
+  private async checkPairedMouse(): Promise<void> {
+    // Query the relayed mouse. The Nano receiver's own identity reply is zero.
+    if (this.product?.sharedReceiver && await this.confirmsProduct() !== true) {
+      this.dpiBlock = null;
+      this.lastStatus = null;
+      throw new Error("The paired mouse did not identify as the ATK A9 Plus 2.0+.");
+    }
+  }
+
   private async write(request: BitmouseRequest): Promise<void> {
+    await this.checkPairedMouse();
     await this.run(async () => {
       await this.open();
       const frame = bitmouseEncodeRequest({ ...request, target: request.target ?? this.target });
