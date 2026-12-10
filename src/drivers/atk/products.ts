@@ -115,3 +115,5 @@ export function atkProductFor(vendorId: number, cidMid: string): AtkProduct | nu
 
 /** Known VXE R1-family transports under COMPX's shared vendor id. */
 export const ATK_COMPX_PRODUCT_IDS: readonly number[] = [0xf58a, 0xf58c, 0xf58e, 0xf58f];
+
+export const ATK_VENDOR_PAGE_PRODUCT_IDS: readonly number[] = [0x12f5];
