@@ -1832,3 +1832,20 @@ test("R1 CID/MID overrides require USB identity even with an R1 product string",
   assert.equal(client.isR1(), false);
   assert.deepEqual(client.getDpiOptions(), atkDpiOptionsForSensor("CORE26K"));
 });
+
+test("Phantom Ultimate 0x12f5 is claimed on the vendor HUB pages only", () => {
+  const phantom = device(0x12f5, "ATK PHANTOM ULTIMATE");
+  phantom.collections[0]!.usagePage = 0xff04;
+  const nearlink = device(0x12f5, "ATK PHANTOM ULTIMATE");
+  Object.assign(nearlink.collections[0]!, { usagePage: 0xff05, usage: 1 });
+  const other = device(0x12fa, "ATK F1 V3 ULTIMATE");
+  other.collections[0]!.usagePage = 0xff04;
+
+  assert.equal(AtkHidClient.isSupported(phantom), true);
+  assert.equal(AtkHidClient.isSupported(nearlink), true);
+  assert.equal(AtkHidClient.isSupported(other), false);
+  assert.equal(atkCatalogDevice(0x373b, 0x12f5, null)?.model, "ATK PHANTOM ULTIMATE");
+  assert.equal(SUPPORTED_HID_FILTERS.some((filter) =>
+    filter.vendorId === 0x373b && filter.productId === 0x12f5
+      && filter.usagePage === 0xff04 && filter.usage === 2), true);
+});

@@ -2223,6 +2223,18 @@ export const ATK_MOUSE_DEVICES: readonly AtkDeviceDescriptor[] = [
   },
   {
     vendorId: 0x373b,
+    productId: 0x12f5,
+    brand: "ATK",
+    model: "ATK PHANTOM ULTIMATE",
+    sensor: "PAW3955Master",
+    cidMid: null,
+    firmwareMark: "phantom",
+    usagePage: null,
+    usage: null,
+    features: { noBottomButton: true, noDpiRGB: true },
+  },
+  {
+    vendorId: 0x373b,
     productId: 0x12fa,
     brand: "ATK",
     model: "ATK F1 V3 ULTIMATE",

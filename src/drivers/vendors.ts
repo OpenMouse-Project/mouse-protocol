@@ -19,7 +19,7 @@ import {
   HECATE_G3M_PRO_WIRED_ID,
   HECATE_VENDOR_ID
 } from "@openmouse/protocol/hecate";
-import { ATK_COMPX_PRODUCT_IDS } from "./atk/products.ts";
+import { ATK_COMPX_PRODUCT_IDS, ATK_VENDOR_PAGE_PRODUCT_IDS } from "./atk/products.ts";
 import { MICROSOFT_PRODUCT_CLASSIC, MICROSOFT_PRODUCT_PRO, MICROSOFT_VENDOR_ID, MICROSOFT_CLASSIC_USAGE_PAGE, MICROSOFT_CLASSIC_USAGE, MICROSOFT_PRO_USAGE_PAGE, MICROSOFT_PRO_USAGE } from "../microsoft/index.ts";
 import { FINALMOUSE_SLX_DONGLE_PRODUCT_IDS } from "../finalmouse/index.ts";
 import { INCOTT_PRODUCT_IDS, INCOTT_USAGE_PAGE, INCOTT_VENDOR_ID } from "../incott/index.ts";
@@ -1265,6 +1265,10 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   // verified transport. Re-evaluate with a per-interface collection dump if an
   // ATK mouse ever fails to appear in the picker.
   { vendorId: VENDOR_ID.atk, usagePage: 0xff02, usage: 2 },
+  ...ATK_VENDOR_PAGE_PRODUCT_IDS.flatMap((productId) => [
+    { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff04, usage: 2 },
+    { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff05, usage: 1 },
+  ]),
   ...BITMOUSE_PRODUCT_IDS.map((productId) => (
     { vendorId: VENDOR_ID.atk, productId, usagePage: BITMOUSE_USAGE_PAGE, usage: BITMOUSE_USAGE })),
   ...ATK_COMPX_PRODUCT_IDS.map((productId) => (
