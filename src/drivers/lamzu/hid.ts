@@ -421,6 +421,7 @@ export class LamzuHidClient {
       debounceMs: debounce ? debounce[1] : null,
       sleepTimeout: this.decodeSleepTimeout(sleepTimeout),
       liftOffDistance: this.decodeLiftOffDistance(liftOffDistance[1]),
+      ...(this.profile()?.liftOffDistances ? { supportedLiftOffDistances: [...this.profile()!.liftOffDistances!] } : {}),
       firmware: dongleFirmware
         ? [this.decodeFirmware("Mouse", firmware), this.decodeFirmware("Dongle", dongleFirmware)]
         : [this.decodeFirmware("Mouse", firmware)],
@@ -801,7 +802,8 @@ export class LamzuHidClient {
   }
 
   async setLiftOffDistance(value: LiftOffDistance): Promise<LiftOffDistance> {
-    const encoded = LIFT_OFF_DISTANCES.find(([, name]) => name === value);
+    const allowed = this.profile()?.liftOffDistances;
+    const encoded = allowed && !allowed.includes(value) ? undefined : LIFT_OFF_DISTANCES.find(([, name]) => name === value);
     if (!encoded) throw new Error(`This mouse does not support a ${value.toLowerCase()} lift-off distance.`);
     return this.profileOperation(async (profile) => {
       await this.write(PAGE.profile, WRITE.liftOffDistance, profile, [encoded[0]]);

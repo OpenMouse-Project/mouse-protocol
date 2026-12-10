@@ -25,6 +25,8 @@ export interface LamzuProduct {
   sleepOptions?: readonly number[];
   /** The receiver answers the dongle LED on/off command (page 0x02, 0x04/0x84). */
   dongleLed?: boolean;
+  /** Lift-off stops the firmware accepts, when not all three. */
+  liftOffDistances?: readonly ("Low" | "Medium" | "High")[];
 }
 export const LAMZU_VENDOR_ID = 0x373e;
 const RATES_1K = [125, 250, 500, 1000] as const;
@@ -45,7 +47,9 @@ export const ATTACKSHARK_PRODUCT_IDS = [0x0046, 0x0047, 0x0021, 0x0022, 0x003a, 
 // table (webapp.arbiterstudio.com/Config/env-models.json, inspected
 // 2026-10-11). The rest of the Akitsu line is left out until someone can test
 // it. See docs/vancer-akitsu.md.
-export const VANCER_PRODUCT_IDS = [0x0066, 0x0067] as const;
+// Arbiter Studio's original Akitsu 3395 (cable 0x0009, 8K receiver 0x000a) comes
+// from the same Web HUB table: DPIMax 26000, LOD 1/2 mm, same CompX flags.
+export const VANCER_PRODUCT_IDS = [0x0066, 0x0067, 0x0009, 0x000a] as const;
 const RATES_VANCER_WIRED = [500, 1000] as const;
 const RATES_VANCER_8K = [500, 1000, 2000, 4000, 8000] as const;
 // Whole minutes from 1 to 30, the range of the Web HUB's sleep slider.
@@ -54,6 +58,8 @@ const SLEEP_VANCER: readonly number[] = Array.from({ length: 30 }, (_, index) =>
 const VANCER: Partial<LamzuProduct> = {
   brand: "Vancer", maxDpiStages: 5, sleepOptions: SLEEP_VANCER, separateDpiAxes: false, hyperMode: false,
 };
+// Web HUB LOD "1;2"; on hardware only Medium (1 mm) and High (2 mm) are accepted.
+const AKITSU_3395 = { ...VANCER, model: "Akitsu 3395", maxDpi: 26000, liftOffDistances: ["Medium", "High"] } as const;
 export const LAMZU_PRODUCTS: ReadonlyMap<number, LamzuProduct> = new Map([
   // RAWM's Leviathan V4 GT answers the same page-command framing. Product ids
   // come from the V4 GT's web hub; not yet tried on hardware.
@@ -123,6 +129,8 @@ export const LAMZU_PRODUCTS: ReadonlyMap<number, LamzuProduct> = new Map([
   }],
   [0x0066, { ...VANCER, model: "Akitsu Medium 3950", wireless: false, pollingRates: RATES_VANCER_WIRED }],
   [0x0067, { ...VANCER, model: "Akitsu Medium 3950", wireless: true, pollingRates: RATES_VANCER_8K }],
+  [0x0009, { ...AKITSU_3395, wireless: false, pollingRates: RATES_VANCER_WIRED }],
+  [0x000a, { ...AKITSU_3395, wireless: true, pollingRates: RATES_VANCER_8K }],
 ]);
 /**
  * Lamzu's own vendor id, introduced with the Inca 8K. Every earlier Lamzu
