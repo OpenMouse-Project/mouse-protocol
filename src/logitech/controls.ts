@@ -225,12 +225,16 @@ export function buildControlRemapWrite(controlId: number, targetControlId: numbe
  * until something clears it.
  *
  * Only the valid bits are set, with both value bits left clear, so this can
- * only ever turn diversion off. There is deliberately no way to turn it on:
- * nothing here consumes those notifications. A remap target of zero leaves the
- * existing mapping untouched.
+ * only ever turn diversion off. A remap target of zero leaves the existing
+ * mapping untouched.
  */
 export function buildControlDiversionClearWrite(controlId: number): number[] {
   const clearDiverted = LOGITECH_MAPPING_FLAG.diverted << 1;
   const clearPersistent = LOGITECH_MAPPING_FLAG.persistentlyDiverted << 1;
   return [controlId >> 8, controlId & 0xff, clearDiverted | clearPersistent, 0x00, 0x00];
+}
+
+export function buildControlDiversionSetWrite(controlId: number): number[] {
+  const diverted = LOGITECH_MAPPING_FLAG.diverted;
+  return [controlId >> 8, controlId & 0xff, diverted | (diverted << 1), 0x00, 0x00];
 }

@@ -665,7 +665,7 @@ test("HITS press stream start replays G HUB's captured arm sequence, stop clears
  * memory read, and the address/data/end write sequence. Starts blank (every
  * sector erased) like a mouse G HUB has never linked.
  */
-function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: number; preload?: Record<number, Uint8Array> } = {}) {
+function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: number; macroFormatId?: number; preload?: Record<number, Uint8Array> } = {}) {
   const FEATURE_INDEX = 0x21;
   const memory = new Map<number, Uint8Array>(Object.entries(options.preload ?? {}).map(([sector, bytes]) => [Number(sector), bytes.slice()]));
   const state = { mode: 0x01, current: 0x0001, writes: 0 };
@@ -680,7 +680,7 @@ function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: nu
     if (request[1] !== FEATURE_INDEX) return base(request);
     const fn = request[2] >> 4;
     const params = Array.from(request.slice(3));
-    if (fn === 0) return successReply(deviceIndex, FEATURE_INDEX, 0x00, [0x01, 0x08, 0x00, options.profileCount ?? 0x05, 0x00, 0x06, 0x05, 0x00, 0xff]);
+    if (fn === 0) return successReply(deviceIndex, FEATURE_INDEX, 0x00, [0x01, 0x08, options.macroFormatId ?? 0x00, options.profileCount ?? 0x05, 0x00, 0x06, 0x05, 0x00, 0xff]);
     if (fn === 1) { state.mode = params[0]; return successReply(deviceIndex, FEATURE_INDEX, 0x10); }
     if (fn === 2) return successReply(deviceIndex, FEATURE_INDEX, 0x20, [state.mode]);
     if (fn === 3) { state.current = (params[0] << 8) | params[1]; return successReply(deviceIndex, FEATURE_INDEX, 0x30); }
@@ -874,4 +874,16 @@ test("a profile write on a fresh client reads the link identity once and keeps t
   assert.equal(inner.profileFormatId, 8);
   assert.equal(inner.usbTransportId, "c0a9");
   assert.equal(reads, 1);
+});
+
+test("a mouse without onboard macro storage reports no macro support", async () => {
+  const { client } = onboardMemoryMouse();
+  await resolveIndex(client);
+  assert.equal(await client.readOnboardMacroSupport(), null);
+});
+
+test("a mouse with onboard macro storage reports its sector size and button count", async () => {
+  const { client } = onboardMemoryMouse({ macroFormatId: 1 });
+  await resolveIndex(client);
+  assert.deepEqual(await client.readOnboardMacroSupport(), { sectorSize: 255, buttonCount: 6 });
 });

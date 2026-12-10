@@ -17,6 +17,7 @@ import {
   LOGITECH_KEY_FLAG,
   LOGITECH_REPROG_CONTROLS,
   buildControlDiversionClearWrite,
+  buildControlDiversionSetWrite,
   buildControlRemapWrite,
   decodeControlInfo,
   decodeControlReporting,
@@ -107,6 +108,7 @@ import {
   encodeAnalogButtons,
   encodeButtonAssignment,
   encodeMacroButtonAssignment,
+  macroSectorOf,
   encodeMacroSector,
   encodeProfileName,
   encodeReportRate,
@@ -118,6 +120,7 @@ import {
   type LogitechButtonAction,
   type LogitechButtonBinding,
   type LogitechMacroStep,
+  type LogitechMacroShape,
   layoutForFormat,
   parseDirectory,
   parseProfilesInfo,
@@ -468,6 +471,8 @@ export class LogitechHidppClient {
   private readonly analogPressListeners = new Set<(left: number, right: number) => void>();
   private buttonListenerFeatureIndex: number | null = null;
   private readonly buttonChangeListeners = new Set<(buttons: number) => void>();
+  private reprogControlsFeatureIndex: number | null = null;
+  private readonly divertedButtonsListeners = new Set<(held: number[]) => void>();
   private supportedPollingRatesCache: number[] | null = null;
   private livePollingRateHz: number | null = null;
   /** Discovered by resolveDeviceIndex; null until the mouse has answered. */
@@ -536,6 +541,14 @@ export class LogitechHidppClient {
     // The button listener pushes the buttons held right now as a bitmask in event 0.
     if (report[0] === this.deviceIndex && report[1] === this.buttonListenerFeatureIndex && report[2] === 0x00) {
       this.buttonChangeListeners.forEach((listener) => listener(report[4] ?? 0));
+    }
+    if (report[0] === this.deviceIndex && report[1] === this.reprogControlsFeatureIndex && report[2] === 0x00) {
+      const held: number[] = [];
+      for (let offset = 3; offset + 1 <= 10; offset += 2) {
+        const controlId = ((report[offset] ?? 0) << 8) | (report[offset + 1] ?? 0);
+        if (controlId) held.push(controlId);
+      }
+      this.divertedButtonsListeners.forEach((listener) => listener(held));
     }
     const matchingIndex = this.waiters.findIndex(
       (waiter) => report[0] === this.deviceIndex
@@ -1005,6 +1018,7 @@ export class LogitechHidppClient {
 
   async close(): Promise<void> {
     this.buttonListenerFeatureIndex = null;
+    this.reprogControlsFeatureIndex = null;
     if (this.rgbClaimed) {
       const rgb = await this.getFeature(FEATURE.rgbEffects).catch(() => ({ index: 0, version: 0 }));
       if (rgb.index) await this.request(rgb.index, 0x50, 0x01, 0x00, 0x00).catch(() => undefined);
@@ -1773,7 +1787,7 @@ export class LogitechHidppClient {
     reportRateWiredHz?: number | null;
     name?: string | null;
     buttonAssignments?: Array<{ layer: "primary" | "g-shift"; button: number; binding: LogitechButtonAction | LogitechButtonBinding }>;
-    buttonMacros?: Array<{ layer: "primary" | "g-shift"; button: number; steps: LogitechMacroStep[] }>;
+    buttonMacros?: Array<{ layer: "primary" | "g-shift"; button: number; steps: LogitechMacroStep[] } & LogitechMacroShape>;
     analogButtons?: ReadonlyArray<{
       button: 0 | 1;
       actuation: number;
@@ -1801,14 +1815,15 @@ export class LogitechHidppClient {
         const raw = await this.readProfileSector(featureIndex, profileSector, sectorSize);
         const decoded = decodeOnboardProfile(raw, formatId, { sector: profileSector, enabled: true }, false);
         for (const assignment of [...decoded.buttonAssignments, ...decoded.gShiftAssignments]) {
-          if (assignment.raw[0] === 0x00 && assignment.raw[2] > 0) referenced.add(assignment.raw[2]);
+          const sector = macroSectorOf(assignment.raw);
+          if (sector) referenced.add(sector);
         }
       }
       const currentAssignments = macro.layer === "primary"
         ? decodeOnboardProfile(updated, formatId, { sector, enabled: true }, false).buttonAssignments
         : decodeOnboardProfile(updated, formatId, { sector, enabled: true }, false).gShiftAssignments;
       const currentMacro = currentAssignments[macro.button]?.raw;
-      let macroSector = currentMacro?.[0] === 0x00 ? currentMacro[2] : undefined;
+      let macroSector = macroSectorOf(currentMacro);
       if (!macroSector) {
         for (let candidate = info.profileCount + 1; candidate < info.sectorCount; candidate += 1) {
           if (profileSectors.has(candidate) || referenced.has(candidate)) continue;
@@ -1821,7 +1836,7 @@ export class LogitechHidppClient {
       }
       if (!macroSector) throw new Error("No free onboard macro sector is available.");
       const backup = await this.readProfileSector(featureIndex, macroSector, sectorSize);
-      const encoded = encodeMacroSector(sectorSize, macro.steps);
+      const encoded = encodeMacroSector(sectorSize, macro.steps, macro);
       try {
         await this.writeProfileSector(featureIndex, macroSector, encoded);
         const confirmed = await this.readProfileSector(featureIndex, macroSector, sectorSize);
@@ -2929,13 +2944,54 @@ export class LogitechHidppClient {
     return after;
   }
 
+  async divertButtons(controlIds: number[]): Promise<LogitechReprogrammableControl[]> {
+    const feature = await this.getFeature(FEATURE.reprogControls);
+    if (!feature.index) throw new Error("This mouse does not expose reprogrammable controls.");
+
+    const before = await this.readButtons();
+    const wanted = controlIds.map((controlId) => {
+      const control = before.find((candidate) => candidate.controlId === controlId);
+      if (!control || (control.flags & LOGITECH_KEY_FLAG.divertable) === 0) {
+        throw new Error(`${control?.name ?? logitechControlName(controlId)} cannot be taken over by OpenMouse.`);
+      }
+      return control;
+    });
+    this.reprogControlsFeatureIndex = feature.index;
+
+    for (const control of wanted) {
+      if (control.diverted) continue;
+      await this.requestLong(feature.index, LOGITECH_REPROG_CONTROLS.setReporting, buildControlDiversionSetWrite(control.controlId));
+    }
+
+    const after = await this.readButtons();
+    for (const control of wanted) {
+      const now = after.find((candidate) => candidate.controlId === control.controlId);
+      if (!now?.diverted) throw new Error(`The mouse did not hand ${control.name} over.`);
+    }
+    return after;
+  }
+
+  onDivertedButtons(listener: (held: number[]) => void): () => void {
+    this.divertedButtonsListeners.add(listener);
+    return () => this.divertedButtonsListeners.delete(listener);
+  }
+
+  async readOnboardMacroSupport(): Promise<{ sectorSize: number; buttonCount: number } | null> {
+    const feature = await this.getFeature(FEATURE.onboardProfiles);
+    if (!feature.index) return null;
+    const info = parseProfilesInfo(await this.request(feature.index, PROFILE_FN.getInfo));
+    if (info.macroFormatId === 0 || !isProfileWritable(describeProfileFormat(info.profileFormatId).id)) return null;
+    const sectorSize = info.sectorSize > 0 && info.sectorSize <= 1024 ? info.sectorSize : 255;
+    return { sectorSize, buttonCount: info.buttonCount };
+  }
+
   /**
    * Hands every diverted button back to the hardware.
    *
    * A diverted button sends HID++ notifications instead of acting, which is
    * how a vendor application implements behaviours of its own. Logi Options+
    * uses the temporary flag and the mouse clears that itself once Options+
-   * stops — but the persistent flag survives, so a button left that way stays
+   * stops - but the persistent flag survives, so a button left that way stays
    * dead until something clears it. That something has to exist somewhere.
    */
   async clearButtonDiversion(): Promise<LogitechReprogrammableControl[]> {
