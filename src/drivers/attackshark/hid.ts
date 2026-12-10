@@ -522,9 +522,9 @@ interface Paw3395WirelessState {
   buttons: X11ButtonAction[] | null;
   firmwareVersion: string | null;
   loaded: boolean;
+  needsReconcile: boolean;
   activityAt: number;
   lastLoadAttemptAt: number;
-  stageEventRevision: number;
   configEpoch: number;
 }
 
@@ -545,9 +545,9 @@ function createPaw3395WirelessState(): Paw3395WirelessState {
     buttons: null,
     firmwareVersion: null,
     loaded: false,
+    needsReconcile: false,
     activityAt: 0,
     lastLoadAttemptAt: 0,
-    stageEventRevision: 0,
     configEpoch: getPaw3395ConfigEpoch(),
   };
 }
@@ -715,6 +715,7 @@ export class AttackSharkHidClient {
   private x11LastButtons: X11ButtonAction[] | null = null;
   private x11ButtonRevision: number | null = null;
   private paw3395State: Paw3395WirelessState = createPaw3395WirelessState();
+  private paw3395SessionId = 0;
   private lastStatus: MouseStatus | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private exclusiveQueue: Promise<unknown> = Promise.resolve();
@@ -850,6 +851,7 @@ export class AttackSharkHidClient {
       // A different mouse behind the same PID: its table is not the cached one.
       if (runtime.modelId !== null && runtime.modelId !== packet[1]) {
         x11DpiStates.delete(this.device.productId);
+        this.paw3395SessionId += 1;
         this.paw3395State = createPaw3395WirelessState();
         runtime.readBackWorks = false;
         runtime.firmwareVersion = null;
@@ -867,7 +869,6 @@ export class AttackSharkHidClient {
           const stage = packet[3];
           if (stage >= 1 && stage <= PAW3395_DPI_STAGE_COUNT && ((paw.enabledMask >> (stage - 1)) & 0x01)) {
             paw.activeStage = stage;
-            paw.stageEventRevision += 1;
             if (this.lastStatus && this.paw3395Active) {
               const enabled = paw3395EnabledStages(paw);
               this.lastStatus = {
@@ -923,6 +924,7 @@ export class AttackSharkHidClient {
   async close(): Promise<void> {
     this.lastStatus = null;
     this.x11ActivityAt = null;
+    this.paw3395SessionId += 1;
     this.paw3395State = createPaw3395WirelessState();
     if (this.listening) {
       this.device.removeEventListener("inputreport", this.onInputReport);
@@ -1051,6 +1053,7 @@ export class AttackSharkHidClient {
   }
 
   async readStatus(readX11Configuration = false): Promise<MouseStatus> {
+    const paw3395Session = this.paw3395SessionId;
     await this.open();
     if (this.x3Active) return this.readX3Status();
 
@@ -1075,7 +1078,7 @@ export class AttackSharkHidClient {
     if (this.family === "1d57-x11" && this.isWireless() && this.lastStatus === null) {
       await this.waitForX11Battery(x11RuntimeFor(this.device.productId));
     }
-    if (this.paw3395Active) return this.readPaw3395Status();
+    if (this.paw3395Active) return this.readPaw3395Status(paw3395Session);
 
     // The wireless receiver pushes battery on its own; give it a bounded
     // moment to arrive. Its message also names the model, which decides
@@ -1195,14 +1198,18 @@ export class AttackSharkHidClient {
 
   async setPollingRate(pollingRateHz: number): Promise<number> {
     if (this.paw3395Active) {
-      await this.open();
+      const session = this.paw3395SessionId;
       if (!PAW3395_POLLING_RATES_WIRED.includes(pollingRateHz)) {
         throw new Error(`This mouse does not support ${pollingRateHz} Hz.`);
       }
+      await this.open();
+      this.assertPaw3395Session(session);
       return this.exclusive(async () => {
+        this.assertPaw3395Session(session);
         const state = this.paw3395WirelessState();
         if (!state.pollingKnown) {
-          const live = await this.queryPaw3395Report(POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport);
+          const live = await this.queryPaw3395Report(POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport, undefined, session);
+          this.assertPaw3395Session(session);
           if (!live) {
             throw new Error("The mouse did not return its polling rate. Wake it and try again.");
           }
@@ -1215,17 +1222,21 @@ export class AttackSharkHidClient {
           baseRawByte: state.pollingRawByte,
         });
         try {
-          await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+          await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, session);
         } catch (error) {
-          state.pollingKnown = false;
-          state.loaded = false;
-          state.configEpoch = bumpPaw3395ConfigEpoch();
+          if (this.paw3395SessionId === session) {
+            state.pollingKnown = false;
+            state.loaded = false;
+            state.needsReconcile = true;
+            this.commitPaw3395WriteEpoch(state);
+          }
           throw error;
         }
+        this.assertPaw3395Session(session);
         state.pollingRateHz = pollingRateHz;
         state.pollingRawByte = report[3];
         state.pollingKnown = true;
-        state.configEpoch = bumpPaw3395ConfigEpoch();
+        this.commitPaw3395WriteEpoch(state, "polling");
         if (this.lastStatus) this.buildPaw3395Status();
         return pollingRateHz;
       });
@@ -1470,18 +1481,20 @@ export class AttackSharkHidClient {
     report: Uint8Array<ArrayBuffer>,
     attempts = 3,
     modelId = X11_MODEL_ID,
+    session?: number,
   ): Promise<void> {
     const [reportId] = report;
     if (!this.isWireless()) {
-      await this.sendConfigReport(reportId, report.subarray(1));
+      await this.sendConfigReport(reportId, report.subarray(1), undefined, undefined, session);
       return;
     }
     for (let attempt = 0; attempt < attempts; attempt++) {
+      if (session !== undefined) this.assertPaw3395Session(session);
       let result: Promise<number> | undefined;
       try {
         await this.sendConfigReport(reportId, report.subarray(1), () => {
           result = new Promise((finish) => { this.x11Ack = { modelId, reportId, finish }; });
-        });
+        }, undefined, session);
         const status = await Promise.race([result!, this.delay(600).then(() => null)]);
         if (status === 0) return;
       } finally {
@@ -1585,11 +1598,9 @@ export class AttackSharkHidClient {
   /** Sets the active stage's DPI, preserving the other five. */
   async setDpi(dpi: number, _dpiY?: number): Promise<number> {
     if (this.paw3395Active) {
-      await this.open();
-      return this.editPaw3395Dpi(async (state) => {
-        const value = nearestPaw3395Dpi(dpi);
-        state.stages[state.activeStage - 1] = value;
-        await this.writePaw3395Dpi(state);
+      const value = nearestPaw3395Dpi(dpi);
+      return this.editPaw3395Dpi((draft) => {
+        draft.stages[draft.activeStage - 1] = value;
         return value;
       });
     }
@@ -1606,12 +1617,10 @@ export class AttackSharkHidClient {
   /** Edits one stage's DPI. `stage` is 0-based, matching the shared UI contract. */
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
     if (this.paw3395Active) {
-      await this.open();
-      return this.editPaw3395Dpi(async (state) => {
-        const hw = this.paw3395HardwareStage(state, stage);
-        const value = nearestPaw3395Dpi(dpi);
-        state.stages[hw] = value;
-        await this.writePaw3395Dpi(state);
+      const value = nearestPaw3395Dpi(dpi);
+      return this.editPaw3395Dpi((draft) => {
+        const hw = this.paw3395HardwareStage(draft, stage);
+        draft.stages[hw] = value;
         return value;
       });
     }
@@ -1640,11 +1649,9 @@ export class AttackSharkHidClient {
   /** Selects the active stage. `stage` is 0-based, matching the shared UI contract. */
   async setActiveDpiStage(stage: number): Promise<number> {
     if (this.paw3395Active) {
-      await this.open();
-      return this.editPaw3395Dpi(async (state) => {
-        const hw = this.paw3395HardwareStage(state, stage);
-        state.activeStage = hw + 1;
-        await this.writePaw3395Dpi(state);
+      return this.editPaw3395Dpi((draft) => {
+        const hw = this.paw3395HardwareStage(draft, stage);
+        draft.activeStage = hw + 1;
         return stage;
       });
     }
@@ -1672,10 +1679,8 @@ export class AttackSharkHidClient {
 
   async setAngleSnapping(enabled: boolean): Promise<boolean> {
     if (this.paw3395Active) {
-      await this.open();
-      return this.editPaw3395Dpi(async (state) => {
-        state.angleSnap = enabled;
-        await this.writePaw3395Dpi(state);
+      return this.editPaw3395Dpi((draft) => {
+        draft.angleSnap = enabled;
         return enabled;
       });
     }
@@ -1694,10 +1699,8 @@ export class AttackSharkHidClient {
 
   async setRippleControl(enabled: boolean): Promise<boolean> {
     if (this.paw3395Active) {
-      await this.open();
-      return this.editPaw3395Dpi(async (state) => {
-        state.rippleControl = enabled;
-        await this.writePaw3395Dpi(state);
+      return this.editPaw3395Dpi((draft) => {
+        draft.rippleControl = enabled;
         return enabled;
       });
     }
@@ -1812,14 +1815,18 @@ export class AttackSharkHidClient {
 
   async setButtonMapping(button: string, action: string): Promise<void> {
     if (this.paw3395Active) {
-      await this.open();
+      const session = this.paw3395SessionId;
       const slot = PAW3395_BUTTON_SLOTS[button];
       const mapping = Object.hasOwn(PAW3395_BUTTON_ACTIONS, action) ? PAW3395_BUTTON_ACTIONS[action] : null;
       if (slot === undefined || !mapping) throw new RangeError(`Unsupported button "${button}" or action "${action}".`);
+      await this.open();
+      this.assertPaw3395Session(session);
       await this.exclusive(async () => {
+        this.assertPaw3395Session(session);
         const state = this.paw3395WirelessState();
         const current = state.buttons
-          ?? await this.queryPaw3395Report(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport);
+          ?? await this.queryPaw3395Report(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport, undefined, session);
+        this.assertPaw3395Session(session);
         if (!current) throw new Error("Wake the mouse to read its button map, or use Reset to default.");
         const next = current.map((entry): X11ButtonAction => [entry[0], entry[1], entry[2]]);
         next[slot] = mapping;
@@ -1827,15 +1834,19 @@ export class AttackSharkHidClient {
           throw new Error("Keep Left Click assigned to at least one mouse button.");
         }
         try {
-          await this.sendX11Confirmed(buildPaw3395ButtonReport(next), 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+          await this.sendX11Confirmed(buildPaw3395ButtonReport(next), 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, session);
         } catch (error) {
-          state.buttons = null;
-          state.loaded = false;
-          state.configEpoch = bumpPaw3395ConfigEpoch();
+          if (this.paw3395SessionId === session) {
+            state.buttons = null;
+            state.loaded = false;
+            state.needsReconcile = true;
+            this.commitPaw3395WriteEpoch(state);
+          }
           throw error;
         }
+        this.assertPaw3395Session(session);
         state.buttons = next;
-        state.configEpoch = bumpPaw3395ConfigEpoch();
+        this.commitPaw3395WriteEpoch(state, "buttons");
         if (this.lastStatus) this.buildPaw3395Status();
       });
       return;
@@ -1866,20 +1877,27 @@ export class AttackSharkHidClient {
 
   async resetButtonMappings(): Promise<void> {
     if (this.paw3395Active) {
+      const session = this.paw3395SessionId;
       await this.open();
+      this.assertPaw3395Session(session);
       await this.exclusive(async () => {
+        this.assertPaw3395Session(session);
         const state = this.paw3395WirelessState();
         const factory = PAW3395_FACTORY_BUTTONS.map((entry): X11ButtonAction => [entry[0], entry[1], entry[2]]);
         try {
-          await this.sendX11Confirmed(buildPaw3395ButtonReport(factory), 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+          await this.sendX11Confirmed(buildPaw3395ButtonReport(factory), 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, session);
         } catch (error) {
-          state.buttons = null;
-          state.loaded = false;
-          state.configEpoch = bumpPaw3395ConfigEpoch();
+          if (this.paw3395SessionId === session) {
+            state.buttons = null;
+            state.loaded = false;
+            state.needsReconcile = true;
+            this.commitPaw3395WriteEpoch(state);
+          }
           throw error;
         }
+        this.assertPaw3395Session(session);
         state.buttons = factory;
-        state.configEpoch = bumpPaw3395ConfigEpoch();
+        this.commitPaw3395WriteEpoch(state, "buttons");
         if (this.lastStatus) this.buildPaw3395Status();
       });
       return;
@@ -1905,22 +1923,20 @@ export class AttackSharkHidClient {
 
   async setDpiStageCount(count: number): Promise<number> {
     if (this.paw3395Active) {
-      await this.open();
       if (!Number.isInteger(count) || count < 1 || count > PAW3395_DPI_STAGE_COUNT) {
         throw new RangeError(`This mouse has 1 to ${PAW3395_DPI_STAGE_COUNT} DPI stages.`);
       }
-      return this.editPaw3395Dpi(async (state) => {
-        const enabled = paw3395EnabledStages(state);
+      return this.editPaw3395Dpi((draft) => {
+        const enabled = paw3395EnabledStages(draft);
         const disabled = Array.from({ length: PAW3395_DPI_STAGE_COUNT }, (_, i) => i)
           .filter((index) => !enabled.includes(index));
         const next = [...enabled, ...disabled].slice(0, count);
         for (const index of next) {
-          if (!state.stages[index]) state.stages[index] = PAW3395_DPI_DEFAULT_STAGES[index] ?? 1600;
+          if (!draft.stages[index]) draft.stages[index] = PAW3395_DPI_DEFAULT_STAGES[index] ?? 1600;
         }
         const stageBits = (1 << PAW3395_DPI_STAGE_COUNT) - 1;
-        state.enabledMask = next.reduce((mask, index) => mask | (1 << index), state.enabledMask & ~stageBits);
-        if (!next.includes(state.activeStage - 1)) state.activeStage = next[next.length - 1] + 1;
-        await this.writePaw3395Dpi(state);
+        draft.enabledMask = next.reduce((mask, index) => mask | (1 << index), draft.enabledMask & ~stageBits);
+        if (!next.includes(draft.activeStage - 1)) draft.activeStage = next[next.length - 1] + 1;
         return count;
       });
     }
@@ -1959,12 +1975,10 @@ export class AttackSharkHidClient {
     const match = /^#([0-9a-f]{6})$/i.exec(color);
     if (!match) throw new TypeError("DPI stage colour must be #rrggbb.");
     if (this.paw3395Active) {
-      await this.open();
       const normalized = color.toLowerCase();
-      return this.editPaw3395Dpi(async (state) => {
-        const hw = this.paw3395HardwareStage(state, stage);
-        state.stageColors[hw] = normalized;
-        await this.writePaw3395Dpi(state);
+      return this.editPaw3395Dpi((draft) => {
+        const hw = this.paw3395HardwareStage(draft, stage);
+        draft.stageColors[hw] = normalized;
         return normalized;
       });
     }
@@ -2064,13 +2078,11 @@ export class AttackSharkHidClient {
 
   async setLiftOffDistance(lod: NonNullable<MouseStatus["liftOffDistance"]>): Promise<string> {
     if (this.paw3395Active) {
-      await this.open();
       if (lod !== "Low" && lod !== "High") {
         throw new RangeError("Lift-off distance must be Low (1 mm) or High (2 mm).");
       }
-      return this.editPaw3395Dpi(async (state) => {
-        state.lod = lod;
-        await this.writePaw3395Dpi(state);
+      return this.editPaw3395Dpi((draft) => {
+        draft.lod = lod;
         return lod;
       });
     }
@@ -2083,10 +2095,8 @@ export class AttackSharkHidClient {
 
   async setMotionSync(enabled: boolean): Promise<boolean> {
     if (this.paw3395Active) {
-      await this.open();
-      return this.editPaw3395Dpi(async (state) => {
-        state.motionSync = enabled;
-        await this.writePaw3395Dpi(state);
+      return this.editPaw3395Dpi((draft) => {
+        draft.motionSync = enabled;
         return enabled;
       });
     }
@@ -2097,25 +2107,42 @@ export class AttackSharkHidClient {
 
   // ── 0x1d57 PAW3395 wireless (VortexSeries IGNIX F3 Pro, model 0xbc) ───
 
+  private assertPaw3395Session(session: number): void {
+    if (this.paw3395SessionId !== session) {
+      throw new Error("Device closed.");
+    }
+  }
+
   private async queryPaw3395Report<T>(
     reportId: number,
     flag: number,
     decode: (bytes: Uint8Array) => T | null,
     maxAttempts?: number,
+    session?: number,
   ): Promise<T | null> {
     const request = buildPaw3395QueryRequest(reportId, flag);
     const wait = this.x11QueryWaitMs ?? PAW3395_WIRELESS_QUERY_WAIT_MS;
     const attempts = maxAttempts ?? (this.x11QueryWaitMs === undefined ? PAW3395_WIRELESS_QUERY_ATTEMPTS : 2);
     for (let attempt = 0; attempt < attempts; attempt++) {
+      if (session !== undefined) this.assertPaw3395Session(session);
       try {
-        await this.sendConfigReport(X11_QUERY_REPORT_ID, request, undefined, this.receiverWriteGapMs);
+        await this.sendConfigReport(X11_QUERY_REPORT_ID, request, undefined, this.receiverWriteGapMs, session);
         await this.delay(wait);
-        const ready = this.copyView(await this.run(() => this.device.receiveFeatureReport(X11_QUERY_REPORT_ID)));
+        if (session !== undefined) this.assertPaw3395Session(session);
+        const ready = this.copyView(await this.run(() => {
+          if (session !== undefined) this.assertPaw3395Session(session);
+          return this.device.receiveFeatureReport(X11_QUERY_REPORT_ID);
+        }));
         if (!x11QueryReady(ready)) continue;
-        const data = this.copyView(await this.run(() => this.device.receiveFeatureReport(reportId)));
+        if (session !== undefined) this.assertPaw3395Session(session);
+        const data = this.copyView(await this.run(() => {
+          if (session !== undefined) this.assertPaw3395Session(session);
+          return this.device.receiveFeatureReport(reportId);
+        }));
         const decoded = decode(data);
         if (decoded !== null) return decoded;
-      } catch {
+      } catch (error) {
+        if (session !== undefined && this.paw3395SessionId !== session) throw error;
         return null;
       }
     }
@@ -2137,35 +2164,63 @@ export class AttackSharkHidClient {
     state.dpiBase = dpi.base;
   }
 
+  private invalidatePaw3395Blocks(
+    state: Paw3395WirelessState,
+    keep?: "dpi" | "polling" | "power" | "buttons",
+  ): void {
+    if (keep !== "dpi") state.dpiBase = undefined;
+    if (keep !== "polling") state.pollingKnown = false;
+    if (keep !== "power") state.power = null;
+    if (keep !== "buttons") state.buttons = null;
+    state.loaded = Boolean(state.dpiBase && state.pollingKnown && state.power && state.buttons);
+  }
+
   private paw3395WirelessState(): Paw3395WirelessState {
     const epoch = getPaw3395ConfigEpoch();
     if (this.paw3395State.configEpoch !== epoch) {
-      this.paw3395State.dpiBase = undefined;
-      this.paw3395State.pollingKnown = false;
-      this.paw3395State.power = null;
-      this.paw3395State.buttons = null;
-      this.paw3395State.loaded = false;
+      this.invalidatePaw3395Blocks(this.paw3395State);
       this.paw3395State.lastLoadAttemptAt = 0;
       this.paw3395State.configEpoch = epoch;
     }
     return this.paw3395State;
   }
 
-  private async loadPaw3395WirelessState(): Promise<void> {
+  private commitPaw3395WriteEpoch(
+    state: Paw3395WirelessState,
+    keep?: "dpi" | "polling" | "power" | "buttons",
+  ): void {
+    if (state.configEpoch !== getPaw3395ConfigEpoch()) {
+      this.invalidatePaw3395Blocks(state, keep);
+      state.lastLoadAttemptAt = 0;
+    }
+    state.configEpoch = bumpPaw3395ConfigEpoch();
+  }
+
+  private shouldLoadPaw3395(state: Paw3395WirelessState): boolean {
+    return !state.loaded
+      && (state.needsReconcile || state.lastLoadAttemptAt === 0 || state.activityAt > state.lastLoadAttemptAt);
+  }
+
+  private async loadPaw3395WirelessState(session: number): Promise<void> {
+    this.assertPaw3395Session(session);
     const state = this.paw3395WirelessState();
-    const retryProbe = state.lastLoadAttemptAt > 0;
+    if (!this.shouldLoadPaw3395(state)) return;
+    const retryProbe = state.lastLoadAttemptAt > 0 && !state.needsReconcile;
+    state.needsReconcile = false;
     state.lastLoadAttemptAt = Math.max(Date.now(), state.activityAt);
 
     // Probe 0x04 first: if the mouse is asleep in 2.4 GHz light sleep, stop
     // immediately instead of burning ~15 s querying the remaining blocks.
     if (!state.dpiBase) {
       const probeAttempts = retryProbe ? 1 : 2;
-      const dpi = await this.queryPaw3395Report(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport, probeAttempts);
+      const dpi = await this.queryPaw3395Report(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport, probeAttempts, session);
+      this.assertPaw3395Session(session);
       if (!dpi) return;
       this.applyPaw3395DpiReadBack(state, dpi);
     }
     if (!state.pollingKnown) {
-      const polling = await this.queryPaw3395Report(POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport);
+      const polling = await this.queryPaw3395Report(POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport, undefined, session);
+      this.assertPaw3395Session(session);
       if (polling) {
         state.pollingRateHz = polling.wirelessHz;
         state.pollingRawByte = polling.rawByte;
@@ -2173,15 +2228,18 @@ export class AttackSharkHidClient {
       }
     }
     if (!state.power) {
-      const power = await this.queryPaw3395Report(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport);
+      const power = await this.queryPaw3395Report(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport, undefined, session);
+      this.assertPaw3395Session(session);
       if (power) state.power = power;
     }
     if (!state.buttons) {
-      const buttons = await this.queryPaw3395Report(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport);
+      const buttons = await this.queryPaw3395Report(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport, undefined, session);
+      this.assertPaw3395Session(session);
       if (buttons) state.buttons = buttons;
     }
     if (!state.firmwareVersion) {
-      const version = await this.queryPaw3395Report(X11_VERSION_REPORT_ID, 0x00, decodePaw3395VersionReport);
+      const version = await this.queryPaw3395Report(X11_VERSION_REPORT_ID, 0x00, decodePaw3395VersionReport, undefined, session);
+      this.assertPaw3395Session(session);
       if (version) state.firmwareVersion = `Firmware 0x${version.versionHex}`;
     }
 
@@ -2196,7 +2254,7 @@ export class AttackSharkHidClient {
     const activeUiIndex = Math.max(0, enabled.indexOf(activeHwIndex));
     const dpiStages = enabled.map((index) => state.stages[index] ?? PAW3395_DPI_DEFAULT_STAGES[index] ?? 1600);
     const dpiStageColors = enabled.map((index) => state.stageColors[index] ?? PAW3395_DPI_DEFAULT_COLORS[index] ?? "#ff0000");
-    const dpi = state.stages[activeHwIndex] ?? dpiStages[0] ?? 1600;
+    const dpi = dpiStages[activeUiIndex] ?? dpiStages[0] ?? 1600;
     const valuesVerified = Boolean(state.dpiBase && state.pollingKnown);
 
     let buttonMappings: Record<string, string> | undefined;
@@ -2264,13 +2322,16 @@ export class AttackSharkHidClient {
     };
   }
 
-  private async readPaw3395Status(): Promise<MouseStatus> {
+  private async readPaw3395Status(session: number): Promise<MouseStatus> {
+    this.assertPaw3395Session(session);
     const state = this.paw3395WirelessState();
-    const shouldLoad = !state.loaded
-      && (state.lastLoadAttemptAt === 0 || state.activityAt > state.lastLoadAttemptAt);
-    if (shouldLoad) {
-      await this.exclusive(() => this.loadPaw3395WirelessState());
+    if (this.shouldLoadPaw3395(state)) {
+      await this.exclusive(async () => {
+        this.assertPaw3395Session(session);
+        await this.loadPaw3395WirelessState(session);
+      });
     }
+    this.assertPaw3395Session(session);
     return this.buildPaw3395Status();
   }
 
@@ -2282,89 +2343,100 @@ export class AttackSharkHidClient {
     return enabled[uiStage];
   }
 
-  private async writePaw3395Dpi(state: Paw3395WirelessState): Promise<void> {
+  private async writePaw3395Dpi(
+    draft: Paw3395WirelessState,
+    state: Paw3395WirelessState,
+    session: number,
+  ): Promise<Uint8Array> {
     const report = buildPaw3395DpiReport({
-      stages: state.stages,
-      stageColors: state.stageColors,
-      activeStage: state.activeStage,
-      lod: state.lod,
-      rippleControl: state.rippleControl,
-      angleSnap: state.angleSnap,
-      motionSync: state.motionSync,
-      enabledMask: state.enabledMask,
+      stages: draft.stages,
+      stageColors: draft.stageColors,
+      activeStage: draft.activeStage,
+      lod: draft.lod,
+      rippleControl: draft.rippleControl,
+      angleSnap: draft.angleSnap,
+      motionSync: draft.motionSync,
+      enabledMask: draft.enabledMask,
       wired: false,
-      base: state.dpiBase,
+      base: draft.dpiBase,
     });
     try {
-      await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+      await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, session);
     } catch (error) {
-      state.dpiBase = undefined;
-      state.loaded = false;
-      state.configEpoch = bumpPaw3395ConfigEpoch();
+      if (this.paw3395SessionId === session) {
+        state.dpiBase = undefined;
+        state.loaded = false;
+        state.needsReconcile = true;
+        this.commitPaw3395WriteEpoch(state);
+      }
       throw error;
     }
-    state.dpiBase = report.slice();
-    state.configEpoch = bumpPaw3395ConfigEpoch();
+    this.assertPaw3395Session(session);
+    return report.slice();
   }
 
-  private editPaw3395Dpi<T>(apply: (state: Paw3395WirelessState) => Promise<T>): Promise<T> {
+  private async editPaw3395Dpi<T>(mutate: (draft: Paw3395WirelessState) => T): Promise<T> {
+    const session = this.paw3395SessionId;
+    await this.open();
+    this.assertPaw3395Session(session);
     return this.exclusive(async () => {
+      this.assertPaw3395Session(session);
       const state = this.paw3395WirelessState();
       if (!state.dpiBase) {
-        const live = await this.queryPaw3395Report(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport);
+        const live = await this.queryPaw3395Report(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport, undefined, session);
+        this.assertPaw3395Session(session);
         if (!live) throw new Error("The mouse did not answer; move it to wake it up and try again.");
         this.applyPaw3395DpiReadBack(state, live);
       }
-      const previous = {
+      const draft: Paw3395WirelessState = {
+        ...state,
         stages: [...state.stages],
         stageColors: [...state.stageColors],
-        activeStage: state.activeStage,
-        lod: state.lod,
-        rippleControl: state.rippleControl,
-        angleSnap: state.angleSnap,
-        motionSync: state.motionSync,
-        enabledMask: state.enabledMask,
+        dpiBase: state.dpiBase?.slice(),
       };
-      const stageRevBefore = state.stageEventRevision;
-      try {
-        const result = await apply(state);
-        if (this.lastStatus) this.buildPaw3395Status();
-        return result;
-      } catch (error) {
-        const preserveActiveStage = state.stageEventRevision !== stageRevBefore;
-        const currentActiveStage = state.activeStage;
-        state.stages = previous.stages;
-        state.stageColors = previous.stageColors;
-        state.lod = previous.lod;
-        state.rippleControl = previous.rippleControl;
-        state.angleSnap = previous.angleSnap;
-        state.motionSync = previous.motionSync;
-        state.enabledMask = previous.enabledMask;
-        state.activeStage = preserveActiveStage ? currentActiveStage : previous.activeStage;
-        if (this.lastStatus) this.buildPaw3395Status();
-        throw error;
-      }
+      const result = mutate(draft);
+      const nextBase = await this.writePaw3395Dpi(draft, state, session);
+      state.stages = draft.stages;
+      state.stageColors = draft.stageColors;
+      state.activeStage = draft.activeStage;
+      state.lod = draft.lod;
+      state.rippleControl = draft.rippleControl;
+      state.angleSnap = draft.angleSnap;
+      state.motionSync = draft.motionSync;
+      state.enabledMask = draft.enabledMask;
+      state.dpiBase = nextBase;
+      this.commitPaw3395WriteEpoch(state, "dpi");
+      if (this.lastStatus) this.buildPaw3395Status();
+      return result;
     });
   }
 
   private async editPaw3395Power(changes: Partial<X11PowerSettings>): Promise<void> {
+    const session = this.paw3395SessionId;
     await this.open();
+    this.assertPaw3395Session(session);
     await this.exclusive(async () => {
+      this.assertPaw3395Session(session);
       const state = this.paw3395WirelessState();
       const current = state.power
-        ?? await this.queryPaw3395Report(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport);
+        ?? await this.queryPaw3395Report(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport, undefined, session);
+      this.assertPaw3395Session(session);
       if (!current) throw new Error("The mouse did not return its power settings. Wake it and try again.");
       const report = buildX11PowerReport(current.base, changes, false);
       try {
-        await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+        await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, session);
       } catch (error) {
-        state.power = null;
-        state.loaded = false;
-        state.configEpoch = bumpPaw3395ConfigEpoch();
+        if (this.paw3395SessionId === session) {
+          state.power = null;
+          state.loaded = false;
+          state.needsReconcile = true;
+          this.commitPaw3395WriteEpoch(state);
+        }
         throw error;
       }
+      this.assertPaw3395Session(session);
       state.power = decodeX11PowerReport(report);
-      state.configEpoch = bumpPaw3395ConfigEpoch();
+      this.commitPaw3395WriteEpoch(state, "power");
       if (this.lastStatus) this.buildPaw3395Status();
     });
   }
@@ -2474,14 +2546,17 @@ export class AttackSharkHidClient {
     data: Uint8Array<ArrayBuffer>,
     beforeSend?: () => void,
     gapMs = this.receiverWriteGapMs,
+    session?: number,
   ): Promise<void> {
     const receiver = this.family === "1d57-x11" && this.isWireless() ? x11ReceiverQueue(this.device.productId) : null;
     const send = () => this.run(async () => {
       // A timer can fire a millisecond early by the wall clock, so wait
       // again until the whole gap has really passed.
       for (let wait = receiver ? receiver.lastWriteAt + gapMs - Date.now() : 0; wait > 0; wait = receiver!.lastWriteAt + gapMs - Date.now()) {
+        if (session !== undefined) this.assertPaw3395Session(session);
         await this.delay(wait);
       }
+      if (session !== undefined) this.assertPaw3395Session(session);
       try {
         beforeSend?.();
         await this.device.sendFeatureReport(reportId, data);

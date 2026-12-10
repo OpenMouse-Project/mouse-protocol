@@ -75,6 +75,7 @@ test("PAW3395 linear DPI encoding round-trips every supported step from 50 to 40
   assert.equal(nearestPaw3395Dpi(26050), 26100);
   assert.equal(nearestPaw3395Dpi(26060), 26100);
   assert.equal(nearestPaw3395Dpi(50000), 40000);
+  assert.throws(() => nearestPaw3395Dpi(Number.NaN), RangeError);
 });
 
 test("decodes and rebuilds the live IGNIX F3 Pro 0x04 DPI report byte-for-byte", () => {

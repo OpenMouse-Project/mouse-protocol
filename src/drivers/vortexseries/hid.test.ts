@@ -336,15 +336,49 @@ test("two wired IGNIX F3 Pro clients keep cached DPI and runtime state isolated"
   const clientB = new VortexSeriesHidClient(devB, { ...FAST_OPTIONS, editCacheTtlMs: 5000 });
 
   await clientA.readStatus();
-  await clientA.setDpiStageValue(0, 800);
   await clientB.readStatus();
-  await clientB.setDpiStageValue(0, 3200);
 
-  // Within the cache TTL, client A must write mouse A's stage 0 (800), not mouse B's (3200).
+  // Deliver a physical DPI-stage notification ONLY to client B (no epoch bump).
+  devB.emitInputReport(0x00, new Uint8Array([0x03, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, 0x10, 0x03, 0x00]));
+
+  // Within the cache TTL, client A must keep its own activeStage=1 without reloading.
+  devA.sentFeatureReports.length = 0;
   await clientA.setMotionSync(true);
+  assert.equal(devA.sentFeatureReports.filter((r) => r.reportId === 0xa0).length, 0);
   const decodedA = decodePaw3395DpiReport(devA.store.get(0x04)!);
-  assert.equal(decodedA?.stages[0], 800);
+  assert.equal(decodedA?.activeStage, 1);
   assert.equal(decodedA?.motionSync, true);
+});
+
+test("wired setPollingRate rejects if mouse keeps previous rate, and close aborts stalled retries", async () => {
+  const dev = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
+  const client = new VortexSeriesHidClient(dev, FAST_OPTIONS);
+  await client.readStatus();
+
+  // Simulate transport accepting SET 0x06 without the mouse changing its stored rate.
+  const origSend = dev.sendFeatureReport.bind(dev);
+  dev.sendFeatureReport = async (reportId, data) => {
+    if (reportId === 0x06) return;
+    return origSend(reportId, data);
+  };
+  await assert.rejects(() => client.setPollingRate(500), /kept 1000 Hz instead of 500 Hz/);
+
+  // Stalled retry aborted when close() resets the session before reopening.
+  const retryDev = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
+  const retryClient = new VortexSeriesHidClient(retryDev, {
+    ...FAST_OPTIONS,
+    stallRetryDelayMs: 50,
+    maxStallRetries: 3,
+  });
+  await retryClient.readStatus();
+  retryDev.setStallCount(1);
+  retryDev.sentFeatureReports.length = 0;
+  const pending = retryClient.setMotionSync(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await retryClient.close();
+  await retryClient.open();
+  await assert.rejects(() => pending, /Device closed/);
+  assert.equal(retryDev.sentFeatureReports.filter((r) => r.reportId === PAW3395_DPI_REPORT_ID).length, 0);
 });
 
 test("valuesVerified requires both DPI and polling read-backs to succeed", async () => {

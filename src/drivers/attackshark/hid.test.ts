@@ -1430,18 +1430,53 @@ test("PAW3395 wireless invalidates affected cached blocks after unconfirmed writ
   assert.equal(afterDpi.motionSync, true);
   assert.equal(afterDpi.liftOffDistance, "High");
 
-  // Physical stage-2 notification arriving during a failed DPI edit must not be rolled back to stage 1.
+  // Physical stage-2 notification arriving during a failed stage-count reduction
+  // validates against the committed mask and stays intact after the write fails.
   fx.setEmitAck(false);
   fx.setOnWrite((reportId) => {
     if (reportId === 0x04) fx.push([0x03, 0xbc, 0x10, 0x02, 0x00]);
   });
-  await assert.rejects(() => client.setDpiStageValue(0, 2000), /did not confirm/);
+  await assert.rejects(() => client.setDpiStageCount(1), /did not confirm/);
   fx.setOnWrite(null);
 
+  // Unconfirmed write allows one reconciliation attempt on the next readStatus(),
+  // and if 0x04 is unavailable the physical stage-2 state stays intact.
   fx.store.delete(0x04);
+  fx.sent.length = 0;
   const afterFail = await client.readStatus();
+  assert.ok(fx.sent.some((r) => r.reportId === 0xa0 && r.data[0] === 0x04));
   assert.equal(afterFail.activeDpiStage, 1);
   assert.equal(afterFail.dpi, 2400);
+});
+
+test("PAW3395 wireless concurrent asleep reads probe once, and close cancels paced writes", async () => {
+  resetAttackSharkX11DpiState();
+  resetAttackSharkX11RuntimeState();
+  const fx = createPaw3395WirelessFixture();
+  // Simulate 2.4 GHz light sleep: 0xa0 stays not-ready (0x00).
+  (fx.unit as { receiveFeatureReport: HIDDevice["receiveFeatureReport"] }).receiveFeatureReport = async () =>
+    new DataView(Uint8Array.from([0x00, 0, 0, 0, 0, 0, 0]).buffer);
+  const asleepClient = new AttackSharkHidClient(fx.unit, { batteryWaitMs: 0, receiverWriteGapMs: 0, x11QueryWaitMs: 0 });
+  await asleepClient.open();
+  fx.push([0x03, 0xbc, 0x40, 0x01, 0x3d]);
+
+  fx.sent.length = 0;
+  await Promise.all([asleepClient.readStatus(), asleepClient.readStatus(), asleepClient.readStatus()]);
+  // Only the first queued load runs (2 attempts on 0x04); the others skip on recheck.
+  assert.equal(fx.sent.filter((r) => r.reportId === 0xa0 && r.data[0] === 0x04).length, 2);
+
+  // Closing while a write waits on receiver pacing aborts the old-session write before reopen.
+  const fx2 = createPaw3395WirelessFixture();
+  const paced = new AttackSharkHidClient(fx2.unit, { batteryWaitMs: 0, receiverWriteGapMs: 120, x11QueryWaitMs: 0 });
+  await paced.open();
+  fx2.push([0x03, 0xbc, 0x40, 0x01, 0x3d]);
+  await paced.readStatus();
+  fx2.sent.length = 0;
+  const pending = paced.setPollingRate(250);
+  await paced.close();
+  await paced.open();
+  await assert.rejects(() => pending, /Device closed/);
+  assert.equal(fx2.sent.filter((r) => r.reportId === 0x06).length, 0);
 });
 
 test("PAW3395 wireless invalidates cached polling after a wired write or client close", async () => {
@@ -1485,12 +1520,11 @@ test("PAW3395 wireless invalidates cached polling after a wired write or client 
   assert.equal(await wireless.setPollingRate(250), 250);
   assert.equal(fx.store.get(0x06)![2], 0x23);
 
-  // Closing the wireless client also drops cached settings so a subsequent session reloads fresh state.
+  // Closing and reopening the same wireless client drops cached settings and reloads 0x22 -> 0x32.
   await wireless.close();
   fx.store.set(0x06, Uint8Array.from([0x09, 0x01, 0x22, 0xdd, 0, 0, 0, 0]));
-  const wireless2 = new AttackSharkHidClient(fx.unit, { batteryWaitMs: 0, receiverWriteGapMs: 0, x11QueryWaitMs: 0 });
-  await wireless2.open();
-  assert.equal(await wireless2.setPollingRate(500), 500);
+  await wireless.open();
+  assert.equal(await wireless.setPollingRate(500), 500);
   assert.equal(fx.store.get(0x06)![2], 0x32);
 });
 

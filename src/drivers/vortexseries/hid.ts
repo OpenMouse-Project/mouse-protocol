@@ -104,7 +104,6 @@ interface VortexDpiState {
   motionSync: boolean;
   enabledMask: number;
   base?: Uint8Array;
-  stageEventRevision: number;
 }
 
 interface VortexRuntimeState {
@@ -148,7 +147,6 @@ function createDpiState(): VortexDpiState {
     angleSnap: false,
     motionSync: false,
     enabledMask: 0x3f,
-    stageEventRevision: 0,
   };
 }
 
@@ -201,6 +199,7 @@ export class VortexSeriesHidClient {
   private dpiState: VortexDpiState = createDpiState();
   private runtime: VortexRuntimeState = createRuntimeState();
   private configEpoch: number = getPaw3395ConfigEpoch();
+  private sessionId = 0;
   private lastStatus: MouseStatus | null = null;
   private listening = false;
   private onChangeCallback: (() => void) | null = null;
@@ -273,6 +272,7 @@ export class VortexSeriesHidClient {
 
   async close(): Promise<void> {
     this.stopListening();
+    this.sessionId += 1;
     this.lastStatus = null;
     this.dpiState = createDpiState();
     this.runtime = createRuntimeState();
@@ -308,7 +308,6 @@ export class VortexSeriesHidClient {
       const stage = packet[3];
       if (stage >= 1 && stage <= PAW3395_DPI_STAGE_COUNT && ((this.dpiState.enabledMask >> (stage - 1)) & 0x01)) {
         this.dpiState.activeStage = stage;
-        this.dpiState.stageEventRevision += 1;
         this.runtime.dpiRefreshedAt = 0;
         if (this.lastStatus) this.buildStatus();
         this.onChangeCallback?.();
@@ -367,18 +366,33 @@ export class VortexSeriesHidClient {
     return new Uint8Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength));
   }
 
+  private assertSession(session: number): void {
+    if (this.sessionId !== session) {
+      throw new Error("Device closed.");
+    }
+  }
+
   /**
    * Wired 1d57:211b firmware periodically rejects the first SET_FEATURE with a
    * USB STALL (EPIPE / ERROR_GEN_FAILURE) and accepts an identical retry ~200 ms
    * later. Retrying avoids transient stalls without altering the payload.
    */
-  private async sendFeatureWithRetry(reportId: number, payload: Uint8Array<ArrayBuffer>): Promise<void> {
+  private async sendFeatureWithRetry(
+    reportId: number,
+    payload: Uint8Array<ArrayBuffer>,
+    session: number,
+  ): Promise<void> {
     let lastError: unknown;
     for (let attempt = 0; attempt < this.maxStallRetries; attempt++) {
+      this.assertSession(session);
       try {
-        await this.run(() => this.device.sendFeatureReport(reportId, payload));
+        await this.run(() => {
+          this.assertSession(session);
+          return this.device.sendFeatureReport(reportId, payload);
+        });
         return;
       } catch (error) {
+        if (this.sessionId !== session) throw error;
         lastError = error;
         if (attempt + 1 < this.maxStallRetries) {
           await this.delay(this.stallRetryDelayMs);
@@ -397,15 +411,21 @@ export class VortexSeriesHidClient {
     reportId: number,
     flag: number,
     decode: (bytes: Uint8Array) => T | null,
+    session: number,
   ): Promise<T | null> {
     const req = buildPaw3395QueryRequest(reportId, flag);
     for (let attempt = 0; attempt < QUERY_VALIDATE_ATTEMPTS; attempt++) {
+      this.assertSession(session);
       try {
-        await this.sendFeatureWithRetry(X11_QUERY_REPORT_ID, req);
+        await this.sendFeatureWithRetry(X11_QUERY_REPORT_ID, req, session);
         await this.delay(this.queryWaitMs);
         let ready = false;
         for (let poll = 0; poll < READY_POLL_ATTEMPTS; poll++) {
-          const statusView = await this.run(() => this.device.receiveFeatureReport(X11_QUERY_REPORT_ID));
+          this.assertSession(session);
+          const statusView = await this.run(() => {
+            this.assertSession(session);
+            return this.device.receiveFeatureReport(X11_QUERY_REPORT_ID);
+          });
           if (x11QueryReady(this.copyView(statusView))) {
             ready = true;
             break;
@@ -414,10 +434,15 @@ export class VortexSeriesHidClient {
         }
         if (!ready) continue;
         await this.delay(this.fetchWaitMs);
-        const dataView = await this.run(() => this.device.receiveFeatureReport(reportId));
+        this.assertSession(session);
+        const dataView = await this.run(() => {
+          this.assertSession(session);
+          return this.device.receiveFeatureReport(reportId);
+        });
         const decoded = decode(this.copyView(dataView));
         if (decoded !== null) return decoded;
-      } catch {
+      } catch (error) {
+        if (this.sessionId !== session) throw error;
         return null;
       }
     }
@@ -439,25 +464,50 @@ export class VortexSeriesHidClient {
     dpiState.base = dpi.base;
   }
 
+  private invalidateBlocks(keep?: "dpi" | "polling" | "power" | "buttons"): void {
+    if (keep !== "dpi") {
+      this.dpiState.base = undefined;
+      this.runtime.dpiRefreshedAt = 0;
+    }
+    if (keep !== "polling") {
+      this.runtime.pollingKnown = false;
+      this.runtime.pollingRefreshedAt = 0;
+    }
+    if (keep !== "power") {
+      this.runtime.power = null;
+      this.runtime.powerRefreshedAt = 0;
+    }
+    if (keep !== "buttons") {
+      this.runtime.buttons = null;
+      this.runtime.buttonsRefreshedAt = 0;
+    }
+  }
+
   private syncConfigEpoch(): void {
     const epoch = getPaw3395ConfigEpoch();
     if (this.configEpoch !== epoch) {
-      this.runtime.dpiRefreshedAt = 0;
-      this.runtime.pollingRefreshedAt = 0;
-      this.runtime.powerRefreshedAt = 0;
-      this.runtime.buttonsRefreshedAt = 0;
+      this.invalidateBlocks();
       this.configEpoch = epoch;
     }
   }
 
-  private async refreshLiveState(): Promise<void> {
+  private commitWriteEpoch(keep?: "dpi" | "polling" | "power" | "buttons"): void {
+    if (this.configEpoch !== getPaw3395ConfigEpoch()) {
+      this.invalidateBlocks(keep);
+    }
+    this.configEpoch = bumpPaw3395ConfigEpoch();
+  }
+
+  private async refreshLiveState(session: number): Promise<void> {
+    this.assertSession(session);
     this.syncConfigEpoch();
     const dpiState = this.dpiState;
     const runtime = this.runtime;
 
     // Fast path: report 0x0a carries polling, DPI/sensor, power, and all 18
     // buttons in one 128-byte block (~30 ms instead of 4 separate queries).
-    const profile = await this.queryReport(PAW3395_PROFILE_REPORT_ID, 0x01, decodePaw3395ProfileReport);
+    const profile = await this.queryReport(PAW3395_PROFILE_REPORT_ID, 0x01, decodePaw3395ProfileReport, session);
+    this.assertSession(session);
     if (profile) {
       this.applyDpiReadBack(dpiState, profile.dpi);
       runtime.pollingRateHz = profile.polling.wiredHz;
@@ -471,13 +521,15 @@ export class VortexSeriesHidClient {
       runtime.powerRefreshedAt = now;
       runtime.buttonsRefreshedAt = now;
     } else {
-      const dpi = await this.queryReport(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport);
+      const dpi = await this.queryReport(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport, session);
+      this.assertSession(session);
       if (dpi) {
         this.applyDpiReadBack(dpiState, dpi);
         runtime.dpiRefreshedAt = Date.now();
       }
 
-      const polling = await this.queryReport(X11_POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport);
+      const polling = await this.queryReport(X11_POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport, session);
+      this.assertSession(session);
       if (polling) {
         runtime.pollingRateHz = polling.wiredHz;
         runtime.pollingRawByte = polling.rawByte;
@@ -485,13 +537,15 @@ export class VortexSeriesHidClient {
         runtime.pollingRefreshedAt = Date.now();
       }
 
-      const power = await this.queryReport(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport);
+      const power = await this.queryReport(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport, session);
+      this.assertSession(session);
       if (power) {
         runtime.power = power;
         runtime.powerRefreshedAt = Date.now();
       }
 
-      const buttons = await this.queryReport(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport);
+      const buttons = await this.queryReport(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport, session);
+      this.assertSession(session);
       if (buttons) {
         runtime.buttons = buttons;
         runtime.buttonsRefreshedAt = Date.now();
@@ -499,7 +553,8 @@ export class VortexSeriesHidClient {
     }
 
     if (runtime.firmwareVersion === null) {
-      const version = await this.queryReport(X11_VERSION_REPORT_ID, 0x00, decodePaw3395VersionReport);
+      const version = await this.queryReport(X11_VERSION_REPORT_ID, 0x00, decodePaw3395VersionReport, session);
+      this.assertSession(session);
       if (version) {
         runtime.firmwareVersion = `Firmware 0x${version.versionHex}`;
       }
@@ -514,7 +569,7 @@ export class VortexSeriesHidClient {
     const activeUiIndex = Math.max(0, enabled.indexOf(activeHwIndex));
     const dpiStages = enabled.map((index) => dpiState.stages[index] ?? PAW3395_DPI_DEFAULT_STAGES[index] ?? 1600);
     const dpiStageColors = enabled.map((index) => dpiState.stageColors[index] ?? PAW3395_DPI_DEFAULT_COLORS[index] ?? "#ff0000");
-    const dpi = dpiState.stages[activeHwIndex] ?? dpiStages[0] ?? 1600;
+    const dpi = dpiStages[activeUiIndex] ?? dpiStages[0] ?? 1600;
     const valuesVerified = Boolean(dpiState.base && runtime.pollingKnown);
 
     let buttonMappings: Record<string, string> | undefined;
@@ -579,9 +634,12 @@ export class VortexSeriesHidClient {
   }
 
   async readStatus(): Promise<MouseStatus> {
+    const session = this.sessionId;
     await this.open();
+    this.assertSession(session);
     return this.exclusive(async () => {
-      await this.refreshLiveState();
+      await this.refreshLiveState(session);
+      this.assertSession(session);
       return this.buildStatus();
     });
   }
@@ -593,15 +651,19 @@ export class VortexSeriesHidClient {
   }
 
   async setPollingRate(pollingRateHz: number): Promise<number> {
+    const session = this.sessionId;
     await this.open();
+    this.assertSession(session);
     if (!PAW3395_POLLING_RATES_WIRED.includes(pollingRateHz)) {
       throw new Error(`This mouse does not support ${pollingRateHz} Hz over USB.`);
     }
     return this.exclusive(async () => {
+      this.assertSession(session);
       this.syncConfigEpoch();
       const runtime = this.runtime;
       if (!runtime.pollingKnown || !this.isBlockFresh(runtime.pollingRefreshedAt)) {
-        const live = await this.queryReport(X11_POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport);
+        const live = await this.queryReport(X11_POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport, session);
+        this.assertSession(session);
         if (!live) {
           throw new Error("The mouse did not return its polling rate.");
         }
@@ -615,32 +677,49 @@ export class VortexSeriesHidClient {
         baseRawByte: runtime.pollingRawByte,
       });
       try {
-        await this.sendFeatureWithRetry(X11_POLLING_REPORT_ID, report.subarray(1));
+        await this.sendFeatureWithRetry(X11_POLLING_REPORT_ID, report.subarray(1), session);
       } catch (error) {
-        runtime.pollingKnown = false;
-        runtime.pollingRefreshedAt = 0;
-        this.configEpoch = bumpPaw3395ConfigEpoch();
+        if (this.sessionId === session) {
+          runtime.pollingKnown = false;
+          runtime.pollingRefreshedAt = 0;
+          this.commitWriteEpoch();
+        }
         throw error;
       }
       await this.delay(this.writeSettleMs);
-      runtime.pollingRateHz = pollingRateHz;
-      runtime.pollingRawByte = report[3];
+      this.assertSession(session);
+      const confirmed = await this.queryReport(X11_POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport, session);
+      this.assertSession(session);
+      if (!confirmed) {
+        runtime.pollingKnown = false;
+        runtime.pollingRefreshedAt = 0;
+        this.commitWriteEpoch();
+        if (this.lastStatus) this.buildStatus();
+        throw new Error("The mouse did not confirm its new polling rate.");
+      }
+      runtime.pollingRateHz = confirmed.wiredHz;
+      runtime.pollingRawByte = confirmed.rawByte;
       runtime.pollingKnown = true;
       runtime.pollingRefreshedAt = Date.now();
-      this.configEpoch = bumpPaw3395ConfigEpoch();
+      this.commitWriteEpoch("polling");
       if (this.lastStatus) this.buildStatus();
-      return pollingRateHz;
+      if (confirmed.wiredHz !== pollingRateHz) {
+        throw new Error(`The mouse kept ${confirmed.wiredHz} Hz instead of ${pollingRateHz} Hz.`);
+      }
+      return confirmed.wiredHz;
     });
   }
 
-  private async ensureDpiStateForEdit(): Promise<VortexDpiState> {
+  private async ensureDpiStateForEdit(session: number): Promise<VortexDpiState> {
+    this.assertSession(session);
     this.syncConfigEpoch();
     const state = this.dpiState;
     const runtime = this.runtime;
     if (state.base && this.isBlockFresh(runtime.dpiRefreshedAt)) {
       return state;
     }
-    const live = await this.queryReport(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport);
+    const live = await this.queryReport(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport, session);
+    this.assertSession(session);
     if (!live) {
       throw new Error("The mouse did not return its DPI settings.");
     }
@@ -649,67 +728,63 @@ export class VortexSeriesHidClient {
     return state;
   }
 
-  private async writeDpiState(state: VortexDpiState): Promise<void> {
+  private async writeDpiState(draft: VortexDpiState, session: number): Promise<Uint8Array> {
     const report = buildPaw3395DpiReport({
-      stages: state.stages,
-      stageColors: state.stageColors,
-      activeStage: state.activeStage,
-      lod: state.lod,
-      rippleControl: state.rippleControl,
-      angleSnap: state.angleSnap,
-      motionSync: state.motionSync,
-      enabledMask: state.enabledMask,
+      stages: draft.stages,
+      stageColors: draft.stageColors,
+      activeStage: draft.activeStage,
+      lod: draft.lod,
+      rippleControl: draft.rippleControl,
+      angleSnap: draft.angleSnap,
+      motionSync: draft.motionSync,
+      enabledMask: draft.enabledMask,
       wired: true,
-      base: state.base,
+      base: draft.base,
     });
     try {
-      await this.sendFeatureWithRetry(PAW3395_DPI_REPORT_ID, report.subarray(1));
+      await this.sendFeatureWithRetry(PAW3395_DPI_REPORT_ID, report.subarray(1), session);
     } catch (error) {
-      state.base = undefined;
-      this.runtime.dpiRefreshedAt = 0;
-      this.configEpoch = bumpPaw3395ConfigEpoch();
+      if (this.sessionId === session) {
+        this.dpiState.base = undefined;
+        this.runtime.dpiRefreshedAt = 0;
+        this.commitWriteEpoch();
+      }
       throw error;
     }
     await this.delay(this.writeSettleMs);
+    this.assertSession(session);
     const nextBase = new Uint8Array(56);
     nextBase.set(report);
-    state.base = nextBase;
-    this.runtime.dpiRefreshedAt = Date.now();
-    this.configEpoch = bumpPaw3395ConfigEpoch();
+    return nextBase;
   }
 
-  private editDpi<T>(apply: (state: VortexDpiState) => Promise<T>): Promise<T> {
+  private async editDpi<T>(mutate: (draft: VortexDpiState) => T): Promise<T> {
+    const session = this.sessionId;
+    await this.open();
+    this.assertSession(session);
     return this.exclusive(async () => {
-      const state = await this.ensureDpiStateForEdit();
-      const snapshot = {
-        stages: [...state.stages],
-        stageColors: [...state.stageColors],
-        activeStage: state.activeStage,
-        lod: state.lod,
-        rippleControl: state.rippleControl,
-        angleSnap: state.angleSnap,
-        motionSync: state.motionSync,
-        enabledMask: state.enabledMask,
+      const live = await this.ensureDpiStateForEdit(session);
+      const draft: VortexDpiState = {
+        ...live,
+        stages: [...live.stages],
+        stageColors: [...live.stageColors],
+        base: live.base?.slice(),
       };
-      const stageRevBefore = state.stageEventRevision;
-      try {
-        const result = await apply(state);
-        if (this.lastStatus) this.buildStatus();
-        return result;
-      } catch (error) {
-        const preserveActiveStage = state.stageEventRevision !== stageRevBefore;
-        const currentActiveStage = state.activeStage;
-        state.stages = snapshot.stages;
-        state.stageColors = snapshot.stageColors;
-        state.lod = snapshot.lod;
-        state.rippleControl = snapshot.rippleControl;
-        state.angleSnap = snapshot.angleSnap;
-        state.motionSync = snapshot.motionSync;
-        state.enabledMask = snapshot.enabledMask;
-        state.activeStage = preserveActiveStage ? currentActiveStage : snapshot.activeStage;
-        if (this.lastStatus) this.buildStatus();
-        throw error;
-      }
+      const result = mutate(draft);
+      const nextBase = await this.writeDpiState(draft, session);
+      this.dpiState.stages = draft.stages;
+      this.dpiState.stageColors = draft.stageColors;
+      this.dpiState.activeStage = draft.activeStage;
+      this.dpiState.lod = draft.lod;
+      this.dpiState.rippleControl = draft.rippleControl;
+      this.dpiState.angleSnap = draft.angleSnap;
+      this.dpiState.motionSync = draft.motionSync;
+      this.dpiState.enabledMask = draft.enabledMask;
+      this.dpiState.base = nextBase;
+      this.runtime.dpiRefreshedAt = Date.now();
+      this.commitWriteEpoch("dpi");
+      if (this.lastStatus) this.buildStatus();
+      return result;
     });
   }
 
@@ -722,124 +797,110 @@ export class VortexSeriesHidClient {
   }
 
   async setDpi(dpi: number): Promise<number> {
-    await this.open();
-    return this.editDpi(async (state) => {
-      const value = nearestPaw3395Dpi(dpi);
-      state.stages[state.activeStage - 1] = value;
-      await this.writeDpiState(state);
+    const value = nearestPaw3395Dpi(dpi);
+    return this.editDpi((draft) => {
+      draft.stages[draft.activeStage - 1] = value;
       return value;
     });
   }
 
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    await this.open();
-    return this.editDpi(async (state) => {
-      const hw = this.hardwareStageIndex(state, stage);
-      const value = nearestPaw3395Dpi(dpi);
-      state.stages[hw] = value;
-      await this.writeDpiState(state);
+    const value = nearestPaw3395Dpi(dpi);
+    return this.editDpi((draft) => {
+      const hw = this.hardwareStageIndex(draft, stage);
+      draft.stages[hw] = value;
       return value;
     });
   }
 
   async setActiveDpiStage(stage: number): Promise<number> {
-    await this.open();
-    return this.editDpi(async (state) => {
-      const hw = this.hardwareStageIndex(state, stage);
-      state.activeStage = hw + 1;
-      await this.writeDpiState(state);
+    return this.editDpi((draft) => {
+      const hw = this.hardwareStageIndex(draft, stage);
+      draft.activeStage = hw + 1;
       return stage;
     });
   }
 
   async setDpiStageCount(count: number): Promise<number> {
-    await this.open();
     if (!Number.isInteger(count) || count < 1 || count > PAW3395_DPI_STAGE_COUNT) {
       throw new RangeError(`This mouse supports 1 to ${PAW3395_DPI_STAGE_COUNT} DPI stages.`);
     }
-    return this.editDpi(async (state) => {
-      const enabled = enabledStageIndices(state);
+    return this.editDpi((draft) => {
+      const enabled = enabledStageIndices(draft);
       const disabled = Array.from({ length: PAW3395_DPI_STAGE_COUNT }, (_, i) => i)
         .filter((index) => !enabled.includes(index));
       const next = [...enabled, ...disabled].slice(0, count);
       for (const index of next) {
-        if (!state.stages[index]) {
-          state.stages[index] = PAW3395_DPI_DEFAULT_STAGES[index] ?? 1600;
+        if (!draft.stages[index]) {
+          draft.stages[index] = PAW3395_DPI_DEFAULT_STAGES[index] ?? 1600;
         }
       }
       const stageBits = (1 << PAW3395_DPI_STAGE_COUNT) - 1;
-      state.enabledMask = next.reduce((mask, index) => mask | (1 << index), state.enabledMask & ~stageBits);
-      if (!next.includes(state.activeStage - 1)) {
-        state.activeStage = next[next.length - 1] + 1;
+      draft.enabledMask = next.reduce((mask, index) => mask | (1 << index), draft.enabledMask & ~stageBits);
+      if (!next.includes(draft.activeStage - 1)) {
+        draft.activeStage = next[next.length - 1] + 1;
       }
-      await this.writeDpiState(state);
       return count;
     });
   }
 
   async setDpiStageColor(stage: number, color: string): Promise<string> {
-    await this.open();
     if (!/^#[0-9a-f]{6}$/i.test(color)) {
       throw new TypeError("DPI stage colour must be #rrggbb.");
     }
     const normalized = color.toLowerCase();
-    return this.editDpi(async (state) => {
-      const hw = this.hardwareStageIndex(state, stage);
-      state.stageColors[hw] = normalized;
-      await this.writeDpiState(state);
+    return this.editDpi((draft) => {
+      const hw = this.hardwareStageIndex(draft, stage);
+      draft.stageColors[hw] = normalized;
       return normalized;
     });
   }
 
   async setLiftOffDistance(lod: NonNullable<MouseStatus["liftOffDistance"]>): Promise<Paw3395Lod> {
-    await this.open();
     if (lod !== "Low" && lod !== "High") {
       throw new RangeError("Lift-off distance must be Low (1 mm) or High (2 mm).");
     }
-    return this.editDpi(async (state) => {
-      state.lod = lod;
-      await this.writeDpiState(state);
+    return this.editDpi((draft) => {
+      draft.lod = lod;
       return lod;
     });
   }
 
   async setMotionSync(enabled: boolean): Promise<boolean> {
-    await this.open();
-    return this.editDpi(async (state) => {
-      state.motionSync = enabled;
-      await this.writeDpiState(state);
+    return this.editDpi((draft) => {
+      draft.motionSync = enabled;
       return enabled;
     });
   }
 
   async setAngleSnapping(enabled: boolean): Promise<boolean> {
-    await this.open();
-    return this.editDpi(async (state) => {
-      state.angleSnap = enabled;
-      await this.writeDpiState(state);
+    return this.editDpi((draft) => {
+      draft.angleSnap = enabled;
       return enabled;
     });
   }
 
   async setRippleControl(enabled: boolean): Promise<boolean> {
-    await this.open();
-    return this.editDpi(async (state) => {
-      state.rippleControl = enabled;
-      await this.writeDpiState(state);
+    return this.editDpi((draft) => {
+      draft.rippleControl = enabled;
       return enabled;
     });
   }
 
   private async editPower(changes: Partial<X11PowerSettings>): Promise<void> {
+    const session = this.sessionId;
     await this.open();
+    this.assertSession(session);
     await this.exclusive(async () => {
+      this.assertSession(session);
       this.syncConfigEpoch();
       const runtime = this.runtime;
       let current = (runtime.power && this.isBlockFresh(runtime.powerRefreshedAt))
         ? runtime.power
         : null;
       if (!current) {
-        current = await this.queryReport(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport);
+        current = await this.queryReport(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport, session);
+        this.assertSession(session);
         if (!current) {
           throw new Error("The mouse did not return its power settings.");
         }
@@ -848,17 +909,20 @@ export class VortexSeriesHidClient {
       }
       const report = buildX11PowerReport(current.base, changes, true);
       try {
-        await this.sendFeatureWithRetry(X11_POWER_REPORT_ID, report.subarray(1));
+        await this.sendFeatureWithRetry(X11_POWER_REPORT_ID, report.subarray(1), session);
       } catch (error) {
-        runtime.power = null;
-        runtime.powerRefreshedAt = 0;
-        this.configEpoch = bumpPaw3395ConfigEpoch();
+        if (this.sessionId === session) {
+          runtime.power = null;
+          runtime.powerRefreshedAt = 0;
+          this.commitWriteEpoch();
+        }
         throw error;
       }
       await this.delay(this.writeSettleMs);
+      this.assertSession(session);
       runtime.power = decodeX11PowerReport(report);
       runtime.powerRefreshedAt = Date.now();
-      this.configEpoch = bumpPaw3395ConfigEpoch();
+      this.commitWriteEpoch("power");
       if (this.lastStatus) this.buildStatus();
     });
   }
@@ -879,20 +943,24 @@ export class VortexSeriesHidClient {
   }
 
   async setButtonMapping(button: string, action: string): Promise<void> {
-    await this.open();
+    const session = this.sessionId;
     const slot = PAW3395_BUTTON_SLOTS[button];
     const mapping = Object.hasOwn(PAW3395_BUTTON_ACTIONS, action) ? PAW3395_BUTTON_ACTIONS[action] : null;
     if (slot === undefined || !mapping) {
       throw new RangeError(`Unsupported button "${button}" or action "${action}".`);
     }
+    await this.open();
+    this.assertSession(session);
     await this.exclusive(async () => {
+      this.assertSession(session);
       this.syncConfigEpoch();
       const runtime = this.runtime;
       let current = (runtime.buttons && this.isBlockFresh(runtime.buttonsRefreshedAt))
         ? runtime.buttons
         : null;
       if (!current) {
-        current = await this.queryReport(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport);
+        current = await this.queryReport(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport, session);
+        this.assertSession(session);
         if (!current) {
           throw new Error("The mouse did not return its button map.");
         }
@@ -906,40 +974,49 @@ export class VortexSeriesHidClient {
       }
       const report = buildPaw3395ButtonReport(next);
       try {
-        await this.sendFeatureWithRetry(X11_BUTTON_REPORT_ID, report.subarray(1));
+        await this.sendFeatureWithRetry(X11_BUTTON_REPORT_ID, report.subarray(1), session);
       } catch (error) {
-        runtime.buttons = null;
-        runtime.buttonsRefreshedAt = 0;
-        this.configEpoch = bumpPaw3395ConfigEpoch();
+        if (this.sessionId === session) {
+          runtime.buttons = null;
+          runtime.buttonsRefreshedAt = 0;
+          this.commitWriteEpoch();
+        }
         throw error;
       }
       await this.delay(this.writeSettleMs);
+      this.assertSession(session);
       runtime.buttons = next;
       runtime.buttonsRefreshedAt = Date.now();
-      this.configEpoch = bumpPaw3395ConfigEpoch();
+      this.commitWriteEpoch("buttons");
       if (this.lastStatus) this.buildStatus();
     });
   }
 
   async resetButtonMappings(): Promise<void> {
+    const session = this.sessionId;
     await this.open();
+    this.assertSession(session);
     await this.exclusive(async () => {
+      this.assertSession(session);
       this.syncConfigEpoch();
       const runtime = this.runtime;
       const factory = PAW3395_FACTORY_BUTTONS.map((entry): X11ButtonAction => [entry[0], entry[1], entry[2]]);
       const report = buildPaw3395ButtonReport(factory);
       try {
-        await this.sendFeatureWithRetry(X11_BUTTON_REPORT_ID, report.subarray(1));
+        await this.sendFeatureWithRetry(X11_BUTTON_REPORT_ID, report.subarray(1), session);
       } catch (error) {
-        runtime.buttons = null;
-        runtime.buttonsRefreshedAt = 0;
-        this.configEpoch = bumpPaw3395ConfigEpoch();
+        if (this.sessionId === session) {
+          runtime.buttons = null;
+          runtime.buttonsRefreshedAt = 0;
+          this.commitWriteEpoch();
+        }
         throw error;
       }
       await this.delay(this.writeSettleMs);
+      this.assertSession(session);
       runtime.buttons = factory;
       runtime.buttonsRefreshedAt = Date.now();
-      this.configEpoch = bumpPaw3395ConfigEpoch();
+      this.commitWriteEpoch("buttons");
       if (this.lastStatus) this.buildStatus();
     });
   }

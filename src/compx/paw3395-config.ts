@@ -71,6 +71,9 @@ export const PAW3395_DPI_VALUES: readonly number[] = [
 
 /** Nearest valid PAW3395 DPI value, clamped to [50, 40000]. */
 export function nearestPaw3395Dpi(dpi: number): number {
+  if (Number.isNaN(dpi)) {
+    throw new RangeError("DPI must be a number.");
+  }
   const clamped = Math.min(PAW3395_DPI_MAX, Math.max(PAW3395_DPI_MIN, dpi));
   if (clamped <= PAW3395_DPI_STANDARD_MAX) {
     return Math.max(PAW3395_DPI_MIN, Math.round(clamped / PAW3395_DPI_STEP) * PAW3395_DPI_STEP);
