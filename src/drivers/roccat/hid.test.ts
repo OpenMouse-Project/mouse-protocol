@@ -148,6 +148,11 @@ test("isSupported needs the ROCCAT VID, a Kone Pro Air PID and its vendor collec
   assert.equal(RoccatHidClient.isSupported(fakeMouse({ usagePage: 0x01 }).device), false);
   assert.equal(RoccatHidClient.isSupported(fakeMouse({ usage: 0x02 }).device), false);
   assert.equal(RoccatHidClient.isSupported(fakeMouse({ productId: ROCCAT_KONE_XP_PID }).device), false);
+  assert.equal(RoccatHidClient.isSupported(fakeMouse({ usagePage: ROCCAT_WIRED_CONFIG_USAGE_PAGE }).device), false,
+    "the dongle's channel is on 0xFF00 only");
+  assert.equal(RoccatHidClient.isSupported(
+    fakeMouse({ productId: ROCCAT_KONE_PRO_AIR_WIRED_PID, usagePage: ROCCAT_CONFIG_USAGE_PAGE }).device,
+  ), false, "the cable's channel is on 0xFF13 only");
 });
 
 test("readStatus reads the profile in use: stages, sensor, lighting, profiles, battery", async () => {

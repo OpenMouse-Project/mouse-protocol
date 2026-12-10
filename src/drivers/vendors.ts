@@ -32,6 +32,7 @@ import {
   ROCCAT_KONE_XP_USAGE,
   ROCCAT_KONE_XP_USAGE_PAGE,
   ROCCAT_VENDOR_ID,
+  ROCCAT_WIRED_CONFIG_USAGE_PAGE,
 } from "../roccat/index.ts";
 import { GLORIOUS_CORE2_PRODUCTS, GLORIOUS_CORE2_USAGE_PAGE, GLORIOUS_CORE2_VENDOR_ID } from "../glorious-core2/index.ts";
 import { SC380_PRO_RECEIVER_ID, SC380_PRO_USAGE, SC380_PRO_USAGE_PAGE, SC380_PRO_VENDOR_ID } from "../aula/index.ts";
@@ -1072,12 +1073,12 @@ export const HYPERX_HID_FILTERS: HIDDeviceFilter[] = [
   ...HYPERX_HP_HID_FILTERS,
 ];
 
-// The Kone Pro family exposes one 0xFF00:0x0001 vendor interface across the
-// whole composite (interface 2 of the dongle, interface 1 wired). There is no
-// feature report on it, so the filter cannot pin a report id.
+// The Kone Pro Air's vendor collection: usage page 0xFF00 on interface 2 of the
+// dongle, 0xFF13 on interface 1 over the cable. There is no feature report on
+// it, so the filter cannot pin a report id.
 export const ROCCAT_HID_FILTERS: HIDDeviceFilter[] = [
   { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRELESS_PID, usagePage: ROCCAT_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
-  { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRED_PID, usagePage: ROCCAT_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
+  { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRED_PID, usagePage: ROCCAT_WIRED_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
   // Kone XP: feature reports on its own 0xFF01:0x0001 configuration interface.
   { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_XP_PID, usagePage: ROCCAT_KONE_XP_USAGE_PAGE, usage: ROCCAT_KONE_XP_USAGE },
 ];

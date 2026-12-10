@@ -1,7 +1,6 @@
 import type { MouseLighting, MouseLightingMode, MouseStatus } from "../mouse-types.ts";
 import {
   ROCCAT_CONFIG_USAGE,
-  ROCCAT_CONFIG_USAGE_PAGE,
   ROCCAT_DEBOUNCE_MAX_MS,
   ROCCAT_DPI_MAX,
   ROCCAT_DPI_MIN,
@@ -20,7 +19,7 @@ import {
   ROCCAT_SPEED_MAX,
   ROCCAT_SPEED_MIN,
   ROCCAT_VENDOR_ID,
-  ROCCAT_WIRED_CONFIG_USAGE_PAGE,
+  roccatConfigUsagePage,
   roccatDecodeBattery,
   roccatDecodeInfo,
   roccatDecodeLighting,
@@ -166,13 +165,13 @@ export class RoccatHidClient {
     this.device = device;
   }
 
-  /** Matches a Kone Pro Air that exposes its vendor collection. */
+  /** Matches a Kone Pro Air that exposes its vendor collection (0xFF00 on the dongle, 0xFF13 over the cable). */
   static isSupported(device: HIDDevice): boolean {
     if (device.vendorId !== ROCCAT_VENDOR_ID) return false;
     if (!ROCCAT_PRODUCT_IDS.includes(device.productId)) return false;
+    const usagePage = roccatConfigUsagePage(device.productId);
     const search = (collection: HIDCollectionInfo): boolean =>
-      ((collection.usagePage === ROCCAT_CONFIG_USAGE_PAGE || collection.usagePage === ROCCAT_WIRED_CONFIG_USAGE_PAGE)
-        && collection.usage === ROCCAT_CONFIG_USAGE)
+      (collection.usagePage === usagePage && collection.usage === ROCCAT_CONFIG_USAGE)
       || collection.children.some(search);
     return device.collections.some(search);
   }
