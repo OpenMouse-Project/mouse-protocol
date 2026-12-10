@@ -138,6 +138,8 @@ const DPI_MIN = 100;
 // single-DPI path, which validates against the whole list.
 const DPI_STEP = 50;
 const RESPONSE_DELAY_MS = 100;
+// A DeathAdder V2 Pro sent its DPI 7-9 ms after the wake report.
+const WAKE_DPI_WINDOW_MS = 250;
 const RESPONSE_ATTEMPTS = 6;
 // How long a polling-rate change takes to re-establish the wireless link. The
 // Viper V4 Pro driver pauses 150 ms for the same reason.
@@ -298,6 +300,9 @@ export class RazerHidClient {
   /** Cached 5-point custom Dynamic Sensitivity editor points keyed by profile storage byte. */
   private readonly customDynamicCurvePoints = new Map<number, RazerDynamicSensitivityPoint[]>();
   private readonly dpiListeners = new Set<(dpi: number) => void>();
+  // When the mouse last woke (report `05 09 03`). It resends its DPI ~10 ms
+  // after waking; that report is not a button press.
+  private wokeAt = -Infinity;
 
   readonly device: HIDDevice;
 
@@ -404,7 +409,13 @@ export class RazerHidClient {
   private readonly onInputReport = (event: HIDInputReportEvent): void => {
     const bytes = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
     const at = event.reportId === 0x05 ? 0 : event.reportId === 0 && bytes[0] === 0x05 ? 1 : -1;
-    if (at < 0 || bytes[at] !== 0x02 || bytes.length < at + 3) return;
+    if (at < 0) return;
+    if (bytes[at] === 0x09 && bytes[at + 1] === 0x03) this.wokeAt = Date.now();
+    if (bytes[at] !== 0x02 || bytes.length < at + 3) return;
+    if (Date.now() - this.wokeAt < WAKE_DPI_WINDOW_MS) {
+      this.wokeAt = -Infinity;
+      return;
+    }
     const dpi = (bytes[at + 1]! << 8) | bytes[at + 2]!;
     if (dpi > 0) this.dpiListeners.forEach((listener) => listener(dpi));
   };
