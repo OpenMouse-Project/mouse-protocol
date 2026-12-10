@@ -68,7 +68,11 @@ test("PAW3395 linear DPI encoding round-trips every supported step from 50 to 40
     assert.equal(decodePaw3395DpiStage(encoded.raw, encoded.doubled), dpi);
   }
   assert.equal(nearestPaw3395Dpi(10), 50);
+  assert.equal(nearestPaw3395Dpi(74.5), 50);
+  assert.equal(nearestPaw3395Dpi(75), 100);
   assert.equal(nearestPaw3395Dpi(1620), 1600);
+  assert.equal(nearestPaw3395Dpi(26049.5), 26000);
+  assert.equal(nearestPaw3395Dpi(26050), 26100);
   assert.equal(nearestPaw3395Dpi(26060), 26100);
   assert.equal(nearestPaw3395Dpi(50000), 40000);
 });

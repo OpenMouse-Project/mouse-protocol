@@ -6,6 +6,7 @@ import {
   VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID,
   VORTEXSERIES_UNBRANDED_PRODUCT_IDS,
 } from "@openmouse/protocol/vortexseries";
+import { bumpPaw3395ConfigEpoch, getPaw3395ConfigEpoch } from "../vortexseries/hid.ts";
 import { AQIRYS_POLARIS_PRODUCT_IDS, REDRAGON_M719_PRO_PRODUCTS, REDRAGON_M991_PRODUCTS } from "@openmouse/protocol/redragon";
 import {
   buildX11DpiReport,
@@ -499,7 +500,6 @@ export function resetAttackSharkX11RuntimeState(): void {
   x11RuntimeStates.clear();
   x11Receivers.clear();
   x3States.clear();
-  paw3395WirelessStates.clear();
 }
 
 const PAW3395_WIRELESS_QUERY_WAIT_MS = 320;
@@ -524,35 +524,32 @@ interface Paw3395WirelessState {
   loaded: boolean;
   activityAt: number;
   lastLoadAttemptAt: number;
+  stageEventRevision: number;
+  configEpoch: number;
 }
 
-const paw3395WirelessStates = new Map<number, Paw3395WirelessState>();
-
-function paw3395WirelessStateFor(productId: number): Paw3395WirelessState {
-  let state = paw3395WirelessStates.get(productId);
-  if (!state) {
-    state = {
-      stages: [...PAW3395_DPI_DEFAULT_STAGES],
-      stageColors: [...PAW3395_DPI_DEFAULT_COLORS],
-      activeStage: PAW3395_DPI_DEFAULT_ACTIVE,
-      lod: "Low",
-      rippleControl: false,
-      angleSnap: false,
-      motionSync: false,
-      enabledMask: 0x3f,
-      pollingRateHz: 1000,
-      pollingRawByte: 0x44,
-      pollingKnown: false,
-      power: null,
-      buttons: null,
-      firmwareVersion: null,
-      loaded: false,
-      activityAt: 0,
-      lastLoadAttemptAt: 0,
-    };
-    paw3395WirelessStates.set(productId, state);
-  }
-  return state;
+function createPaw3395WirelessState(): Paw3395WirelessState {
+  return {
+    stages: [...PAW3395_DPI_DEFAULT_STAGES],
+    stageColors: [...PAW3395_DPI_DEFAULT_COLORS],
+    activeStage: PAW3395_DPI_DEFAULT_ACTIVE,
+    lod: "Low",
+    rippleControl: false,
+    angleSnap: false,
+    motionSync: false,
+    enabledMask: 0x3f,
+    pollingRateHz: 1000,
+    pollingRawByte: 0x44,
+    pollingKnown: false,
+    power: null,
+    buttons: null,
+    firmwareVersion: null,
+    loaded: false,
+    activityAt: 0,
+    lastLoadAttemptAt: 0,
+    stageEventRevision: 0,
+    configEpoch: getPaw3395ConfigEpoch(),
+  };
 }
 
 function paw3395EnabledStages(state: Paw3395WirelessState): number[] {
@@ -717,6 +714,7 @@ export class AttackSharkHidClient {
   private x11LastPower: ReturnType<typeof decodeX11PowerReport> = null;
   private x11LastButtons: X11ButtonAction[] | null = null;
   private x11ButtonRevision: number | null = null;
+  private paw3395State: Paw3395WirelessState = createPaw3395WirelessState();
   private lastStatus: MouseStatus | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private exclusiveQueue: Promise<unknown> = Promise.resolve();
@@ -852,7 +850,7 @@ export class AttackSharkHidClient {
       // A different mouse behind the same PID: its table is not the cached one.
       if (runtime.modelId !== null && runtime.modelId !== packet[1]) {
         x11DpiStates.delete(this.device.productId);
-        paw3395WirelessStates.delete(this.device.productId);
+        this.paw3395State = createPaw3395WirelessState();
         runtime.readBackWorks = false;
         runtime.firmwareVersion = null;
         runtime.pollingRateKnown = false;
@@ -863,12 +861,13 @@ export class AttackSharkHidClient {
       }
       runtime.modelId = packet[1];
       if (packet[1] === VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID && (packet[2] === 0x10 || packet[2] === 0x40)) {
-        const paw = paw3395WirelessStateFor(this.device.productId);
+        const paw = this.paw3395WirelessState();
         paw.activityAt = Date.now();
         if (packet[2] === 0x10) {
           const stage = packet[3];
           if (stage >= 1 && stage <= PAW3395_DPI_STAGE_COUNT && ((paw.enabledMask >> (stage - 1)) & 0x01)) {
             paw.activeStage = stage;
+            paw.stageEventRevision += 1;
             if (this.lastStatus && this.paw3395Active) {
               const enabled = paw3395EnabledStages(paw);
               this.lastStatus = {
@@ -924,6 +923,7 @@ export class AttackSharkHidClient {
   async close(): Promise<void> {
     this.lastStatus = null;
     this.x11ActivityAt = null;
+    this.paw3395State = createPaw3395WirelessState();
     if (this.listening) {
       this.device.removeEventListener("inputreport", this.onInputReport);
       this.listening = false;
@@ -1200,23 +1200,32 @@ export class AttackSharkHidClient {
         throw new Error(`This mouse does not support ${pollingRateHz} Hz.`);
       }
       return this.exclusive(async () => {
-        const state = paw3395WirelessStateFor(this.device.productId);
+        const state = this.paw3395WirelessState();
         if (!state.pollingKnown) {
           const live = await this.queryPaw3395Report(POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport);
-          if (live) {
-            state.pollingRateHz = live.wirelessHz;
-            state.pollingRawByte = live.rawByte;
-            state.pollingKnown = true;
+          if (!live) {
+            throw new Error("The mouse did not return its polling rate. Wake it and try again.");
           }
+          state.pollingRateHz = live.wirelessHz;
+          state.pollingRawByte = live.rawByte;
+          state.pollingKnown = true;
         }
         const report = buildPaw3395PollingReport({
           wirelessHz: pollingRateHz,
           baseRawByte: state.pollingRawByte,
         });
-        await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+        try {
+          await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+        } catch (error) {
+          state.pollingKnown = false;
+          state.loaded = false;
+          state.configEpoch = bumpPaw3395ConfigEpoch();
+          throw error;
+        }
         state.pollingRateHz = pollingRateHz;
         state.pollingRawByte = report[3];
         state.pollingKnown = true;
+        state.configEpoch = bumpPaw3395ConfigEpoch();
         if (this.lastStatus) this.buildPaw3395Status();
         return pollingRateHz;
       });
@@ -1808,7 +1817,7 @@ export class AttackSharkHidClient {
       const mapping = Object.hasOwn(PAW3395_BUTTON_ACTIONS, action) ? PAW3395_BUTTON_ACTIONS[action] : null;
       if (slot === undefined || !mapping) throw new RangeError(`Unsupported button "${button}" or action "${action}".`);
       await this.exclusive(async () => {
-        const state = paw3395WirelessStateFor(this.device.productId);
+        const state = this.paw3395WirelessState();
         const current = state.buttons
           ?? await this.queryPaw3395Report(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport);
         if (!current) throw new Error("Wake the mouse to read its button map, or use Reset to default.");
@@ -1817,8 +1826,16 @@ export class AttackSharkHidClient {
         if (!Object.values(PAW3395_BUTTON_SLOTS).some((idx) => next[idx][0] === 0x02)) {
           throw new Error("Keep Left Click assigned to at least one mouse button.");
         }
-        await this.sendX11Confirmed(buildPaw3395ButtonReport(next), 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+        try {
+          await this.sendX11Confirmed(buildPaw3395ButtonReport(next), 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+        } catch (error) {
+          state.buttons = null;
+          state.loaded = false;
+          state.configEpoch = bumpPaw3395ConfigEpoch();
+          throw error;
+        }
         state.buttons = next;
+        state.configEpoch = bumpPaw3395ConfigEpoch();
         if (this.lastStatus) this.buildPaw3395Status();
       });
       return;
@@ -1851,10 +1868,18 @@ export class AttackSharkHidClient {
     if (this.paw3395Active) {
       await this.open();
       await this.exclusive(async () => {
-        const state = paw3395WirelessStateFor(this.device.productId);
+        const state = this.paw3395WirelessState();
         const factory = PAW3395_FACTORY_BUTTONS.map((entry): X11ButtonAction => [entry[0], entry[1], entry[2]]);
-        await this.sendX11Confirmed(buildPaw3395ButtonReport(factory), 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+        try {
+          await this.sendX11Confirmed(buildPaw3395ButtonReport(factory), 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+        } catch (error) {
+          state.buttons = null;
+          state.loaded = false;
+          state.configEpoch = bumpPaw3395ConfigEpoch();
+          throw error;
+        }
         state.buttons = factory;
+        state.configEpoch = bumpPaw3395ConfigEpoch();
         if (this.lastStatus) this.buildPaw3395Status();
       });
       return;
@@ -2001,7 +2026,7 @@ export class AttackSharkHidClient {
 
   getDeepSleepTimeout(): number {
     if (this.paw3395Active) {
-      return paw3395WirelessStateFor(this.device.productId).power?.deepSleepMinutes ?? 10;
+      return this.paw3395WirelessState().power?.deepSleepMinutes ?? 10;
     }
     if (this.x11ReadBack) {
       if (!this.x11LastPower) throw new Error("Load X11 settings to read its deep sleep timeout.");
@@ -2112,8 +2137,22 @@ export class AttackSharkHidClient {
     state.dpiBase = dpi.base;
   }
 
+  private paw3395WirelessState(): Paw3395WirelessState {
+    const epoch = getPaw3395ConfigEpoch();
+    if (this.paw3395State.configEpoch !== epoch) {
+      this.paw3395State.dpiBase = undefined;
+      this.paw3395State.pollingKnown = false;
+      this.paw3395State.power = null;
+      this.paw3395State.buttons = null;
+      this.paw3395State.loaded = false;
+      this.paw3395State.lastLoadAttemptAt = 0;
+      this.paw3395State.configEpoch = epoch;
+    }
+    return this.paw3395State;
+  }
+
   private async loadPaw3395WirelessState(): Promise<void> {
-    const state = paw3395WirelessStateFor(this.device.productId);
+    const state = this.paw3395WirelessState();
     const retryProbe = state.lastLoadAttemptAt > 0;
     state.lastLoadAttemptAt = Math.max(Date.now(), state.activityAt);
 
@@ -2150,7 +2189,7 @@ export class AttackSharkHidClient {
   }
 
   private buildPaw3395Status(): MouseStatus {
-    const state = paw3395WirelessStateFor(this.device.productId);
+    const state = this.paw3395WirelessState();
     const runtime = x11RuntimeFor(this.device.productId);
     const enabled = paw3395EnabledStages(state);
     const activeHwIndex = state.activeStage - 1;
@@ -2158,7 +2197,7 @@ export class AttackSharkHidClient {
     const dpiStages = enabled.map((index) => state.stages[index] ?? PAW3395_DPI_DEFAULT_STAGES[index] ?? 1600);
     const dpiStageColors = enabled.map((index) => state.stageColors[index] ?? PAW3395_DPI_DEFAULT_COLORS[index] ?? "#ff0000");
     const dpi = state.stages[activeHwIndex] ?? dpiStages[0] ?? 1600;
-    const valuesVerified = Boolean(state.dpiBase || state.pollingKnown);
+    const valuesVerified = Boolean(state.dpiBase && state.pollingKnown);
 
     let buttonMappings: Record<string, string> | undefined;
     let fixedButtons: string[] | undefined;
@@ -2226,7 +2265,7 @@ export class AttackSharkHidClient {
   }
 
   private async readPaw3395Status(): Promise<MouseStatus> {
-    const state = paw3395WirelessStateFor(this.device.productId);
+    const state = this.paw3395WirelessState();
     const shouldLoad = !state.loaded
       && (state.lastLoadAttemptAt === 0 || state.activityAt > state.lastLoadAttemptAt);
     if (shouldLoad) {
@@ -2256,30 +2295,53 @@ export class AttackSharkHidClient {
       wired: false,
       base: state.dpiBase,
     });
-    await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+    try {
+      await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+    } catch (error) {
+      state.dpiBase = undefined;
+      state.loaded = false;
+      state.configEpoch = bumpPaw3395ConfigEpoch();
+      throw error;
+    }
     state.dpiBase = report.slice();
+    state.configEpoch = bumpPaw3395ConfigEpoch();
   }
 
   private editPaw3395Dpi<T>(apply: (state: Paw3395WirelessState) => Promise<T>): Promise<T> {
     return this.exclusive(async () => {
-      const state = paw3395WirelessStateFor(this.device.productId);
+      const state = this.paw3395WirelessState();
       if (!state.dpiBase) {
         const live = await this.queryPaw3395Report(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport);
         if (!live) throw new Error("The mouse did not answer; move it to wake it up and try again.");
         this.applyPaw3395DpiReadBack(state, live);
       }
       const previous = {
-        ...state,
         stages: [...state.stages],
         stageColors: [...state.stageColors],
-        dpiBase: state.dpiBase?.slice(),
+        activeStage: state.activeStage,
+        lod: state.lod,
+        rippleControl: state.rippleControl,
+        angleSnap: state.angleSnap,
+        motionSync: state.motionSync,
+        enabledMask: state.enabledMask,
       };
+      const stageRevBefore = state.stageEventRevision;
       try {
         const result = await apply(state);
         if (this.lastStatus) this.buildPaw3395Status();
         return result;
       } catch (error) {
-        Object.assign(state, previous);
+        const preserveActiveStage = state.stageEventRevision !== stageRevBefore;
+        const currentActiveStage = state.activeStage;
+        state.stages = previous.stages;
+        state.stageColors = previous.stageColors;
+        state.lod = previous.lod;
+        state.rippleControl = previous.rippleControl;
+        state.angleSnap = previous.angleSnap;
+        state.motionSync = previous.motionSync;
+        state.enabledMask = previous.enabledMask;
+        state.activeStage = preserveActiveStage ? currentActiveStage : previous.activeStage;
+        if (this.lastStatus) this.buildPaw3395Status();
         throw error;
       }
     });
@@ -2288,13 +2350,21 @@ export class AttackSharkHidClient {
   private async editPaw3395Power(changes: Partial<X11PowerSettings>): Promise<void> {
     await this.open();
     await this.exclusive(async () => {
-      const state = paw3395WirelessStateFor(this.device.productId);
+      const state = this.paw3395WirelessState();
       const current = state.power
         ?? await this.queryPaw3395Report(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport);
       if (!current) throw new Error("The mouse did not return its power settings. Wake it and try again.");
       const report = buildX11PowerReport(current.base, changes, false);
-      await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+      try {
+        await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID);
+      } catch (error) {
+        state.power = null;
+        state.loaded = false;
+        state.configEpoch = bumpPaw3395ConfigEpoch();
+        throw error;
+      }
       state.power = decodeX11PowerReport(report);
+      state.configEpoch = bumpPaw3395ConfigEpoch();
       if (this.lastStatus) this.buildPaw3395Status();
     });
   }

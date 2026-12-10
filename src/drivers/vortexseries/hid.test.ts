@@ -13,7 +13,7 @@ import {
 import { decodeX11PowerReport } from "../../compx/x11-config.ts";
 import { AttackSharkHidClient } from "../attackshark/hid.ts";
 import { createSupportedClient, deviceBrand } from "../registry.ts";
-import { resetVortexSeriesState, VortexSeriesHidClient } from "./hid.ts";
+import { VortexSeriesHidClient } from "./hid.ts";
 
 function hex(bytes: string): Uint8Array {
   return new Uint8Array(bytes.trim().split(/\s+/).map((byte) => Number.parseInt(byte, 16)));
@@ -197,7 +197,6 @@ test("IGNIX F3 Pro wired is claimed exclusively by VortexSeriesHidClient", () =>
 });
 
 test("readStatus decodes live DPI, polling, power, buttons, and firmware from 0xA0 read-back", async () => {
-  resetVortexSeriesState();
   const dev = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
   const client = new VortexSeriesHidClient(dev, FAST_OPTIONS);
   const status = await client.readStatus();
@@ -229,7 +228,6 @@ test("readStatus decodes live DPI, polling, power, buttons, and firmware from 0x
 });
 
 test("wired charging notifications update batteryPercent and batteryState on both native and Bridge shapes", async () => {
-  resetVortexSeriesState();
   const dev = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
   const client = new VortexSeriesHidClient(dev, FAST_OPTIONS);
   let notifications = 0;
@@ -252,7 +250,6 @@ test("wired charging notifications update batteryPercent and batteryState on bot
 });
 
 test("writes retry transient USB STALLs and preserve untouched bytes", async () => {
-  resetVortexSeriesState();
   const dev = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
   const client = new VortexSeriesHidClient(dev, FAST_OPTIONS);
   await client.readStatus();
@@ -305,7 +302,6 @@ test("writes retry transient USB STALLs and preserve untouched bytes", async () 
 });
 
 test("readStatus uses single-transfer 0x0a profile read when available", async () => {
-  resetVortexSeriesState();
   const dev = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
   dev.store.set(0x0a, BASE_0A.slice());
   const client = new VortexSeriesHidClient(dev, FAST_OPTIONS);
@@ -331,4 +327,73 @@ test("readStatus uses single-transfer 0x0a profile read when available", async (
     .filter((r) => r.reportId === 0xa0)
     .map((r) => r.data[0]);
   assert.deepEqual(secondStaged, [0x0a]);
+});
+
+test("two wired IGNIX F3 Pro clients keep cached DPI and runtime state isolated", async () => {
+  const devA = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
+  const devB = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
+  const clientA = new VortexSeriesHidClient(devA, { ...FAST_OPTIONS, editCacheTtlMs: 5000 });
+  const clientB = new VortexSeriesHidClient(devB, { ...FAST_OPTIONS, editCacheTtlMs: 5000 });
+
+  await clientA.readStatus();
+  await clientA.setDpiStageValue(0, 800);
+  await clientB.readStatus();
+  await clientB.setDpiStageValue(0, 3200);
+
+  // Within the cache TTL, client A must write mouse A's stage 0 (800), not mouse B's (3200).
+  await clientA.setMotionSync(true);
+  const decodedA = decodePaw3395DpiReport(devA.store.get(0x04)!);
+  assert.equal(decodedA?.stages[0], 800);
+  assert.equal(decodedA?.motionSync, true);
+});
+
+test("valuesVerified requires both DPI and polling read-backs to succeed", async () => {
+  const pollingOnly = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
+  pollingOnly.store.delete(0x04);
+  const statusPollingOnly = await new VortexSeriesHidClient(pollingOnly, FAST_OPTIONS).readStatus();
+  assert.equal(statusPollingOnly.ui?.valuesVerified, false);
+
+  const dpiOnly = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
+  dpiOnly.store.delete(0x06);
+  const statusDpiOnly = await new VortexSeriesHidClient(dpiOnly, FAST_OPTIONS).readStatus();
+  assert.equal(statusDpiOnly.ui?.valuesVerified, false);
+});
+
+test("polling write renews only the polling cache, not an expired DPI cache", async () => {
+  const realNow = Date.now;
+  let now = 10_000;
+  Date.now = () => now;
+  try {
+    const dev = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
+    const client = new VortexSeriesHidClient(dev, { ...FAST_OPTIONS, editCacheTtlMs: 2000 });
+    await client.readStatus();
+
+    now = 13_000;
+    await client.setPollingRate(500);
+
+    // DPI snapshot read at 10,000 is expired at 13,100 even though polling ran at 13,000.
+    now = 13_100;
+    dev.sentFeatureReports.length = 0;
+    await client.setMotionSync(true);
+    const stagedIds = dev.sentFeatureReports
+      .filter((r) => r.reportId === 0xa0)
+      .map((r) => r.data[0]);
+    assert.deepEqual(stagedIds, [PAW3395_DPI_REPORT_ID]);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("edits fail without writing when required DPI or polling read-back fails", async () => {
+  const noDpi = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
+  noDpi.store.delete(0x04);
+  const dpiClient = new VortexSeriesHidClient(noDpi, FAST_OPTIONS);
+  await assert.rejects(() => dpiClient.setMotionSync(true), /did not return its DPI settings/);
+  assert.equal(noDpi.sentFeatureReports.filter((r) => r.reportId === PAW3395_DPI_REPORT_ID).length, 0);
+
+  const noPoll = fakeIgnixDevice(WINDOWS_BRIDGE_COLLECTIONS);
+  noPoll.store.delete(0x06);
+  const pollClient = new VortexSeriesHidClient(noPoll, FAST_OPTIONS);
+  await assert.rejects(() => pollClient.setPollingRate(500), /did not return its polling rate/);
+  assert.equal(noPoll.sentFeatureReports.filter((r) => r.reportId === 0x06).length, 0);
 });

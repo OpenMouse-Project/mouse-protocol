@@ -104,68 +104,69 @@ interface VortexDpiState {
   motionSync: boolean;
   enabledMask: number;
   base?: Uint8Array;
+  stageEventRevision: number;
 }
 
 interface VortexRuntimeState {
   pollingRateHz: number;
   pollingRawByte: number;
+  pollingKnown: boolean;
   batteryPercent: number | null;
   batteryState: MouseStatus["batteryState"];
   firmwareVersion: string | null;
   power: ReturnType<typeof decodeX11PowerReport>;
   buttons: X11ButtonAction[] | null;
-  valuesVerified: boolean;
-  lastRefreshAt: number;
+  dpiRefreshedAt: number;
+  pollingRefreshedAt: number;
+  powerRefreshedAt: number;
+  buttonsRefreshedAt: number;
 }
 
-const dpiStates = new Map<number, VortexDpiState>();
-const runtimeStates = new Map<number, VortexRuntimeState>();
+// Monotonic write counter shared across wired (VortexSeriesHidClient) and
+// wireless (AttackSharkHidClient PAW3395) transports so an edit on one
+// transport invalidates cached blocks held by an open client on the other.
+let paw3395ConfigEpoch = 0;
 
-export function resetVortexSeriesState(productId?: number): void {
-  if (productId !== undefined) {
-    dpiStates.delete(productId);
-    runtimeStates.delete(productId);
-  } else {
-    dpiStates.clear();
-    runtimeStates.clear();
-  }
+/** Current cross-transport PAW3395 configuration write generation. */
+export function getPaw3395ConfigEpoch(): number {
+  return paw3395ConfigEpoch;
 }
 
-function dpiStateFor(productId: number): VortexDpiState {
-  let state = dpiStates.get(productId);
-  if (!state) {
-    state = {
-      stages: [...PAW3395_DPI_DEFAULT_STAGES],
-      stageColors: [...PAW3395_DPI_DEFAULT_COLORS],
-      activeStage: PAW3395_DPI_DEFAULT_ACTIVE,
-      lod: "Low",
-      rippleControl: false,
-      angleSnap: false,
-      motionSync: false,
-      enabledMask: 0x3f,
-    };
-    dpiStates.set(productId, state);
-  }
-  return state;
+/** Record a PAW3395 configuration write attempt and return the new generation. */
+export function bumpPaw3395ConfigEpoch(): number {
+  paw3395ConfigEpoch += 1;
+  return paw3395ConfigEpoch;
 }
 
-function runtimeFor(productId: number): VortexRuntimeState {
-  let state = runtimeStates.get(productId);
-  if (!state) {
-    state = {
-      pollingRateHz: 1000,
-      pollingRawByte: 0x44,
-      batteryPercent: null,
-      batteryState: "Unknown",
-      firmwareVersion: null,
-      power: null,
-      buttons: null,
-      valuesVerified: false,
-      lastRefreshAt: 0,
-    };
-    runtimeStates.set(productId, state);
-  }
-  return state;
+function createDpiState(): VortexDpiState {
+  return {
+    stages: [...PAW3395_DPI_DEFAULT_STAGES],
+    stageColors: [...PAW3395_DPI_DEFAULT_COLORS],
+    activeStage: PAW3395_DPI_DEFAULT_ACTIVE,
+    lod: "Low",
+    rippleControl: false,
+    angleSnap: false,
+    motionSync: false,
+    enabledMask: 0x3f,
+    stageEventRevision: 0,
+  };
+}
+
+function createRuntimeState(): VortexRuntimeState {
+  return {
+    pollingRateHz: 1000,
+    pollingRawByte: 0x44,
+    pollingKnown: false,
+    batteryPercent: null,
+    batteryState: "Unknown",
+    firmwareVersion: null,
+    power: null,
+    buttons: null,
+    dpiRefreshedAt: 0,
+    pollingRefreshedAt: 0,
+    powerRefreshedAt: 0,
+    buttonsRefreshedAt: 0,
+  };
 }
 
 function enabledStageIndices(state: VortexDpiState): number[] {
@@ -197,6 +198,9 @@ export class VortexSeriesHidClient {
   private readonly maxStallRetries: number;
   private queue: Promise<unknown> = Promise.resolve();
   private exclusiveQueue: Promise<unknown> = Promise.resolve();
+  private dpiState: VortexDpiState = createDpiState();
+  private runtime: VortexRuntimeState = createRuntimeState();
+  private configEpoch: number = getPaw3395ConfigEpoch();
   private lastStatus: MouseStatus | null = null;
   private listening = false;
   private onChangeCallback: (() => void) | null = null;
@@ -253,7 +257,7 @@ export class VortexSeriesHidClient {
   }
 
   getDeepSleepTimeout(): number {
-    return runtimeFor(this.device.productId).power?.deepSleepMinutes ?? 10;
+    return this.runtime.power?.deepSleepMinutes ?? 10;
   }
 
   getButtonOptions(): string[] {
@@ -270,6 +274,9 @@ export class VortexSeriesHidClient {
   async close(): Promise<void> {
     this.stopListening();
     this.lastStatus = null;
+    this.dpiState = createDpiState();
+    this.runtime = createRuntimeState();
+    this.configEpoch = getPaw3395ConfigEpoch();
     if (this.device.opened) {
       await this.device.close();
     }
@@ -299,10 +306,10 @@ export class VortexSeriesHidClient {
     // Physical DPI-stage cycle notification (event 0x10).
     if (packet[2] === 0x10) {
       const stage = packet[3];
-      const dpiState = dpiStateFor(this.device.productId);
-      if (stage >= 1 && stage <= PAW3395_DPI_STAGE_COUNT && ((dpiState.enabledMask >> (stage - 1)) & 0x01)) {
-        dpiState.activeStage = stage;
-        runtimeFor(this.device.productId).lastRefreshAt = 0;
+      if (stage >= 1 && stage <= PAW3395_DPI_STAGE_COUNT && ((this.dpiState.enabledMask >> (stage - 1)) & 0x01)) {
+        this.dpiState.activeStage = stage;
+        this.dpiState.stageEventRevision += 1;
+        this.runtime.dpiRefreshedAt = 0;
         if (this.lastStatus) this.buildStatus();
         this.onChangeCallback?.();
       }
@@ -313,10 +320,9 @@ export class VortexSeriesHidClient {
     const pct = packet[4];
     if (pct > 100) return;
     const batteryState: MouseStatus["batteryState"] = packet[3] === 0x03 ? "Charging" : "Discharging";
-    const runtime = runtimeFor(this.device.productId);
-    const changed = runtime.batteryPercent !== pct || runtime.batteryState !== batteryState;
-    runtime.batteryPercent = pct;
-    runtime.batteryState = batteryState;
+    const changed = this.runtime.batteryPercent !== pct || this.runtime.batteryState !== batteryState;
+    this.runtime.batteryPercent = pct;
+    this.runtime.batteryState = batteryState;
     if (this.lastStatus) {
       this.lastStatus = {
         ...this.lastStatus,
@@ -433,9 +439,21 @@ export class VortexSeriesHidClient {
     dpiState.base = dpi.base;
   }
 
+  private syncConfigEpoch(): void {
+    const epoch = getPaw3395ConfigEpoch();
+    if (this.configEpoch !== epoch) {
+      this.runtime.dpiRefreshedAt = 0;
+      this.runtime.pollingRefreshedAt = 0;
+      this.runtime.powerRefreshedAt = 0;
+      this.runtime.buttonsRefreshedAt = 0;
+      this.configEpoch = epoch;
+    }
+  }
+
   private async refreshLiveState(): Promise<void> {
-    const dpiState = dpiStateFor(this.device.productId);
-    const runtime = runtimeFor(this.device.productId);
+    this.syncConfigEpoch();
+    const dpiState = this.dpiState;
+    const runtime = this.runtime;
 
     // Fast path: report 0x0a carries polling, DPI/sensor, power, and all 18
     // buttons in one 128-byte block (~30 ms instead of 4 separate queries).
@@ -444,36 +462,39 @@ export class VortexSeriesHidClient {
       this.applyDpiReadBack(dpiState, profile.dpi);
       runtime.pollingRateHz = profile.polling.wiredHz;
       runtime.pollingRawByte = profile.polling.rawByte;
+      runtime.pollingKnown = true;
       runtime.power = profile.power;
       runtime.buttons = profile.buttons;
-      runtime.valuesVerified = true;
-      runtime.lastRefreshAt = Date.now();
+      const now = Date.now();
+      runtime.dpiRefreshedAt = now;
+      runtime.pollingRefreshedAt = now;
+      runtime.powerRefreshedAt = now;
+      runtime.buttonsRefreshedAt = now;
     } else {
       const dpi = await this.queryReport(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport);
       if (dpi) {
         this.applyDpiReadBack(dpiState, dpi);
-        runtime.valuesVerified = true;
+        runtime.dpiRefreshedAt = Date.now();
       }
 
       const polling = await this.queryReport(X11_POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport);
       if (polling) {
         runtime.pollingRateHz = polling.wiredHz;
         runtime.pollingRawByte = polling.rawByte;
-        runtime.valuesVerified = true;
+        runtime.pollingKnown = true;
+        runtime.pollingRefreshedAt = Date.now();
       }
 
       const power = await this.queryReport(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport);
       if (power) {
         runtime.power = power;
+        runtime.powerRefreshedAt = Date.now();
       }
 
       const buttons = await this.queryReport(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport);
       if (buttons) {
         runtime.buttons = buttons;
-      }
-
-      if (runtime.valuesVerified) {
-        runtime.lastRefreshAt = Date.now();
+        runtime.buttonsRefreshedAt = Date.now();
       }
     }
 
@@ -486,14 +507,15 @@ export class VortexSeriesHidClient {
   }
 
   private buildStatus(): MouseStatus {
-    const dpiState = dpiStateFor(this.device.productId);
-    const runtime = runtimeFor(this.device.productId);
+    const dpiState = this.dpiState;
+    const runtime = this.runtime;
     const enabled = enabledStageIndices(dpiState);
     const activeHwIndex = dpiState.activeStage - 1;
     const activeUiIndex = Math.max(0, enabled.indexOf(activeHwIndex));
     const dpiStages = enabled.map((index) => dpiState.stages[index] ?? PAW3395_DPI_DEFAULT_STAGES[index] ?? 1600);
     const dpiStageColors = enabled.map((index) => dpiState.stageColors[index] ?? PAW3395_DPI_DEFAULT_COLORS[index] ?? "#ff0000");
     const dpi = dpiState.stages[activeHwIndex] ?? dpiStages[0] ?? 1600;
+    const valuesVerified = Boolean(dpiState.base && runtime.pollingKnown);
 
     let buttonMappings: Record<string, string> | undefined;
     let fixedButtons: string[] | undefined;
@@ -513,7 +535,7 @@ export class VortexSeriesHidClient {
       ui: {
         family: "vortexseries",
         settingsReady: true,
-        valuesVerified: runtime.valuesVerified,
+        valuesVerified,
         hideUnsupportedPollingRates: true,
         hideProcessingCard: false,
         showAdvancedSection: true,
@@ -564,10 +586,10 @@ export class VortexSeriesHidClient {
     });
   }
 
-  private isCacheFresh(runtime: VortexRuntimeState): boolean {
-    return runtime.valuesVerified
+  private isBlockFresh(refreshedAt: number): boolean {
+    return refreshedAt > 0
       && this.editCacheTtlMs > 0
-      && Date.now() - runtime.lastRefreshAt < this.editCacheTtlMs;
+      && Date.now() - refreshedAt < this.editCacheTtlMs;
   }
 
   async setPollingRate(pollingRateHz: number): Promise<number> {
@@ -576,39 +598,54 @@ export class VortexSeriesHidClient {
       throw new Error(`This mouse does not support ${pollingRateHz} Hz over USB.`);
     }
     return this.exclusive(async () => {
-      const runtime = runtimeFor(this.device.productId);
-      if (!this.isCacheFresh(runtime)) {
+      this.syncConfigEpoch();
+      const runtime = this.runtime;
+      if (!runtime.pollingKnown || !this.isBlockFresh(runtime.pollingRefreshedAt)) {
         const live = await this.queryReport(X11_POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport);
-        if (live) runtime.pollingRawByte = live.rawByte;
+        if (!live) {
+          throw new Error("The mouse did not return its polling rate.");
+        }
+        runtime.pollingRateHz = live.wiredHz;
+        runtime.pollingRawByte = live.rawByte;
+        runtime.pollingKnown = true;
+        runtime.pollingRefreshedAt = Date.now();
       }
       const report = buildPaw3395PollingReport({
         wiredHz: pollingRateHz,
         baseRawByte: runtime.pollingRawByte,
       });
-      await this.sendFeatureWithRetry(X11_POLLING_REPORT_ID, report.subarray(1));
+      try {
+        await this.sendFeatureWithRetry(X11_POLLING_REPORT_ID, report.subarray(1));
+      } catch (error) {
+        runtime.pollingKnown = false;
+        runtime.pollingRefreshedAt = 0;
+        this.configEpoch = bumpPaw3395ConfigEpoch();
+        throw error;
+      }
       await this.delay(this.writeSettleMs);
       runtime.pollingRateHz = pollingRateHz;
       runtime.pollingRawByte = report[3];
-      runtime.lastRefreshAt = Date.now();
-      if (this.lastStatus) {
-        this.lastStatus = { ...this.lastStatus, pollingRateHz };
-      }
+      runtime.pollingKnown = true;
+      runtime.pollingRefreshedAt = Date.now();
+      this.configEpoch = bumpPaw3395ConfigEpoch();
+      if (this.lastStatus) this.buildStatus();
       return pollingRateHz;
     });
   }
 
   private async ensureDpiStateForEdit(): Promise<VortexDpiState> {
-    const state = dpiStateFor(this.device.productId);
-    const runtime = runtimeFor(this.device.productId);
-    if (state.base && this.isCacheFresh(runtime)) {
+    this.syncConfigEpoch();
+    const state = this.dpiState;
+    const runtime = this.runtime;
+    if (state.base && this.isBlockFresh(runtime.dpiRefreshedAt)) {
       return state;
     }
     const live = await this.queryReport(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport);
-    if (live) {
-      this.applyDpiReadBack(state, live);
-      runtime.valuesVerified = true;
-      runtime.lastRefreshAt = Date.now();
+    if (!live) {
+      throw new Error("The mouse did not return its DPI settings.");
     }
+    this.applyDpiReadBack(state, live);
+    runtime.dpiRefreshedAt = Date.now();
     return state;
   }
 
@@ -625,29 +662,52 @@ export class VortexSeriesHidClient {
       wired: true,
       base: state.base,
     });
-    await this.sendFeatureWithRetry(PAW3395_DPI_REPORT_ID, report.subarray(1));
+    try {
+      await this.sendFeatureWithRetry(PAW3395_DPI_REPORT_ID, report.subarray(1));
+    } catch (error) {
+      state.base = undefined;
+      this.runtime.dpiRefreshedAt = 0;
+      this.configEpoch = bumpPaw3395ConfigEpoch();
+      throw error;
+    }
     await this.delay(this.writeSettleMs);
     const nextBase = new Uint8Array(56);
     nextBase.set(report);
     state.base = nextBase;
-    runtimeFor(this.device.productId).lastRefreshAt = Date.now();
+    this.runtime.dpiRefreshedAt = Date.now();
+    this.configEpoch = bumpPaw3395ConfigEpoch();
   }
 
   private editDpi<T>(apply: (state: VortexDpiState) => Promise<T>): Promise<T> {
     return this.exclusive(async () => {
       const state = await this.ensureDpiStateForEdit();
       const snapshot = {
-        ...state,
         stages: [...state.stages],
         stageColors: [...state.stageColors],
-        base: state.base?.slice(),
+        activeStage: state.activeStage,
+        lod: state.lod,
+        rippleControl: state.rippleControl,
+        angleSnap: state.angleSnap,
+        motionSync: state.motionSync,
+        enabledMask: state.enabledMask,
       };
+      const stageRevBefore = state.stageEventRevision;
       try {
         const result = await apply(state);
         if (this.lastStatus) this.buildStatus();
         return result;
       } catch (error) {
-        Object.assign(state, snapshot);
+        const preserveActiveStage = state.stageEventRevision !== stageRevBefore;
+        const currentActiveStage = state.activeStage;
+        state.stages = snapshot.stages;
+        state.stageColors = snapshot.stageColors;
+        state.lod = snapshot.lod;
+        state.rippleControl = snapshot.rippleControl;
+        state.angleSnap = snapshot.angleSnap;
+        state.motionSync = snapshot.motionSync;
+        state.enabledMask = snapshot.enabledMask;
+        state.activeStage = preserveActiveStage ? currentActiveStage : snapshot.activeStage;
+        if (this.lastStatus) this.buildStatus();
         throw error;
       }
     });
@@ -773,18 +833,32 @@ export class VortexSeriesHidClient {
   private async editPower(changes: Partial<X11PowerSettings>): Promise<void> {
     await this.open();
     await this.exclusive(async () => {
-      const runtime = runtimeFor(this.device.productId);
-      const current = (runtime.power && this.isCacheFresh(runtime))
+      this.syncConfigEpoch();
+      const runtime = this.runtime;
+      let current = (runtime.power && this.isBlockFresh(runtime.powerRefreshedAt))
         ? runtime.power
-        : ((await this.queryReport(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport)) ?? runtime.power);
+        : null;
       if (!current) {
-        throw new Error("The mouse did not return its power settings.");
+        current = await this.queryReport(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport);
+        if (!current) {
+          throw new Error("The mouse did not return its power settings.");
+        }
+        runtime.power = current;
+        runtime.powerRefreshedAt = Date.now();
       }
       const report = buildX11PowerReport(current.base, changes, true);
-      await this.sendFeatureWithRetry(X11_POWER_REPORT_ID, report.subarray(1));
+      try {
+        await this.sendFeatureWithRetry(X11_POWER_REPORT_ID, report.subarray(1));
+      } catch (error) {
+        runtime.power = null;
+        runtime.powerRefreshedAt = 0;
+        this.configEpoch = bumpPaw3395ConfigEpoch();
+        throw error;
+      }
       await this.delay(this.writeSettleMs);
       runtime.power = decodeX11PowerReport(report);
-      runtime.lastRefreshAt = Date.now();
+      runtime.powerRefreshedAt = Date.now();
+      this.configEpoch = bumpPaw3395ConfigEpoch();
       if (this.lastStatus) this.buildStatus();
     });
   }
@@ -812,12 +886,18 @@ export class VortexSeriesHidClient {
       throw new RangeError(`Unsupported button "${button}" or action "${action}".`);
     }
     await this.exclusive(async () => {
-      const runtime = runtimeFor(this.device.productId);
-      const current = (runtime.buttons && this.isCacheFresh(runtime))
+      this.syncConfigEpoch();
+      const runtime = this.runtime;
+      let current = (runtime.buttons && this.isBlockFresh(runtime.buttonsRefreshedAt))
         ? runtime.buttons
-        : ((await this.queryReport(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport)) ?? runtime.buttons);
+        : null;
       if (!current) {
-        throw new Error("The mouse did not return its button map.");
+        current = await this.queryReport(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport);
+        if (!current) {
+          throw new Error("The mouse did not return its button map.");
+        }
+        runtime.buttons = current;
+        runtime.buttonsRefreshedAt = Date.now();
       }
       const next = current.map((entry): X11ButtonAction => [entry[0], entry[1], entry[2]]);
       next[slot] = mapping;
@@ -825,10 +905,18 @@ export class VortexSeriesHidClient {
         throw new Error("Keep Left Click assigned to at least one mouse button.");
       }
       const report = buildPaw3395ButtonReport(next);
-      await this.sendFeatureWithRetry(X11_BUTTON_REPORT_ID, report.subarray(1));
+      try {
+        await this.sendFeatureWithRetry(X11_BUTTON_REPORT_ID, report.subarray(1));
+      } catch (error) {
+        runtime.buttons = null;
+        runtime.buttonsRefreshedAt = 0;
+        this.configEpoch = bumpPaw3395ConfigEpoch();
+        throw error;
+      }
       await this.delay(this.writeSettleMs);
       runtime.buttons = next;
-      runtime.lastRefreshAt = Date.now();
+      runtime.buttonsRefreshedAt = Date.now();
+      this.configEpoch = bumpPaw3395ConfigEpoch();
       if (this.lastStatus) this.buildStatus();
     });
   }
@@ -836,12 +924,22 @@ export class VortexSeriesHidClient {
   async resetButtonMappings(): Promise<void> {
     await this.open();
     await this.exclusive(async () => {
-      const runtime = runtimeFor(this.device.productId);
+      this.syncConfigEpoch();
+      const runtime = this.runtime;
       const factory = PAW3395_FACTORY_BUTTONS.map((entry): X11ButtonAction => [entry[0], entry[1], entry[2]]);
       const report = buildPaw3395ButtonReport(factory);
-      await this.sendFeatureWithRetry(X11_BUTTON_REPORT_ID, report.subarray(1));
+      try {
+        await this.sendFeatureWithRetry(X11_BUTTON_REPORT_ID, report.subarray(1));
+      } catch (error) {
+        runtime.buttons = null;
+        runtime.buttonsRefreshedAt = 0;
+        this.configEpoch = bumpPaw3395ConfigEpoch();
+        throw error;
+      }
       await this.delay(this.writeSettleMs);
       runtime.buttons = factory;
+      runtime.buttonsRefreshedAt = Date.now();
+      this.configEpoch = bumpPaw3395ConfigEpoch();
       if (this.lastStatus) this.buildStatus();
     });
   }
