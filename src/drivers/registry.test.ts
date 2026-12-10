@@ -22,6 +22,10 @@ import {
   DELUX_M800_MINI_WIRELESS_PID,
   DELUX_OEM_VENDOR_ID,
 } from "@openmouse/protocol/delux";
+import {
+  VORTEXSERIES_IGNIX_F3_PRO_WIRED_PID,
+  VORTEXSERIES_OEM_VENDOR_ID,
+} from "@openmouse/protocol/vortexseries";
 import { COOLERMASTER_PRODUCT_IDS } from "@openmouse/protocol/coolermaster";
 import { BLOODY_PRODUCT_IDS } from "../bloody/index.ts";
 import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
@@ -218,6 +222,7 @@ function candidateProductIds(): number[] {
     // Claimed by id alone and defined outside src/drivers, so the source
     // scan below would not find it.
     DELUX_M600_PRO_WIRED_PID,
+    VORTEXSERIES_IGNIX_F3_PRO_WIRED_PID,
     ...BLOODY_PRODUCT_IDS,
   ]);
   for (const filter of SUPPORTED_HID_FILTERS) {
@@ -280,6 +285,12 @@ const NAMED_PROBES = [
   {
     vendorId: DELUX_OEM_VENDOR_ID,
     productId: DELUX_M600_PRO_WIRED_PID,
+    productName: "USB Gaming Mouse",
+    collections: [collection(0x0b, 0, { feature: [4, 6] })],
+  },
+  {
+    vendorId: VORTEXSERIES_OEM_VENDOR_ID,
+    productId: VORTEXSERIES_IGNIX_F3_PRO_WIRED_PID,
     productName: "USB Gaming Mouse",
     collections: [collection(0x0b, 0, { feature: [4, 6] })],
   },

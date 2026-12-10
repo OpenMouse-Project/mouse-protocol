@@ -1,0 +1,44 @@
+# VortexSeries IGNIX F3 Pro wireless (1D57:FA60) capture & round-trip (2026-12-10 UTC)
+# Captured on Windows 11 via OpenMouse Bridge (/v1/hid, stock Windows HID driver, no WinUSB).
+# USB speed via IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX:
+#   VID=1D57 PID=FA60 bcdDev=1108 Speed=Full(12M) Pipes=4 (ep 0x81..0x84, maxPkt=64, bInterval=1 -> max 1000 Hz)
+#
+# Passive notification on MI_02&COL03 (UP=0x000A, report 0 with leading 0x03):
+#   03 bc 40 01 64   # model=0xbc, battery event 0x40, discharging (0x01), 100%
+#   03 bc 40 01 63   # 99%
+#
+# 1. Baseline 0xA0 read-back over 1D57:FA60 (spaced >= 1050 ms, 260 ms wait before GET 0xA0):
+#    Every report answered ready (0x01) on attempt 1 while mouse was awake:
+0x0b (8B, flag=0):  08 bc 7b dd 87 51 00
+0x06 (9B, flag=1):  09 01 44 bb 00 00 00 00
+0x04 (56B, flag=1): 38 01 00 00 3f 20 00 1f 2f 3f 6f 9f 8f 00 00 00 00 00 00 00 01 00 00 01 ff 00 00 00 ff 00 00 00 ff ff ff 00 00 ff ff ff 00 ff ff 40 00 ff ff ff 02 0f c0 00 00 00 00
+0x05 (15B, flag=1): 0f 01 00 03 a8 00 ff 00 01 04 01 af 00 00
+0x08 (59B, flag=1): 3b 01 02 00 00 03 00 00 04 00 00 01 00 00 01 00 00 01 00 00 05 00 00 06 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 09 00 00 0a 00 00 00 32
+#
+# 2. Safe write + ACK + read-back + restore round-trips (spaced 1500 ms between SET_FEATUREs):
+#
+#   0x06 polling (high nibble = wireless rate, low nibble = wired rate):
+#     SET 0x06 (8B payload): 09 01 34 cb 00 00 00 00  -> ACK 03 bc 50 00 06 in 141 ms
+#     GET 0x06:              09 01 34 cb 00 00 00 00  (wirelessHz=500, wiredHz=1000)
+#     Restore 0x44 bb:       ACK 03 bc 50 00 06 in 82 ms -> GET 0x06 matched baseline byte-for-byte
+#
+#   0x04 DPI / sensor switches / stage colors (56B wireless form = 55B payload):
+#     SET 0x04: stages[1]=2500, stages[4]=30000 (double bit), activeStage=2,
+#               lod=High, ripple=1, angleSnap=1, motionSync=1, color2=#123456
+#     ACK 03 bc 50 00 04 in 19 ms -> GET 0x04 matched all modified fields
+#     Restore baseline 0x04: ACK 03 bc 50 00 04 in 109 ms -> GET 0x04 matched baseline byte-for-byte
+#
+#   0x05 power / sleep / debounce (15B wireless form = 14B payload):
+#     SET 0x05: sleepSeconds=60, deepSleepMinutes=15, debounceMs=10
+#     ACK 03 bc 50 00 05 in 29 ms -> GET 0x05 matched all modified fields
+#     Restore baseline 0x05: ACK 03 bc 50 00 05 in 147 ms -> GET 0x05 matched baseline byte-for-byte
+#
+#   0x08 buttons (59B = 58B payload, identity slot order):
+#     SET 0x08: slot 7 (Forward, 0x06) -> 0x18 (Play/Pause)
+#     ACK 03 bc 50 00 08 in 91 ms -> GET 0x08 confirmed slot 7 = [0x18, 0x00, 0x00]
+#     Restore baseline 0x08: ACK 03 bc 50 00 08 -> GET 0x08 confirmed slot 7 = [0x06, 0x00, 0x00]
+#
+# 3. Light-sleep note:
+#    After the 30 s light-sleep timer expires, the receiver continues emitting cached
+#    03 bc 40 01 <pct> battery packets every ~3.5 s, while 0xA0 queries return 0x00
+#    until the mouse is moved. Once awake, 0xA0 queries succeed in ~260-280 ms.

@@ -16,6 +16,7 @@
     "dist",
     "docs/attackshark-rs3-ultra.md",
     "docs/hecate-g3m-pro.md",
+    "docs/vortexseries-ignix-f3-pro.md",
     "docs/xinmeng-m3.md",
     "README.md",
     "CONTRIBUTING.md"
@@ -280,6 +281,10 @@
     "./delux": {
       "types": "./dist/delux/index.d.ts",
       "import": "./dist/delux/index.js"
+    },
+    "./vortexseries": {
+      "types": "./dist/vortexseries/index.d.ts",
+      "import": "./dist/vortexseries/index.js"
     },
     "./fater": {
       "types": "./dist/fater/index.d.ts",

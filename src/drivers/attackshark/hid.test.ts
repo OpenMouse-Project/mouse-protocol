@@ -1156,6 +1156,157 @@ test("Chrome on Windows lists only the consumer collection: read-only, no batter
   assert.match(status.ui?.statusNote ?? "", /needs a native driver/);
 });
 
+test("VortexSeries IGNIX F3 Pro (0xbc) on shared 0xfa60 receiver loads PAW3395 wireless config and writes with ACKs", async () => {
+  resetAttackSharkX11DpiState();
+  resetAttackSharkX11RuntimeState();
+  const { unit, push, sent } = windowsBridgeX11Receiver();
+
+  // Captured live wireless 1d57:fa60 payloads (report ID stripped, as WebHID/Bridge delivers them).
+  const store = new Map<number, Uint8Array>([
+    [0x0b, Uint8Array.from([0x08, 0xbc, 0x7b, 0xdd, 0x87, 0x51, 0x00])],
+    [0x06, Uint8Array.from([0x09, 0x01, 0x44, 0xbb, 0x00, 0x00, 0x00, 0x00])],
+    [0x04, Uint8Array.from([
+      0x38, 0x01, 0x00, 0x00, 0x3f, 0x20, 0x00,
+      0x1f, 0x2f, 0x3f, 0x6f, 0x9f, 0x8f, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+      0x01,
+      0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0xff,
+      0xff, 0xff, 0x00, 0x00, 0xff, 0xff, 0xff, 0x00, 0xff,
+      0xff, 0x40, 0x00, 0xff, 0xff, 0xff,
+      0x02, 0x0f, 0xc0, 0x00, 0x00, 0x00, 0x00,
+    ])],
+    [0x05, Uint8Array.from([0x0f, 0x01, 0x00, 0x03, 0xa8, 0x00, 0xff, 0x00, 0x01, 0x04, 0x01, 0xaf, 0x00, 0x00])],
+    [0x08, Uint8Array.from([
+      0x3b, 0x01,
+      0x02, 0x00, 0x00, 0x03, 0x00, 0x00, 0x04, 0x00, 0x00,
+      0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x00, 0x06, 0x00, 0x00,
+      0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+      0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+      0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+      0x09, 0x00, 0x00, 0x0a, 0x00, 0x00,
+      0x00, 0x32,
+    ])],
+  ]);
+
+  let staged = 0;
+  const baseSend = unit.sendFeatureReport.bind(unit);
+  (unit as { sendFeatureReport: HIDDevice["sendFeatureReport"] }).sendFeatureReport = async (reportId, data) => {
+    await baseSend(reportId, data);
+    const bytes = new Uint8Array(
+      ArrayBuffer.isView(data) ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data,
+    );
+    if (reportId === 0xa0) {
+      staged = bytes[0];
+    } else {
+      store.set(reportId, bytes.slice());
+      queueMicrotask(() => push([0x03, 0xbc, 0x50, 0x00, reportId]));
+    }
+  };
+  (unit as { receiveFeatureReport: HIDDevice["receiveFeatureReport"] }).receiveFeatureReport = async (reportId) => {
+    if (reportId === 0xa0) {
+      return new DataView(Uint8Array.from([staged ? 0x01 : 0x00, 0, 0, 0, 0, 0, 0]).buffer);
+    }
+    const payload = store.get(reportId);
+    if (!payload) throw new Error(`missing report 0x${reportId.toString(16)}`);
+    return new DataView(payload.slice().buffer);
+  };
+
+  const client = new AttackSharkHidClient(unit, { batteryWaitMs: 0, receiverWriteGapMs: 0, x11QueryWaitMs: 0 });
+  await client.open();
+
+  // Live wireless capture: 03 bc 40 01 3d (61% discharging)
+  push([0x03, 0xbc, 0x40, 0x01, 0x3d]);
+  let status = await client.readStatus();
+  assert.equal(status.brand, "VortexSeries");
+  assert.equal(status.name, "VortexSeries IGNIX F3 Pro (Wireless)");
+  assert.equal(status.ui?.family, "vortexseries");
+  assert.equal(status.ui?.settingsReady, true);
+  assert.equal(status.ui?.valuesVerified, true);
+  assert.equal(status.ui?.showAdvancedSection, true);
+  assert.equal(status.ui?.hideProcessingCard, false);
+  assert.equal(status.batteryPercent, 61);
+  assert.equal(status.batteryState, "Discharging");
+  assert.equal(status.dpi, 1600);
+  assert.deepEqual(status.dpiStages, [1600, 2400, 3200, 5600, 8000, 40000]);
+  assert.equal(status.pollingRateHz, 1000);
+  assert.equal(status.liftOffDistance, "Low");
+  assert.equal(status.motionSync, false);
+  assert.equal(status.sleepTimeout, 30);
+  assert.equal(status.deepSleepMinutes, 10);
+  assert.equal(status.debounceMs, 8);
+  assert.deepEqual(status.firmware, ["Firmware 0xbc7b"]);
+  assert.equal(status.buttonMappings?.Forward, "Forward");
+  assert.deepEqual(client.getSupportedPollingRates(), [125, 250, 500, 1000]);
+  assert.ok(client.getDpiOptions().includes(40000));
+  assert.ok(client.getSleepOptions().includes(30));
+  assert.ok(client.getDebounceOptions().includes(8));
+
+  // Subsequent status refresh returns cached settings with zero radio queries,
+  // while still reflecting live charging and DPI-button push events.
+  sent.length = 0;
+  push([0x03, 0xbc, 0x40, 0x03, 0x64]);
+  push([0x03, 0xbc, 0x10, 0x03, 0x00]);
+  status = await client.readStatus();
+  assert.equal(sent.length, 0);
+  assert.equal(status.batteryPercent, 100);
+  assert.equal(status.batteryState, "Charging");
+  assert.equal(status.activeDpiStage, 2);
+  assert.equal(status.dpi, 3200);
+
+  // Wireless polling writes high nibble (0x34) while keeping wired nibble (4 = 1000 Hz).
+  assert.equal(await client.setPollingRate(500), 500);
+  assert.deepEqual(sent.at(-1), { reportId: 0x06, data: [0x09, 0x01, 0x34, 0xcb, 0, 0, 0, 0] });
+
+  // Wireless DPI / sensor writes use the 56-byte (55 payload) wireless form.
+  assert.equal(await client.setLiftOffDistance("High"), "High");
+  assert.equal(sent.at(-1)?.reportId, 0x04);
+  assert.equal(sent.at(-1)?.data.length, 55);
+  assert.equal(await client.setMotionSync(true), true);
+  assert.equal(await client.setDpiStageValue(1, 2500), 2500);
+  assert.equal(await client.setDpiStageColor(1, "#123456"), "#123456");
+
+  // Wireless power writes use the 15-byte (14 payload) wireless form.
+  assert.equal(await client.setSleepTimeout(60), 60);
+  assert.equal(sent.at(-1)?.reportId, 0x05);
+  assert.equal(sent.at(-1)?.data.length, 14);
+  assert.equal(await client.setDeepSleepTimeout(15), 15);
+  assert.equal(await client.setDebounceTime(10), 10);
+  assert.equal(client.getDeepSleepTimeout(), 15);
+
+  // Wireless button mapping uses identity slot 7 (Forward) on 59-byte (58 payload) report 0x08.
+  await client.setButtonMapping("Forward", "Play/Pause");
+  assert.equal(sent.at(-1)?.reportId, 0x08);
+  assert.equal(sent.at(-1)?.data.length, 58);
+  assert.equal(sent.at(-1)?.data[2 + 7 * 3], 0x18);
+  await client.resetButtonMappings();
+  assert.equal(sent.at(-1)?.data[2 + 7 * 3], 0x06);
+});
+
+test("VortexSeries IGNIX F3 Pro (0xbc) on browser-only Windows WebHID stays read-only", async () => {
+  resetAttackSharkX11DpiState();
+  resetAttackSharkX11RuntimeState();
+  const listeners = new Map<string, (event: { reportId: number; data: DataView }) => void>();
+  const composite = {
+    ...x11Entry(0xfa60, [[0x0c, 0x01]]),
+    opened: false,
+    open() { (this as { opened: boolean }).opened = true; return Promise.resolve(); },
+    close() { return Promise.resolve(); },
+    addEventListener(type: string, listener: (event: { reportId: number; data: DataView }) => void) {
+      listeners.set(type, listener);
+    },
+    removeEventListener(type: string) { listeners.delete(type); },
+  } as unknown as HIDDevice;
+  const client = new AttackSharkHidClient(composite, { batteryWaitMs: 0 });
+  await client.open();
+  listeners.get("inputreport")?.({ reportId: 0x03, data: new DataView(new Uint8Array([0xbc, 0x40, 0x01, 0x3d]).buffer) });
+  const status = await client.readStatus();
+  assert.equal(status.brand, "VortexSeries");
+  assert.equal(status.name, "VortexSeries IGNIX F3 Pro (Wireless)");
+  assert.equal(status.ui?.settingsReady, false);
+  assert.match(status.ui?.statusNote ?? "", /needs a native driver/);
+});
+
 // ── 0x25a7 protocol tests ────────────────────────────────────────────────
 
 test("checksum25a7 pads to 9 bytes and places checksum at byte 7", () => {
