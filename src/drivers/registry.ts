@@ -313,9 +313,9 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   // shapes are disjoint, so each interface reaches its own client.
   { brand: "Hitscan", supports: (device) => HitscanXviHidClient.isSupported(device), create: (device) => new HitscanXviHidClient(device), score: () => 10 },
   { brand: "Hitscan", supports: (device) => HitscanHidClient.isSupported(device), create: (device) => new HitscanHidClient(device), score: () => 7 },
-  // ROCCAT shares no vendor id entry with any driver above, and its 0xFF00:1
-  // output channel is claimed by product id so the wired generation can add
-  // its own entry without contending.
+  // ROCCAT shares no vendor id entry with any driver above. The Kone Pro Air's
+  // output channel (0xFF00:1 on the dongle, 0xFF13:1 over the cable) is
+  // claimed by product id.
   { brand: "ROCCAT", supports: (device) => RoccatHidClient.isSupported(device), create: (device) => new RoccatHidClient(device), score: () => 6 },
   // The Kone XP (0x2c8b) speaks numbered feature reports on its 0xFF01:1
   // interface instead; it is claimed by product id plus reports 4, 5, 6 and 7,
