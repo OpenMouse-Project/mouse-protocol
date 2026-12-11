@@ -41,6 +41,8 @@ interface OnboardProfile {
 const ONBOARD_CACHE_MS = 60_000;
 /** How long a failed profile read is remembered, so an unreadable profile does not toggle software mode on every poll. */
 const ONBOARD_RETRY_MS = 5_000;
+/** Close attempts per resource read: one try and one retry. */
+const RESOURCE_CLOSE_ATTEMPTS = 2;
 const HARDWARE_RELOAD_DELAY_MS = 30;
 const SUPPORTED_POLLING_RATES = [125, 250, 500, 1000];
 const SUPPORTED_LIFT_OFF_DISTANCES: readonly CorsairBragiLiftOffName[] = ["Low", "Medium", "High"];
@@ -96,6 +98,11 @@ export class CorsairBragiHidClient {
   private lastSettingsResourceId: number | null = null;
   /** Handle used for onboard resource reads and writes (per mouse; 1 unless the table says otherwise). */
   private resourceHandle = CORSAIR_BRAGI_GENERIC_HANDLE;
+  /**
+   * When true, a resource read whose close is not acknowledged returns null instead of its bytes. Set for mice with a
+   * `resourceAccess` entry (the SCIMITAR ELITE WIRELESS SE): an unclosed handle 0 makes the next open fail with status 3.
+   */
+  private strictResourceClose = false;
   private profileLayout: CorsairBragiProfileLayout | undefined;
   /** Onboard profile cache for mice that need software mode to read it (avoids a 2 -> 1 mode toggle on every poll). */
   private onboardCache: { at: number; slot: number; value: OnboardProfile | null; ok: boolean } | null = null;
@@ -757,6 +764,7 @@ export class CorsairBragiHidClient {
   ): Promise<OnboardProfile | null> {
     const access = mouse.resourceAccess;
     this.resourceHandle = access?.handle ?? CORSAIR_BRAGI_GENERIC_HANDLE;
+    this.strictResourceClose = access !== undefined;
     this.profileLayout = mouse.profileLayout;
     this.readLighting = (mouse.lightingZones?.length ?? 0) > 0;
     if (!access?.softwareMode) return await this.readOnboardProfile(slot);
@@ -910,6 +918,16 @@ export class CorsairBragiHidClient {
     ).then(() => true, () => false);
     if (!opened) return null;
 
+    const data = await this.readOpenHandle(slot, handle, resourceId);
+    const closed = await this.closeResource(slot, handle, resourceId);
+    // Handle 0 stays open when the close is lost, and the next open then fails with status 3. Do not report this
+    // read as a success on a mouse where that happens.
+    if (!closed && this.strictResourceClose) return null;
+    return data;
+  }
+
+  /** Probes and reads an open handle. Null on any failure; the caller closes the handle. */
+  private async readOpenHandle(slot: number, handle: number, resourceId: number): Promise<Uint8Array | null> {
     try {
       const probeReply = await this.exchange(
         corsairBragiEncode.probeHandle(slot, handle, this.packetSize),
@@ -936,13 +954,20 @@ export class CorsairBragiHidClient {
       return out;
     } catch {
       return null;
-    } finally {
-      await this.exchange(
+    }
+  }
+
+  /** Closes a handle, retrying once. True when a close was acknowledged. */
+  private async closeResource(slot: number, handle: number, resourceId: number): Promise<boolean> {
+    for (let attempt = 0; attempt < RESOURCE_CLOSE_ATTEMPTS; attempt += 1) {
+      const closed = await this.exchange(
         corsairBragiEncode.closeHandle(slot, handle, this.packetSize),
         resourceId,
         "acknowledge",
-      ).catch(() => undefined);
+      ).then(() => true, () => false);
+      if (closed) return true;
     }
+    return false;
   }
 
   private requireWritable(capability: CorsairBragiWritableProperty, label: string): { slot: number; mouse: CorsairBragiMouse } {

@@ -48,6 +48,8 @@ interface FakeOptions {
   ignoreWrites?: number[];
   /** Answers the first SET of this property and value with status 5 and leaves the state alone. */
   failNextSet?: { property: number; value: number };
+  /** Number of resource closes (0x05) answered with status 5 before closes work again; the handle stays open. */
+  failCloseCount?: number;
   /** Optional onboard filesystem resources answered over handles (0x0d/0x09/0x08/0x05). */
   resources?: Record<number, Uint8Array>;
   /** Apply SET mode=2 to state, then drop its ack so reloadHardwareMode times out. */
@@ -140,8 +142,13 @@ function fakeDevice(options: FakeOptions = {}) {
           reply.set([slot, command, 0x05]);
         }
       } else if (command === 0x05) {
-        openHandles.delete(request[3]!);
-        reply.set([slot, command, 0x00]);
+        if ((options.failCloseCount ?? 0) > 0) {
+          options.failCloseCount = (options.failCloseCount ?? 0) - 1;
+          reply.set([slot, command, 0x05]);
+        } else {
+          openHandles.delete(request[3]!);
+          reply.set([slot, command, 0x00]);
+        }
       } else if (command === 0x01) {
         if (options.silent?.includes(property)) return;
         const val = request[4]! | (request[5]! << 8);
@@ -857,6 +864,22 @@ test("a failed profile read is not cached for a minute: it is retried after a fe
     Date.now = realNow;
   }
   assert.equal(modeSets(), 4);
+});
+
+test("a lost resource close is retried once, and the profile read still succeeds", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES, failCloseCount: 1 });
+  const status = await new CorsairBragiHidClient(device).readStatus();
+  assert.equal(status.dpi, 2000);
+  // List, header and settings are three reads; the first close is sent twice.
+  assert.equal(sent.filter((request) => request[1] === 0x05).length, 4);
+});
+
+test("a resource close that is never acknowledged is not reported as a successful read", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES, failCloseCount: 99 });
+  const status = await new CorsairBragiHidClient(device).readStatus();
+  assert.equal(status.dpi, 0, "the bytes read before the failed close are not used");
+  assert.equal(sent.filter((request) => request[1] === 0x05).length, 2, "one try and one retry, then the read stops");
+  assert.equal(sent.filter((request) => request[1] === 0x01 && request[2] === 0x03 && request[4] === 1).length, 1, "mode is still restored");
 });
 
 test("an SE this client left in software mode is put back on the next status read, not reported as iCUE's", async () => {
