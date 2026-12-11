@@ -35,6 +35,10 @@ interface FakeOptions {
   storeSensor?: (written: Uint8Array, count: number) => Uint8Array;
   /** Refuse block-0 writes with this error code. */
   refuseSensorWrite?: number;
+  /** Refuse block-0 writes to a profile with the code returned (undefined: accept). */
+  refuseSensor?: (profile: number) => number | undefined;
+  /** Frames the mouse carries out but whose answers get lost. */
+  silent?: (frame: Uint8Array) => boolean;
   /** Called with every frame the driver sends, before the mouse answers it. */
   onSend?: (frame: Uint8Array) => void;
 }
@@ -58,7 +62,9 @@ function fakeMouse(options: FakeOptions = {}) {
   const dropped = new Set<string>();
   const sent: Uint8Array[] = [];
   let listener: ((event: HIDInputReportEvent) => void) | null = null;
+  let muted = false;
   const emit = (text: string | Uint8Array) => {
+    if (muted) return;
     const frame = new Uint8Array(64);
     frame.set(typeof text === "string" ? bytes(text) : text);
     listener?.({ data: new DataView(frame.buffer) } as unknown as HIDInputReportEvent);
@@ -104,7 +110,8 @@ function fakeMouse(options: FakeOptions = {}) {
         return status(data);
       case "10 50": {
         if (data[3] === 0x00) {
-          if (options.refuseSensorWrite !== undefined) return status(data, options.refuseSensorWrite);
+          const refusal = options.refuseSensorWrite ?? options.refuseSensor?.(data[4]!);
+          if (refusal !== undefined) return status(data, refusal);
           const written = data.slice(4, 24);
           state.target = written[0]!;
           state.sensorWrites += 1;
@@ -133,13 +140,15 @@ function fakeMouse(options: FakeOptions = {}) {
     sendReport: async (_id: number, data: Uint8Array) => {
       sent.push(new Uint8Array(data));
       options.onSend?.(data);
+      muted = options.silent?.(data) ?? false;
       answer(new Uint8Array(data));
+      muted = false;
     },
   } as unknown as HIDDevice;
   /** The requests sent after the opening sync, as their first bytes. */
   const requests = (count = 5) => sent.slice(1).map((frame) => hex(frame.subarray(0, count)));
   const writes = () => requests(4).filter((head) => head.startsWith("10 "));
-  return { device, sent, state, requests, writes };
+  return { device, sent, state, requests, writes, emit };
 }
 
 test("isSupported needs the ROCCAT VID, a Kone Pro Air PID and its vendor collection", () => {
@@ -315,7 +324,7 @@ test("a block that reads back different is written back as it was", async () => 
     wrong[1] = 0x02;
     return wrong;
   } });
-  await assert.rejects(new RoccatHidClient(mouse.device).setPollingRate(125), /written back and read back unchanged/);
+  await assert.rejects(new RoccatHidClient(mouse.device).setPollingRate(125), /written back and read back as written/);
   assert.equal(mouse.state.sensors[0]![1], 0x00, "1000 Hz again");
 });
 
@@ -383,4 +392,59 @@ test("closing during a write to another profile still selects the active profile
   await closing;
   assert.equal(mouse.state.selected, 2);
   assert.equal(mouse.device.opened, false);
+});
+
+test("a close() during the status read is not reported as a verified status", async () => {
+  let client: RoccatHidClient;
+  let closing: Promise<void> | undefined;
+  const mouse = fakeMouse({ onSend: (frame) => {
+    if (!closing && hex(frame.subarray(0, 2)) === "90 0a") closing = client.close();
+  } });
+  client = new RoccatHidClient(mouse.device);
+  const status = await client.readStatus();
+  await closing;
+  assert.equal(status.ui?.settingsReady, false);
+  assert.match(status.ui?.statusNote ?? "", /closed/);
+});
+
+test("open() waits its turn, so only one sync is sent", async () => {
+  const mouse = fakeMouse();
+  const client = new RoccatHidClient(mouse.device);
+  const [, status] = await Promise.all([client.open(), client.readStatus()]);
+  assert.equal(status.ui?.settingsReady, true);
+  assert.equal(mouse.sent.filter((frame) => hex(frame.subarray(0, 3)) === "90 00 00").length, 1);
+});
+
+test("reports nobody asked for are not kept while the client is idle", async () => {
+  const mouse = fakeMouse();
+  const client = new RoccatHidClient(mouse.device);
+  await client.readStatus();
+  // Button-function reports the mouse sends on its own.
+  for (let index = 0; index < 50; index += 1) mouse.emit("90 07 02 00 41 00");
+  assert.equal((client as unknown as { inbox: Uint8Array[] }).inbox.length, 0);
+  assert.equal((await client.readStatus()).ui?.settingsReady, true);
+});
+
+test("a profile selection whose answer is lost is undone", async () => {
+  const mouse = fakeMouse({ profiles: 3, active: 2, silent: (frame) => hex(frame.subarray(0, 5)) === "10 13 01 00 01" });
+  await assert.rejects(new RoccatHidClient(mouse.device).setDebounceTime(3), /did not answer the profile selection/);
+  assert.equal(mouse.state.selected, 2, "the profile in use is selected again");
+  assert.deepEqual(mouse.state.sensors.map((block) => block[19]), [10, 10, 10, 10, 10]);
+});
+
+test("a write that cannot be read back is reported as unconfirmed, not undone", async () => {
+  let mouse: ReturnType<typeof fakeMouse>;
+  mouse = fakeMouse({ silent: (frame) => hex(frame.subarray(0, 3)) === "90 00 04" && mouse.state.sensorWrites > 0 });
+  await assert.rejects(new RoccatHidClient(mouse.device).setPollingRate(125), /accepted but could not be read back/);
+  assert.equal(mouse.state.sensors[0]![1], 0x03, "the new value stays");
+});
+
+test("a debounce write that stops partway says which profiles have the new time", async () => {
+  const mouse = fakeMouse({ profiles: 3, refuseSensor: (profile) => (profile === 2 ? 0x04 : undefined) });
+  await assert.rejects(
+    new RoccatHidClient(mouse.device).setDebounceTime(3),
+    /profile 1 already has 3 ms; the profiles after profile 2 were not changed/,
+  );
+  assert.deepEqual(mouse.state.sensors.slice(0, 3).map((block) => block[19]), [3, 10, 10]);
+  assert.equal(mouse.state.selected, 1);
 });

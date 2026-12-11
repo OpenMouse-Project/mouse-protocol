@@ -157,6 +157,8 @@ export class RoccatHidClient {
   /** Counts `close()` calls; work queued before one is refused. */
   private generation = 0;
   private inbox: Uint8Array[] = [];
+  /** True while a request waits for its answer. */
+  private collecting = false;
   private onReport: ((event: HIDInputReportEvent) => void) | null = null;
   private synced = false;
 
@@ -206,9 +208,9 @@ export class RoccatHidClient {
     return this.device.productId === ROCCAT_KONE_PRO_AIR_WIRELESS_PID ? "Wireless" : "Wired";
   }
 
-  /** Opens the device and syncs with the mouse. */
+  /** Opens the device and syncs with the mouse, in turn with other device work. */
   async open(): Promise<void> {
-    await this.openFor(this.generation);
+    await this.run(async () => undefined);
   }
 
   /**
@@ -235,8 +237,10 @@ export class RoccatHidClient {
     if (!this.device.opened) await this.device.open();
     this.assertCurrent(generation);
     if (!this.onReport) {
+      // The mouse also sends reports nobody asked for (button functions), so
+      // reports are kept only while a request waits for its answer.
       this.onReport = (event) => {
-        this.inbox.push(new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength));
+        if (this.collecting) this.inbox.push(new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength));
       };
       this.device.addEventListener("inputreport", this.onReport);
     }
@@ -244,10 +248,21 @@ export class RoccatHidClient {
       // The mouse answers the bare info request with error 03. Waiting for that
       // answer keeps it from being taken for the answer to the next request.
       const sync = roccatEncodeSync();
-      this.inbox = [];
-      await this.device.sendReport(ROCCAT_REPORT_ID, sync);
-      await this.awaitReply((reply) => roccatIsReplyTo(sync, reply));
+      await this.send(sync, (reply) => roccatIsReplyTo(sync, reply));
       this.synced = true;
+    }
+  }
+
+  /** Sends one report and waits for the answer `matches` picks; null when none came. */
+  private async send(request: Uint8Array<ArrayBuffer>, matches: (reply: Uint8Array) => boolean): Promise<Uint8Array | null> {
+    this.inbox = [];
+    this.collecting = true;
+    try {
+      await this.device.sendReport(ROCCAT_REPORT_ID, request);
+      return await this.awaitReply(matches);
+    } finally {
+      this.collecting = false;
+      this.inbox = [];
     }
   }
 
@@ -293,14 +308,14 @@ export class RoccatHidClient {
     const matches = options.matches ?? ((reply: Uint8Array) => roccatIsReplyTo(request, reply));
     for (let attempt = 0; attempt <= REQUEST_RETRIES; attempt += 1) {
       this.assertCurrent(generation);
-      this.inbox = [];
-      await this.device.sendReport(ROCCAT_REPORT_ID, request);
-      const reply = await this.awaitReply(matches);
+      const reply = await this.send(request, matches);
       if (options.write) await this.delay(WRITE_SETTLE_MS);
       if (reply) {
         // Status replies carry no block number: give a late answer to the
-        // first send time to arrive here, so the next write cannot take it.
-        if (options.write && attempt > 0) await this.awaitReply(() => false);
+        // first send time to arrive (and be dropped) before the next write.
+        if (options.write && attempt > 0) await this.delay(REPLY_POLL_MS * REPLY_POLLS);
+        // A close() while the answer was on its way refuses the task too.
+        this.assertCurrent(generation);
         return reply;
       }
     }
@@ -381,11 +396,12 @@ export class RoccatHidClient {
   private async withProfile<T>(profile: number, generation: number, work: () => Promise<T>): Promise<T> {
     const active = (await this.readInfo(generation)).sensor.profile;
     if (profile === active) return work();
-    await this.command(roccatEncodeSelectProfile(profile), generation, "profile selection");
     // close() waits for this task, so the device is still open here.
     const selectActive = () => this.command(roccatEncodeSelectProfile(active), this.generation, "profile selection");
     let result: T;
     try {
+      // Inside the try: a selection whose answer was lost may still have taken effect.
+      await this.command(roccatEncodeSelectProfile(profile), generation, "profile selection");
       result = await work();
     } catch (error) {
       try {
@@ -460,7 +476,17 @@ export class RoccatHidClient {
 
       await this.writeBlocks(profile, entry, sensor, sensorChanged, lighting, generation);
 
-      const after = await this.readBack(profile, generation, lighting !== null);
+      let after: Written;
+      try {
+        after = await this.readBack(profile, generation, lighting !== null);
+      } catch (error) {
+        // The write was accepted, so the new settings are probably stored;
+        // writing the old ones back blind could undo a good write.
+        throw new Error(
+          `ROCCAT: the settings of profile ${profile} were accepted but could not be read back (${(error as Error).message}); `
+            + "read the device again to see what is stored",
+        );
+      }
       const mismatch = this.mismatch(sensor, lighting, after);
       if (!mismatch) return { sensor: after.sensor, lighting: after.lighting ?? before.lighting };
 
@@ -477,7 +503,7 @@ export class RoccatHidClient {
       throw new Error(
         `ROCCAT: the ${mismatch} of profile ${profile} read back different from what was written; `
           + (restored
-            ? "the previous settings were written back and read back unchanged"
+            ? "the previous settings were written back and read back as written"
             : "writing the previous settings back was not confirmed, read the device again"),
       );
     });
@@ -595,12 +621,23 @@ export class RoccatHidClient {
     return this.run(async (generation) => {
       const table = await this.readTable(generation);
       let stored = milliseconds;
+      const done: number[] = [];
       for (let profile = 1; profile <= ROCCAT_PROFILE_COUNT; profile += 1) {
         if (!roccatProfileInUse(table[profile - 1]!)) continue;
-        const written = await this.writeProfile(profile, generation, false, (sensor) => ({
-          sensor: roccatPatchSensor(sensor, { debounceMs: milliseconds }),
-        }));
-        stored = written.sensor.debounceMs;
+        try {
+          const written = await this.writeProfile(profile, generation, false, (sensor) => ({
+            sensor: roccatPatchSensor(sensor, { debounceMs: milliseconds }),
+          }));
+          stored = written.sensor.debounceMs;
+        } catch (error) {
+          if (done.length === 0) throw error;
+          // The profiles differ now; setting the time again finishes the rest.
+          throw new Error(
+            `${(error as Error).message} (profile ${done.join(", ")} already ${done.length === 1 ? "has" : "have"} `
+              + `${milliseconds} ms; the profiles after profile ${profile} were not changed)`,
+          );
+        }
+        done.push(profile);
       }
       return stored;
     });
@@ -708,7 +745,11 @@ export class RoccatHidClient {
       const info = await this.readInfo(generation);
       const table = await this.readTable(generation);
       const lighting = await this.readLighting(generation);
-      const battery = await this.readBattery(generation).catch(() => null);
+      // The battery is optional, a close() is not.
+      const battery = await this.readBattery(generation).catch((error: unknown) => {
+        if (generation !== this.generation) throw error;
+        return null;
+      });
       return { info, table, lighting, battery };
     }).catch((error: unknown) => error as Error);
 
