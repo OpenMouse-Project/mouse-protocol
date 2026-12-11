@@ -997,3 +997,24 @@ test("a client opened just to write lighting reads Color LED Effects zones first
   assert.equal(writes[0].functionId, 0x30);
   assert.deepEqual(writes[0].parameters.slice(0, 5), [0x01, 0x01, 0xff, 0x00, 0x00]); // Logo zone, Static, red
 });
+
+test("a lighting write leaves Color LED Effects alone on a mouse that also has RGB Effects", async () => {
+  const { client } = harness(LIGHTSPEED_RECEIVER, { 1: "mouse" });
+  const driver = client as unknown as {
+    getFeature(featureId: number): Promise<{ index: number; version: number }>;
+    request(featureIndex: number, ...rest: number[]): Promise<Uint8Array>;
+    requestLong(featureIndex: number, ...rest: unknown[]): Promise<Uint8Array>;
+  };
+  const indexes: Record<number, number> = { 0x8070: 0x09, 0x8071: 0x0a };
+  driver.getFeature = async (featureId) => ({ index: indexes[featureId] ?? 0, version: 1 });
+  const used: number[] = [];
+  driver.request = driver.requestLong = async (featureIndex) => {
+    used.push(featureIndex);
+    throw new Error("no reply");
+  };
+
+  await assert.rejects(client.setLighting({ zone: "Logo", mode: "Static", color: "#ff0000" } as unknown as Parameters<typeof client.setLighting>[0]));
+
+  assert.ok(used.includes(0x0a));
+  assert.ok(!used.includes(0x09));
+});
