@@ -61,7 +61,7 @@ without the payload it expects.
 
 | Command | Payload | Example (N Edition) |
 |---|---|---|
-| Receiver `06 03 0A` | `[linked]` | `01` linked, `00` mouse asleep/off |
+| Receiver `06 03 0A` | `[linked]` | `01` linked, `00` mouse asleep, off or on Bluetooth |
 | `0x12` active DPI | `[stage count] [active stage, 0-based] [dpi u16 LE] [table…]` | `06 01 b0 04` → stage 2 of 6, 1200 |
 | `0x28` DPI table, arg `00` X / `01` Y | `[axis] [enabled mask] [6 × dpi u16 LE]` | `00 3f` 800/1200/1600/2400/3200/6400 |
 | `0x0D` polling | `[rate count] [active index, 0-based] 00 00 [6 × Hz u16 LE]` | `05 01` over 250/500/1000/2000/4000 → 500 Hz |
