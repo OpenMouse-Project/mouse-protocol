@@ -1803,7 +1803,7 @@ export class LogitechHidppClient {
       await this.ensureProfileLinkContext(formatId);
     }
     let updated: Uint8Array = profile.slice();
-    const macroBackups: Array<{ sector: number; bytes: Uint8Array }> = [];
+    const macroWrites: Array<{ sector: number; bytes: Uint8Array; backup: Uint8Array }> = [];
 
     for (const macro of values.buttonMacros ?? []) {
       const info = parseProfilesInfo(await this.request(featureIndex, PROFILE_FN.getInfo));
@@ -1826,7 +1826,7 @@ export class LogitechHidppClient {
       let macroSector = macroSectorOf(currentMacro);
       if (!macroSector) {
         for (let candidate = info.profileCount + 1; candidate < info.sectorCount; candidate += 1) {
-          if (profileSectors.has(candidate) || referenced.has(candidate)) continue;
+          if (profileSectors.has(candidate) || referenced.has(candidate) || macroWrites.some((write) => write.sector === candidate)) continue;
           const bytes = await this.readProfileSector(featureIndex, candidate, sectorSize);
           if (bytes.every((byte) => byte === 0xff) || bytes.every((byte, index) => byte === 0xff || (index === bytes.length - 1 && byte === 0x00))) {
             macroSector = candidate;
@@ -1837,16 +1837,8 @@ export class LogitechHidppClient {
       if (!macroSector) throw new Error("No free onboard macro sector is available.");
       const backup = await this.readProfileSector(featureIndex, macroSector, sectorSize);
       const encoded = encodeMacroSector(sectorSize, macro.steps, macro);
-      try {
-        await this.writeProfileSector(featureIndex, macroSector, encoded);
-        const confirmed = await this.readProfileSector(featureIndex, macroSector, sectorSize);
-        if (!confirmed.every((byte, index) => byte === encoded[index])) throw new Error("The mouse did not store the macro as written.");
-        macroBackups.push({ sector: macroSector, bytes: backup });
-        updated = encodeMacroButtonAssignment(updated, formatId, macro.layer, macro.button, macroSector);
-      } catch (error) {
-        await this.writeProfileSector(featureIndex, macroSector, backup).catch(() => undefined);
-        throw error;
-      }
+      updated = encodeMacroButtonAssignment(updated, formatId, macro.layer, macro.button, macroSector);
+      macroWrites.push({ sector: macroSector, bytes: encoded, backup });
     }
 
     if (values.bunnyHoppingMs !== null && values.bunnyHoppingMs !== undefined) {
@@ -1935,9 +1927,19 @@ export class LogitechHidppClient {
     applyCrc(updated);
     // Encoding is deterministic, so an identical result means nothing changed
     // and the write cycle can be skipped entirely.
-    if (updated.every((byte, index) => byte === profile[index])) return;
+    const profileChanged = !updated.every((byte, index) => byte === profile[index]);
+    const attempted: typeof macroWrites = [];
+    let profileAttempted = false;
 
     try {
+      for (const write of macroWrites) {
+        attempted.unshift(write);
+        await this.writeProfileSector(featureIndex, write.sector, write.bytes);
+        const stored = await this.readProfileSector(featureIndex, write.sector, sectorSize);
+        if (!stored.every((byte, index) => byte === write.bytes[index])) throw new Error("The mouse did not store the macro as written.");
+      }
+      if (!profileChanged) return;
+      profileAttempted = true;
       await this.writeProfileSector(featureIndex, sector, updated);
       const confirmed = await this.readProfileSector(featureIndex, sector, sectorSize);
       if (!confirmed.every((byte, index) => byte === updated[index])) {
@@ -1946,9 +1948,9 @@ export class LogitechHidppClient {
     } catch (error) {
       // The profile sector is the pointer to the macro. Restore it first so an
       // interrupted commit cannot leave a corrupt or half-linked assignment.
-      await this.writeProfileSector(featureIndex, sector, profile).catch(() => undefined);
-      for (const backup of macroBackups) {
-        await this.writeProfileSector(featureIndex, backup.sector, backup.bytes).catch(() => undefined);
+      if (profileAttempted) await this.writeProfileSector(featureIndex, sector, profile).catch(() => undefined);
+      for (const write of attempted) {
+        await this.writeProfileSector(featureIndex, write.sector, write.backup).catch(() => undefined);
       }
       throw error;
     }
@@ -2958,17 +2960,26 @@ export class LogitechHidppClient {
     });
     this.reprogControlsFeatureIndex = feature.index;
 
-    for (const control of wanted) {
-      if (control.diverted) continue;
-      await this.requestLong(feature.index, LOGITECH_REPROG_CONTROLS.setReporting, buildControlDiversionSetWrite(control.controlId));
-    }
+    const acquired: number[] = [];
+    try {
+      for (const control of wanted) {
+        if (control.diverted) continue;
+        acquired.push(control.controlId);
+        await this.requestLong(feature.index, LOGITECH_REPROG_CONTROLS.setReporting, buildControlDiversionSetWrite(control.controlId));
+      }
 
-    const after = await this.readButtons();
-    for (const control of wanted) {
-      const now = after.find((candidate) => candidate.controlId === control.controlId);
-      if (!now?.diverted) throw new Error(`The mouse did not hand ${control.name} over.`);
+      const after = await this.readButtons();
+      for (const control of wanted) {
+        const now = after.find((candidate) => candidate.controlId === control.controlId);
+        if (!now?.diverted) throw new Error(`The mouse did not hand ${control.name} over.`);
+      }
+      return after;
+    } catch (error) {
+      for (const controlId of acquired) {
+        await this.requestLong(feature.index, LOGITECH_REPROG_CONTROLS.setReporting, buildControlDiversionClearWrite(controlId)).catch(() => undefined);
+      }
+      throw error;
     }
-    return after;
   }
 
   onDivertedButtons(listener: (held: number[]) => void): () => void {

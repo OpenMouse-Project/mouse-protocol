@@ -25,7 +25,7 @@ import {
   isWiredHidppConnection,
   supportsLiveLiftOffControl,
 } from "./hidpp.ts";
-import { factoryDirectoryForFormat, factoryProfileForFormat } from "./onboard-profiles.ts";
+import { encodeMacroButtonAssignment, encodeMacroSector, factoryDirectoryForFormat, factoryProfileForFormat } from "./onboard-profiles.ts";
 
 const G402 = 0xc07e;
 const G403_HERO = 0xc08f;
@@ -719,6 +719,73 @@ test("initialising a blank format 8 mouse writes the factory sectors, then the d
   assert.equal(state.current, 0x0001);
   assert.equal(state.mode, 0x01, "left in onboard mode");
   assert.equal(state.writes, 6);
+});
+
+function mouseWithStoredMacro() {
+  const profile = encodeMacroButtonAssignment(factoryProfileForFormat(8, 255)!, 8, "primary", 3, 6);
+  const macro = encodeMacroSector(255, [{ key: 0x04, modifiers: 0, delayMs: 0 }]);
+  const mouse = onboardMemoryMouse({
+    macroFormatId: 1,
+    preload: { 0: factoryDirectoryForFormat(8, 255)!, ...Object.fromEntries([1, 2, 3, 4, 5].map((sector) => [sector, profile])), 6: macro },
+  });
+  return { ...mouse, profile, macro };
+}
+
+const NEW_MACRO = { layer: "primary" as const, button: 3, steps: [{ key: 0x05, modifiers: 0, delayMs: 0 }] };
+
+test("a replaced macro is written to the sector its button already uses", async () => {
+  const { client, memory, state, profile } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  await client.writeActiveProfile({ buttonMacros: [NEW_MACRO] });
+  assert.deepEqual([...memory.get(6)!], [...encodeMacroSector(255, NEW_MACRO.steps)]);
+  assert.deepEqual([...memory.get(1)!], [...profile]);
+  assert.equal(state.writes, 1);
+});
+
+test("a save refused for another setting leaves the stored macro alone", async () => {
+  const { client, memory, state, macro } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO], bunnyHoppingMs: -1 }));
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO, { ...NEW_MACRO, button: 4 }] }), /No free onboard macro sector/);
+  assert.deepEqual([...memory.get(6)!], [...macro]);
+  assert.equal(state.writes, 0);
+});
+
+test("a macro is put back when the profile write after it fails", async () => {
+  const { client, memory, macro, profile } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  const internals = client as unknown as { writeProfileSector(index: number, sector: number, bytes: Uint8Array): Promise<void> };
+  const write = internals.writeProfileSector.bind(client);
+  let failed = false;
+  internals.writeProfileSector = async (index, sector, bytes) => {
+    if (sector === 1 && !failed) {
+      failed = true;
+      throw new Error("unplugged");
+    }
+    await write(index, sector, bytes);
+  };
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO], name: "Renamed" }), /unplugged/);
+  assert.deepEqual([...memory.get(6)!], [...macro]);
+  assert.deepEqual([...memory.get(1)!], [...profile]);
+});
+
+test("every macro is put back when a later macro write fails", async () => {
+  const { client, memory, macro, profile } = mouseWithStoredMacro();
+  memory.set(1, encodeMacroButtonAssignment(profile, 8, "primary", 4, 7));
+  memory.set(7, macro.slice());
+  await resolveIndex(client);
+  const internals = client as unknown as { writeProfileSector(index: number, sector: number, bytes: Uint8Array): Promise<void> };
+  const write = internals.writeProfileSector.bind(client);
+  const sectors: number[] = [];
+  internals.writeProfileSector = async (index, sector, bytes) => {
+    sectors.push(sector);
+    if (sector === 7 && sectors.filter((s) => s === 7).length === 1) throw new Error("unplugged");
+    await write(index, sector, bytes);
+  };
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO, { ...NEW_MACRO, button: 4 }] }), /unplugged/);
+  assert.deepEqual([...memory.get(6)!], [...macro]);
+  assert.deepEqual([...memory.get(7)!], [...macro]);
+  assert.deepEqual(sectors, [6, 7, 7, 6], "the profile sector is never touched");
 });
 
 test("initialising refuses a mouse that already has profiles and writes nothing", async () => {

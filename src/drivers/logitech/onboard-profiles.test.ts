@@ -1437,6 +1437,14 @@ test("a sequence waits for the release before its release part", () => {
   assert.equal(profileCrc(macro), storedCrc(macro));
 });
 
+test("a sequence keeps the delay before its first release key", () => {
+  const macro = encodeMacroSector(36, [{ key: 0x04, modifiers: 0, delayMs: 250 }], {
+    kind: "sequence",
+    release: [{ key: 0x05, modifiers: 0, delayMs: 250 }],
+  });
+  assert.deepEqual([...macro.slice(0, 17)], [0x43, 0, 0x04, 0x44, 0, 0x04, 0x01, 0x40, 0x00, 0xfa, 0x43, 0, 0x05, 0x44, 0, 0x05, 0xff]);
+});
+
 test("a sequence may have only a release part", () => {
   const macro = encodeMacroSector(36, [], { kind: "sequence", release: [{ key: 0x05, modifiers: 0, delayMs: 0 }] });
   assert.deepEqual([...macro.slice(0, 8)], [0x01, 0x43, 0, 0x05, 0x44, 0, 0x05, 0xff]);

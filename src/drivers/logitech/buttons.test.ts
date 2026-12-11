@@ -61,7 +61,7 @@ function controlsResponder(
   state: DeviceState,
   options: {
     present?: boolean; sticky?: boolean; resetsMappingOnClear?: boolean;
-    truncatedInfoAt?: number; truncatedReportingFor?: number;
+    truncatedInfoAt?: number; truncatedReportingFor?: number; ignoresWritesTo?: number;
   } = {},
 ) {
   const present = options.present ?? true;
@@ -124,7 +124,7 @@ function controlsResponder(
         const written = request[5]!;
         const target = (request[6]! << 8) | request[7]!;
         const control = state.controls.get(controlId);
-        if (control && !options.sticky) {
+        if (control && !options.sticky && controlId !== options.ignoresWritesTo) {
           // A flag changes only when its valid bit is set; the value bit one
           // position lower carries the new state.
           for (const flag of [0x01, 0x04]) {
@@ -201,7 +201,7 @@ async function harness(
   overrides: Record<number, Partial<ControlState>> = {},
   options: {
     present?: boolean; sticky?: boolean; resetsMappingOnClear?: boolean;
-    truncatedInfoAt?: number; truncatedReportingFor?: number;
+    truncatedInfoAt?: number; truncatedReportingFor?: number; ignoresWritesTo?: number;
   } = {},
 ) {
   const state = initialState(overrides);
@@ -399,6 +399,13 @@ test("divertButtons keeps the remap target", async () => {
 test("a diversion that does not stick is reported", async () => {
   const { client } = await harness({}, { sticky: true });
   await assert.rejects(() => client.divertButtons([0x00c3]), /did not hand Gesture button over/);
+});
+
+test("a failed take-over hands back only the buttons it took", async () => {
+  const { client, state } = await harness({ 0x0052: { flags: 0x0001 } }, { ignoresWritesTo: 0x0053 });
+  await assert.rejects(() => client.divertButtons([0x0052, 0x00c3, 0x0053]), /did not hand/);
+  assert.equal(state.controls.get(0x00c3)!.flags & 0x0001, 0, "handed back");
+  assert.equal(state.controls.get(0x0052)!.flags & 0x0001, 1, "diverted before the call, so left alone");
 });
 
 test("diverted button events report the controls held right now", async () => {

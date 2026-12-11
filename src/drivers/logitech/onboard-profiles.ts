@@ -459,7 +459,7 @@ export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMa
   if (kind === "hold") records.push([MACRO_REPEAT_WHILE_PRESSED]);
   if (kind === "sequence") {
     records.push([MACRO_WAIT_FOR_RELEASE]);
-    macroRecords(release, records);
+    macroRecords(release, records, true);
   }
   records.push([0xff]);
   const length = records.reduce((sum, record) => sum + record.length, 0);
@@ -473,14 +473,14 @@ export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMa
   return applyCrc(result);
 }
 
-function macroRecords(steps: readonly LogitechMacroStep[], records: number[][]): void {
+function macroRecords(steps: readonly LogitechMacroStep[], records: number[][], leadingDelay = false): void {
   for (const [index, step] of steps.entries()) {
     if (!Number.isInteger(step.key) || step.key < 1 || step.key > 0xff
       || !Number.isInteger(step.modifiers) || step.modifiers < 0 || step.modifiers > 0xff
       || !Number.isInteger(step.delayMs) || step.delayMs < 0 || step.delayMs > 0xffff) {
       throw new Error("The macro contains an invalid key, modifier, or delay.");
     }
-    if (index > 0 && step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
+    if ((index > 0 || leadingDelay) && step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
     const modifiers = Array.from({ length: 8 }, (_, bit) => 1 << bit)
       .filter((bit) => (step.modifiers & bit) !== 0);
     for (const modifier of modifiers) records.push([0x43, modifier, 0x00]);
