@@ -415,13 +415,26 @@ test("open() waits its turn, so only one sync is sent", async () => {
   assert.equal(mouse.sent.filter((frame) => hex(frame.subarray(0, 3)) === "90 00 00").length, 1);
 });
 
-test("reports nobody asked for are not kept while the client is idle", async () => {
-  const mouse = fakeMouse();
-  const client = new RoccatHidClient(mouse.device);
-  await client.readStatus();
+test("reports nobody asked for are not kept, idle or while a request waits", async () => {
   // Button-function reports the mouse sends on its own.
-  for (let index = 0; index < 50; index += 1) mouse.emit("90 07 02 00 41 00");
-  assert.equal((client as unknown as { inbox: Uint8Array[] }).inbox.length, 0);
+  const buttons = () => { for (let index = 0; index < 50; index += 1) mouse.emit("90 07 02 00 41 00"); };
+  const isButtonReport = (value: unknown) => value instanceof Uint8Array && value[0] === 0x90 && value[1] === 0x07;
+  // Looks through the client's own fields, so a list of reports kept anywhere is found.
+  const keepsButtonReport = () => Object.values(client).some((value) =>
+    (Array.isArray(value) ? value : [value]).some(isButtonReport));
+  const whileWaiting: boolean[] = [];
+  const mouse = fakeMouse({ onSend: (frame) => {
+    if (hex(frame.subarray(0, 2)) !== "90 0a") return;
+    buttons();
+    whileWaiting.push(keepsButtonReport());
+  } });
+  const client = new RoccatHidClient(mouse.device);
+  const status = await client.readStatus();
+  assert.ok(whileWaiting.length > 0);
+  assert.ok(whileWaiting.every((kept) => !kept), "only the answer is kept while a request waits");
+  assert.equal(status.batteryPercent, 54);
+  buttons();
+  assert.equal(keepsButtonReport(), false, "nothing is kept while idle");
   assert.equal((await client.readStatus()).ui?.settingsReady, true);
 });
 

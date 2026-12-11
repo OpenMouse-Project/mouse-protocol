@@ -156,9 +156,10 @@ export class RoccatHidClient {
   private queue: Promise<unknown> = Promise.resolve();
   /** Counts `close()` calls; work queued before one is refused. */
   private generation = 0;
-  private inbox: Uint8Array[] = [];
-  /** True while a request waits for its answer. */
-  private collecting = false;
+  /** Picks the answer while a request waits for one. */
+  private waitingFor: ((reply: Uint8Array) => boolean) | null = null;
+  /** The first report `waitingFor` picked. */
+  private reply: Uint8Array | null = null;
   private onReport: ((event: HIDInputReportEvent) => void) | null = null;
   private synced = false;
 
@@ -238,9 +239,11 @@ export class RoccatHidClient {
     this.assertCurrent(generation);
     if (!this.onReport) {
       // The mouse also sends reports nobody asked for (button functions), so
-      // reports are kept only while a request waits for its answer.
+      // only the answer a waiting request picks is kept.
       this.onReport = (event) => {
-        if (this.collecting) this.inbox.push(new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength));
+        if (!this.waitingFor || this.reply) return;
+        const report = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
+        if (this.waitingFor(report)) this.reply = report;
       };
       this.device.addEventListener("inputreport", this.onReport);
     }
@@ -255,14 +258,14 @@ export class RoccatHidClient {
 
   /** Sends one report and waits for the answer `matches` picks; null when none came. */
   private async send(request: Uint8Array<ArrayBuffer>, matches: (reply: Uint8Array) => boolean): Promise<Uint8Array | null> {
-    this.inbox = [];
-    this.collecting = true;
+    this.reply = null;
+    this.waitingFor = matches;
     try {
       await this.device.sendReport(ROCCAT_REPORT_ID, request);
-      return await this.awaitReply(matches);
+      return await this.awaitReply();
     } finally {
-      this.collecting = false;
-      this.inbox = [];
+      this.waitingFor = null;
+      this.reply = null;
     }
   }
 
@@ -286,10 +289,9 @@ export class RoccatHidClient {
     return new Promise((resolve) => { setTimeout(resolve, ms); });
   }
 
-  private async awaitReply(matches: (reply: Uint8Array) => boolean): Promise<Uint8Array | null> {
+  private async awaitReply(): Promise<Uint8Array | null> {
     for (let poll = 0; poll < REPLY_POLLS; poll += 1) {
-      const reply = this.inbox.find(matches);
-      if (reply) return reply;
+      if (this.reply) return this.reply;
       await this.delay(REPLY_POLL_MS);
     }
     return null;
@@ -297,7 +299,7 @@ export class RoccatHidClient {
 
   /**
    * Sends a request and returns its answer; an unanswered request is sent
-   * again. `matches` picks the answer among the reports that arrive.
+   * again. The first report `matches` accepts is the answer; later ones are ignored.
    */
   private async exchange(
     request: Uint8Array<ArrayBuffer>,
