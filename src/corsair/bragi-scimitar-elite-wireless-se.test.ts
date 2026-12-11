@@ -9,6 +9,7 @@ import {
   CORSAIR_BRAGI_PRODUCT_IDS,
   CORSAIR_BRAGI_PROPERTY,
   CORSAIR_BRAGI_RECEIVERS,
+  CORSAIR_BRAGI_SCIMITAR_SE_PROFILE_LAYOUT,
   CORSAIR_BRAGI_STATUS,
   CORSAIR_VENDOR_ID,
   corsairBragiDecode as decode,
@@ -80,9 +81,37 @@ test("the catalog lists the mouse and its receiver with the descriptor's report 
   assert.ok(CORSAIR_BRAGI_PRODUCT_IDS.includes(RECEIVER_ID));
 });
 
-test("the mouse entry is read-only: no verified writes and no extra properties", () => {
+test("the mouse entry reads the four extra properties it answered but has no verified writes", () => {
   const mouse = CORSAIR_BRAGI_MICE.get(PRODUCT_ID);
+  assert.deepEqual(mouse?.extraProperties, ["brightness", "angleSnapping", "dpiStage", "liftOffDistance"]);
   assert.equal(mouse?.verifiedWrites, undefined);
-  assert.equal(mouse?.extraProperties, undefined);
-  assert.equal(mouse?.onboardProfileFs, undefined);
+});
+
+test("the mouse entry reads its onboard profile in software mode on handle 0 with the SE stage layout", () => {
+  const mouse = CORSAIR_BRAGI_MICE.get(PRODUCT_ID);
+  assert.equal(mouse?.onboardProfileFs, true);
+  assert.deepEqual(mouse?.resourceAccess, { handle: 0, softwareMode: true });
+  assert.equal(mouse?.profileLayout, CORSAIR_BRAGI_SCIMITAR_SE_PROFILE_LAYOUT);
+});
+
+/** Settings resource 0x6d76 read from one unit over the cable (fw 7.8.11), one enabled stage plus sniper. */
+const SE_SETTINGS = new Uint8Array(
+  (
+    "3d d4 11 00 07 00 00 00 00 00 08 00 00 00 00 00 06 00 02 00 00 00 49 00 00 00 ff 00 18 00 d0 07 "
+    + "00 00 2f 00 00 00 ff 00 19 00 20 03 00 00 30 00 ff ff ff 00 1a 00 b0 04 00 00 31 00 00 ff 00 00 "
+    + "1b 00 40 06 00 00 32 00 80 00 80 00 1c 00 80 0c 00 00 33 00 ff bf 00 00 1d 00 90 01 00 00 34 00 "
+    + "00 ff ff 00 1f 00 01 00 00 80"
+  ).split(" ").map((byte) => Number.parseInt(byte, 16)),
+);
+
+test("decodes the SE settings table by id: stage DPIs at 0x18.., sniper 0x1d, enabled mask 0x1f", () => {
+  assert.equal(SE_SETTINGS.length, 106);
+  const settings = decode.profileSettings(SE_SETTINGS, CORSAIR_BRAGI_SCIMITAR_SE_PROFILE_LAYOUT);
+  assert.equal(settings?.dpiMask, 0x80000001);
+  // Only stage 1 is enabled on this unit; the other four stored DPIs are hidden by the mask.
+  assert.deepEqual(settings?.stages, [{ slot: 0, x: 2000, y: 2000, color: "#ff0000" }]);
+  assert.deepEqual(settings?.sniper, { slot: 5, x: 400, y: 400, color: "#ffff00" });
+  assert.equal(settings?.profileIndicatorColor, "#ff0000");
+  // Read with the default (RGB ELITE) layout the same table has no stages, which is what motivated the layout.
+  assert.deepEqual(decode.profileSettings(SE_SETTINGS)?.stages, []);
 });
