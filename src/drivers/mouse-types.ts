@@ -463,20 +463,28 @@ export interface MouseStatus {
   finalmouseDongleLedMode?: number | null;
   finalmouseTournamentScrollMode?: number | null;
   finalmouseTournamentScrollTimeoutMs?: number | null;
-  /** True on Starlight X dongles; false/undefined on Ultralight X. */
+  /** True on Starlight X dongles or wired mice; false/undefined on Ultralight X. */
   finalmouseIsSlx?: boolean | null;
+  /** True when Starlight X is connected directly over USB (wired). */
+  finalmouseIsSlxMouse?: boolean | null;
   /** Starlight X click mode per switch: 0 mechanical, 1 TMR analog. */
   finalmouseClickModeL?: number | null;
   finalmouseClickModeR?: number | null;
   /** Starlight X release point per switch: 0 normal, 1 early, 2 late. */
   finalmouseClickReleaseL?: number | null;
   finalmouseClickReleaseR?: number | null;
+  /** Starlight X Intent Trigger per switch: 0 on, 1 off. */
+  finalmouseClickIntentL?: number | null;
+  finalmouseClickIntentR?: number | null;
   /** Starlight X TMR actuation steps in 0.01 mm units (1-40). */
   finalmouseTmrThrL?: number | null;
   finalmouseTmrThrR?: number | null;
   /** Starlight X rapid-trigger sensitivity in µm (150-250). */
   finalmouseTmrHystL?: number | null;
   finalmouseTmrHystR?: number | null;
+  /** Starlight X separate rapid-trigger release point in µm (12-byte reply). */
+  finalmouseTmrRelL?: number | null;
+  finalmouseTmrRelR?: number | null;
   /** Starlight X calibrated most-sensitive-point reference in µm. */
   finalmouseTmrMspL?: number | null;
   finalmouseTmrMspR?: number | null;
@@ -492,6 +500,14 @@ export interface MouseStatus {
   finalmouseProfileEnabledMask?: number | null;
   /** Starlight X profile names by 0-based index. */
   finalmouseProfileNames?: Record<number, string> | null;
+  /** Starlight X indicator custom RGB colour (command 54). */
+  finalmouseIndicatorColor?: { r: number; g: number; b: number } | null;
+  /** Starlight X LED brightness byte 0-255 (command 26). */
+  finalmouseLedBrightness?: number | null;
+  /** Starlight X per-profile dongle LED entries by 0-based index (command 61). */
+  finalmouseProfileLeds?: Record<number, import("../finalmouse/index.js").FinalmouseProfileLed> | null;
+  /** Starlight X dongle pairing status (command 40). */
+  finalmousePairing?: import("../finalmouse/index.js").FinalmousePairingState | null;
   /**
    * Incott's 2.4 GHz receiver LED: 0 connect & polling rate, 1 battery
    * status, 2 battery warning. A property of the dongle, so it is omitted

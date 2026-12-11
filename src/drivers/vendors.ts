@@ -21,7 +21,10 @@ import {
 } from "@openmouse/protocol/hecate";
 import { ATK_COMPX_PRODUCT_IDS, ATK_VENDOR_PAGE_PRODUCT_IDS } from "./atk/products.ts";
 import { MICROSOFT_PRODUCT_CLASSIC, MICROSOFT_PRODUCT_PRO, MICROSOFT_VENDOR_ID, MICROSOFT_CLASSIC_USAGE_PAGE, MICROSOFT_CLASSIC_USAGE, MICROSOFT_PRO_USAGE_PAGE, MICROSOFT_PRO_USAGE } from "../microsoft/index.ts";
-import { FINALMOUSE_SLX_DONGLE_PRODUCT_IDS } from "../finalmouse/index.ts";
+import {
+  FINALMOUSE_SLX_DONGLE_PRODUCT_IDS,
+  FINALMOUSE_SLX_MOUSE_PRODUCT_IDS,
+} from "../finalmouse/index.ts";
 import { INCOTT_PRODUCT_IDS, INCOTT_USAGE_PAGE, INCOTT_VENDOR_ID } from "../incott/index.ts";
 import {
   ROCCAT_CONFIG_USAGE,
@@ -1196,9 +1199,9 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...CORSAIR_HID_FILTERS,
   ...CORSAIR_BRAGI_HID_FILTERS,
   { vendorId: VENDOR_ID.finalmouse, productId: 0x0100, usagePage: 0xff00, usage: 0x0001 },
-  // Starlight X dongles share 0xff00 but the exact usage is not pinned down, so
-  // the picker matches on the page alone (the driver accepts either).
-  ...FINALMOUSE_SLX_DONGLE_PRODUCT_IDS.map((productId) => ({
+  // Starlight X dongles and direct-USB mice share 0xff00; the exact usage is
+  // not pinned down, so the picker matches on the page alone.
+  ...[...FINALMOUSE_SLX_DONGLE_PRODUCT_IDS, ...FINALMOUSE_SLX_MOUSE_PRODUCT_IDS].map((productId) => ({
     vendorId: VENDOR_ID.finalmouse,
     productId,
     usagePage: 0xff00,
