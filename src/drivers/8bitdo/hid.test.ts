@@ -123,6 +123,8 @@ test("readStatus stops after the receiver queries when the mouse is asleep", asy
   assert.equal(status.dpi, 0);
   assert.equal(status.ui?.valuesVerified, false);
   assert.match(status.ui?.statusNote ?? "", /asleep/);
+  // The app shows its own "receiver cannot detect the mouse" note for this.
+  assert.equal(status.ui?.receiverOnly, true);
 });
 
 test("a mouse that stops answering leaves the values empty instead of throwing", async () => {
@@ -140,6 +142,7 @@ test("a receiver that never replies times out", async () => {
   assert.equal(status.dpi, 0);
   // Not the asleep note: moving the mouse does not fix a silent receiver.
   assert.match(status.ui?.statusNote ?? "", /receiver did not answer/);
+  assert.equal(status.ui?.receiverOnly, undefined);
 });
 
 /**
@@ -265,6 +268,7 @@ test("readStatus enables the settings once the mouse answers", async () => {
   const { device } = statefulDevice();
   const status = await new EightBitDoHidClient(device).readStatus();
   assert.equal(status.ui?.settingsReady, true);
+  assert.equal(status.ui?.receiverOnly, undefined);
   assert.equal(status.ui?.dpiStageEditor?.maxDpi, 26000);
   assert.equal(status.ui?.hideSingleDpi, true);
 });
