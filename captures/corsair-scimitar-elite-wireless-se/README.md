@@ -23,7 +23,9 @@ No serial numbers or personal data are included.
 
 ## Seen through OpenMouse and the sweep script
 
-One unit, firmware 7.8.11, hardware mode (GET `0x03` = 1). All reads, no SET. Figures come from OpenMouse's status
+One unit, firmware 7.8.11, hardware mode (GET `0x03` = 1). No profile or setting is written. The `sweeps.txt` sweeps
+are GETs only. OpenMouse's status read also sends `SET mode 2` and `SET mode 1` (property `0x03`) around its read
+of the onboard profile, because resource opens only work in software mode. Figures come from OpenMouse's status
 read and hardware test and from `sweeps.txt`, not from a bus capture. This unit has one static DPI saved to its
 onboard profile in iCUE, with the DPI button reprogrammed to another function, so the stage index never moves.
 
@@ -49,8 +51,9 @@ onboard profile in iCUE, with the DPI button reprogrammed to another function, s
   pair as on the mouse, so the picker offers the receiver twice and the driver claims the command one.
 - OpenMouse's hardware test once showed the polling rate as unread through the receiver, while the sweep script
   read it there (`0x01` = 4). That difference is not explained.
-- The hardware test still fails DPI, polling-rate and flash read-back, so the supported-devices page keeps "Driver
-  Needed".
+- Before the onboard profile was read, the hardware test failed DPI, polling-rate and flash read-back. With the
+  profile read (see below) it passes on the cable and through the receiver; only the flash write round-trip is
+  skipped, because the driver is read-only. The supported-devices page is left to the maintainers.
 
 ## Onboard profile (read over the cable)
 
@@ -101,4 +104,4 @@ writing to it. The driver's filter for `0x2b22` is pinned to that usage, so Open
 - Receiver (slot 1) reads of the onboard profile, three consecutive DPI changes (header bytes 2-3), enabling
   stage 2, and a polling-rate change in iCUE.
 - Bluetooth mode.
-- Every SET. The entry is read-only and sends none.
+- Every write. The entry is read-only; its only SETs are the `mode 2` / `mode 1` pair around the profile read.

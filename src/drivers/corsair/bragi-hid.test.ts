@@ -46,6 +46,8 @@ interface FakeOptions {
   setStatus?: Record<number, number>;
   /** Properties where SET acks ok without updating the stored value (simulates a read-back mismatch). */
   ignoreWrites?: number[];
+  /** Answers the first SET of this property and value with status 5 and leaves the state alone. */
+  failNextSet?: { property: number; value: number };
   /** Optional onboard filesystem resources answered over handles (0x0d/0x09/0x08/0x05). */
   resources?: Record<number, Uint8Array>;
   /** Apply SET mode=2 to state, then drop its ack so reloadHardwareMode times out. */
@@ -142,8 +144,10 @@ function fakeDevice(options: FakeOptions = {}) {
         reply.set([slot, command, 0x00]);
       } else if (command === 0x01) {
         if (options.silent?.includes(property)) return;
-        const status = options.setStatus?.[property] ?? 0x00;
         const val = request[4]! | (request[5]! << 8);
+        const failOnce = options.failNextSet?.property === property && options.failNextSet.value === val;
+        if (failOnce) options.failNextSet = undefined;
+        const status = failOnce ? 0x05 : options.setStatus?.[property] ?? 0x00;
         if (status === 0x00 && !options.ignoreWrites?.includes(property)) {
           state[property] = val;
         }
@@ -834,6 +838,40 @@ test("an SE already in software mode (iCUE running) is left alone: no mode sets,
   const status = await new CorsairBragiHidClient(device).readStatus();
   assert.ok(sent.every((request) => request[1] === 0x02), "GETs only");
   assert.equal(status.dpi, 0);
+});
+
+test("a failed profile read is not cached for a minute: it is retried after a few seconds, not on every poll", async () => {
+  const { device, sent, resources } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: {} });
+  const client = new CorsairBragiHidClient(device);
+  const modeSets = () => sent.filter((request) => request[1] === 0x01).length;
+  assert.equal((await client.readStatus()).dpi, 0, "profile not served yet");
+  assert.equal(modeSets(), 2);
+  for (const [id, bytes] of Object.entries(SE_RESOURCES)) resources[Number(id)] = new Uint8Array(bytes);
+  assert.equal((await client.readStatus()).dpi, 0, "still inside the retry window");
+  assert.equal(modeSets(), 2, "no new mode toggle");
+  const realNow = Date.now;
+  Date.now = () => realNow() + 6_000;
+  try {
+    assert.equal((await client.readStatus()).dpi, 2000, "retried after the retry window");
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(modeSets(), 4);
+});
+
+test("an SE this client left in software mode is put back on the next status read, not reported as iCUE's", async () => {
+  const { device, sent, state } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES, failNextSet: { property: 0x03, value: 1 } });
+  const client = new CorsairBragiHidClient(device);
+  const hardwareSets = () => sent.filter((request) => request[1] === 0x01 && request[2] === 0x03 && request[4] === 1).length;
+  const first = await client.readStatus();
+  assert.equal(first.dpi, 2000, "the profile read itself succeeded");
+  assert.equal(state[0x03], 2, "the restoring SET failed once, so the mouse is still in software mode");
+  assert.equal(hardwareSets(), 1);
+  const second = await client.readStatus();
+  assert.equal(hardwareSets(), 2, "the next status read retries the restore");
+  assert.equal(state[0x03], 1, "back in hardware mode");
+  assert.ok(second.firmware.includes("Mode: hardware (onboard settings)"));
+  assert.equal(second.dpi, 2000);
 });
 
 /**
