@@ -59,7 +59,7 @@ const PROFILE_FORMAT_NAMES: Record<number, string> = {
  * out against its own stored CRC (0x2a38, identical on the PRO X 2). That
  * confirms the layout, so profiles can be opened, switched and enabled.
  */
-const VERIFIED_FORMATS = new Set([2, 3, 4, 7, 8]);
+const VERIFIED_FORMATS = new Set([2, 3, 4, 6, 7, 8]);
 /**
  * Format 8 is a testing-phase addition: the same base-v6 stage table and write
  * sequence format 7 already proved on hardware, and its layout is verified, but
@@ -69,7 +69,7 @@ const VERIFIED_FORMATS = new Set([2, 3, 4, 7, 8]);
  * bad CRC. Pull it back out if a write-then-reconnect check does not come back
  * clean.
  */
-const WRITABLE_FORMATS = new Set([2, 3, 4, 7, 8]);
+const WRITABLE_FORMATS = new Set([2, 3, 4, 6, 7, 8]);
 const PROFILE_WRITE_PROBE_FORMATS = new Set([2, 3, 4]);
 const FACTORY_RESET_FORMATS = new Set([7, 8]);
 
@@ -436,30 +436,62 @@ export interface LogitechMacroStep {
   delayMs: number;
 }
 
+export type LogitechMacroKind = "once" | "hold" | "sequence";
+
+export interface LogitechMacroShape {
+  kind?: LogitechMacroKind;
+  release?: readonly LogitechMacroStep[];
+}
+
+const MACRO_WAIT_FOR_RELEASE = 0x01;
+const MACRO_REPEAT_WHILE_PRESSED = 0x02;
+
 /** Encodes the HID++ macro format used by G502 onboard-memory sectors. */
-export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMacroStep[]): Uint8Array {
-  if (!Number.isInteger(sectorSize) || sectorSize < 6 || !steps.length) {
+export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMacroStep[], shape: LogitechMacroShape = {}): Uint8Array {
+  const kind = shape.kind ?? "once";
+  if (!["once", "hold", "sequence"].includes(kind)) throw new Error("Toggle macros can't be stored on the mouse.");
+  const release = kind === "sequence" ? shape.release ?? [] : [];
+  if (!Number.isInteger(sectorSize) || sectorSize < 6 || (!steps.length && !release.length)) {
     throw new Error("The macro sector geometry or sequence is invalid.");
   }
   const records: number[][] = [];
+  macroRecords(steps, records);
+  if (kind === "hold") records.push([MACRO_REPEAT_WHILE_PRESSED]);
+  if (kind === "sequence") {
+    records.push([MACRO_WAIT_FOR_RELEASE]);
+    macroRecords(release, records, true);
+  }
+  records.push([0xff]);
+  const length = records.reduce((sum, record) => sum + record.length, 0);
+  if (length > sectorSize - 2) throw new Error("That sequence is too long for one onboard macro sector.");
+  const result = new Uint8Array(sectorSize).fill(0xff);
+  let offset = 0;
+  for (const record of records) {
+    result.set(record, offset);
+    offset += record.length;
+  }
+  return applyCrc(result);
+}
+
+function macroRecords(steps: readonly LogitechMacroStep[], records: number[][], leadingDelay = false): void {
   for (const [index, step] of steps.entries()) {
     if (!Number.isInteger(step.key) || step.key < 1 || step.key > 0xff
       || !Number.isInteger(step.modifiers) || step.modifiers < 0 || step.modifiers > 0xff
       || !Number.isInteger(step.delayMs) || step.delayMs < 0 || step.delayMs > 0xffff) {
       throw new Error("The macro contains an invalid key, modifier, or delay.");
     }
-    if (index > 0 && step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
+    if ((index > 0 || leadingDelay) && step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
     const modifiers = Array.from({ length: 8 }, (_, bit) => 1 << bit)
       .filter((bit) => (step.modifiers & bit) !== 0);
     for (const modifier of modifiers) records.push([0x43, modifier, 0x00]);
     records.push([0x43, 0x00, step.key], [0x44, 0x00, step.key]);
     for (const modifier of modifiers.reverse()) records.push([0x44, modifier, 0x00]);
   }
-  records.push([0xff, 0xff, 0xff]);
-  if (records.length * 3 > sectorSize) throw new Error("That sequence is too long for one onboard macro sector.");
-  const result = new Uint8Array(sectorSize).fill(0xff);
-  records.forEach((record, index) => result.set(record, index * 3));
-  return result;
+}
+
+export function macroSectorOf(raw: ArrayLike<number> | undefined): number | undefined {
+  if (!raw || raw[0] !== 0x00 || raw[2] !== 0x00 || !raw[1]) return undefined;
+  return raw[1];
 }
 
 export function encodeMacroButtonAssignment(
@@ -478,7 +510,7 @@ export function encodeMacroButtonAssignment(
     throw new Error("That button is outside this profile format's assignment table.");
   }
   const result = profile.slice();
-  result.set([0x00, button & 0xff, macroSector, 0x00], component.offset + button * 4);
+  result.set([0x00, macroSector, 0x00, 0x00], component.offset + button * 4);
   return applyCrc(result);
 }
 

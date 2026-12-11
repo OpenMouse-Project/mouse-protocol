@@ -5,6 +5,7 @@ import {
   LOGITECH_KEY_FLAG,
   LOGITECH_MAPPING_FLAG,
   buildControlDiversionClearWrite,
+  buildControlDiversionSetWrite,
   buildControlRemapWrite,
   decodeControlInfo,
   decodeControlReporting,
@@ -174,4 +175,8 @@ test("a diversion-clear write can only ever turn diversion off", () => {
 test("control and task ids fall back to a readable hex label", () => {
   assert.equal(logitechControlName(0x0abc), "Control 0x0ABC");
   assert.equal(logitechTaskName(0x0abc), "Task 0x0ABC");
+});
+
+test("the divert write sets only the temporary flag, with its valid bit, and leaves the mapping", () => {
+  assert.deepEqual(buildControlDiversionSetWrite(0x00c3), [0x00, 0xc3, 0x03, 0x00, 0x00]);
 });

@@ -25,7 +25,7 @@ import {
   isWiredHidppConnection,
   supportsLiveLiftOffControl,
 } from "./hidpp.ts";
-import { factoryDirectoryForFormat, factoryProfileForFormat } from "./onboard-profiles.ts";
+import { encodeMacroButtonAssignment, encodeMacroSector, factoryDirectoryForFormat, factoryProfileForFormat } from "./onboard-profiles.ts";
 
 const G402 = 0xc07e;
 const G403_HERO = 0xc08f;
@@ -665,7 +665,7 @@ test("HITS press stream start replays G HUB's captured arm sequence, stop clears
  * memory read, and the address/data/end write sequence. Starts blank (every
  * sector erased) like a mouse G HUB has never linked.
  */
-function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: number; preload?: Record<number, Uint8Array> } = {}) {
+function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: number; macroFormatId?: number; preload?: Record<number, Uint8Array> } = {}) {
   const FEATURE_INDEX = 0x21;
   const memory = new Map<number, Uint8Array>(Object.entries(options.preload ?? {}).map(([sector, bytes]) => [Number(sector), bytes.slice()]));
   const state = { mode: 0x01, current: 0x0001, writes: 0 };
@@ -680,7 +680,7 @@ function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: nu
     if (request[1] !== FEATURE_INDEX) return base(request);
     const fn = request[2] >> 4;
     const params = Array.from(request.slice(3));
-    if (fn === 0) return successReply(deviceIndex, FEATURE_INDEX, 0x00, [0x01, 0x08, 0x00, options.profileCount ?? 0x05, 0x00, 0x06, 0x05, 0x00, 0xff]);
+    if (fn === 0) return successReply(deviceIndex, FEATURE_INDEX, 0x00, [0x01, 0x08, options.macroFormatId ?? 0x00, options.profileCount ?? 0x05, 0x00, 0x06, 0x05, 0x00, 0xff]);
     if (fn === 1) { state.mode = params[0]; return successReply(deviceIndex, FEATURE_INDEX, 0x10); }
     if (fn === 2) return successReply(deviceIndex, FEATURE_INDEX, 0x20, [state.mode]);
     if (fn === 3) { state.current = (params[0] << 8) | params[1]; return successReply(deviceIndex, FEATURE_INDEX, 0x30); }
@@ -719,6 +719,73 @@ test("initialising a blank format 8 mouse writes the factory sectors, then the d
   assert.equal(state.current, 0x0001);
   assert.equal(state.mode, 0x01, "left in onboard mode");
   assert.equal(state.writes, 6);
+});
+
+function mouseWithStoredMacro() {
+  const profile = encodeMacroButtonAssignment(factoryProfileForFormat(8, 255)!, 8, "primary", 3, 6);
+  const macro = encodeMacroSector(255, [{ key: 0x04, modifiers: 0, delayMs: 0 }]);
+  const mouse = onboardMemoryMouse({
+    macroFormatId: 1,
+    preload: { 0: factoryDirectoryForFormat(8, 255)!, ...Object.fromEntries([1, 2, 3, 4, 5].map((sector) => [sector, profile])), 6: macro },
+  });
+  return { ...mouse, profile, macro };
+}
+
+const NEW_MACRO = { layer: "primary" as const, button: 3, steps: [{ key: 0x05, modifiers: 0, delayMs: 0 }] };
+
+test("a replaced macro is written to the sector its button already uses", async () => {
+  const { client, memory, state, profile } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  await client.writeActiveProfile({ buttonMacros: [NEW_MACRO] });
+  assert.deepEqual([...memory.get(6)!], [...encodeMacroSector(255, NEW_MACRO.steps)]);
+  assert.deepEqual([...memory.get(1)!], [...profile]);
+  assert.equal(state.writes, 1);
+});
+
+test("a save refused for another setting leaves the stored macro alone", async () => {
+  const { client, memory, state, macro } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO], bunnyHoppingMs: -1 }));
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO, { ...NEW_MACRO, button: 4 }] }), /No free onboard macro sector/);
+  assert.deepEqual([...memory.get(6)!], [...macro]);
+  assert.equal(state.writes, 0);
+});
+
+test("a macro is put back when the profile write after it fails", async () => {
+  const { client, memory, macro, profile } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  const internals = client as unknown as { writeProfileSector(index: number, sector: number, bytes: Uint8Array): Promise<void> };
+  const write = internals.writeProfileSector.bind(client);
+  let failed = false;
+  internals.writeProfileSector = async (index, sector, bytes) => {
+    if (sector === 1 && !failed) {
+      failed = true;
+      throw new Error("unplugged");
+    }
+    await write(index, sector, bytes);
+  };
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO], name: "Renamed" }), /unplugged/);
+  assert.deepEqual([...memory.get(6)!], [...macro]);
+  assert.deepEqual([...memory.get(1)!], [...profile]);
+});
+
+test("every macro is put back when a later macro write fails", async () => {
+  const { client, memory, macro, profile } = mouseWithStoredMacro();
+  memory.set(1, encodeMacroButtonAssignment(profile, 8, "primary", 4, 7));
+  memory.set(7, macro.slice());
+  await resolveIndex(client);
+  const internals = client as unknown as { writeProfileSector(index: number, sector: number, bytes: Uint8Array): Promise<void> };
+  const write = internals.writeProfileSector.bind(client);
+  const sectors: number[] = [];
+  internals.writeProfileSector = async (index, sector, bytes) => {
+    sectors.push(sector);
+    if (sector === 7 && sectors.filter((s) => s === 7).length === 1) throw new Error("unplugged");
+    await write(index, sector, bytes);
+  };
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO, { ...NEW_MACRO, button: 4 }] }), /unplugged/);
+  assert.deepEqual([...memory.get(6)!], [...macro]);
+  assert.deepEqual([...memory.get(7)!], [...macro]);
+  assert.deepEqual(sectors, [6, 7, 7, 6], "the profile sector is never touched");
 });
 
 test("initialising refuses a mouse that already has profiles and writes nothing", async () => {
@@ -874,4 +941,16 @@ test("a profile write on a fresh client reads the link identity once and keeps t
   assert.equal(inner.profileFormatId, 8);
   assert.equal(inner.usbTransportId, "c0a9");
   assert.equal(reads, 1);
+});
+
+test("a mouse without onboard macro storage reports no macro support", async () => {
+  const { client } = onboardMemoryMouse();
+  await resolveIndex(client);
+  assert.equal(await client.readOnboardMacroSupport(), null);
+});
+
+test("a mouse with onboard macro storage reports its sector size and button count", async () => {
+  const { client } = onboardMemoryMouse({ macroFormatId: 1 });
+  await resolveIndex(client);
+  assert.deepEqual(await client.readOnboardMacroSupport(), { sectorSize: 255, buttonCount: 6 });
 });
