@@ -1076,6 +1076,11 @@ export class LogitechHidppClient {
       return { ...lighting, mode: lighting.mode === "Off" ? "Off" : "Static", writeOnly: true };
     }
     const colorFeature = await this.getFeature(FEATURE.colorLedEffects);
+    // A client opened only for this write has not read the zones yet; without
+    // them the write fell through to 0x8071, which these mice don't have.
+    if (colorFeature.index && this.colorLedZones.length === 0 && !(await this.getFeature(FEATURE.rgbEffects)).index) {
+      await this.readColorLedLighting(colorFeature.index);
+    }
     const colorZone = this.colorLedZones.find((zone) => (logitechColorLedLighting(zone)?.zone) === lighting.zone);
     if (colorFeature.index && colorZone) {
       const payload = encodeLogitechColorLedEffect(colorZone, lighting);

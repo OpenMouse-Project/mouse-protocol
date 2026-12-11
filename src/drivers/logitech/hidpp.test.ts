@@ -954,3 +954,67 @@ test("a mouse with onboard macro storage reports its sector size and button coun
   await resolveIndex(client);
   assert.deepEqual(await client.readOnboardMacroSupport(), { sectorSize: 255, buttonCount: 6 });
 });
+
+test("a client opened just to write lighting reads Color LED Effects zones first", async () => {
+  // A G502 HERO has 0x8070 (Primary + Logo) and no 0x8071. Apps that open a
+  // client per write call setLighting before any readStatus; the zone must
+  // still resolve instead of falling through to "no RGB Effects controls".
+  const { client } = harness(LIGHTSPEED_RECEIVER, { 1: "mouse" });
+  const driver = client as unknown as {
+    getFeature(featureId: number): Promise<{ index: number; version: number }>;
+    request(featureIndex: number, functionId: number, ...parameters: number[]): Promise<Uint8Array>;
+    requestLong(featureIndex: number, functionId: number, parameters: number[]): Promise<Uint8Array>;
+  };
+  driver.getFeature = async (featureId) => ({ index: featureId === 0x8070 ? 0x09 : 0, version: featureId === 0x8070 ? 1 : 0 });
+  driver.request = async (_featureIndex, functionId, ...parameters) => {
+    const reply = (...data: number[]) => new Uint8Array([0x01, 0x09, functionId, ...data]);
+    if (functionId === 0x00) return reply(2, 0, 3, 0, 0, 0, 0); // two zones, not readable
+    if (functionId === 0x10) return reply(parameters[0], 0x00, parameters[0] + 1, 2); // location 1 / 2, two effects
+    if (functionId === 0x20) return reply(parameters[0], parameters[1], 0x00, parameters[1]); // Off, Static
+    throw new Error(`unexpected 0x8070 function 0x${functionId.toString(16)}`);
+  };
+  const writes: Array<{ functionId: number; parameters: number[] }> = [];
+  driver.requestLong = async (_featureIndex, functionId, parameters) => {
+    writes.push({ functionId, parameters });
+    return new Uint8Array();
+  };
+
+  await client.setLighting({
+    zone: "Logo",
+    modes: ["Off", "Static"],
+    mode: "Static",
+    color: "#ff0000",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: [],
+    speeds: [],
+    speed: null,
+    writeOnly: true,
+  } as unknown as Parameters<typeof client.setLighting>[0]);
+
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].functionId, 0x30);
+  assert.deepEqual(writes[0].parameters.slice(0, 5), [0x01, 0x01, 0xff, 0x00, 0x00]); // Logo zone, Static, red
+});
+
+test("a lighting write leaves Color LED Effects alone on a mouse that also has RGB Effects", async () => {
+  const { client } = harness(LIGHTSPEED_RECEIVER, { 1: "mouse" });
+  const driver = client as unknown as {
+    getFeature(featureId: number): Promise<{ index: number; version: number }>;
+    request(featureIndex: number, ...rest: number[]): Promise<Uint8Array>;
+    requestLong(featureIndex: number, ...rest: unknown[]): Promise<Uint8Array>;
+  };
+  const indexes: Record<number, number> = { 0x8070: 0x09, 0x8071: 0x0a };
+  driver.getFeature = async (featureId) => ({ index: indexes[featureId] ?? 0, version: 1 });
+  const used: number[] = [];
+  driver.request = driver.requestLong = async (featureIndex) => {
+    used.push(featureIndex);
+    throw new Error("no reply");
+  };
+
+  await assert.rejects(client.setLighting({ zone: "Logo", mode: "Static", color: "#ff0000" } as unknown as Parameters<typeof client.setLighting>[0]));
+
+  assert.ok(used.includes(0x0a));
+  assert.ok(!used.includes(0x09));
+});
