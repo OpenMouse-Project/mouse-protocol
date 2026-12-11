@@ -1,0 +1,39 @@
+# Guarded read-only GET sweeps of the SCIMITAR ELITE WIRELESS SE.
+# The probe script refused to write unless the hidraw node was the 0xFF42 usage 0x01 command interface, bcdDevice
+# was not 0000, and GET 0x03 returned 1 (hardware mode). It read 0x03 again afterwards.
+# Per line: property, status byte, then bytes 3-6 of the reply (little-endian value) when the status is 00.
+# Request layout is the one in properties.hex, with the slot in the low bits of byte 0.
+
+# Cable: 1b1c:2b22, slot 0, bcdDevice 0708. Mode 1 before and after, bcdDevice 0708 after.
+0x12 00 22 2b 00 00
+0x13 00 07 08 0b 00
+0x01 00 04 00 00 00
+0x0f 00 e8 03 00 00
+0x10 00 03 00 00 00
+0x02 00 2c 01 00 00
+0x06 00 02 00 00 00
+0x07 00 00 00 00 00
+0x14 00 01 05 03 00
+0x1f 05
+0x21 05
+0x22 05
+0x4f 00 00 00 00 00
+0x50 00 00 00 00 00
+0x51 00 00 00 00 00
+
+# Receiver: 1b1c:2b00, slot 1, bcdDevice 0706. Mode 1 before and after, bcdDevice 0706 after.
+0x12 00 22 2b 00 00
+0x13 00 07 08 0b 00
+0x01 00 04 00 00 00
+0x0f 00 e8 03 00 00
+0x10 00 02 00 00 00
+0x02 00 2c 01 00 00
+0x06 00 02 00 00 00
+0x07 00 00 00 00 00
+0x14 00 01 05 03 00
+0x1f 05
+0x21 05
+0x22 05
+0x4f 00 00 00 00 00
+0x50 00 00 00 00 00
+0x51 00 00 00 00 00

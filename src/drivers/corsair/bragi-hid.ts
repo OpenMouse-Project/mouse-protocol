@@ -14,6 +14,7 @@ import {
   CORSAIR_BRAGI_USAGE_PAGE,
   CORSAIR_VENDOR_ID,
   type CorsairBragiDpiStage,
+  type CorsairBragiProfileLayout,
   type CorsairBragiLiftOffName,
   type CorsairBragiLightingLayer,
   type CorsairBragiLightingZoneDef,
@@ -28,6 +29,20 @@ import {
 /** ckb-next waits 2 s and OpenLinkHub 1 s; iCUE's acks came back within 10 ms through the receiver. */
 const REPLY_TIMEOUT_MS = 1000;
 const REPLY_POLL_MS = 5;
+interface OnboardProfile {
+  profileName: string | null;
+  settingsResourceId: number | null;
+  profileIndicatorColor: string | null;
+  stages: CorsairBragiDpiStage[];
+  sniper: CorsairBragiDpiStage | null;
+  lightingLayers: StoredLightingLayer[];
+}
+
+const ONBOARD_CACHE_MS = 60_000;
+/** How long a failed profile read is remembered, so an unreadable profile does not toggle software mode on every poll. */
+const ONBOARD_RETRY_MS = 5_000;
+/** Close attempts per resource read: one try and one retry. */
+const RESOURCE_CLOSE_ATTEMPTS = 2;
 const HARDWARE_RELOAD_DELAY_MS = 30;
 const SUPPORTED_POLLING_RATES = [125, 250, 500, 1000];
 const SUPPORTED_LIFT_OFF_DISTANCES: readonly CorsairBragiLiftOffName[] = ["Low", "Medium", "High"];
@@ -81,6 +96,21 @@ export class CorsairBragiHidClient {
   private lastNonZeroBrightness = 100;
   private lastStages: CorsairBragiDpiStage[] = [];
   private lastSettingsResourceId: number | null = null;
+  /** Handle used for onboard resource reads and writes (per mouse; 1 unless the table says otherwise). */
+  private resourceHandle = CORSAIR_BRAGI_GENERIC_HANDLE;
+  /**
+   * When true, a resource read whose close is not acknowledged returns null instead of its bytes. Set for mice with a
+   * `resourceAccess` entry (the SCIMITAR ELITE WIRELESS SE): an unclosed handle 0 makes the next open fail with status 3.
+   */
+  private strictResourceClose = false;
+  private profileLayout: CorsairBragiProfileLayout | undefined;
+  /** Onboard profile cache for mice that need software mode to read it (avoids a 2 -> 1 mode toggle on every poll). */
+  private onboardCache: { at: number; slot: number; value: OnboardProfile | null; ok: boolean } | null = null;
+  /**
+   * Slots this client sent `SET mode 2` to and has not seen back in hardware mode. A failed `SET mode 1`
+   * leaves the mouse in software mode, which is not iCUE's doing: the next status read or write retries it.
+   */
+  private softwareModeOwed = new Set<number>();
   private lastLightingLayers: StoredLightingLayer[] = [];
   private lastStaticColor = "#ffffff";
   private lastSpectrumSpeed = 2;
@@ -538,13 +568,13 @@ export class CorsairBragiHidClient {
     const mouse = CORSAIR_BRAGI_MICE.get(productId ?? this.device.productId);
     const name = mouse?.name ?? (productId === null ? receiver ?? "Corsair mouse" : `mouse 0x${hex(productId, 4)}`);
     const firmware = await this.get(slot, CORSAIR_BRAGI_PROPERTY.firmware).then(corsairBragiDecode.firmware, () => null);
-    const mode = await this.value(slot, CORSAIR_BRAGI_PROPERTY.mode);
+    const mode = await this.reconcileOwedMode(slot, await this.value(slot, CORSAIR_BRAGI_PROPERTY.mode));
     const polling = await this.value(slot, CORSAIR_BRAGI_PROPERTY.pollingRate);
     const level = await this.value(slot, CORSAIR_BRAGI_PROPERTY.batteryLevel);
     const charge = await this.value(slot, CORSAIR_BRAGI_PROPERTY.batteryStatus);
-    const dpiX = await this.value(slot, CORSAIR_BRAGI_PROPERTY.dpiX);
+    const liveDpiX = await this.value(slot, CORSAIR_BRAGI_PROPERTY.dpiX);
     // A mouse that ignores X will not answer Y either; skip the second timeout.
-    const dpiY = dpiX === null ? null : await this.value(slot, CORSAIR_BRAGI_PROPERTY.dpiY);
+    const liveDpiY = liveDpiX === null ? null : await this.value(slot, CORSAIR_BRAGI_PROPERTY.dpiY);
     // Only mice whose table entry lists these were seen to answer them.
     const extras = mouse?.extraProperties ?? [];
     const brightness = extras.includes("brightness") ? await this.value(slot, CORSAIR_BRAGI_PROPERTY.brightness) : null;
@@ -554,7 +584,7 @@ export class CorsairBragiHidClient {
     const brightnessPercent = brightness === null ? null : corsairBragiDecode.brightnessPercent(brightness);
     const angleSnapping = angle === null ? null : corsairBragiDecode.angleSnapping(angle);
     const liftOffDistance = liftRaw === null ? null : corsairBragiDecode.liftOffDistance(liftRaw);
-    const onboard = mouse?.onboardProfileFs ? await this.readOnboardProfile(slot) : null;
+    const onboard = mouse?.onboardProfileFs ? await this.readOnboardProfileFor(slot, mouse, mode) : null;
 
     this.lastSlot = slot;
     this.lastMouse = mouse ?? null;
@@ -582,6 +612,9 @@ export class CorsairBragiHidClient {
     }
     const activeStageEntry = stage !== null ? this.lastStages.find((entry) => entry.slot === stage) : undefined;
     if (activeStageEntry) this.lastActiveStageColor = activeStageEntry.color;
+    // Mice that do not answer the live DPI read (SCIMITAR ELITE WIRELESS SE) report the active onboard stage's DPI instead.
+    const dpiX = liveDpiX ?? (activeStageEntry ? activeStageEntry.x : null);
+    const dpiY = liveDpiY ?? (activeStageEntry ? activeStageEntry.y : null);
     // Only seed `lastSideColor` from `0x0049` before the first write in this session;
     // once we strip `0x0049` and paint LED 3 via `0x0001`, keep our painted colour.
     if (this.lastSideColor === null && onboard?.profileIndicatorColor && onboard.profileIndicatorColor !== "#000000") {
@@ -594,6 +627,7 @@ export class CorsairBragiHidClient {
     }
 
     const software = mode === CORSAIR_BRAGI_MODE.software;
+    const restoring = software && this.softwareModeOwed.has(slot);
     const verifiedWrites = mouse?.verifiedWrites ?? [];
     const writable = verifiedWrites.length > 0 && dpiX !== null && !software;
     const activeDpiStage = stage !== null && onboard && onboard.stages.length > 0
@@ -632,7 +666,7 @@ export class CorsairBragiHidClient {
 
     const lines = [
       firmware ? `Firmware ${firmware}` : null,
-      mode === null ? null : `Mode: ${software ? "software (iCUE is driving the mouse)" : mode === CORSAIR_BRAGI_MODE.hardware ? "hardware (onboard settings)" : `unknown (${mode})`}`,
+      mode === null ? null : `Mode: ${software ? (restoring ? "software (this app is returning the mouse to hardware mode)" : "software (iCUE is driving the mouse)") : mode === CORSAIR_BRAGI_MODE.hardware ? "hardware (onboard settings)" : `unknown (${mode})`}`,
       productId === null ? null : `Product id 0x${hex(productId, 4)}${receiver ? ` in receiver slot ${slot}` : ""}`,
       onboard?.profileName ? `Onboard profile: ${onboard.profileName}` : null,
       brightnessPercent === null ? null : `Lighting brightness ${brightnessPercent} %`,
@@ -716,18 +750,89 @@ export class CorsairBragiHidClient {
   }
 
   /**
+   * Reads the onboard profile the way this mouse needs it: the SCIMITAR ELITE
+   * WIRELESS SE answers resource opens only in software mode, so the read runs
+   * between `mode 2` and `mode 1` on handle 0 (as iCUE does) and is cached for
+   * a minute. A mouse already in software mode (iCUE running) is left alone.
+   */
+  private readLighting = true;
+
+  private async readOnboardProfileFor(
+    slot: number,
+    mouse: CorsairBragiMouse,
+    mode: number | null,
+  ): Promise<OnboardProfile | null> {
+    const access = mouse.resourceAccess;
+    this.resourceHandle = access?.handle ?? CORSAIR_BRAGI_GENERIC_HANDLE;
+    this.strictResourceClose = access !== undefined;
+    this.profileLayout = mouse.profileLayout;
+    this.readLighting = (mouse.lightingZones?.length ?? 0) > 0;
+    if (!access?.softwareMode) return await this.readOnboardProfile(slot);
+    if (mode !== CORSAIR_BRAGI_MODE.hardware) return null;
+    const cached = this.onboardCache?.slot === slot ? this.onboardCache : null;
+    if (cached && Date.now() - cached.at < (cached.ok ? ONBOARD_CACHE_MS : ONBOARD_RETRY_MS)) return cached.value;
+    let read: OnboardProfile | null = null;
+    try {
+      read = await this.withSoftwareMode(slot, () => this.readOnboardProfile(slot));
+    } catch {
+      // A failed read is retried after ONBOARD_RETRY_MS; the status itself still comes back.
+    }
+    // A failed read keeps the last good profile, if there is one, instead of hiding the DPI.
+    const value = read ?? cached?.value ?? null;
+    this.onboardCache = { at: Date.now(), slot, value, ok: read !== null };
+    return value;
+  }
+
+  /**
+   * Runs `fn` between `mode 2` and `mode 1`. The slot counts as owed from the moment `mode 2` is sent until
+   * hardware mode is read back, so a failed `mode 1` is retried by `reconcileOwedMode` on the next status read
+   * or write. Only an error from `fn` or from `mode 2` is thrown; a restore that fails is retried, not thrown.
+   */
+  private async withSoftwareMode<T>(slot: number, fn: () => Promise<T>): Promise<T> {
+    this.softwareModeOwed.add(slot);
+    try {
+      await this.set(corsairBragiEncode.setMode(slot, CORSAIR_BRAGI_MODE.software, this.packetSize), CORSAIR_BRAGI_PROPERTY.mode);
+      return await fn();
+    } finally {
+      await this.restoreHardwareMode(slot);
+    }
+  }
+
+  /** `SET mode 1`, then a GET to confirm. The slot stays owed unless hardware mode is read back. Never throws. */
+  private async restoreHardwareMode(slot: number): Promise<number | null> {
+    await this.set(corsairBragiEncode.setMode(slot, CORSAIR_BRAGI_MODE.hardware, this.packetSize), CORSAIR_BRAGI_PROPERTY.mode).catch(() => undefined);
+    const mode = await this.value(slot, CORSAIR_BRAGI_PROPERTY.mode);
+    if (mode !== null) this.lastMode = mode;
+    if (mode === CORSAIR_BRAGI_MODE.hardware) this.softwareModeOwed.delete(slot);
+    return mode;
+  }
+
+  /**
+   * Called with a freshly read mode. When this client still owes the slot a return to hardware mode, retry it
+   * before the mode is reported or acted on as iCUE's. A mouse that was in software mode before this client
+   * touched it is never owed, so it is left alone.
+   */
+  private async reconcileOwedMode(slot: number, mode: number | null): Promise<number | null> {
+    if (!this.softwareModeOwed.has(slot)) return mode;
+    if (mode === CORSAIR_BRAGI_MODE.hardware) {
+      this.softwareModeOwed.delete(slot);
+      return mode;
+    }
+    return (await this.restoreHardwareMode(slot)) ?? mode;
+  }
+
+  private softwareModeMessage(slot: number): string {
+    return this.softwareModeOwed.has(slot)
+      ? "This app could not return the mouse to hardware mode yet. Try again in a moment."
+      : "iCUE has the mouse in software mode. Close iCUE before changing settings here.";
+  }
+
+  /**
    * Reads the active onboard profile's name, DPI stage table, and hardware
    * lighting layers via Bragi filesystem handles (`0x000f` → profile header →
    * `0xd43d` settings + `0x6c69` lighting list). Returns null if unavailable.
    */
-  private async readOnboardProfile(slot: number): Promise<{
-    profileName: string | null;
-    settingsResourceId: number | null;
-    profileIndicatorColor: string | null;
-    stages: CorsairBragiDpiStage[];
-    sniper: CorsairBragiDpiStage | null;
-    lightingLayers: StoredLightingLayer[];
-  } | null> {
+  private async readOnboardProfile(slot: number): Promise<OnboardProfile | null> {
     const listData = await this.readResource(slot, CORSAIR_BRAGI_RESOURCE.profileList);
     if (!listData) return null;
     const profileIds = corsairBragiDecode.profileList(listData);
@@ -736,6 +841,8 @@ export class CorsairBragiHidClient {
     let activeHeader = null;
     let unreadableHeader = false;
     for (const profileId of profileIds) {
+      // The SCIMITAR ELITE WIRELESS SE lists five profile slots and fills only the first.
+      if (profileId === 0) continue;
       const headerData = await this.readResource(slot, profileId);
       if (!headerData) {
         unreadableHeader = true;
@@ -755,10 +862,10 @@ export class CorsairBragiHidClient {
     if (unreadableHeader && activeHeader.activeFlag === 0) return null;
 
     const settingsData = await this.readResource(slot, activeHeader.settingsId);
-    const parsed = settingsData ? corsairBragiDecode.profileSettings(settingsData) : null;
+    const parsed = settingsData ? corsairBragiDecode.profileSettings(settingsData, this.profileLayout) : null;
 
     const lightingLayers: StoredLightingLayer[] = [];
-    if (activeHeader.lightingListId !== 0) {
+    if (activeHeader.lightingListId !== 0 && this.readLighting) {
       const listBytes = await this.readResource(slot, activeHeader.lightingListId);
       const entries = listBytes ? corsairBragiDecode.lightingList(listBytes) : [];
       for (const entry of entries) {
@@ -782,7 +889,7 @@ export class CorsairBragiHidClient {
 
   /** Opens a Bragi resource on the generic handle, writes all bytes, and closes it. */
   private async writeResource(slot: number, resourceId: number, data: Uint8Array): Promise<void> {
-    const handle = CORSAIR_BRAGI_GENERIC_HANDLE;
+    const handle = this.resourceHandle;
     await this.exchange(
       corsairBragiEncode.openHandle(slot, handle, resourceId, this.packetSize),
       resourceId,
@@ -803,7 +910,7 @@ export class CorsairBragiHidClient {
 
   /** Opens a Bragi resource on the generic handle, reads all bytes, and closes it. */
   private async readResource(slot: number, resourceId: number): Promise<Uint8Array | null> {
-    const handle = CORSAIR_BRAGI_GENERIC_HANDLE;
+    const handle = this.resourceHandle;
     const opened = await this.exchange(
       corsairBragiEncode.openHandle(slot, handle, resourceId, this.packetSize),
       resourceId,
@@ -811,6 +918,16 @@ export class CorsairBragiHidClient {
     ).then(() => true, () => false);
     if (!opened) return null;
 
+    const data = await this.readOpenHandle(slot, handle, resourceId);
+    const closed = await this.closeResource(slot, handle, resourceId);
+    // Handle 0 stays open when the close is lost, and the next open then fails with status 3. Do not report this
+    // read as a success on a mouse where that happens.
+    if (!closed && this.strictResourceClose) return null;
+    return data;
+  }
+
+  /** Probes and reads an open handle. Null on any failure; the caller closes the handle. */
+  private async readOpenHandle(slot: number, handle: number, resourceId: number): Promise<Uint8Array | null> {
     try {
       const probeReply = await this.exchange(
         corsairBragiEncode.probeHandle(slot, handle, this.packetSize),
@@ -837,13 +954,20 @@ export class CorsairBragiHidClient {
       return out;
     } catch {
       return null;
-    } finally {
-      await this.exchange(
+    }
+  }
+
+  /** Closes a handle, retrying once. True when a close was acknowledged. */
+  private async closeResource(slot: number, handle: number, resourceId: number): Promise<boolean> {
+    for (let attempt = 0; attempt < RESOURCE_CLOSE_ATTEMPTS; attempt += 1) {
+      const closed = await this.exchange(
         corsairBragiEncode.closeHandle(slot, handle, this.packetSize),
         resourceId,
         "acknowledge",
-      ).catch(() => undefined);
+      ).then(() => true, () => false);
+      if (closed) return true;
     }
+    return false;
   }
 
   private requireWritable(capability: CorsairBragiWritableProperty, label: string): { slot: number; mouse: CorsairBragiMouse } {
@@ -852,17 +976,17 @@ export class CorsairBragiHidClient {
       throw new Error(`This Corsair mouse does not support changing ${label} yet.`);
     }
     if (this.lastMode === CORSAIR_BRAGI_MODE.software) {
-      throw new Error("iCUE has the mouse in software mode. Close iCUE before changing settings here.");
+      throw new Error(this.softwareModeMessage(this.lastSlot));
     }
     return { slot: this.lastSlot, mouse };
   }
 
   /** Confirms the mouse is currently in hardware mode before sending a write. */
   private async ensureHardwareMode(slot: number): Promise<void> {
-    const mode = await this.value(slot, CORSAIR_BRAGI_PROPERTY.mode);
+    const mode = await this.reconcileOwedMode(slot, await this.value(slot, CORSAIR_BRAGI_PROPERTY.mode));
     if (mode !== null) this.lastMode = mode;
     if (mode === CORSAIR_BRAGI_MODE.software) {
-      throw new Error("iCUE has the mouse in software mode. Close iCUE before changing settings here.");
+      throw new Error(this.softwareModeMessage(slot));
     }
     if (mode !== CORSAIR_BRAGI_MODE.hardware) {
       throw new Error("Could not confirm the Corsair mouse is in hardware mode before writing.");

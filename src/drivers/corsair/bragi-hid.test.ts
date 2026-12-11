@@ -46,6 +46,10 @@ interface FakeOptions {
   setStatus?: Record<number, number>;
   /** Properties where SET acks ok without updating the stored value (simulates a read-back mismatch). */
   ignoreWrites?: number[];
+  /** Answers the first SET of this property and value with status 5 and leaves the state alone. */
+  failNextSet?: { property: number; value: number };
+  /** Number of resource closes (0x05) answered with status 5 before closes work again; the handle stays open. */
+  failCloseCount?: number;
   /** Optional onboard filesystem resources answered over handles (0x0d/0x09/0x08/0x05). */
   resources?: Record<number, Uint8Array>;
   /** Apply SET mode=2 to state, then drop its ack so reloadHardwareMode times out. */
@@ -138,12 +142,19 @@ function fakeDevice(options: FakeOptions = {}) {
           reply.set([slot, command, 0x05]);
         }
       } else if (command === 0x05) {
-        openHandles.delete(request[3]!);
-        reply.set([slot, command, 0x00]);
+        if ((options.failCloseCount ?? 0) > 0) {
+          options.failCloseCount = (options.failCloseCount ?? 0) - 1;
+          reply.set([slot, command, 0x05]);
+        } else {
+          openHandles.delete(request[3]!);
+          reply.set([slot, command, 0x00]);
+        }
       } else if (command === 0x01) {
         if (options.silent?.includes(property)) return;
-        const status = options.setStatus?.[property] ?? 0x00;
         const val = request[4]! | (request[5]! << 8);
+        const failOnce = options.failNextSet?.property === property && options.failNextSet.value === val;
+        if (failOnce) options.failNextSet = undefined;
+        const status = failOnce ? 0x05 : options.setStatus?.[property] ?? 0x00;
         if (status === 0x00 && !options.ignoreWrites?.includes(property)) {
           state[property] = val;
         }
@@ -756,42 +767,156 @@ test("the SCIMITAR ELITE WIRELESS SE and its receiver are in the picker filters"
 });
 
 /**
- * What OpenMouse's own status read and hardware test saw on one unit, firmware 7.8.11
- * (captures/corsair-scimitar-elite-wireless-se/README.md): hardware mode, product id 0x2b22, 1000 Hz and 100 %
- * on the cable. It never answered GET 0x21/0x22, so DPI stays unread. The fake leaves those out and answers 5.
+ * What the guarded sweep (captures/corsair-scimitar-elite-wireless-se/sweeps.txt) and OpenMouse's status read saw
+ * on one unit, firmware 7.8.11: hardware mode, product id 0x2b22, 1000 Hz, 100 %, brightness 300, lift-off 2, angle
+ * snapping 0 and stage 0 on the cable. It never answered GET 0x1f, 0x21 or 0x22, so DPI stays unread. The fake leaves
+ * those out and answers 5.
  */
-const SE_WIRED: Record<number, number> = { 0x01: 4, 0x03: 1, 0x0f: 1000, 0x10: 3, 0x12: SE, 0x13: 0x000b0807 };
+const SE_WIRED: Record<number, number> = { 0x01: 4, 0x02: 300, 0x03: 1, 0x06: 2, 0x07: 0, 0x0f: 1000, 0x10: 3, 0x12: SE, 0x13: 0x000b0807, 0x4f: 0 };
 
-test("reads the wired SCIMITAR ELITE WIRELESS SE the way it answered on hardware, with no DPI", async () => {
-  const { device, sent } = fakeDevice({ productId: SE, properties: SE_WIRED });
+/** Onboard profile resources read from the same unit over the cable: profile list, header and settings table. */
+const SE_RESOURCES: Record<number, Uint8Array> = {
+  0x000f: hexBytes("13 00 05 00 60 6d 00 00 00 00 00 00 00 00"),
+  0x6d60: hexBytes(
+    "1e f1 40 d1 18 6b 71 6d 76 6d 62 6d 75 6d 72 6d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 26 00 "
+    + "53 43 49 4d 49 54 41 52 20 45 4c 49 54 45 20 57 4c 20 53 45 20 44 65 66 61 75 6c 74 20 50 72 6f "
+    + "66 69 6c 65 20 31 00 00 00 00 00 00 00 00 00",
+  ),
+  0x6d76: hexBytes(
+    "3d d4 11 00 07 00 00 00 00 00 08 00 00 00 00 00 06 00 02 00 00 00 49 00 00 00 ff 00 18 00 d0 07 "
+    + "00 00 2f 00 00 00 ff 00 19 00 20 03 00 00 30 00 ff ff ff 00 1a 00 b0 04 00 00 31 00 00 ff 00 00 "
+    + "1b 00 40 06 00 00 32 00 80 00 80 00 1c 00 80 0c 00 00 33 00 ff bf 00 00 1d 00 90 01 00 00 34 00 "
+    + "00 ff ff 00 1f 00 01 00 00 80",
+  ),
+};
+
+/** Requests that are not GETs: with only mode sets and resource opens, probes, reads and closes there is no profile write. */
+const isSeReadOnlyTraffic = (request: Uint8Array): boolean =>
+  request[1] === 0x02
+  || (request[1] === 0x01 && request[2] === 0x03)
+  || [0x0d, 0x09, 0x08, 0x05].includes(request[1]!);
+
+test("reads the wired SCIMITAR ELITE WIRELESS SE the way it answered on hardware, DPI from the onboard profile", async () => {
+  const { device, sent, state } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES });
   const status = await new CorsairBragiHidClient(device).readStatus();
-  assert.ok(sent.every((request) => request[1] === 0x02), "GETs only");
+  assert.ok(sent.every(isSeReadOnlyTraffic), "GETs, mode sets and resource reads only");
+  assert.ok(sent.every((request) => request[1] !== 0x06 && request[1] !== 0x07), "never writes a resource");
+  // The profile is read between mode 2 and mode 1, on handle 0.
+  const modeSets = sent.filter((request) => request[1] === 0x01);
+  assert.deepEqual(modeSets.map((request) => request[4]), [2, 1]);
+  const firstOpen = sent.findIndex((request) => request[1] === 0x0d);
+  assert.ok(sent.indexOf(modeSets[0]!) < firstOpen && firstOpen < sent.indexOf(modeSets[1]!));
+  assert.ok(sent.filter((request) => request[1] === 0x0d || request[1] === 0x09 || request[1] === 0x08).every((request) => request[2] === 0x00), "handle 0");
+  assert.equal(state[0x03], 1, "back in hardware mode");
   assert.equal(status.name, "SCIMITAR ELITE WIRELESS SE");
   assert.equal(status.batteryPercent, 100);
   assert.equal(status.batteryState, "Full");
   assert.equal(status.pollingRateHz, 1000);
-  assert.equal(status.dpi, 0);
+  assert.equal(status.dpi, 2000);
+  assert.deepEqual(status.dpiStages, [2000]);
+  assert.deepEqual(status.dpiStageColors, ["#ff0000"]);
+  assert.equal(status.activeDpiStage, 0);
   assert.equal(status.deviceMode, "Onboard");
   assert.equal(status.connectionType, "Wired");
-  assert.deepEqual(status.firmware, ["Firmware 7.8.11", "Mode: hardware (onboard settings)", "Product id 0x2b22"]);
+  assert.ok(status.firmware.includes("Firmware 7.8.11"));
+  assert.ok(status.firmware.includes("Mode: hardware (onboard settings)"));
+  assert.ok(status.firmware.includes("Product id 0x2b22"));
+  assert.ok(status.firmware.includes("Lighting brightness 30 %"));
+  assert.ok(status.firmware.includes("Active DPI stage 1"));
+  assert.ok(status.firmware.includes("Onboard profile: SCIMITAR ELITE WL SE Default Profile 1"));
+  assert.ok(status.firmware.includes("Sniper 400 #ffff00"));
+  assert.equal(status.liftOffDistance, "Low");
+  assert.equal(status.angleSnapping, false);
   assert.equal(status.ui?.settingsReady, false);
 });
 
+test("the SE's onboard profile is read once a minute at most, not on every status read", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES });
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  const first = sent.filter((request) => request[1] === 0x01).length;
+  const status = await client.readStatus();
+  assert.equal(sent.filter((request) => request[1] === 0x01).length, first, "no second mode toggle");
+  assert.equal(status.dpi, 2000);
+});
+
+test("an SE already in software mode (iCUE running) is left alone: no mode sets, no resource opens", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: { ...SE_WIRED, 0x03: 2 }, resources: SE_RESOURCES });
+  const status = await new CorsairBragiHidClient(device).readStatus();
+  assert.ok(sent.every((request) => request[1] === 0x02), "GETs only");
+  assert.equal(status.dpi, 0);
+});
+
+test("a failed profile read is not cached for a minute: it is retried after a few seconds, not on every poll", async () => {
+  const { device, sent, resources } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: {} });
+  const client = new CorsairBragiHidClient(device);
+  const modeSets = () => sent.filter((request) => request[1] === 0x01).length;
+  assert.equal((await client.readStatus()).dpi, 0, "profile not served yet");
+  assert.equal(modeSets(), 2);
+  for (const [id, bytes] of Object.entries(SE_RESOURCES)) resources[Number(id)] = new Uint8Array(bytes);
+  assert.equal((await client.readStatus()).dpi, 0, "still inside the retry window");
+  assert.equal(modeSets(), 2, "no new mode toggle");
+  const realNow = Date.now;
+  Date.now = () => realNow() + 6_000;
+  try {
+    assert.equal((await client.readStatus()).dpi, 2000, "retried after the retry window");
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(modeSets(), 4);
+});
+
+test("a lost resource close is retried once, and the profile read still succeeds", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES, failCloseCount: 1 });
+  const status = await new CorsairBragiHidClient(device).readStatus();
+  assert.equal(status.dpi, 2000);
+  // List, header and settings are three reads; the first close is sent twice.
+  assert.equal(sent.filter((request) => request[1] === 0x05).length, 4);
+});
+
+test("a resource close that is never acknowledged is not reported as a successful read", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES, failCloseCount: 99 });
+  const status = await new CorsairBragiHidClient(device).readStatus();
+  assert.equal(status.dpi, 0, "the bytes read before the failed close are not used");
+  assert.equal(sent.filter((request) => request[1] === 0x05).length, 2, "one try and one retry, then the read stops");
+  assert.equal(sent.filter((request) => request[1] === 0x01 && request[2] === 0x03 && request[4] === 1).length, 1, "mode is still restored");
+});
+
+test("an SE this client left in software mode is put back on the next status read, not reported as iCUE's", async () => {
+  const { device, sent, state } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES, failNextSet: { property: 0x03, value: 1 } });
+  const client = new CorsairBragiHidClient(device);
+  const hardwareSets = () => sent.filter((request) => request[1] === 0x01 && request[2] === 0x03 && request[4] === 1).length;
+  const first = await client.readStatus();
+  assert.equal(first.dpi, 2000, "the profile read itself succeeded");
+  assert.equal(state[0x03], 2, "the restoring SET failed once, so the mouse is still in software mode");
+  assert.equal(hardwareSets(), 1);
+  const second = await client.readStatus();
+  assert.equal(hardwareSets(), 2, "the next status read retries the restore");
+  assert.equal(state[0x03], 1, "back in hardware mode");
+  assert.ok(second.firmware.includes("Mode: hardware (onboard settings)"));
+  assert.equal(second.dpi, 2000);
+});
+
 /**
- * Through the 0x2b00 receiver, observed on hardware: slot 1, 100 % and discharging, firmware 7.8.11, and neither
- * polling rate nor DPI answered. The receiver's 0x36 mask (slot 1 set) is assumed; the driver falls back to slot 1
- * when that read fails, so the observed result does not tell the two apart.
+ * Through the 0x2b00 receiver, observed on hardware with the sweep script: slot 1 answered the same values as the
+ * cable except the battery state (2, discharging). The receiver's 0x36 mask (slot 1 set) is assumed; the driver
+ * falls back to slot 1 when that read fails, so the observed result does not tell the two apart.
  */
-test("through the 0x2b00 receiver the mouse in slot 1 reports battery and firmware but no polling rate or DPI", async () => {
-  const { device, sent } = fakeDevice({ productId: SE_RECEIVER, properties: { 0x36: 0b10, 0x03: 1, 0x0f: 1000, 0x10: 2, 0x12: SE, 0x13: 0x000b0807 } });
+test("through the 0x2b00 receiver the mouse in slot 1 answers like the cable, with no DPI (profile not served)", async () => {
+  const { device, sent, state } = fakeDevice({ productId: SE_RECEIVER, properties: { ...SE_WIRED, 0x10: 2, 0x36: 0b10 } });
   const status = await new CorsairBragiHidClient(device).readStatus();
   assert.equal(hex(sent[0]!), "08 02 36 00");
-  assert.ok(sent.slice(1).every((request) => request[0] === 0x09 && request[1] === 0x02));
+  // Everything after the slot read is addressed to slot 1 and read-only. The profile read toggles software mode and
+  // finds no resources on this fake, so the mouse ends in hardware mode with no DPI.
+  assert.ok(sent.slice(1).every((request) => request[0] === 0x09 && isSeReadOnlyTraffic(request)));
+  assert.equal(state[0x03], 1, "back in hardware mode");
   assert.equal(status.name, "SCIMITAR ELITE WIRELESS SE");
   assert.equal(status.connectionType, "Wireless");
   assert.equal(status.batteryPercent, 100);
   assert.equal(status.batteryState, "Discharging");
-  assert.equal(status.pollingRateHz, 0);
+  assert.equal(status.pollingRateHz, 1000);
   assert.equal(status.dpi, 0);
-  assert.deepEqual(status.firmware, ["Firmware 7.8.11", "Mode: hardware (onboard settings)", "Product id 0x2b22 in receiver slot 1"]);
+  assert.equal(status.liftOffDistance, "Low");
+  assert.equal(status.angleSnapping, false);
+  assert.deepEqual(status.firmware, ["Firmware 7.8.11", "Mode: hardware (onboard settings)", "Product id 0x2b22 in receiver slot 1", "Lighting brightness 30 %", "Active DPI stage 1"]);
 });
