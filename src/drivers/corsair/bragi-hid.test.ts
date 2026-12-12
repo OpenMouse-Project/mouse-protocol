@@ -913,6 +913,20 @@ test("an IRONCLAW stage save says when the previous profile could not be put bac
   assert.equal(state[0x03], 1);
 });
 
+test("the first IRONCLAW status reports what the profile read left on the mouse", async () => {
+  const { device } = fakeDevice(profile());
+  assert.equal((await new CorsairBragiHidClient(device).readStatus()).dpi, 1500);
+
+  const options: FakeOptions = { ...profile(), failNextSet: { property: 0x03, value: 1 } };
+  const stuck = fakeDevice(options);
+  const client = new CorsairBragiHidClient(stuck.device);
+  const status = await client.readStatus();
+  assert.notEqual(status.deviceMode, "Onboard");
+  assert.equal(status.ui?.settingsReady, false);
+  assert.equal((await client.readStatus()).deviceMode, "Onboard");
+  assert.equal(stuck.state[0x03], 1);
+});
+
 test("stage values are not editable through a receiver or on the SCIMITAR", async () => {
   const receiver = fakeDevice({ productId: RECEIVER, slots: 0b10 });
   const client = new CorsairBragiHidClient(receiver.device);

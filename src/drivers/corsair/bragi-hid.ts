@@ -675,7 +675,15 @@ export class CorsairBragiHidClient {
     const mouse = CORSAIR_BRAGI_MICE.get(productId ?? this.device.productId);
     const name = mouse?.name ?? (productId === null ? receiver ?? "Corsair mouse" : `mouse 0x${hex(productId, 4)}`);
     const firmware = await this.get(slot, CORSAIR_BRAGI_PROPERTY.firmware).then(corsairBragiDecode.firmware, () => null);
-    const mode = await this.reconcileOwedMode(slot, await this.value(slot, CORSAIR_BRAGI_PROPERTY.mode));
+    const modeBefore = await this.reconcileOwedMode(slot, await this.value(slot, CORSAIR_BRAGI_PROPERTY.mode));
+    const cableOnly = mouse?.writesCableOnly === true && receiver !== undefined;
+    const readProfile = async (): Promise<OnboardProfile | null> =>
+      mouse?.onboardProfileFs && !cableOnly ? await this.readOnboardProfileFor(slot, mouse, modeBefore) : null;
+    // Where reading the profile switches modes, which reloads the live DPI, it is read before the values below.
+    const switchesMode = mouse?.resourceAccess?.softwareMode === true;
+    const early = switchesMode ? await readProfile() : null;
+    // Still owed means the mouse did not come back to hardware mode.
+    const mode = this.softwareModeOwed.has(slot) ? CORSAIR_BRAGI_MODE.software : modeBefore;
     const polling = await this.value(slot, CORSAIR_BRAGI_PROPERTY.pollingRate);
     const level = await this.value(slot, CORSAIR_BRAGI_PROPERTY.batteryLevel);
     const charge = await this.value(slot, CORSAIR_BRAGI_PROPERTY.batteryStatus);
@@ -691,8 +699,7 @@ export class CorsairBragiHidClient {
     const brightnessPercent = brightness === null ? null : corsairBragiDecode.brightnessPercent(brightness);
     const angleSnapping = angle === null ? null : corsairBragiDecode.angleSnapping(angle);
     const liftOffDistance = liftRaw === null ? null : corsairBragiDecode.liftOffDistance(liftRaw);
-    const cableOnly = mouse?.writesCableOnly === true && receiver !== undefined;
-    const onboard = mouse?.onboardProfileFs && !cableOnly ? await this.readOnboardProfileFor(slot, mouse, mode) : null;
+    const onboard = switchesMode ? early : await readProfile();
 
     this.lastSlot = slot;
     this.lastMouse = mouse ?? null;
