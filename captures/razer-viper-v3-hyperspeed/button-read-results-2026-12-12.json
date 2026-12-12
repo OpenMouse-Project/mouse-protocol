@@ -1,0 +1,50 @@
+{
+  "productId": "1532:00b8",
+  "date": "2026-12-12",
+  "reads": [
+    {
+      "control": "leftClick",
+      "index": 1,
+      "args": "01 01 01 01 01 01 00 00 00 00",
+      "decoded": "Left Click"
+    },
+    {
+      "control": "rightClick",
+      "index": 2,
+      "args": "01 02 01 01 01 02 00 00 00 00",
+      "decoded": "Right Click"
+    },
+    {
+      "control": "mouse4",
+      "index": 4,
+      "args": "01 04 01 01 01 04 00 00 00 00",
+      "decoded": "Mouse Button 4"
+    },
+    {
+      "control": "mouse5",
+      "index": 5,
+      "args": "01 05 01 01 01 05 00 00 00 00",
+      "decoded": "Mouse Button 5"
+    },
+    {
+      "control": "scrollUp",
+      "index": 9,
+      "args": "01 09 01 01 01 09 00 00 00 00",
+      "decoded": "Scroll Up"
+    },
+    {
+      "control": "scrollDown",
+      "index": 10,
+      "args": "01 0a 01 01 01 0a 00 00 00 00",
+      "decoded": "Scroll Down"
+    },
+    {
+      "control": "sensitivityButton",
+      "index": 96,
+      "args": "01 60 01 06 01 06 00 00 00 00",
+      "decoded": "Cycle Up Sensitivity Stages"
+    }
+  ],
+  "firmware": "2.0",
+  "battery": 76
+}

@@ -74,7 +74,8 @@ export interface RazerProduct {
   hasBattery: boolean;
   /**
    * Class `0x02` button mapping (`RAZER_READ`/`RAZER_WRITE.buttonMapping`) has
-   * only ever been exercised on the Viper V3 Pro. Other Razer mice may well use
+   * only been exercised on the Viper V3 Pro and the Viper V3 HyperSpeed
+   * receiver. Other Razer mice may well use
    * a different class or a different control-index scheme, so nothing is
    * offered to them until it has been checked on hardware. Gates both
    * `RazerButtonControl` and `RazerToggleControl` — same command, same risk,
@@ -577,7 +578,10 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   // answer `0x0b`/`0x85` with zeros the way the Basilisk X HyperSpeed does, it
   // will show a permanent "Low" and refuse every level; that is the thing to
   // check before trusting it.
-  [0x00b8, { model: "Viper V3 HyperSpeed", ...VIPER_RECEIVER_WIRELESS, highRatePolling: false, liftOff: true, maxDpi: DPI_FOCUS_PRO, verified: true }],
+  // Class 0x02 confirmed on the stock receiver (firmware 2.0): factory records
+  // read back non-zero, and side-button writes played and survived a power
+  // cycle. See docs/razer-testing.md.
+  [0x00b8, { model: "Viper V3 HyperSpeed", ...VIPER_RECEIVER_WIRELESS, highRatePolling: false, liftOff: true, maxDpi: DPI_FOCUS_PRO, buttonMapping: true, verified: true }],
 
   // Viper V3 Pro SE (`RZ01-0455`). OpenRazer PR #2818 implements it by
   // subclassing the Viper V3 Pro rather than writing a new codec, so the packet
