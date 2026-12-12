@@ -34,6 +34,7 @@ import {
   BITMOUSE_TARGET,
   BITMOUSE_USAGE,
   BITMOUSE_USAGE_PAGE,
+  bitmouseProductForCidMid,
   type BitmouseConfig,
   type BitmouseDpiBlock,
   type BitmouseProduct,
@@ -90,6 +91,8 @@ export class AtkBitmouseHidClient {
   private queue: Promise<unknown> = Promise.resolve();
   private lastStatus: MouseStatus | null = null;
   private dpiBlock: BitmouseDpiBlock | null = null;
+  private pairedProduct: BitmouseProduct | null = null;
+  private pairedResolved = false;
 
   constructor(device: HIDDevice) {
     this.device = device;
@@ -105,9 +108,13 @@ export class AtkBitmouseHidClient {
     return BITMOUSE_PRODUCTS.get(this.device.productId) ?? null;
   }
 
+  private get activeProduct(): BitmouseProduct | null {
+    return this.pairedProduct ?? this.product;
+  }
+
   private get features() {
-    const pid = this.product?.catalogProductId;
-    return pid === undefined ? undefined : atkDeviceForHid(this.device.vendorId, pid)?.features;
+    const pid = this.activeProduct?.catalogProductId;
+    return pid === undefined ? undefined : atkDeviceForHid(this.device.vendorId, pid, this.activeProduct?.cidMid)?.features;
   }
 
   /** A receiver relays configuration to the mouse on target 1. */
@@ -122,6 +129,8 @@ export class AtkBitmouseHidClient {
   async close(): Promise<void> {
     this.lastStatus = null;
     this.dpiBlock = null;
+    this.pairedProduct = null;
+    this.pairedResolved = false;
     if (this.device.opened) await this.device.close();
   }
 
@@ -130,8 +139,12 @@ export class AtkBitmouseHidClient {
     return false;
   }
 
+  deviceBrand(): "ATK" | "VXE" {
+    return this.activeProduct?.brand ?? "ATK";
+  }
+
   displayName(): string {
-    return this.product?.name ?? this.device.productName?.trim() ?? "ATK";
+    return this.activeProduct?.name ?? this.device.productName?.trim() ?? "ATK";
   }
 
   isWireless(): boolean {
@@ -139,7 +152,7 @@ export class AtkBitmouseHidClient {
   }
 
   maxDpi(): number {
-    return BITMOUSE_DPI_RANGES[this.product?.sensor ?? "PAW3950Ultra"].max;
+    return BITMOUSE_DPI_RANGES[this.activeProduct?.sensor ?? "PAW3950Ultra"].max;
   }
 
   getSleepOptions(): readonly number[] {
@@ -156,19 +169,26 @@ export class AtkBitmouseHidClient {
   }
 
   getSupportedPollingRates(): number[] {
-    const max = this.product?.maxPollingHz ?? Infinity;
+    const max = this.activeProduct?.maxPollingHz ?? Infinity;
     return BITMOUSE_POLLING_RATES.map(([, hertz]) => hertz)
       .filter((hertz) => hertz <= max)
       .sort((left, right) => left - right);
   }
 
   getDpiOptions(): number[] {
-    return bitmouseDpiOptions(BITMOUSE_DPI_RANGES[this.product?.sensor ?? "PAW3950Ultra"]);
+    return bitmouseDpiOptions(BITMOUSE_DPI_RANGES[this.activeProduct?.sensor ?? "PAW3950Ultra"]);
   }
 
   async readStatus(live = false): Promise<MouseStatus> {
     await this.open();
     await this.checkPairedMouse();
+    if (this.product?.receiver && !this.product.sharedReceiver && !this.pairedResolved) {
+      this.pairedResolved = true;
+      const cidMid = await this.readReceiverCidMid();
+      if (cidMid) {
+        this.pairedProduct = bitmouseProductForCidMid(cidMid) ?? null;
+      }
+    }
     const config = await this.readConfig();
     const battery = await this.readByte(BITMOUSE_COMMAND.getBatteryLevel, BITMOUSE_LENGTHS.getBatteryLevel);
     const charging = await this.readByte(
@@ -202,7 +222,7 @@ export class AtkBitmouseHidClient {
       ? this.dpiBlock.currentIndex
       : undefined;
     return this.lastStatus = {
-      brand: "ATK",
+      brand: this.deviceBrand(),
       atkCatalogFeatures: this.features,
       name: this.displayName(),
       ui: {
@@ -214,9 +234,9 @@ export class AtkBitmouseHidClient {
           ? {
             maxStages: usable.length,
             countEditable: false,
-            minDpi: BITMOUSE_DPI_RANGES[this.product?.sensor ?? "PAW3950Ultra"].min,
+            minDpi: BITMOUSE_DPI_RANGES[this.activeProduct?.sensor ?? "PAW3950Ultra"].min,
             maxDpi: this.maxDpi(),
-            stepDpi: BITMOUSE_DPI_RANGES[this.product?.sensor ?? "PAW3950Ultra"].segments[0].step,
+            stepDpi: BITMOUSE_DPI_RANGES[this.activeProduct?.sensor ?? "PAW3950Ultra"].segments[0].step,
           }
           : undefined,
       },
@@ -310,9 +330,9 @@ export class AtkBitmouseHidClient {
   }
 
   private async writeStage(index: number, dpi: number): Promise<number> {
-    const range = BITMOUSE_DPI_RANGES[this.product?.sensor ?? "PAW3950Ultra"];
+    const range = BITMOUSE_DPI_RANGES[this.activeProduct?.sensor ?? "PAW3950Ultra"];
     if (!Number.isInteger(dpi) || dpi < range.min || dpi > range.max
-      || (this.product?.sensor === "PAW3395Ultra" && (dpi - range.min) % range.segments[0].step !== 0)) {
+      || (this.activeProduct?.sensor === "PAW3395Ultra" && (dpi - range.min) % range.segments[0].step !== 0)) {
       throw new Error(`${dpi.toLocaleString("en-US")} is not a supported DPI value.`);
     }
     if (!this.dpiBlock) this.dpiBlock = await this.readDpiBlock();
@@ -581,6 +601,20 @@ export class AtkBitmouseHidClient {
       commandId: BITMOUSE_COMMAND.mouseCidMid,
       paramLen,
       cmdLen,
+      payload: [0],
+    }).catch(() => null);
+    const identity = reply ? bitmouseDecodeCidMid(reply.payload) : null;
+    return identity ? `${identity.cid},${identity.mid}` : null;
+  }
+
+  /** Queries a receiver on target 0 for the paired mouse's CID/MID. */
+  async readReceiverCidMid(): Promise<string | null> {
+    const [paramLen, cmdLen] = BITMOUSE_LENGTHS.getMouseCidMidDongle;
+    const reply = await this.exchange({
+      commandId: BITMOUSE_COMMAND.getMouseCidMidDongle,
+      paramLen,
+      cmdLen,
+      target: BITMOUSE_TARGET.device,
       payload: [0],
     }).catch(() => null);
     const identity = reply ? bitmouseDecodeCidMid(reply.payload) : null;

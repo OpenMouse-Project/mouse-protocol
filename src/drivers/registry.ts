@@ -360,6 +360,7 @@ export function deviceBrand(client: SupportedClient): string {
   if (client instanceof EggOp1HidClient || client instanceof EggOtHidClient || isEggWeClient(client)) return "Endgame Gear";
   if (client instanceof LamzuHidClient) return client.deviceBrand();
   if (client instanceof AtkHidClient) return client.deviceBrand();
+  if (client instanceof AtkBitmouseHidClient) return client.deviceBrand();
   if (client instanceof DeluxHidClient) return client.deviceBrand();
   if (client instanceof VortexSeriesHidClient) return client.deviceBrand();
   if (client instanceof KmartHidClient) return client.deviceBrand();

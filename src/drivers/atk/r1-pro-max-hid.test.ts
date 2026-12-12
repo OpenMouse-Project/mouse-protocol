@@ -837,7 +837,7 @@ test("R1 Pro over the Compx 1K dongle decodes PAW3395 stages instead of borrowin
   assert.equal(status.dpi, 1200);
   assert.equal(status.pollingRateHz, 1000);
   assert.equal(status.connectionDetail, "2.4 GHz receiver");
-  assert.equal(status.atkCatalogFeatures, undefined, "no ATK-vendor catalog flags leak onto a Compx device");
+  assert.deepEqual(status.atkCatalogFeatures, { identifyByCidMid: true }, "only Compx catalog flags apply, no ATK-vendor flags leak");
   assert.equal(client.maxDpi(), 30000);
 });
 
