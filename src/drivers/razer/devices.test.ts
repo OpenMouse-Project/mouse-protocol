@@ -142,6 +142,20 @@ test("the DeathAdder V3 Pro receiver writes polling on the legacy command", () =
   }
 });
 
+test("every Basilisk V3 Pro receiver writes polling on the legacy command at up to 1000 Hz", () => {
+  for (const productId of [0x00ab, 0x00cd, 0x00d7]) {
+    const receiver = RAZER_PRODUCTS.get(productId);
+    assert.equal(receiver?.wireless, true, `0x${productId.toString(16)}`);
+    assert.equal(receiver?.highRatePolling, false, `0x${productId.toString(16)}`);
+    assert.deepEqual(receiver?.pollingRates, RATES_1K, `0x${productId.toString(16)}`);
+    for (const rate of receiver?.pollingRates ?? []) {
+      assert.doesNotThrow(() => razerSetLegacyPollingCommand(rate));
+    }
+  }
+  assert.equal(RAZER_PRODUCTS.get(0x00cd)?.maxDpi, RAZER_PRODUCTS.get(0x00cc)?.maxDpi);
+  assert.equal(RAZER_PRODUCTS.get(0x00d7)?.maxDpi, RAZER_PRODUCTS.get(0x00d6)?.maxDpi);
+});
+
 test("the wired DeathAdder V3 writes polling on the extended command", () => {
   // Reported on hardware: the legacy read `00/85` answered with status 0x05
   // (not supported) and the extended read `00/c0` answered 8000/4, so the mouse
