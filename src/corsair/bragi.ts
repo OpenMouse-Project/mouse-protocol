@@ -145,7 +145,7 @@ export const CORSAIR_BRAGI_LIFT_OFF_LEVELS = {
 export type CorsairBragiLiftOffName = keyof typeof CORSAIR_BRAGI_LIFT_OFF_LEVELS;
 
 export type CorsairBragiExtraProperty = "brightness" | "angleSnapping" | "dpiStage" | "liftOffDistance";
-export type CorsairBragiWritableProperty = "dpi" | "brightness" | "angleSnapping" | "liftOffDistance" | "dpiStage" | "lighting";
+export type CorsairBragiWritableProperty = "dpi" | "dpiStageValue" | "brightness" | "angleSnapping" | "liftOffDistance" | "dpiStage" | "lighting";
 
 export interface CorsairBragiProfileHeader {
   activeFlag: number;
@@ -212,6 +212,12 @@ export interface CorsairBragiProfileSettings {
 }
 
 export interface CorsairBragiMouse {
+  /** Profile header resource to read directly, for a mouse that refuses the 0x000f profile list. */
+  profileHeaderId?: number;
+  /** Hardware mode refuses SETs, so each write runs between `mode 2` and `mode 1`. */
+  writesNeedSoftwareMode?: boolean;
+  /** `verifiedWrites` were checked over the cable only; through a receiver the mouse is read-only. */
+  writesCableOnly?: boolean;
   name: string;
   dpiMin: number;
   dpiMax: number;
@@ -265,7 +271,27 @@ export interface CorsairBragiMouse {
  * status 1 (invalid value) and leave the old value in place.
  */
 export const CORSAIR_BRAGI_MICE: ReadonlyMap<number, CorsairBragiMouse> = new Map([
-  [0x1b4c, { name: "IRONCLAW RGB WIRELESS", dpiMin: 100, dpiMax: 18_000 }],
+  /**
+   * Checked on the cable, iCUE not running: brightness and the active DPI stage are refused
+   * (status 3) in hardware mode, accepted in software mode, and still read back after the
+   * return to hardware mode. Live DPI and angle snapping revert on that return, so they stay
+   * read-only. The profile list (0x000f) refuses to open (status 3); iCUE reads the profile
+   * header at 0x0007 directly, on handle 0 in software mode, and saves a DPI stage by writing
+   * the settings table and then the header with its revision raised, on handle 1. That save
+   * was replayed without iCUE and survived a replug. No write has been tried through a receiver.
+   */
+  [0x1b4c, {
+    name: "IRONCLAW RGB WIRELESS",
+    dpiMin: 100,
+    dpiMax: 18_000,
+    extraProperties: ["brightness", "dpiStage"],
+    verifiedWrites: ["brightness", "dpiStage", "dpiStageValue"],
+    onboardProfileFs: true,
+    profileHeaderId: 0x0007,
+    resourceAccess: { handle: 0, softwareMode: true },
+    writesNeedSoftwareMode: true,
+    writesCableOnly: true,
+  }],
   [0x1be3, {
     name: "SCIMITAR RGB ELITE",
     dpiMin: 100,
@@ -440,6 +466,33 @@ export const corsairBragiEncode = {
       packets.push(next);
     }
     return packets;
+  },
+  /** A copy of a `0xd43d` settings table with the given setting ids set to `value`. Throws if one is absent. */
+  profileSettingValues: (data: Uint8Array, ids: readonly number[], value: number): Uint8Array => {
+    const next = new Uint8Array(data);
+    const view = new DataView(next.buffer);
+    if (data.length < 4 || view.getUint16(0, true) !== CORSAIR_BRAGI_SETTINGS_MAGIC) {
+      throw new Error("Not a Corsair Bragi settings table.");
+    }
+    const count = view.getUint16(2, true);
+    for (const id of ids) {
+      let found = false;
+      for (let i = 0; i < count && 4 + (i + 1) * 6 <= data.length; i += 1) {
+        if (view.getUint16(4 + i * 6, true) !== id) continue;
+        view.setUint32(4 + i * 6 + 2, value, true);
+        found = true;
+      }
+      if (!found) throw new Error(`Corsair Bragi settings table has no setting 0x${id.toString(16)}.`);
+    }
+    return next;
+  },
+  /** A copy of a profile header with its revision (u16 at offset 2) raised by one, skipping 0. */
+  nextProfileRevision: (header: Uint8Array): Uint8Array => {
+    if (header.length < 4) throw new Error("Corsair Bragi profile header is too short.");
+    const next = new Uint8Array(header);
+    const view = new DataView(next.buffer);
+    view.setUint16(2, (view.getUint16(2, true) % 0xffff) + 1, true);
+    return next;
   },
   /** Close an open handle (`[0x08 | slot, 0x05, 0x01, handle]`). */
   closeHandle: (slot: number, handle: number, size = CORSAIR_BRAGI_PACKET_SIZE): Uint8Array =>
