@@ -9,6 +9,7 @@ import {
   CORSAIR_BRAGI_PACKET_SIZE,
   CORSAIR_BRAGI_PROFILE_INDICATOR_COLOR_SETTING,
   CORSAIR_BRAGI_PROPERTY,
+  CORSAIR_BRAGI_DEFAULT_PROFILE_LAYOUT,
   CORSAIR_BRAGI_RECEIVERS,
   CORSAIR_BRAGI_RESOURCE,
   CORSAIR_BRAGI_USAGE_PAGE,
@@ -69,10 +70,14 @@ interface StoredLightingLayer {
  *   replug), angle snapping (stored), and lighting brightness (stored) are
  *   writable and verified by read-back. Polling-rate writes re-enumerate the
  *   mouse on USB, so polling stays read-only until reconnect handling lands.
- * - On the IRONCLAW RGB WIRELESS (0x1b4c), writes have not been checked on
- *   hardware yet, so it stays strictly read-only.
+ * - On the wired IRONCLAW RGB WIRELESS (0x1b4c), hardware mode refuses SETs.
+ *   Brightness and the active DPI stage are written between `mode 2` and
+ *   `mode 1` and survive the return. Live DPI reverts on that return and stays
+ *   read-only, as does everything through a receiver. Its onboard DPI stage
+ *   values are editable by rewriting the profile's settings table.
  *
- * Status reads never change the operating mode. Hardware lighting updates on
+ * Status reads leave the SCIMITAR RGB ELITE's operating mode alone; the wired
+ * IRONCLAW toggles `2 → 1` once to read its profile. Hardware lighting updates on
  * the SCIMITAR RGB ELITE briefly toggle software → hardware mode (`2 → 1`)
  * inside a protected `try/finally` so firmware reloads the edited onboard
  * lighting layer and always returns to hardware mode.
@@ -98,6 +103,12 @@ export class CorsairBragiHidClient {
   private lastSettingsResourceId: number | null = null;
   /** Handle used for onboard resource reads and writes (per mouse; 1 unless the table says otherwise). */
   private resourceHandle = CORSAIR_BRAGI_GENERIC_HANDLE;
+  private profileHeaderId: number | undefined;
+  /**
+   * Writes one onboard DPI stage. Present only on a connection where that write is verified, because
+   * the app treats the method's existence as "the stage table is editable".
+   */
+  setDpiStageValue?: (stage: number, dpi: number) => Promise<number>;
   /**
    * When true, a resource read whose close is not acknowledged returns null instead of its bytes. Set for mice with a
    * `resourceAccess` entry (the SCIMITAR ELITE WIRELESS SE): an unclosed handle 0 makes the next open fail with status 3.
@@ -123,6 +134,9 @@ export class CorsairBragiHidClient {
 
   constructor(device: HIDDevice) {
     this.device = device;
+    if (CORSAIR_BRAGI_MICE.get(device.productId)?.verifiedWrites?.includes("dpiStageValue")) {
+      this.setDpiStageValue = (stage, dpi) => this.run(() => this.writeDpiStage(stage, dpi));
+    }
   }
 
   /**
@@ -140,7 +154,8 @@ export class CorsairBragiHidClient {
 
   getDpiOptions(): number[] {
     const mouse = this.lastMouse ?? CORSAIR_BRAGI_MICE.get(this.device.productId);
-    if (!mouse?.verifiedWrites?.includes("dpi")) return [];
+    const writes = this.writesFor(mouse);
+    if (!mouse || !(writes.includes("dpi") || (writes.includes("dpiStageValue") && this.lastStages.length > 0))) return [];
     const options: number[] = [];
     for (let dpi = mouse.dpiMin; dpi <= mouse.dpiMax; dpi += DPI_OPTION_STEP) options.push(dpi);
     return options;
@@ -188,6 +203,12 @@ export class CorsairBragiHidClient {
   async setDpi(dpi: number, dpiY: number = dpi): Promise<number> {
     return await this.run(async () => {
       await this.open();
+      const known = this.lastMouse ?? CORSAIR_BRAGI_MICE.get(this.device.productId);
+      if (known && this.lastStages.length > 0 && !this.writesFor(known).includes("dpi") && this.writesFor(known).includes("dpiStageValue")) {
+        if (dpiY !== dpi) throw new Error("This Corsair mouse does not support separate X and Y DPI yet.");
+        const hwSlot = await this.value(this.lastSlot, CORSAIR_BRAGI_PROPERTY.dpiStage);
+        return await this.writeDpiStage(this.lastStages.findIndex((entry) => entry.slot === hwSlot), dpi);
+      }
       const { slot, mouse } = this.requireWritable("dpi", "DPI");
       assertDpiInRange(dpi, mouse);
       assertDpiInRange(dpiY, mouse);
@@ -201,6 +222,68 @@ export class CorsairBragiHidClient {
       }
       return confirmedX;
     });
+  }
+
+  /**
+   * Stores `dpi` (both axes) in onboard stage `stage`, the way iCUE saves it: the settings table,
+   * then the profile header with its revision raised. Both are read back, and a failure puts the
+   * previous table and header back. Writes the mouse's permanent memory.
+   */
+  private async writeDpiStage(stage: number, dpi: number): Promise<number> {
+    await this.open();
+    const { slot, mouse } = this.requireWritable("dpiStageValue", "DPI stage values");
+    assertDpiInRange(dpi, mouse);
+    const entry = this.lastStages[stage];
+    const headerId = mouse.profileHeaderId;
+    const settingsId = this.lastSettingsResourceId;
+    if (!entry || headerId === undefined || settingsId === null) {
+      throw new Error(`This mouse's DPI stage ${stage + 1} has not been read, so it cannot be changed.`);
+    }
+    await this.ensureHardwareMode(slot);
+    this.resourceHandle = mouse.resourceAccess?.handle ?? CORSAIR_BRAGI_GENERIC_HANDLE;
+    // Whatever happens, the next status read must see what the mouse now holds.
+    this.onboardCache = null;
+    await this.withSoftwareMode(slot, async () => {
+      const header = await this.readResource(slot, headerId);
+      const table = await this.readResource(slot, settingsId);
+      if (!header || !table) throw new Error("Could not read the onboard profile, so nothing was written.");
+      const layout = mouse.profileLayout ?? CORSAIR_BRAGI_DEFAULT_PROFILE_LAYOUT;
+      const ids = [layout.stageXBase + entry.slot * layout.stageStride];
+      if (layout.stageYBase !== null) ids.push(layout.stageYBase + entry.slot * layout.stageStride);
+      const nextTable = corsairBragiEncode.profileSettingValues(table, ids, dpi);
+      const nextHeader = corsairBragiEncode.nextProfileRevision(header);
+      try {
+        await this.storeResource(slot, settingsId, nextTable);
+        await this.storeResource(slot, headerId, nextHeader);
+      } catch (error) {
+        await this.storeResource(slot, settingsId, table).catch(() => undefined);
+        await this.storeResource(slot, headerId, header).catch(() => undefined);
+        throw error;
+      }
+    });
+    this.lastStages = this.lastStages.map((item, index) => index === stage ? { ...item, x: dpi, y: dpi } : item);
+    return dpi;
+  }
+
+  /** Overwrites a same-sized resource on the generic handle (open, size check, write, close) and reads it back. */
+  private async storeResource(slot: number, resourceId: number, data: Uint8Array): Promise<void> {
+    const handle = CORSAIR_BRAGI_GENERIC_HANDLE;
+    await this.exchange(corsairBragiEncode.openHandle(slot, handle, resourceId, this.packetSize), resourceId, "answer");
+    try {
+      const probe = await this.exchange(corsairBragiEncode.probeHandle(slot, handle, this.packetSize), resourceId, "answer");
+      if (corsairBragiDecode.handleSize(probe) !== data.length) {
+        throw new Error("The onboard profile changed size, so it was not written.");
+      }
+      for (const packet of corsairBragiEncode.writeHandle(slot, handle, data, this.packetSize)) {
+        await this.exchange(packet, resourceId, "acknowledge");
+      }
+    } finally {
+      await this.closeResource(slot, handle, resourceId);
+    }
+    const stored = await this.readResource(slot, resourceId);
+    if (!stored || stored.length !== data.length || stored.some((byte, index) => byte !== data[index])) {
+      throw new Error("The mouse did not keep the onboard profile change.");
+    }
   }
 
   /** Writes angle snapping (stored on the mouse) and confirms with a GET read-back. */
@@ -250,7 +333,8 @@ export class CorsairBragiHidClient {
         throw new Error(`This mouse does not have a DPI stage ${stage + 1}.`);
       }
       await this.ensureHardwareMode(slot);
-      await this.set(corsairBragiEncode.setDpiStage(slot, hwSlot, this.packetSize), CORSAIR_BRAGI_PROPERTY.dpiStage);
+      await this.sendWrite(slot, mouse, () =>
+        this.set(corsairBragiEncode.setDpiStage(slot, hwSlot, this.packetSize), CORSAIR_BRAGI_PROPERTY.dpiStage));
       const confirmedSlot = corsairBragiDecode.reply(await this.get(slot, CORSAIR_BRAGI_PROPERTY.dpiStage)).value;
       if (confirmedSlot !== hwSlot) {
         throw new Error(`The mouse stayed on DPI stage ${confirmedSlot + 1} instead of ${hwSlot + 1}.`);
@@ -291,7 +375,7 @@ export class CorsairBragiHidClient {
         }
         await this.ensureHardwareMode(slot);
         const target = resolveBrightnessTarget(next, this.lastBrightness, this.lastNonZeroBrightness);
-        await this.writeBrightness(slot, target);
+        await this.writeBrightness(slot, mouse, target);
         return;
       }
 
@@ -306,12 +390,12 @@ export class CorsairBragiHidClient {
 
       const explicitBrightnessChange = next.brightness != null && next.brightness !== this.lastBrightness;
       if (explicitBrightnessChange) {
-        await this.writeBrightness(slot, next.brightness!);
+        await this.writeBrightness(slot, mouse, next.brightness!);
       } else if (!isSingleZone && next.mode === "Off") {
-        await this.writeBrightness(slot, 0);
+        await this.writeBrightness(slot, mouse, 0);
         return;
       } else if (next.mode && next.mode !== "Off" && this.lastBrightness === 0) {
-        await this.writeBrightness(slot, this.lastNonZeroBrightness);
+        await this.writeBrightness(slot, mouse, this.lastNonZeroBrightness);
       }
 
       // Dedicated path for the 12-button Side keypad (LED 3): on SCIMITAR RGB
@@ -480,11 +564,12 @@ export class CorsairBragiHidClient {
     await this.writeResource(slot, this.lastSettingsResourceId, backup).catch(() => undefined);
   }
 
-  private async writeBrightness(slot: number, target: number): Promise<void> {
+  private async writeBrightness(slot: number, mouse: CorsairBragiMouse, target: number): Promise<void> {
     if (!Number.isInteger(target) || target < 0 || target > 100) {
       throw new Error(`Corsair lighting brightness must be an integer from 0 to 100 %, got ${target}.`);
     }
-    await this.set(corsairBragiEncode.setBrightness(slot, target, this.packetSize), CORSAIR_BRAGI_PROPERTY.brightness);
+    await this.sendWrite(slot, mouse, () =>
+      this.set(corsairBragiEncode.setBrightness(slot, target, this.packetSize), CORSAIR_BRAGI_PROPERTY.brightness));
     const raw = corsairBragiDecode.reply(await this.get(slot, CORSAIR_BRAGI_PROPERTY.brightness)).value;
     const confirmed = corsairBragiDecode.brightnessPercent(raw);
     if (confirmed !== target) {
@@ -584,7 +669,8 @@ export class CorsairBragiHidClient {
     const brightnessPercent = brightness === null ? null : corsairBragiDecode.brightnessPercent(brightness);
     const angleSnapping = angle === null ? null : corsairBragiDecode.angleSnapping(angle);
     const liftOffDistance = liftRaw === null ? null : corsairBragiDecode.liftOffDistance(liftRaw);
-    const onboard = mouse?.onboardProfileFs ? await this.readOnboardProfileFor(slot, mouse, mode) : null;
+    const cableOnly = mouse?.writesCableOnly === true && receiver !== undefined;
+    const onboard = mouse?.onboardProfileFs && !cableOnly ? await this.readOnboardProfileFor(slot, mouse, mode) : null;
 
     this.lastSlot = slot;
     this.lastMouse = mouse ?? null;
@@ -628,7 +714,7 @@ export class CorsairBragiHidClient {
 
     const software = mode === CORSAIR_BRAGI_MODE.software;
     const restoring = software && this.softwareModeOwed.has(slot);
-    const verifiedWrites = mouse?.verifiedWrites ?? [];
+    const verifiedWrites = this.writesFor(mouse);
     const writable = verifiedWrites.length > 0 && dpiX !== null && !software;
     const activeDpiStage = stage !== null && onboard && onboard.stages.length > 0
       ? onboard.stages.findIndex((entry) => entry.slot === stage)
@@ -731,7 +817,9 @@ export class CorsairBragiHidClient {
             : {}),
           pollingNote: "Changing the polling rate makes the mouse re-enumerate; use iCUE for that until reconnect handling lands.",
           defaultDisplayName: `Corsair ${name}`,
-          statusNote: "Lift-off distance, angle snapping and lighting brightness are stored on the mouse. Live DPI changes are lost when the mouse is unplugged.",
+          statusNote: mouse!.writesNeedSoftwareMode
+            ? "Lighting brightness and onboard DPI stages can be changed here. Polling rate is read-only for now."
+            : "Lift-off distance, angle snapping and lighting brightness are stored on the mouse. Live DPI changes are lost when the mouse is unplugged.",
         }
         : {
           family: "corsair-bragi",
@@ -742,6 +830,8 @@ export class CorsairBragiHidClient {
             ? "Identified the mouse, but it did not answer the DPI read. Close iCUE, reconnect the mouse, and add it again."
             : software
               ? "Read-only while iCUE has the mouse in software mode. Close iCUE to change settings here."
+              : mouse?.writesCableOnly && receiver
+                ? "Read-only through the receiver. Connect the mouse with its cable to change settings."
               : extras.length > 0
                 ? "Read-only for now: DPI, polling rate, brightness and angle snapping are read from the mouse but cannot be changed here yet."
                 : "Read-only for now: DPI, polling rate and battery are read from the mouse but cannot be changed here yet.",
@@ -766,11 +856,14 @@ export class CorsairBragiHidClient {
     this.resourceHandle = access?.handle ?? CORSAIR_BRAGI_GENERIC_HANDLE;
     this.strictResourceClose = access !== undefined;
     this.profileLayout = mouse.profileLayout;
+    this.profileHeaderId = mouse.profileHeaderId;
     this.readLighting = (mouse.lightingZones?.length ?? 0) > 0;
     if (!access?.softwareMode) return await this.readOnboardProfile(slot);
     if (mode !== CORSAIR_BRAGI_MODE.hardware) return null;
     const cached = this.onboardCache?.slot === slot ? this.onboardCache : null;
-    if (cached && Date.now() - cached.at < (cached.ok ? ONBOARD_CACHE_MS : ONBOARD_RETRY_MS)) return cached.value;
+    // The wired IRONCLAW is read once per connection, so a poll does not keep switching its mode.
+    const keepFor = !cached?.ok ? ONBOARD_RETRY_MS : mouse.writesNeedSoftwareMode ? Infinity : ONBOARD_CACHE_MS;
+    if (cached && Date.now() - cached.at < keepFor) return cached.value;
     let read: OnboardProfile | null = null;
     try {
       read = await this.withSoftwareMode(slot, () => this.readOnboardProfile(slot));
@@ -833,9 +926,14 @@ export class CorsairBragiHidClient {
    * `0xd43d` settings + `0x6c69` lighting list). Returns null if unavailable.
    */
   private async readOnboardProfile(slot: number): Promise<OnboardProfile | null> {
-    const listData = await this.readResource(slot, CORSAIR_BRAGI_RESOURCE.profileList);
-    if (!listData) return null;
-    const profileIds = corsairBragiDecode.profileList(listData);
+    let profileIds: number[];
+    if (this.profileHeaderId !== undefined) {
+      profileIds = [this.profileHeaderId];
+    } else {
+      const listData = await this.readResource(slot, CORSAIR_BRAGI_RESOURCE.profileList);
+      if (!listData) return null;
+      profileIds = corsairBragiDecode.profileList(listData);
+    }
     if (profileIds.length === 0) return null;
 
     let activeHeader = null;
@@ -972,13 +1070,25 @@ export class CorsairBragiHidClient {
 
   private requireWritable(capability: CorsairBragiWritableProperty, label: string): { slot: number; mouse: CorsairBragiMouse } {
     const mouse = this.lastMouse ?? CORSAIR_BRAGI_MICE.get(this.device.productId) ?? null;
-    if (!mouse?.verifiedWrites?.includes(capability)) {
+    if (!mouse || !this.writesFor(mouse).includes(capability)) {
       throw new Error(`This Corsair mouse does not support changing ${label} yet.`);
     }
     if (this.lastMode === CORSAIR_BRAGI_MODE.software) {
       throw new Error(this.softwareModeMessage(this.lastSlot));
     }
     return { slot: this.lastSlot, mouse };
+  }
+
+  /** The mouse's `verifiedWrites` on this connection. */
+  private writesFor(mouse: CorsairBragiMouse | null | undefined): readonly CorsairBragiWritableProperty[] {
+    if (mouse?.writesCableOnly && CORSAIR_BRAGI_RECEIVERS.has(this.device.productId)) return [];
+    return mouse?.verifiedWrites ?? [];
+  }
+
+  /** Sends SETs the way this mouse accepts them. Callers read back afterwards, in hardware mode. */
+  private async sendWrite(slot: number, mouse: CorsairBragiMouse, write: () => Promise<void>): Promise<void> {
+    if (mouse.writesNeedSoftwareMode) await this.withSoftwareMode(slot, write);
+    else await write();
   }
 
   /** Confirms the mouse is currently in hardware mode before sending a write. */

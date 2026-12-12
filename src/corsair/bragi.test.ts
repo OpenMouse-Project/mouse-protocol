@@ -95,3 +95,19 @@ test("maps polling, battery and slot values", () => {
   assert.deepEqual(decode.slots(0b1000_0101), [2, 7]);
   assert.deepEqual(decode.slots(0), []);
 });
+
+test("rebuilds the onboard DPI save iCUE sent to the wired IRONCLAW", () => {
+  const text = readFileSync(new URL("../../captures/corsair-ironclaw-rgb-wireless/wired-dpi-save.hex", import.meta.url), "utf8");
+  const sent = text.split("\n").map((line) => line.trim().split(/\s+/)).filter(([, dir]) => dir === ">").map(([, , ...hex]) => {
+    const bytes = new Uint8Array(64);
+    bytes.set(hex.map((byte) => Number.parseInt(byte, 16)));
+    return bytes;
+  });
+  const writes = sent.filter((bytes) => bytes[1] === 0x06 || bytes[1] === 0x07);
+  const table = new Uint8Array([...writes[0]!.subarray(7), ...writes[1]!.subarray(3)]).slice(0, 100);
+  const header = writes[2]!.slice(7, 63);
+  assert.deepEqual([...encode.writeHandle(0, 1, table), ...encode.writeHandle(0, 1, header)], writes);
+  assert.deepEqual(decode.profileSettings(table)?.stages.map((stage) => stage.x), [1234, 1500, 3000]);
+  assert.deepEqual(encode.profileSettingValues(table, [0x23, 0x24], 1234), table);
+  assert.equal(decode.profileHeader(header)?.settingsId, 0x6d6b);
+});

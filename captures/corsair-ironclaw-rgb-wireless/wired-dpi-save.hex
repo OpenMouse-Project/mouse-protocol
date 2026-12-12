@@ -1,0 +1,23 @@
+# Wired Corsair IRONCLAW RGB WIRELESS (USB 0x1b1c:0x1b4c), firmware 5.1.135.
+# iCUE on Windows saving DPI stage 1 = 1234 to device memory; USBPcap, 2026-12-12. Software mode, write handle 1:
+# settings table 0x6d6b, then profile header 0x0007 with its revision raised from 0x69 to 0x6a.
+# Format: <seconds> <dir> <hex>, > host to device, < device to host, trailing zeros dropped. Replies are cut after
+# the status byte (probe: after the size) because the rest repeats bytes of earlier replies.
+0.000 > 08 0d 01 6b 6d
+0.002 < 00 0d
+0.002 > 08 09 01
+0.004 < 00 09 00 00 0e
+0.004 > 08 06 01 64 00 00 00 3d d4 10 00 07 00 00 00 00 00 08 00 00 00 00 00 49 00 00 00 ff 00 23 00 d2 04 00 00 24 00 d2 04 00 00 2f 00 ff ff ff 00 25 00 dc 05 00 00 26 00 dc 05 00 00 30 00 ff ff ff
+0.172 < 00 06
+0.172 > 08 07 01 00 27 00 b8 0b 00 00 28 00 b8 0b 00 00 31 00 ff ff ff 00 2d 00 90 01 00 00 2e 00 90 01 00 00 34 00 00 ff ff 00 1f 00 07 00 00 80
+0.174 < 00 07
+0.174 > 08 05 01 01
+0.176 < 00 05
+0.176 > 08 0d 01 07
+0.178 < 00 0d
+0.178 > 08 09 01
+0.180 < 00 09 00 08 0e 38
+0.180 > 08 06 01 38 00 00 00 1e f1 6a 00 00 00 67 6d 6b 6d 61 6d 6a 6d 68 6d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0f 00 44 65 66 61 75 6c 74 20 50 72 6f 66 69 6c 65
+0.357 < 00 06
+0.357 > 08 05 01 01
+0.359 < 00 05
