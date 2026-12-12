@@ -42,6 +42,8 @@ interface OnboardProfile {
 const ONBOARD_CACHE_MS = 60_000;
 /** How long a failed profile read is remembered, so an unreadable profile does not toggle software mode on every poll. */
 const ONBOARD_RETRY_MS = 5_000;
+/** Profile reads tried per connection on a mouse whose writes, and reads, switch its mode. */
+const ONBOARD_MODE_SWITCH_ATTEMPTS = 2;
 /** Close attempts per resource read: one try and one retry. */
 const RESOURCE_CLOSE_ATTEMPTS = 2;
 const HARDWARE_RELOAD_DELAY_MS = 30;
@@ -116,7 +118,7 @@ export class CorsairBragiHidClient {
   private strictResourceClose = false;
   private profileLayout: CorsairBragiProfileLayout | undefined;
   /** Onboard profile cache for mice that need software mode to read it (avoids a 2 -> 1 mode toggle on every poll). */
-  private onboardCache: { at: number; slot: number; value: OnboardProfile | null; ok: boolean } | null = null;
+  private onboardCache: { at: number; slot: number; value: OnboardProfile | null; ok: boolean; failures: number } | null = null;
   /**
    * Slots this client sent `SET mode 2` to and has not seen back in hardware mode. A failed `SET mode 1`
    * leaves the mouse in software mode, which is not iCUE's doing: the next status read or write retries it.
@@ -255,13 +257,15 @@ export class CorsairBragiHidClient {
       if (layout.stageYBase !== null) ids.push(layout.stageYBase + entry.slot * layout.stageStride);
       const nextTable = corsairBragiEncode.profileSettingValues(table, ids, dpi);
       const nextHeader = corsairBragiEncode.nextProfileRevision(header);
+      const written: [number, Uint8Array][] = [];
       try {
-        await this.storeResource(slot, settingsId, nextTable);
-        await this.storeResource(slot, headerId, nextHeader);
+        await this.storeResource(slot, settingsId, nextTable, () => written.push([settingsId, table]));
+        await this.storeResource(slot, headerId, nextHeader, () => written.push([headerId, header]));
       } catch (error) {
-        await this.storeResource(slot, settingsId, table).catch(() => undefined);
-        await this.storeResource(slot, headerId, header).catch(() => undefined);
-        throw error;
+        let restored = true;
+        for (const [id, previous] of written) await this.storeResource(slot, id, previous).catch(() => { restored = false; });
+        if (restored) throw error;
+        throw new Error("The DPI save failed and the previous profile could not be put back, so the mouse may hold a half-saved profile. Check its DPI stages.", { cause: error });
       }
     });
     this.assertReturnedToHardwareMode(slot);
@@ -280,9 +284,10 @@ export class CorsairBragiHidClient {
   /**
    * Overwrites a same-sized resource on the generic handle (open, size check, write, close) and reads it back.
    * iCUE deletes the settings table (command 0x0b) before writing it; overwriting in place was verified on the
-   * wired IRONCLAW and never leaves the mouse without a table.
+   * wired IRONCLAW and never leaves the mouse without a table. `onWrite` runs just before the first write
+   * packet, so a caller knows whether the resource may have changed.
    */
-  private async storeResource(slot: number, resourceId: number, data: Uint8Array): Promise<void> {
+  private async storeResource(slot: number, resourceId: number, data: Uint8Array, onWrite?: () => void): Promise<void> {
     const handle = CORSAIR_BRAGI_GENERIC_HANDLE;
     await this.exchange(corsairBragiEncode.openHandle(slot, handle, resourceId, this.packetSize), resourceId, "answer");
     try {
@@ -290,6 +295,7 @@ export class CorsairBragiHidClient {
       if (corsairBragiDecode.handleSize(probe) !== data.length) {
         throw new Error("The onboard profile changed size, so it was not written.");
       }
+      onWrite?.();
       for (const packet of corsairBragiEncode.writeHandle(slot, handle, data, this.packetSize)) {
         await this.exchange(packet, resourceId, "acknowledge");
       }
@@ -879,17 +885,19 @@ export class CorsairBragiHidClient {
     if (mode !== CORSAIR_BRAGI_MODE.hardware) return null;
     const cached = this.onboardCache?.slot === slot ? this.onboardCache : null;
     // The wired IRONCLAW is read once per connection, so a poll does not keep switching its mode.
-    const keepFor = !cached?.ok ? ONBOARD_RETRY_MS : mouse.writesNeedSoftwareMode ? Infinity : ONBOARD_CACHE_MS;
-    if (cached && Date.now() - cached.at < keepFor) return cached.value;
+    // A read that fails is retried once, then left alone until reconnect.
+    if (cached && mouse.writesNeedSoftwareMode && (cached.ok || cached.failures >= ONBOARD_MODE_SWITCH_ATTEMPTS)) return cached.value;
+    if (cached && Date.now() - cached.at < (cached.ok ? ONBOARD_CACHE_MS : ONBOARD_RETRY_MS)) return cached.value;
     let read: OnboardProfile | null = null;
     try {
       read = await this.withSoftwareMode(slot, () => this.readOnboardProfile(slot));
     } catch {
-      // A failed read is retried after ONBOARD_RETRY_MS; the status itself still comes back.
+      // A failed read may be retried after ONBOARD_RETRY_MS; the status itself still comes back.
     }
     // A failed read keeps the last good profile, if there is one, instead of hiding the DPI.
     const value = read ?? cached?.value ?? null;
-    this.onboardCache = { at: Date.now(), slot, value, ok: read !== null };
+    const failures = read !== null ? 0 : (cached?.failures ?? 0) + 1;
+    this.onboardCache = { at: Date.now(), slot, value, ok: read !== null, failures };
     return value;
   }
 

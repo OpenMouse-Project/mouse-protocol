@@ -59,6 +59,8 @@ interface FakeOptions {
   dropSoftwareModeAck?: boolean;
   /** Refuse every SET but the mode itself with status 3 while in hardware mode, as the wired IRONCLAW does. */
   hardwareModeRefusesSets?: boolean;
+  /** Answers a resource's first write packet with status 5; `attempt` counts that resource's writes from 1. */
+  refuseWrite?: (resourceId: number, attempt: number) => boolean;
   /** Leave the live DPI alone on the return to hardware mode. */
   keepsLiveDpi?: boolean;
 }
@@ -76,6 +78,7 @@ function fakeDevice(options: FakeOptions = {}) {
   for (const [k, v] of Object.entries(options.resources ?? {})) resources[Number(k)] = new Uint8Array(v);
   const openHandles = new Map<number, { resId: number; data: Uint8Array; offset: number; writeBuf?: Uint8Array; writeTotal?: number; writeOff?: number }>();
   const listeners = new Set<(event: HIDInputReportEvent) => void>();
+  const writeAttempts: Record<number, number> = {};
   const device = {
     vendorId: 0x1b1c,
     productId,
@@ -115,7 +118,8 @@ function fakeDevice(options: FakeOptions = {}) {
         }
       } else if (command === 0x06) {
         const entry = openHandles.get(request[2]!);
-        if (entry) {
+        const attempt = entry ? (writeAttempts[entry.resId] = (writeAttempts[entry.resId] ?? 0) + 1) : 0;
+        if (entry && !options.refuseWrite?.(entry.resId, attempt)) {
           const total = (request[3]! | (request[4]! << 8) | (request[5]! << 16) | (request[6]! << 24)) >>> 0;
           const buf = new Uint8Array(total);
           const chunk = request.subarray(7, Math.min(reportSize, 7 + total));
@@ -200,7 +204,7 @@ test("claims the 0xFF42 command interface of the IRONCLAW and its receivers only
   assert.equal(CorsairBragiHidClient.isSupported(fakeDevice({ collections: [collection(0xffc2, true)] }).device), false);
 });
 
-test("reads the wired mouse on slot 0 and never writes", async () => {
+test("reads the wired mouse on slot 0 and writes only the mode toggle", async () => {
   const { device, sent } = fakeDevice();
   const status = await new CorsairBragiHidClient(device).readStatus();
   assert.deepEqual(sent.filter((request) => request[1] === 0x01).map(hex), ["08 01 03 00", "08 01 03 00"], "only the mode toggle");
@@ -864,6 +868,49 @@ test("closing the IRONCLAW client drops the cached profile", async () => {
   resources[0x6d6b] = corsairBragiEncode.profileSettingValues(IRONCLAW_TABLE, [0x23, 0x24], 1234);
   await client.close();
   assert.deepEqual((await client.readStatus()).dpiStages, [1234, 1500, 3000]);
+});
+
+test("an IRONCLAW profile that cannot be read stops switching the mouse's mode after one retry", async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  const { device, sent } = fakeDevice({ resources: { 0x6d6b: IRONCLAW_TABLE } });
+  const client = new CorsairBragiHidClient(device);
+  for (let poll = 0; poll < 6; poll += 1) {
+    await client.readStatus();
+    now += 60_000;
+  }
+  const softwareModeSets = () => sent.filter((request) => request[1] === 0x01 && request[2] === 0x03 && request[4] === 2).length;
+  assert.equal(softwareModeSets(), 2);
+  await client.close();
+  await client.readStatus();
+  assert.equal(softwareModeSets(), 3, "a reconnect tries again");
+});
+
+test("a failed IRONCLAW stage save puts back only what it wrote", async () => {
+  for (const [failing, writes] of [[0x6d6b, [0x6d6b, 0x6d6b]], [0x0007, [0x6d6b, 0x0007, 0x6d6b, 0x0007]]] as const) {
+    const attempted: number[] = [];
+    const { device, resources } = fakeDevice({
+      ...profile(),
+      refuseWrite: (id, attempt) => { attempted.push(id); return id === failing && attempt === 1; },
+    });
+    const client = new CorsairBragiHidClient(device);
+    await client.readStatus();
+    await assert.rejects(client.setDpiStageValue!(0, 1200), (error: Error) => !/half-saved/.test(error.message));
+    assert.deepEqual(attempted, writes);
+    assert.deepEqual(resources[0x6d6b], IRONCLAW_TABLE);
+    assert.deepEqual(resources[0x0007], IRONCLAW_HEADER);
+  }
+});
+
+test("an IRONCLAW stage save says when the previous profile could not be put back", async () => {
+  const { device, state } = fakeDevice({
+    ...profile(),
+    refuseWrite: (id, attempt) => id === 0x0007 || attempt > 1,
+  });
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  await assert.rejects(client.setDpiStageValue!(0, 1200), /half-saved profile/);
+  assert.equal(state[0x03], 1);
 });
 
 test("stage values are not editable through a receiver or on the SCIMITAR", async () => {

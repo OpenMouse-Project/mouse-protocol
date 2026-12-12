@@ -108,6 +108,12 @@ test("rebuilds the onboard DPI save iCUE sent to the wired IRONCLAW", () => {
   const header = writes[2]!.slice(7, 63);
   assert.deepEqual([...encode.writeHandle(0, 1, table), ...encode.writeHandle(0, 1, header)], writes);
   assert.deepEqual(decode.profileSettings(table)?.stages.map((stage) => stage.x), [1234, 1500, 3000]);
-  assert.deepEqual(encode.profileSettingValues(table, [0x23, 0x24], 1234), table);
+  // Editing the table and header as they were before this save gives the bytes iCUE wrote.
+  const before = encode.profileSettingValues(table, [0x23, 0x24], 800);
+  assert.notDeepEqual(before, table);
+  assert.deepEqual(encode.profileSettingValues(before, [0x23, 0x24], 1234), table);
+  const headerBefore = header.slice();
+  headerBefore[2] = 0x69;
+  assert.deepEqual(encode.nextProfileRevision(headerBefore), header);
   assert.equal(decode.profileHeader(header)?.settingsId, 0x6d6b);
 });
