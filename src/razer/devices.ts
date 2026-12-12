@@ -656,7 +656,7 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   [0x00e7, { model: "Naga V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: 50_000 }],
   [0x00e8, { model: "Naga V3 Pro", ...MODERN_RECEIVER, maxDpi: 50_000 }],
   [0x00aa, { model: "Basilisk V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO }],
-  [0x00ab, { model: "Basilisk V3 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO }],
+  [0x00ab, { model: "Basilisk V3 Pro", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO }],
   [0x00af, { model: "Cobra Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO }],
   [0x00b0, { model: "Cobra Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO }],
   // Verified on firmware 1.1 with the stock HyperSpeed receiver: the extended
@@ -709,13 +709,13 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   [0x00c7, { model: "Pro Click V2 Vertical Edition (Wired)", ...MODERN_WIRED }],
   [0x00c8, { model: "Pro Click V2 Vertical Edition", ...LEGACY_RECEIVER }],
   [0x00cc, { model: "Basilisk V3 Pro 35K (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO_35K }],
-  [0x00cd, { model: "Basilisk V3 Pro 35K", ...HYPERPOLLING_RECEIVER }],
+  [0x00cd, { model: "Basilisk V3 Pro 35K", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO_35K }],
   [0x00d0, { model: "Pro Click V2 (Wired)", ...MODERN_WIRED }],
   [0x00d1, { model: "Pro Click V2", ...LEGACY_RECEIVER }],
   [0x00d3, { model: "Basilisk Mobile (Wired)", ...MODERN_WIRED, maxDpi: 18_000 }],
   [0x00d4, { model: "Basilisk Mobile", ...LEGACY_RECEIVER, maxDpi: 18_000 }],
   [0x00d6, { model: "Basilisk V3 Pro 35K Phantom Green (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO_35K }],
-  [0x00d7, { model: "Basilisk V3 Pro 35K Phantom Green", ...HYPERPOLLING_RECEIVER }],
+  [0x00d7, { model: "Basilisk V3 Pro 35K Phantom Green", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO_35K }],
 ];
 
 /**
