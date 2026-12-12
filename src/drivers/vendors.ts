@@ -19,9 +19,12 @@ import {
   HECATE_G3M_PRO_WIRED_ID,
   HECATE_VENDOR_ID
 } from "@openmouse/protocol/hecate";
-import { ATK_COMPX_PRODUCT_IDS } from "./atk/products.ts";
+import { ATK_COMPX_PRODUCT_IDS, ATK_VENDOR_PAGE_PRODUCT_IDS } from "./atk/products.ts";
 import { MICROSOFT_PRODUCT_CLASSIC, MICROSOFT_PRODUCT_PRO, MICROSOFT_VENDOR_ID, MICROSOFT_CLASSIC_USAGE_PAGE, MICROSOFT_CLASSIC_USAGE, MICROSOFT_PRO_USAGE_PAGE, MICROSOFT_PRO_USAGE } from "../microsoft/index.ts";
-import { FINALMOUSE_SLX_DONGLE_PRODUCT_IDS } from "../finalmouse/index.ts";
+import {
+  FINALMOUSE_SLX_DONGLE_PRODUCT_IDS,
+  FINALMOUSE_SLX_MOUSE_PRODUCT_IDS,
+} from "../finalmouse/index.ts";
 import { INCOTT_PRODUCT_IDS, INCOTT_USAGE_PAGE, INCOTT_VENDOR_ID } from "../incott/index.ts";
 import {
   ROCCAT_CONFIG_USAGE,
@@ -32,6 +35,7 @@ import {
   ROCCAT_KONE_XP_USAGE,
   ROCCAT_KONE_XP_USAGE_PAGE,
   ROCCAT_VENDOR_ID,
+  ROCCAT_WIRED_CONFIG_USAGE_PAGE,
 } from "../roccat/index.ts";
 import { GLORIOUS_CORE2_PRODUCTS, GLORIOUS_CORE2_USAGE_PAGE, GLORIOUS_CORE2_VENDOR_ID } from "../glorious-core2/index.ts";
 import { SC380_PRO_RECEIVER_ID, SC380_PRO_USAGE, SC380_PRO_USAGE_PAGE, SC380_PRO_VENDOR_ID } from "../aula/index.ts";
@@ -1072,12 +1076,12 @@ export const HYPERX_HID_FILTERS: HIDDeviceFilter[] = [
   ...HYPERX_HP_HID_FILTERS,
 ];
 
-// The Kone Pro family exposes one 0xFF00:0x0001 vendor interface across the
-// whole composite (interface 2 of the dongle, interface 1 wired). There is no
-// feature report on it, so the filter cannot pin a report id.
+// The Kone Pro Air's vendor collection: usage page 0xFF00 on interface 2 of the
+// dongle, 0xFF13 on interface 1 over the cable. There is no feature report on
+// it, so the filter cannot pin a report id.
 export const ROCCAT_HID_FILTERS: HIDDeviceFilter[] = [
   { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRELESS_PID, usagePage: ROCCAT_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
-  { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRED_PID, usagePage: ROCCAT_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
+  { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRED_PID, usagePage: ROCCAT_WIRED_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
   // Kone XP: feature reports on its own 0xFF01:0x0001 configuration interface.
   { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_XP_PID, usagePage: ROCCAT_KONE_XP_USAGE_PAGE, usage: ROCCAT_KONE_XP_USAGE },
 ];
@@ -1196,9 +1200,9 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...CORSAIR_HID_FILTERS,
   ...CORSAIR_BRAGI_HID_FILTERS,
   { vendorId: VENDOR_ID.finalmouse, productId: 0x0100, usagePage: 0xff00, usage: 0x0001 },
-  // Starlight X dongles share 0xff00 but the exact usage is not pinned down, so
-  // the picker matches on the page alone (the driver accepts either).
-  ...FINALMOUSE_SLX_DONGLE_PRODUCT_IDS.map((productId) => ({
+  // Starlight X dongles and direct-USB mice share 0xff00; the exact usage is
+  // not pinned down, so the picker matches on the page alone.
+  ...[...FINALMOUSE_SLX_DONGLE_PRODUCT_IDS, ...FINALMOUSE_SLX_MOUSE_PRODUCT_IDS].map((productId) => ({
     vendorId: VENDOR_ID.finalmouse,
     productId,
     usagePage: 0xff00,
@@ -1265,6 +1269,10 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   // verified transport. Re-evaluate with a per-interface collection dump if an
   // ATK mouse ever fails to appear in the picker.
   { vendorId: VENDOR_ID.atk, usagePage: 0xff02, usage: 2 },
+  ...ATK_VENDOR_PAGE_PRODUCT_IDS.flatMap((productId) => [
+    { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff04, usage: 2 },
+    { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff05, usage: 1 },
+  ]),
   ...BITMOUSE_PRODUCT_IDS.map((productId) => (
     { vendorId: VENDOR_ID.atk, productId, usagePage: BITMOUSE_USAGE_PAGE, usage: BITMOUSE_USAGE })),
   ...ATK_COMPX_PRODUCT_IDS.map((productId) => (

@@ -169,3 +169,11 @@ usage page `0xFF01`. DPI stages, polling rate and button remaps on the active
 onboard profile were written, read back and checked on hardware (firmware
 1.09). Profile switching, lighting and macros are not built. See
 [docs/roccat-kone-xp-testing.md](docs/roccat-kone-xp-testing.md).
+
+ROCCAT Kone Pro Air (`1e7d:2c8e` dongle, `1e7d:2c92` cable) is configured
+through 64-byte output reports on its vendor interface. DPI stages, polling
+rate, lift-off distance, angle snapping, debounce, the saved lighting of both
+zones and the active onboard profile are read and written; every write is read
+back, and a block that reads back different is written back as it was.
+Buttons and macros are not built. See
+[docs/roccat-kone-pro-air-testing.md](docs/roccat-kone-pro-air-testing.md).

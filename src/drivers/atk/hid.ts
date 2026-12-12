@@ -58,7 +58,7 @@ import {
   type AtkButtonAssignment,
   type AtkButtonAction,
 } from "@openmouse/protocol/atk";
-import { type AtkProduct, ATK_COMPX_PRODUCT_IDS, ATK_COMPX_PRODUCTS, ATK_PRODUCTS, atkCatalogDevice, atkCatalogSensorForCidMid, atkCatalogSensorToSensor, atkProductFor } from "./products.ts";
+import { type AtkProduct, ATK_COMPX_PRODUCT_IDS, ATK_COMPX_PRODUCTS, ATK_VENDOR_PAGE_PRODUCT_IDS, ATK_PRODUCTS, atkCatalogDevice, atkCatalogSensorForCidMid, atkCatalogSensorToSensor, atkProductFor } from "./products.ts";
 import type { AtkDeviceDescriptor, AtkDeviceFeatures } from "./device-catalog.generated.ts";
 import type { AtkSensor } from "@openmouse/protocol/atk";
 
@@ -200,6 +200,9 @@ export class AtkHidClient {
   static isSupported(device: HIDDevice): boolean {
     const search = (collection: HIDCollectionInfo): boolean =>
       (collection.usagePage === 0xff02 && collection.usage === 0x0002)
+      || (device.vendorId === VENDOR_ID.atk && ATK_VENDOR_PAGE_PRODUCT_IDS.includes(device.productId)
+        && ((collection.usagePage === 0xff04 && collection.usage === 0x0002)
+          || (collection.usagePage === 0xff05 && collection.usage === 0x0001)))
       || collection.children.some(search);
     if (!device.collections.some(search)) return false;
     if (device.vendorId === VENDOR_ID.atk) return true;

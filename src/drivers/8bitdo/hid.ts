@@ -88,6 +88,8 @@ export class EightBitDoHidClient {
     const name = EIGHTBITDO_PRODUCT_NAMES.get(this.device.productId) ?? "8BitDo mouse";
     const link = await this.request(eightBitDoEncodeReceiverRead(EIGHTBITDO_RECEIVER_QUERY.link));
     const linked = link !== null && eightBitDoParseLink(link);
+    // The receiver answered but has no mouse: asleep, off, or on Bluetooth.
+    const receiverOnly = link !== null && !linked;
     // The receiver answers this itself, so it is read even while the mouse sleeps.
     const receiverVersion = await this.request(eightBitDoEncodeReceiverRead(EIGHTBITDO_RECEIVER_QUERY.version));
     const receiverFirmware = receiverVersion ? eightBitDoParseFirmwareVersion(receiverVersion) : null;
@@ -99,6 +101,7 @@ export class EightBitDoHidClient {
         family: "8bitdo",
         settingsReady: linked,
         valuesVerified: false,
+        ...(receiverOnly ? { receiverOnly: true } : {}),
         hideUnsupportedPollingRates: true,
         hideProcessingCard: true,
         hideSignalCard: true,
@@ -119,7 +122,7 @@ export class EightBitDoHidClient {
           : link === null
             // No reply at all is a receiver problem, which moving the mouse does not fix.
             ? "The receiver did not answer. Unplug it and plug it back in."
-            : "The receiver is connected but the mouse is asleep or switched off. Move it to wake it.",
+            : "The receiver is connected but the mouse is asleep, switched off or on Bluetooth. Move it to wake it.",
       },
       batteryPercent: null,
       batteryState: "Unknown",

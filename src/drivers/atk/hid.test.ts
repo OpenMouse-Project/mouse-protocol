@@ -1811,17 +1811,24 @@ test("a mouse behind the generic 8K dongle-L is decoded with the sensor its CID/
 test("a CID/MID shared by models with different sensors stays on the generic codec behind a receiver", () => {
   assert.equal(atkCatalogSensorForCidMid("2,77", 0x373b), "PAW3395SE");
   assert.equal(atkCatalogSensorForCidMid("1,2", 0x373b), "PAW3950Ultra");
-  assert.equal(atkCatalogSensorForCidMid("2,5", 0x373b), null);
+  // CID/MID 1,8 is shared under 0x373b by ATK F1 Ultimate 2.0 (PAW3950Ultra)
+  // and ATK ZERO + (PAW3955Master), so its sensor stays ambiguous.
+  assert.equal(atkCatalogSensorForCidMid("1,8", 0x373b), null);
+  assert.equal(atkCatalogSensorForCidMid("2,5", 0x373b), "PAW3311");
+  assert.equal(atkCatalogSensorForCidMid("2,5", 0x3554), "PAW3395");
   assert.equal(atkCatalogSensorForCidMid("250,250", 0x373b), null);
   assert.equal(atkCatalogSensorForCidMid(null, 0x373b), null);
-  // CID/MID 2,8 is the VXE R1 NK under ATK's vendor id only; a Compx (0x3554)
-  // device reporting it is a different mouse and must not borrow that entry.
+  // CID/MID 2,8 is the VXE R1 NK (PAW3395SE) under ATK's vendor id, while
+  // under Compx (0x3554) it is the VXE R1 Pro (PAW3395) — each vendor keeps
+  // its own sensor instead of borrowing across vendor ids.
   assert.equal(atkCatalogSensorForCidMid("2,8", 0x373b), "PAW3395SE");
-  assert.equal(atkCatalogSensorForCidMid("2,8", 0x3554), null);
-  assert.equal(atkCatalogDevice(0x3554, 0xf58a, "2,8"), undefined);
+  assert.equal(atkCatalogSensorForCidMid("2,8", 0x3554), "PAW3395");
+  assert.equal(atkCatalogSensorForCidMid("2,77", 0x3554), null);
+  assert.equal(atkCatalogDevice(0x3554, 0xf58a, "2,8")?.model, "VXE R1 PRO");
+  assert.equal(atkCatalogDevice(0x3554, 0xf58a, "2,77"), undefined);
   assert.equal(atkCatalogDevice(0x373b, 0x10c9, "2,8")?.model, "VXE R1 NK");
   assert.equal(atkCatalogDevice(0x373b, 0x1278, "2,77")?.model, "ATK X1 SE NK");
-  assert.equal(atkCatalogDevice(0x373b, 0x1278, "2,5"), undefined);
+  assert.equal(atkCatalogDevice(0x373b, 0x1278, "1,8"), undefined);
 });
 
 test("R1 CID/MID overrides require USB identity even with an R1 product string", async () => {
@@ -1831,4 +1838,21 @@ test("R1 CID/MID overrides require USB identity even with an R1 product string",
   await assert.rejects(client.setR1ActiveProfile(1), /not available on this connection/);
   assert.equal(client.isR1(), false);
   assert.deepEqual(client.getDpiOptions(), atkDpiOptionsForSensor("CORE26K"));
+});
+
+test("Phantom Ultimate 0x12f5 is claimed on the vendor HUB pages only", () => {
+  const phantom = device(0x12f5, "ATK PHANTOM ULTIMATE");
+  phantom.collections[0]!.usagePage = 0xff04;
+  const nearlink = device(0x12f5, "ATK PHANTOM ULTIMATE");
+  Object.assign(nearlink.collections[0]!, { usagePage: 0xff05, usage: 1 });
+  const other = device(0x12fa, "ATK F1 V3 ULTIMATE");
+  other.collections[0]!.usagePage = 0xff04;
+
+  assert.equal(AtkHidClient.isSupported(phantom), true);
+  assert.equal(AtkHidClient.isSupported(nearlink), true);
+  assert.equal(AtkHidClient.isSupported(other), false);
+  assert.equal(atkCatalogDevice(0x373b, 0x12f5, null)?.model, "ATK PHANTOM ULTIMATE");
+  assert.equal(SUPPORTED_HID_FILTERS.some((filter) =>
+    filter.vendorId === 0x373b && filter.productId === 0x12f5
+      && filter.usagePage === 0xff04 && filter.usage === 2), true);
 });

@@ -581,3 +581,8 @@ export function decodeDivertedRawXyEvent(
     dy: rawY >= 0x8000 ? rawY - 0x10000 : rawY,
   };
 }
+
+export function buildControlDiversionSetWrite(controlId: number): number[] {
+  const diverted = LOGITECH_MAPPING_FLAG.diverted;
+  return [controlId >> 8, controlId & 0xff, diverted | (diverted << 1), 0x00, 0x00];
+}

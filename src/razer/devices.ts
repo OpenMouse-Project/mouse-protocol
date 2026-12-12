@@ -75,7 +75,8 @@ export interface RazerProduct {
   hasBattery: boolean;
   /**
    * Class `0x02` button mapping (`RAZER_READ`/`RAZER_WRITE.buttonMapping`) has
-   * only ever been exercised on the Viper V3 Pro. Other Razer mice may well use
+   * only been exercised on the Viper V3 Pro and the Viper V3 HyperSpeed
+   * receiver. Other Razer mice may well use
    * a different class or a different control-index scheme, so nothing is
    * offered to them until it has been checked on hardware. Gates both
    * `RazerButtonControl` and `RazerToggleControl` — same command, same risk,
@@ -261,6 +262,7 @@ const TRANSACTION_1F: readonly number[] = [
   // groups them the same way, receiver id one above the mouse id), so it
   // shares that pair's transaction id — not independently audited.
   0x00ef, 0x00f0,
+  0x00e7, 0x00e8,
 ];
 
 /**
@@ -596,7 +598,10 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   // answer `0x0b`/`0x85` with zeros the way the Basilisk X HyperSpeed does, it
   // will show a permanent "Low" and refuse every level; that is the thing to
   // check before trusting it.
-  [0x00b8, { model: "Viper V3 HyperSpeed", ...VIPER_RECEIVER_WIRELESS, highRatePolling: false, liftOff: true, maxDpi: DPI_FOCUS_PRO, verified: true }],
+  // Class 0x02 confirmed on the stock receiver (firmware 2.0): factory records
+  // read back non-zero, and side-button writes played and survived a power
+  // cycle. See docs/razer-testing.md.
+  [0x00b8, { model: "Viper V3 HyperSpeed", ...VIPER_RECEIVER_WIRELESS, highRatePolling: false, liftOff: true, maxDpi: DPI_FOCUS_PRO, buttonMapping: true, verified: true }],
 
   // Viper V3 Pro SE (`RZ01-0455`). OpenRazer PR #2818 implements it by
   // subclassing the Viper V3 Pro rather than writing a new codec, so the packet
@@ -672,8 +677,10 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   [0x009c, { model: "DeathAdder V2 X HyperSpeed", ...LEGACY_RECEIVER, maxDpi: 14_000 }],
   [0x00a7, { model: "Naga V2 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, buttonLayout: "naga12", verified: true }],
   [0x00a8, { model: "Naga V2 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO, buttonLayout: "naga12", verified: true }],
+  [0x00e7, { model: "Naga V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: 50_000 }],
+  [0x00e8, { model: "Naga V3 Pro", ...MODERN_RECEIVER, maxDpi: 50_000 }],
   [0x00aa, { model: "Basilisk V3 Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
-  [0x00ab, { model: "Basilisk V3 Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
+  [0x00ab, { model: "Basilisk V3 Pro", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
   [0x00af, { model: "Cobra Pro (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO, buttonLayout: "standard6" }],
   [0x00b0, { model: "Cobra Pro", ...MODERN_RECEIVER, maxDpi: DPI_FOCUS_PRO, buttonLayout: "standard6" }],
   [0x00da, { model: "Cobra HyperSpeed (Wired)", ...MODERN_WIRED, maxDpi: 26_000, buttonLayout: "standard6" }],
@@ -728,13 +735,13 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   [0x00c7, { model: "Pro Click V2 Vertical Edition (Wired)", ...MODERN_WIRED }],
   [0x00c8, { model: "Pro Click V2 Vertical Edition", ...LEGACY_RECEIVER }],
   [0x00cc, { model: "Basilisk V3 Pro 35K (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO_35K, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
-  [0x00cd, { model: "Basilisk V3 Pro 35K", ...HYPERPOLLING_RECEIVER, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
+  [0x00cd, { model: "Basilisk V3 Pro 35K", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO_35K, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
   [0x00d0, { model: "Pro Click V2 (Wired)", ...MODERN_WIRED }],
   [0x00d1, { model: "Pro Click V2", ...LEGACY_RECEIVER }],
   [0x00d3, { model: "Basilisk Mobile (Wired)", ...MODERN_WIRED, maxDpi: 18_000, buttonLayout: "basilisk" }],
   [0x00d4, { model: "Basilisk Mobile", ...LEGACY_RECEIVER, maxDpi: 18_000, buttonLayout: "basilisk" }],
   [0x00d6, { model: "Basilisk V3 Pro 35K Phantom Green (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO_35K, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
-  [0x00d7, { model: "Basilisk V3 Pro 35K Phantom Green", ...HYPERPOLLING_RECEIVER, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
+  [0x00d7, { model: "Basilisk V3 Pro 35K Phantom Green", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO_35K, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
 ];
 
 /**

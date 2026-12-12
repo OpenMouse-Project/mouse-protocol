@@ -23,6 +23,17 @@ The Akitsu Medium 3950 uses the shared CompX VID `0x373e`.
 | ------------------ | ----------- | -------- | ------------- | ------- | ------------ |
 | Akitsu Medium 3950 | cable       | `0x0066` | 500, 1000 Hz  | 30,000  | 0.7, 1, 2 mm |
 | Akitsu Medium 3950 | 8K receiver | `0x0067` | 500–8000 Hz   | 30,000  | 0.7, 1, 2 mm |
+| Akitsu 3395        | cable       | `0x0009` | 500, 1000 Hz  | 26,000  | 1, 2 mm      |
+| Akitsu 3395        | 8K receiver | `0x000a` | 500–8000 Hz   | 26,000  | 1, 2 mm      |
+
+The Akitsu 3395 is Arbiter Studio's original Akitsu. Its 8K receiver enumerates
+on Windows as `VID_373E&PID_000A` with product string `Vancer Akitsu Mouse`.
+Its rows come from the same Web HUB device table, with the same CompX flags
+(`IsNewProtocol` 1). On 2026-12-09 I tested it through the 8K receiver in
+OpenMouse on Windows (Chrome WebHID). Reads, DPI and polling-rate writes
+worked. Lift-off accepts only Medium (1 mm) and High (2 mm), matching the Web
+HUB's `LOD` of `1;2`, so the driver offers only those two stops. The cable
+(`0x0009`) has not been tested.
 
 The polling rates, DPI ceiling and lift-off choices come from the Web HUB's
 device table, which also gives five DPI stages in 50 DPI steps. It lists no

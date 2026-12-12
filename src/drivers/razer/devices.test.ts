@@ -142,6 +142,20 @@ test("the DeathAdder V3 Pro receiver writes polling on the legacy command", () =
   }
 });
 
+test("every Basilisk V3 Pro receiver writes polling on the legacy command at up to 1000 Hz", () => {
+  for (const productId of [0x00ab, 0x00cd, 0x00d7]) {
+    const receiver = RAZER_PRODUCTS.get(productId);
+    assert.equal(receiver?.wireless, true, `0x${productId.toString(16)}`);
+    assert.equal(receiver?.highRatePolling, false, `0x${productId.toString(16)}`);
+    assert.deepEqual(receiver?.pollingRates, RATES_1K, `0x${productId.toString(16)}`);
+    for (const rate of receiver?.pollingRates ?? []) {
+      assert.doesNotThrow(() => razerSetLegacyPollingCommand(rate));
+    }
+  }
+  assert.equal(RAZER_PRODUCTS.get(0x00cd)?.maxDpi, RAZER_PRODUCTS.get(0x00cc)?.maxDpi);
+  assert.equal(RAZER_PRODUCTS.get(0x00d7)?.maxDpi, RAZER_PRODUCTS.get(0x00d6)?.maxDpi);
+});
+
 test("the wired DeathAdder V3 writes polling on the extended command", () => {
   // Reported on hardware: the legacy read `00/85` answered with status 0x05
   // (not supported) and the extended read `00/c0` answered 8000/4, so the mouse
@@ -290,7 +304,7 @@ test("button mapping is only offered on connections where class 0x02 answered", 
   // allowlist, and hence a hardware run per entry even for two connections of
   // the same mouse.
   const offered = RAZER_PRODUCT_IDS.filter((id) => RAZER_PRODUCTS.get(id)?.buttonMapping === true);
-  assert.deepEqual(offered.sort(), [0x00c0, 0x00c1]);
+  assert.deepEqual(offered.sort(), [0x00b8, 0x00c0, 0x00c1]);
   for (const id of offered) {
     assert.equal(RAZER_PRODUCTS.get(id)?.verified, true, `0x${id.toString(16)} offers button mapping without being verified`);
   }
@@ -397,6 +411,8 @@ const EXPECTED_DIVERGENCE: ReadonlyMap<number, { ours: number; openRazer: number
   // same electronics under a different shell — unverified either way.
   [0x00ef, { ours: 0x1f, openRazer: 0xff, why: "not yet in OpenRazer; assumed same generation as 0x00be" }],
   [0x00f0, { ours: 0x1f, openRazer: 0xff, why: "not yet in OpenRazer; assumed same generation as 0x00bf" }],
+  [0x00e7, { ours: 0x1f, openRazer: 0xff, why: "OpenRazer PRs #2904 and #2945 (unmerged) group it with the Naga V2 Pro 0x00a7" }],
+  [0x00e8, { ours: 0x1f, openRazer: 0xff, why: "OpenRazer PRs #2904 and #2945 (unmerged) group it with the Naga V2 Pro 0x00a8" }],
 ]);
 
 test("every transaction id matches OpenRazer, or is a divergence with a reason", () => {
@@ -518,5 +534,17 @@ test("the catch-all filter does not widen a filter that was deliberately narrowe
   for (const productId of RAZER_PRODUCT_IDS) {
     if (RAZER_PRODUCTS.get(productId)?.nativeOnly) continue;
     assert.ok(offered.includes(productId), `0x${productId.toString(16)} is not offered in the picker`);
+  }
+});
+
+test("the Naga V3 Pro follows the Naga V2 Pro transport on cable and receiver", () => {
+  for (const [productId, wireless] of [[0x00e7, false], [0x00e8, true]] as const) {
+    const product = RAZER_PRODUCTS.get(productId);
+    assert.ok(product);
+    assert.equal(product.wireless, wireless);
+    assert.equal(product.transactionId, RAZER_TRANSACTION_ID);
+    assert.equal(product.maxDpi, 50000);
+    assert.deepEqual(product.pollingRates, RATES_1K);
+    assert.equal(product.verified, false);
   }
 });

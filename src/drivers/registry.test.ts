@@ -22,6 +22,10 @@ import {
   DELUX_M800_MINI_WIRELESS_PID,
   DELUX_OEM_VENDOR_ID,
 } from "@openmouse/protocol/delux";
+import {
+  VORTEXSERIES_IGNIX_F3_PRO_WIRED_PID,
+  VORTEXSERIES_OEM_VENDOR_ID,
+} from "@openmouse/protocol/vortexseries";
 import { COOLERMASTER_PRODUCT_IDS } from "@openmouse/protocol/coolermaster";
 import { BLOODY_PRODUCT_IDS } from "../bloody/index.ts";
 import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
@@ -101,7 +105,7 @@ test("8BitDo picker filters ask for the receiver's vendor collection only", () =
 const DEVICES_DIR = dirname(fileURLToPath(import.meta.url));
 
 const REPORT_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0x09, 0x0e, 0x0f, 0x10, 0x11, 0x20, 0x51, 0xa0, 0xa1, 0xb3, 0xb4, 0xb5];
-const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff1c, 0xff32, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffb5, 0xffc0, 0xffc1, 0xffc2, 0xffff];
+const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff13, 0xff1c, 0xff32, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffb5, 0xffc0, 0xffc1, 0xffc2, 0xffff];
 // Usage 4 is the Corsair config collection; 0x61 is VIA raw HID; 0xc7 is
 // Ryunix telemetry; 0x0e is Rapoo's 0xBA configuration channel; 0x4b on the
 // LED page is the Thermaltake Iris config collection.
@@ -218,6 +222,7 @@ function candidateProductIds(): number[] {
     // Claimed by id alone and defined outside src/drivers, so the source
     // scan below would not find it.
     DELUX_M600_PRO_WIRED_PID,
+    VORTEXSERIES_IGNIX_F3_PRO_WIRED_PID,
     ...BLOODY_PRODUCT_IDS,
   ]);
   for (const filter of SUPPORTED_HID_FILTERS) {
@@ -280,6 +285,12 @@ const NAMED_PROBES = [
   {
     vendorId: DELUX_OEM_VENDOR_ID,
     productId: DELUX_M600_PRO_WIRED_PID,
+    productName: "USB Gaming Mouse",
+    collections: [collection(0x0b, 0, { feature: [4, 6] })],
+  },
+  {
+    vendorId: VORTEXSERIES_OEM_VENDOR_ID,
+    productId: VORTEXSERIES_IGNIX_F3_PRO_WIRED_PID,
     productName: "USB Gaming Mouse",
     collections: [collection(0x0b, 0, { feature: [4, 6] })],
   },

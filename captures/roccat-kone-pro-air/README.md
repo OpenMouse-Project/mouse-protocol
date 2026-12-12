@@ -1,5 +1,13 @@
 # ROCCAT Kone Pro Air fixtures
 
+> **Superseded reading.** These captures are kept as history. Their
+> conclusion that writes are "acknowledged but not applied" does not hold:
+> the block-0 writes here were answered `ec fa 04` (an error), `10 50 14` is
+> an empty block-0 write rather than a query, and the "commit tail"
+> `10 50 18 04` writes an empty Easy-Shift button block (do not send it). The
+> working protocol is in
+> [docs/roccat-kone-pro-air-testing.md](../../docs/roccat-kone-pro-air-testing.md).
+
 Hardware reference material for `src/roccat/` and `src/drivers/roccat/`.
 Captured from this reporter's own unit — one ROCCAT Kone Pro Air on its
 Stellar Wireless dongle (USB `1e7d:2c8e`), Windows. The first session

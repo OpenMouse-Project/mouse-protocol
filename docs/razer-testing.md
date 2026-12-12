@@ -102,8 +102,9 @@ other control is withheld because no command for it has been confirmed.
 
 ## Viper V3 HyperSpeed (`1532:00b8`) — verified on the stock receiver
 
-Battery, DPI read/write, lift-off distance and sleep timeout all behaved. One
-entry in the registry was wrong and is now corrected:
+Battery, DPI read/write, lift-off distance and sleep timeout all behaved, and a
+later session confirmed button mapping (below). One entry in the registry was
+wrong and is now corrected:
 
 **The stock HyperSpeed receiver rejects the extended polling command**
 (`0x00`/`0x40`, a divisor of 8000) as unsupported, and answers only the legacy
@@ -126,6 +127,48 @@ Still untested on this model: the asymmetric lift-off pair. `asymmetricLiftOff`
 stays `false`, so the mode probe — which is a *write* — is never sent and the
 mouse keeps the plain three-stop tracking control. The reported lift-off
 behaviour is that control, not the pair.
+
+### Viper V3 HyperSpeed buttons (`1532:00b8`, firmware 2.0)
+
+Tested on Windows 11 over the stock receiver, from Node over hidapi with the
+unmodified `RazerHidClient`; Synapse uninstalled. Reports and results are in
+`captures/razer-viper-v3-hyperspeed/`.
+
+**Class `0x02` answers with real records, not zeros.** That is the failure
+mode `buttonMapping` guards against — an unimplemented class reads back as
+"Disabled" everywhere — so the factory state was read before anything was
+written. Every control answered status `0x02` with its own index and its
+factory action:
+
+| Control | Reply args `0..5` | Decoded |
+| --- | --- | --- |
+| Left Click `0x01` | `01 01 01 01 01 01` | Left Click |
+| Right Click `0x02` | `01 02 01 01 01 02` | Right Click |
+| Mouse Button 4 `0x04` | `01 04 01 01 01 04` | Mouse Button 4 |
+| Mouse Button 5 `0x05` | `01 05 01 01 01 05` | Mouse Button 5 |
+| Scroll Up `0x09` | `01 09 01 01 01 09` | Scroll Up |
+| Scroll Down `0x0a` | `01 0a 01 01 01 0a` | Scroll Down |
+| Sensitivity `0x60` | `01 60 01 06 01 06` | Cycle Up Sensitivity Stages |
+
+The bottom button's `06 01 06` is the same opaque enabled payload the Viper V3
+Pro carries, so `RAZER_TOGGLE_CONTROLS` fits this mouse unchanged.
+
+**Writes play, and persist.** `setButtonMapping` wrote Mouse Button 4 →
+Right Click and Mouse Button 5 → Disabled; each read back as written. On the
+mouse, the back side button then opened a context menu and the forward side
+button sent nothing. Both held after the mouse was switched off and on at its
+power switch, and a fresh connection read them back unchanged. Both were then
+written back to Mouse Button 4 / 5 and read back as such.
+
+**The layer byte reads back as written.** A control this driver has written
+reads `01 <control> 00 …` (Standard layer, `0x00`), where the factory records
+carry `01`. Restored side buttons therefore read `01 04 00 01 01 04` rather
+than the factory `01 04 01 01 01 04`. The action bytes are identical and the
+buttons behave identically; `razerDecodeButtonMapping` reads neither byte, so
+nothing depends on it. What `01` means in a factory record is not known.
+
+Not exercised: the cable (this model has none), Hypershift, keyboard keys and
+Middle Click, which this driver does not offer on the shared list.
 
 ## Basilisk X HyperSpeed (`1532:0083`) — a command that answers without existing
 
