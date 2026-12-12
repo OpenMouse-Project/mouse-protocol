@@ -5,15 +5,19 @@ import {
   encodeFinalmouseClickMode,
   encodeFinalmouseDongleLedData,
   encodeFinalmouseIndicatorColor,
+  encodeFinalmousePairingClear,
+  encodeFinalmousePairingSet,
   encodeFinalmouseProfileData,
   encodeFinalmouseProfileEnable,
   encodeFinalmouseProfileName,
   encodeFinalmouseTmrActuation,
   encodeFinalmouseTmrMsp,
   FINALMOUSE_COMMAND,
+  FINALMOUSE_INDICATOR_MODE,
   FINALMOUSE_PROFILE,
   FINALMOUSE_REPORT,
   FINALMOUSE_SLX_DONGLE_PRODUCT_IDS,
+  FINALMOUSE_SLX_MOUSE_PRODUCT_IDS,
   FINALMOUSE_VENDOR_ID as PROTOCOL_VENDOR_ID,
   finalmouseActuationMmToSteps,
   finalmousePawLodMmToRaw,
@@ -68,15 +72,29 @@ export class FinalmouseHidClient {
       device.productId === FINALMOUSE_ULX_DONGLE_PRODUCT_ID
       && device.collections.some((collection) => collection.usagePage === 0xff00 && collection.usage === 0x0001)
     ) return true;
-    // Starlight X dongles share the 0xff00 vendor page; the exact usage is
-    // not pinned down, so only the page is required.
-    return (FINALMOUSE_SLX_DONGLE_PRODUCT_IDS as readonly number[]).includes(device.productId)
+    // Starlight X dongles and direct-USB mice share the 0xff00 vendor page;
+    // the exact usage is not pinned down, so only the page is required.
+    const slxPids: readonly number[] = [
+      ...FINALMOUSE_SLX_DONGLE_PRODUCT_IDS,
+      ...FINALMOUSE_SLX_MOUSE_PRODUCT_IDS,
+    ];
+    return slxPids.includes(device.productId)
       && device.collections.some((collection) => collection.usagePage === 0xff00);
   }
 
-  /** True once constructed on a Starlight X dongle PID. */
-  get isSlx(): boolean {
+  /** True when connected directly to a Starlight X mouse over USB. */
+  get isSlxMouse(): boolean {
+    return (FINALMOUSE_SLX_MOUSE_PRODUCT_IDS as readonly number[]).includes(this.device.productId);
+  }
+
+  /** True when connected to a Starlight X dongle. */
+  get isSlxDongle(): boolean {
     return (FINALMOUSE_SLX_DONGLE_PRODUCT_IDS as readonly number[]).includes(this.device.productId);
+  }
+
+  /** True once constructed on any Starlight X PID (dongle or wired mouse). */
+  get isSlx(): boolean {
+    return this.isSlxDongle || this.isSlxMouse;
   }
 
   /** Output report: 0x04 on ULX, 0x01 on SLX (xpanel `_r`; see finalmouse/index.ts). */
@@ -116,6 +134,7 @@ export class FinalmouseHidClient {
     await this.open();
     const revision = this.reportRevision;
     const slx = this.isSlx;
+    const slxMouse = this.isSlxMouse;
     const tx = this.txReport;
     await this.write(tx, slx ? FINALMOUSE_COMMAND.profile : FINALMOUSE_COMMAND.liftOffDistance);
     if (slx) {
@@ -126,11 +145,20 @@ export class FinalmouseHidClient {
       await this.write(tx, FINALMOUSE_COMMAND.tmrMsp);
       await this.write(tx, FINALMOUSE_COMMAND.profileEnable);
       await this.write(tx, FINALMOUSE_COMMAND.pawLod);
+      await this.write(tx, FINALMOUSE_COMMAND.indicatorColor);
+      if (!slxMouse) {
+        for (let id = 0; id < FINALMOUSE_PROFILE.maxCount; id += 1) {
+          await this.write(tx, FINALMOUSE_COMMAND.profileName, new Uint8Array([id]));
+          await this.write(tx, FINALMOUSE_COMMAND.dongleLedData, new Uint8Array([id]));
+        }
+      }
     }
     // On SLX every command shares output report 0x01 (xpanel `_r`); on ULX
     // the wake/all + dongle-info reports keep their historical IDs.
     await this.write(tx, FINALMOUSE_COMMAND.wakeAll);
-    await this.write(slx ? tx : FINALMOUSE_REPORT.dongle, FINALMOUSE_COMMAND.dongleInfo);
+    if (!slxMouse) {
+      await this.write(slx ? tx : FINALMOUSE_REPORT.dongle, FINALMOUSE_COMMAND.dongleInfo);
+    }
     await this.waitForReport(revision, 1000);
     // Status arrives as a short burst of separate feature reports.
     await pause(75);
@@ -144,10 +172,12 @@ export class FinalmouseHidClient {
       state.dongleRfFirmware ? `Dongle RF ${state.dongleRfFirmware}` : null,
       state.dongleUsbFirmware ? `Dongle USB ${state.dongleUsbFirmware}` : null,
     ].filter((value): value is string => value !== null);
-    const connectionDetail = [
-      "2.4 GHz receiver",
-      state.rssiDbm === undefined ? null : `${state.rssiDbm} dBm`,
-    ].filter((value): value is string => value !== null).join(" · ");
+    const connectionDetail = slxMouse
+      ? "Wired USB"
+      : [
+        "2.4 GHz receiver",
+        state.rssiDbm === undefined ? null : `${state.rssiDbm} dBm`,
+      ].filter((value): value is string => value !== null).join(" · ");
 
     return {
       brand: "Finalmouse",
@@ -174,12 +204,13 @@ export class FinalmouseHidClient {
       supportedPollingRates: [...this.supportedPollingRates],
       activeProfile: null,
       unitId: state.mouseSerial ?? null,
-      connectionType: "Wireless",
+      connectionType: slxMouse ? "Wired" : "Wireless",
       connectionDetail,
       motionSync: state.motionSync ?? null,
-      signalStrength: finalmouseSignalStrength(state.rssiDbm, state.linkState),
+      signalStrength: slxMouse ? null : finalmouseSignalStrength(state.rssiDbm, state.linkState),
       ...this.liftOffStatus(state, slx),
       finalmouseIsSlx: slx,
+      finalmouseIsSlxMouse: slxMouse,
       finalmouseDongleLedMode: state.dongleLedMode ?? null,
       finalmouseTournamentScrollMode: state.tournamentScrollMode ?? null,
       finalmouseTournamentScrollTimeoutMs: state.tournamentScrollTimeoutMs ?? null,
@@ -187,10 +218,14 @@ export class FinalmouseHidClient {
       finalmouseClickModeR: state.clickModeR ?? null,
       finalmouseClickReleaseL: state.clickReleaseL ?? null,
       finalmouseClickReleaseR: state.clickReleaseR ?? null,
+      finalmouseClickIntentL: state.clickIntentL ?? null,
+      finalmouseClickIntentR: state.clickIntentR ?? null,
       finalmouseTmrThrL: state.tmrThrL ?? null,
       finalmouseTmrThrR: state.tmrThrR ?? null,
       finalmouseTmrHystL: state.tmrHystL ?? null,
       finalmouseTmrHystR: state.tmrHystR ?? null,
+      finalmouseTmrRelL: state.tmrRelL ?? null,
+      finalmouseTmrRelR: state.tmrRelR ?? null,
       finalmouseTmrMspL: state.tmrMspL ?? null,
       finalmouseTmrMspR: state.tmrMspR ?? null,
       finalmousePawLodMm: state.pawLodMm ?? null,
@@ -199,6 +234,10 @@ export class FinalmouseHidClient {
       finalmouseProfileActive: state.profileActive ?? null,
       finalmouseProfileEnabledMask: state.profileEnabledMask ?? null,
       finalmouseProfileNames: state.profileNames ? { ...state.profileNames } : null,
+      finalmouseIndicatorColor: state.indicatorColor ? { ...state.indicatorColor } : null,
+      finalmouseLedBrightness: state.ledBrightness ?? null,
+      finalmouseProfileLeds: state.profileLeds ? { ...state.profileLeds } : null,
+      finalmousePairing: state.pairingState ? { ...state.pairingState } : null,
       firmware,
     };
   }
@@ -282,7 +321,19 @@ export class FinalmouseHidClient {
   }
 
   async setDongleLedMode(mode: number): Promise<number> {
-    if (![0, 1, 2].includes(mode)) throw new Error("Unsupported Finalmouse dongle LED mode.");
+    const allowed: readonly number[] = this.isSlx
+      ? [
+        FINALMOUSE_INDICATOR_MODE.off,
+        FINALMOUSE_INDICATOR_MODE.battery,
+        FINALMOUSE_INDICATOR_MODE.custom,
+        FINALMOUSE_INDICATOR_MODE.tmrDs,
+      ]
+      : [
+        FINALMOUSE_INDICATOR_MODE.off,
+        FINALMOUSE_INDICATOR_MODE.battery,
+        FINALMOUSE_INDICATOR_MODE.custom,
+      ];
+    if (!allowed.includes(mode)) throw new Error("Unsupported Finalmouse dongle LED mode.");
     await this.write(this.txReport, FINALMOUSE_COMMAND.dongleLed, new Uint8Array([mode]));
     this.telemetry.dongleLedMode = mode;
     return mode;
@@ -331,38 +382,64 @@ export class FinalmouseHidClient {
 
   /**
    * Starlight X click mode per switch (0 mechanical, 1 TMR analog) with an
-   * optional release point for both (0 normal, 1 early, 2 late). Analog
-   * needs that side calibrated; the device keeps the previous mode otherwise.
+   * optional release point (0 normal, 1 early, 2 late) and optional Intent
+   * Trigger (0 on, 1 off) for both switches.
    */
-  async setClickMode(modeL: number, modeR: number, relL?: number, relR?: number): Promise<void> {
+  async setClickMode(
+    modeL: number,
+    modeR: number,
+    relL?: number,
+    relR?: number,
+    intL?: number,
+    intR?: number,
+  ): Promise<void> {
     this.requireSlx("Click mode");
-    await this.write(this.txReport, FINALMOUSE_COMMAND.clickMode, encodeFinalmouseClickMode(modeR, modeL, relR, relL));
+    await this.write(
+      this.txReport,
+      FINALMOUSE_COMMAND.clickMode,
+      encodeFinalmouseClickMode(modeR, modeL, relR, relL, intR, intL),
+    );
     this.telemetry.clickModeL = modeL;
     this.telemetry.clickModeR = modeR;
     if (relL !== undefined && relR !== undefined) {
       this.telemetry.clickReleaseL = relL;
       this.telemetry.clickReleaseR = relR;
     }
+    if (intL !== undefined && intR !== undefined) {
+      this.telemetry.clickIntentL = intL;
+      this.telemetry.clickIntentR = intR;
+    }
   }
 
   /**
    * Starlight X TMR actuation in millimetres (0.01-0.40) plus optional
-   * rapid-trigger sensitivity in µm (150-250) for both switches together.
+   * rapid-trigger sensitivity in µm (150-250) and optional release point in µm.
    */
-  async setTmrActuation(actuationMmL: number, actuationMmR: number, rtUmL?: number, rtUmR?: number): Promise<void> {
+  async setTmrActuation(
+    actuationMmL: number,
+    actuationMmR: number,
+    rtUmL?: number,
+    rtUmR?: number,
+    relUmL?: number,
+    relUmR?: number,
+  ): Promise<void> {
     this.requireSlx("TMR actuation");
     const thrL = finalmouseActuationMmToSteps(actuationMmL);
     const thrR = finalmouseActuationMmToSteps(actuationMmR);
     await this.write(
       this.txReport,
       FINALMOUSE_COMMAND.tmrActuation,
-      encodeFinalmouseTmrActuation(thrR, thrL, rtUmR, rtUmL),
+      encodeFinalmouseTmrActuation(thrR, thrL, rtUmR, rtUmL, relUmR, relUmL),
     );
     this.telemetry.tmrThrL = thrL;
     this.telemetry.tmrThrR = thrR;
     if (rtUmL !== undefined && rtUmR !== undefined) {
       this.telemetry.tmrHystL = rtUmL;
       this.telemetry.tmrHystR = rtUmR;
+    }
+    if (relUmL !== undefined && relUmR !== undefined) {
+      this.telemetry.tmrRelL = relUmL;
+      this.telemetry.tmrRelR = relUmR;
     }
   }
 
@@ -423,6 +500,7 @@ export class FinalmouseHidClient {
   async setIndicatorColor(r: number, g: number, b: number): Promise<void> {
     this.requireSlx("Indicator colour");
     await this.write(this.txReport, FINALMOUSE_COMMAND.indicatorColor, encodeFinalmouseIndicatorColor(r, g, b));
+    this.telemetry.indicatorColor = { r, g, b };
   }
 
   /** Starlight X LED brightness byte. */
@@ -434,6 +512,30 @@ export class FinalmouseHidClient {
     await this.write(this.txReport, FINALMOUSE_COMMAND.ledBrightness, new Uint8Array([brightness]));
     this.telemetry.ledBrightness = brightness;
     return brightness;
+  }
+
+  /** Query Starlight X dongle/mouse pairing status (command 40). */
+  async requestPairing(): Promise<void> {
+    this.requireSlx("Pairing");
+    await this.write(FINALMOUSE_REPORT.slx, FINALMOUSE_COMMAND.pairingGet);
+  }
+
+  /** Pair a Starlight X dongle/mouse with a 32-bit key (command 41). */
+  async setPairing(pairingKey: number): Promise<void> {
+    this.requireSlx("Pairing");
+    await this.write(FINALMOUSE_REPORT.slx, FINALMOUSE_COMMAND.pairingSet, encodeFinalmousePairingSet(pairingKey));
+  }
+
+  /** Clear Starlight X pairing (command 42). */
+  async clearPairing(): Promise<void> {
+    this.requireSlx("Pairing");
+    await this.write(FINALMOUSE_REPORT.slx, FINALMOUSE_COMMAND.pairingClear, encodeFinalmousePairingClear());
+  }
+
+  /** Reboot the connected Finalmouse device (command 1). */
+  async reboot(): Promise<void> {
+    const reportId = this.isSlx ? FINALMOUSE_REPORT.slx : FINALMOUSE_REPORT.dongle;
+    await this.write(reportId, FINALMOUSE_COMMAND.nrfReset);
   }
 
   private requireSlx(setting: string): void {

@@ -311,3 +311,55 @@ test("Finalmouse Starlight X exposes a fixed PerfectPolling rate, not a picker",
   assert.equal(status.ui?.hideMotionSync, true);
   await assert.rejects(client.setPollingRate(8000), /polling rate/);
 });
+
+test("Finalmouse SLX supports Intent Trigger (cmd 31), TMR release (cmd 53), TMR-DS LED mode (4), pairing (cmd 40-42), and direct USB mouse (0x0310)", async () => {
+  const {
+    decodeFinalmouseReport,
+    decodeFinalmouseTmrLiveReport,
+    encodeFinalmouseClickMode,
+    encodeFinalmousePairingClear,
+    encodeFinalmousePairingSet,
+    encodeFinalmouseTmrActuation,
+    FINALMOUSE_INDICATOR_MODE,
+  } = await import("@openmouse/protocol/finalmouse");
+
+  // 6-byte click mode with Intent Trigger (0=on, 1=off)
+  assert.deepEqual([...encodeFinalmouseClickMode(1, 1, 0, 1, 0, 1)], [1, 1, 0, 1, 0, 1]);
+  assert.deepEqual(
+    decodeFinalmouseReport(FINALMOUSE_REPORT.slxInput, new Uint8Array(input(31, [1, 1, 0, 1, 0, 1]).buffer)),
+    { clickModeR: 1, clickModeL: 1, clickReleaseR: 0, clickReleaseL: 1, clickIntentR: 0, clickIntentL: 1 },
+  );
+
+  // 12-byte TMR actuation with separate release points
+  assert.deepEqual(
+    [...encodeFinalmouseTmrActuation(10, 15, 220, 200, 180, 190)],
+    [10, 0, 15, 0, 220, 0, 200, 0, 180, 0, 190, 0],
+  );
+  assert.deepEqual(
+    decodeFinalmouseReport(FINALMOUSE_REPORT.slxInput, new Uint8Array(input(53, [10, 0, 15, 0, 220, 0, 200, 0, 180, 0, 190, 0]).buffer)),
+    { tmrThrR: 10, tmrThrL: 15, tmrHystR: 220, tmrHystL: 200, tmrRelR: 180, tmrRelL: 190 },
+  );
+
+  // Pairing encode/decode
+  assert.deepEqual([...encodeFinalmousePairingSet(0x12345678)], [0x70, 0x61, 0x69, 0x72, 0x78, 0x56, 0x34, 0x12]);
+  assert.deepEqual([...encodeFinalmousePairingClear()], [0x67, 0x6f, 0x6e, 0x65]);
+  assert.deepEqual(
+    decodeFinalmouseReport(FINALMOUSE_REPORT.slxInput, new Uint8Array(input(40, [0, 0x78, 0x56, 0x34, 0x12, 0x01, 0x02, 0x03, 0x04]).buffer)),
+    { pairingState: { paired: true, pairingKey: 0x12345678, systemAddress: 0x04030201 } },
+  );
+
+  // Live TMR report decode
+  assert.deepEqual(
+    decodeFinalmouseTmrLiveReport(new Uint8Array([100, 0, 200, 0, 1, 1, 1, 0, 50, 0, 60, 0])),
+    { rUm: 100, lUm: 200, rValid: true, lValid: true, rState: true, lState: false, rRelDynUm: 50, lRelDynUm: 60 },
+  );
+
+  // SLX allows TMR-DS LED mode (4) and direct USB mouse PID 0x0310
+  const { client, writes } = slxDevice();
+  await client.setDongleLedMode(FINALMOUSE_INDICATOR_MODE.tmrDs);
+  await client.setClickMode(1, 1, 0, 0, 0, 1);
+  await client.setPairing(0xdeadbeef);
+  assert.deepEqual(writes[0]!.bytes.slice(0, 4), [3, 0x94, 1, 4]);
+  assert.deepEqual(writes[1]!.bytes.slice(0, 9), [8, 0x9f, 6, 1, 1, 0, 0, 1, 0]);
+  assert.deepEqual(writes[2]!.bytes.slice(0, 11), [10, 0xa9, 8, 0x70, 0x61, 0x69, 0x72, 0xef, 0xbe, 0xad, 0xde]);
+});
