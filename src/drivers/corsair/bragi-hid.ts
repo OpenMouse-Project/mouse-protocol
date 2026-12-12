@@ -186,6 +186,7 @@ export class CorsairBragiHidClient {
       this.onReport = null;
     }
     this.inbox = [];
+    this.onboardCache = null;
     if (this.device.opened) await this.device.close();
   }
 
@@ -199,6 +200,8 @@ export class CorsairBragiHidClient {
   /**
    * Writes the live DPI (X and Y) and confirms both axes with GET read-backs.
    * Volatile on the SCIMITAR RGB ELITE: lost when the mouse is unplugged.
+   * On the wired IRONCLAW a live write does not last, so this saves the value to
+   * the active onboard stage and confirms the live DPI follows it.
    */
   async setDpi(dpi: number, dpiY: number = dpi): Promise<number> {
     return await this.run(async () => {
@@ -261,11 +264,24 @@ export class CorsairBragiHidClient {
         throw error;
       }
     });
+    this.assertReturnedToHardwareMode(slot);
     this.lastStages = this.lastStages.map((item, index) => index === stage ? { ...item, x: dpi, y: dpi } : item);
+    // Back in hardware mode the mouse reloads the active stage, so its live DPI must now be the saved value.
+    if (await this.value(slot, CORSAIR_BRAGI_PROPERTY.dpiStage) === entry.slot) {
+      const liveX = await this.value(slot, CORSAIR_BRAGI_PROPERTY.dpiX);
+      const liveY = await this.value(slot, CORSAIR_BRAGI_PROPERTY.dpiY);
+      if (liveX !== dpi || liveY !== dpi) {
+        throw new Error("The DPI was saved to the stage, but the mouse is not using it yet. Switch stages or reconnect the mouse.");
+      }
+    }
     return dpi;
   }
 
-  /** Overwrites a same-sized resource on the generic handle (open, size check, write, close) and reads it back. */
+  /**
+   * Overwrites a same-sized resource on the generic handle (open, size check, write, close) and reads it back.
+   * iCUE deletes the settings table (command 0x0b) before writing it; overwriting in place was verified on the
+   * wired IRONCLAW and never leaves the mouse without a table.
+   */
   private async storeResource(slot: number, resourceId: number, data: Uint8Array): Promise<void> {
     const handle = CORSAIR_BRAGI_GENERIC_HANDLE;
     await this.exchange(corsairBragiEncode.openHandle(slot, handle, resourceId, this.packetSize), resourceId, "answer");
@@ -768,7 +784,8 @@ export class CorsairBragiHidClient {
       batteryState: charge === null ? "Unknown" : corsairBragiDecode.batteryState(charge),
       dpi: dpiX ?? 0,
       dpiY: dpiY ?? dpiX ?? 0,
-      supportsSeparateDpiAxes: true,
+      // A mouse that saves DPI to its onboard stage takes one value for both axes.
+      supportsSeparateDpiAxes: !verifiedWrites.includes("dpiStageValue") || verifiedWrites.includes("dpi"),
       pollingRateHz: polling === null ? 0 : corsairBragiDecode.pollingRateHz(polling) ?? 0,
       supportedPollingRates: [...SUPPORTED_POLLING_RATES],
       activeProfile: null,
@@ -1073,7 +1090,8 @@ export class CorsairBragiHidClient {
     if (!mouse || !this.writesFor(mouse).includes(capability)) {
       throw new Error(`This Corsair mouse does not support changing ${label} yet.`);
     }
-    if (this.lastMode === CORSAIR_BRAGI_MODE.software) {
+    // A mode this client still owes a return from is retried by `ensureHardwareMode`, so it does not block here.
+    if (this.lastMode === CORSAIR_BRAGI_MODE.software && !this.softwareModeOwed.has(this.lastSlot)) {
       throw new Error(this.softwareModeMessage(this.lastSlot));
     }
     return { slot: this.lastSlot, mouse };
@@ -1087,8 +1105,14 @@ export class CorsairBragiHidClient {
 
   /** Sends SETs the way this mouse accepts them. Callers read back afterwards, in hardware mode. */
   private async sendWrite(slot: number, mouse: CorsairBragiMouse, write: () => Promise<void>): Promise<void> {
-    if (mouse.writesNeedSoftwareMode) await this.withSoftwareMode(slot, write);
-    else await write();
+    if (!mouse.writesNeedSoftwareMode) return await write();
+    await this.withSoftwareMode(slot, write);
+    this.assertReturnedToHardwareMode(slot);
+  }
+
+  /** Throws while the mouse is still in the software mode this client put it in. The next write retries the return. */
+  private assertReturnedToHardwareMode(slot: number): void {
+    if (this.softwareModeOwed.has(slot)) throw new Error(this.softwareModeMessage(slot));
   }
 
   /** Confirms the mouse is currently in hardware mode before sending a write. */

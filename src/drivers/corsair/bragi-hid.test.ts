@@ -1,7 +1,7 @@
-import { corsairBragiEncode } from "../../corsair/bragi.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { corsairBragiDecode, corsairBragiEncode } from "../../corsair/bragi.js";
 import { CORSAIR_BRAGI_HID_FILTERS } from "../vendors.ts";
 import { CorsairBragiHidClient } from "./bragi-hid.ts";
 
@@ -59,6 +59,8 @@ interface FakeOptions {
   dropSoftwareModeAck?: boolean;
   /** Refuse every SET but the mode itself with status 3 while in hardware mode, as the wired IRONCLAW does. */
   hardwareModeRefusesSets?: boolean;
+  /** Leave the live DPI alone on the return to hardware mode. */
+  keepsLiveDpi?: boolean;
 }
 
 /**
@@ -165,6 +167,12 @@ function fakeDevice(options: FakeOptions = {}) {
         const status = failOnce ? 0x05 : refused ? 0x03 : options.setStatus?.[property] ?? 0x00;
         if (status === 0x00 && !options.ignoreWrites?.includes(property)) {
           state[property] = val;
+        }
+        // The IRONCLAW reloads its active stage's DPI when it returns to hardware mode.
+        const table = resources[0x6d6b];
+        if (status === 0x00 && property === 0x03 && val === 1 && table && !options.keepsLiveDpi) {
+          const active = corsairBragiDecode.profileSettings(table)?.stages.find((entry) => entry.slot === state[0x4f]);
+          if (active) Object.assign(state, { 0x21: active.x, 0x22: active.y });
         }
         if (options.dropSoftwareModeAck && property === 0x03 && val === 2) return;
         reply.set([slot, command, status]);
@@ -818,6 +826,44 @@ test("an IRONCLAW stage outside the table or range writes nothing", async () => 
   await assert.rejects(client.setDpiStageValue!(0, 50));
   assert.equal(sent.length, count);
   await assert.rejects(client.setActiveDpiStage(3), /does not have a DPI stage 4/);
+});
+
+test("an IRONCLAW stage save advertises one DPI axis and confirms the live DPI of the active stage", async () => {
+  const { device, state } = fakeDevice(profile());
+  const client = new CorsairBragiHidClient(device);
+  assert.equal((await client.readStatus()).supportsSeparateDpiAxes, false);
+  await client.setDpiStageValue!(1, 1600);
+  assert.equal(state[0x21], 1600);
+
+  const stale = new CorsairBragiHidClient(fakeDevice({ ...profile(), keepsLiveDpi: true }).device);
+  await stale.readStatus();
+  await assert.rejects(stale.setDpiStageValue!(1, 1600), /not using it yet/);
+});
+
+test("an IRONCLAW write fails while the mouse is stuck in software mode, and the next one recovers", async () => {
+  for (const write of [
+    (client: CorsairBragiHidClient) => client.setDpiStageValue!(0, 1200),
+    (client: CorsairBragiHidClient) => client.setActiveDpiStage(2),
+  ]) {
+    const options: FakeOptions = profile();
+    const { device, state } = fakeDevice(options);
+    const client = new CorsairBragiHidClient(device);
+    await client.readStatus();
+    options.failNextSet = { property: 0x03, value: 1 };
+    await assert.rejects(write(client), /could not return the mouse to hardware mode/);
+    assert.equal(state[0x03], 2);
+    await write(client);
+    assert.equal(state[0x03], 1);
+  }
+});
+
+test("closing the IRONCLAW client drops the cached profile", async () => {
+  const { device, resources } = fakeDevice(profile());
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  resources[0x6d6b] = corsairBragiEncode.profileSettingValues(IRONCLAW_TABLE, [0x23, 0x24], 1234);
+  await client.close();
+  assert.deepEqual((await client.readStatus()).dpiStages, [1234, 1500, 3000]);
 });
 
 test("stage values are not editable through a receiver or on the SCIMITAR", async () => {

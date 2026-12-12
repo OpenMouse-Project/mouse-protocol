@@ -11,7 +11,7 @@ set of hardware checks (2026-12-12) cover the wired mouse, below.
 | File | Trust | What it is |
 |-|-|-|
 | `dpi-slider.hex` | Vendor capture | Every frame on the receiver's interface 1: 101 pairs of `SET 0x21` (DPI X) and `SET 0x22` (DPI Y) addressed to slot 1 (`09 01 …`), 1391 to 11,288 DPI, each answered `01 01 00` (slot 1, SET, ok). `src/corsair/bragi.test.ts` re-encodes all 202 requests byte for byte. |
-| `wired-dpi-save.hex` | Vendor capture | The wired mouse (`0x1b4c`, slot 0): iCUE saving a DPI stage to device memory, settings table `0x6d6b` then profile header `0x0007`, on handle 1. `src/corsair/bragi.test.ts` rebuilds the write packets byte for byte. |
+| `wired-dpi-save.hex` | Vendor capture | The wired mouse (`0x1b4c`, slot 0): iCUE saving a DPI stage to device memory, settings table `0x6d6b` (deleted with command `0x0b`, then rewritten) then profile header `0x0007`, on handle 1. `src/corsair/bragi.test.ts` rebuilds the write packets byte for byte. |
 | `usb-descriptors.txt` | Vendor capture | The receiver's device and configuration descriptors: six HID interfaces, Bragi on interface 1 (EP `0x04` OUT, `0x84` IN), notifications on interface 2. |
 
 Why this is the IRONCLAW and not the M75 Wireless (OpenRGB names `0x1bdc`
@@ -33,9 +33,9 @@ Firmware 5.1.135, Windows, iCUE closed unless stated.
 - The profile list `0x000f` refuses to open (status 3) in both modes, on handles
   0 and 1. iCUE opens the profile header `0x0007` directly: reads on handle 0 in
   software mode, writes on handle 1.
-- A DPI stage save replayed without iCUE (table, then header with the revision
-  raised) read back, survived a replug and set the live DPI when its stage was
-  selected.
+- A DPI stage save without iCUE (table overwritten in place, with no delete,
+  then header with the revision raised) read back, survived a replug and set
+  the live DPI when its stage was selected.
 
 ## Not checked yet
 
