@@ -2058,8 +2058,12 @@ export class AtkHidClient {
     return this.device.vendorId === VENDOR_ID.atk && this.device.productId === 0x101a;
   }
 
-  /** ATK HUB tops out at 1 kHz over NearLink: HUB's generic NK receiver or a catalog-flagged NearLink interface. */
+  /**
+   * ATK HUB tops out at 1 kHz over NearLink: HUB's generic NK receiver or a catalog-flagged NearLink interface.
+   * R1 transports keep their own polling lists; R1 CID/MIDs also match NearLink A9 entries in the catalog.
+   */
   private usesNearlinkLink(): boolean {
+    if (this.isR1()) return false;
     return this.features().isNearlink === true
       || (this.device.vendorId === VENDOR_ID.atk && this.device.productId === NEARLINK_RECEIVER_PID);
   }

@@ -207,6 +207,25 @@ test("R1 receiver advertises only its stock polling rates", () => {
   assert.deepEqual(notR1.getSupportedPollingRates(), [125, 250, 500, 1000, 2000, 4000, 8000]);
 });
 
+// R1 SE+ / SE / Pro Max share CID/MID with NearLink-flagged A9 entries; on the
+// R1 receiver they must keep the R1 list, not the generic NearLink ladder.
+for (const mid of [32, 29, 27]) {
+test(`R1 receiver keeps its stock polling rates for identity 2,${mid}`, async () => {
+  const fake = device(0x1085);
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x02, mid]),
+    reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]),
+    reply(0x06, 0, [0, 0]),
+  ];
+  const client = new AtkHidClient(fake);
+  await client.readR1ReceiverInfo();
+
+  assert.equal(client.isR1(), true);
+  assert.deepEqual(client.getSupportedPollingRates(), [250, 500, 1000]);
+  await assert.rejects(client.setPollingRate(125), /does not support/);
+});
+}
+
 test("the COMPX receiver is wireless even without a product string", () => {
   const receiver = device(0xf58e, "");
   Object.assign(receiver, { vendorId: 0x3554 });
