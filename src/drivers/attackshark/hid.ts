@@ -1600,7 +1600,7 @@ export class AttackSharkHidClient {
         try {
           return await apply(state);
         } catch (error) {
-          Object.assign(state, previous);
+          Object.assign(state, previous, { motionSync: previous.motionSync });
           throw error;
         }
       } finally {
