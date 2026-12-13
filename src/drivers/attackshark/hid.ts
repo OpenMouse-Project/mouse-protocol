@@ -381,6 +381,7 @@ interface X11DpiState {
   activeStage: number;
   angleSnap: boolean;
   rippleControl: boolean;
+  motionSync?: boolean;
   /** Stage-enabled bits (bit i = stage i + 1). */
   enabledMask: number;
   /** The last report read from or written to the mouse, when there is one. */
@@ -716,6 +717,7 @@ export class AttackSharkHidClient {
   private x11ButtonRevision: number | null = null;
   private paw3395State: Paw3395WirelessState = createPaw3395WirelessState();
   private paw3395SessionId = 0;
+  private x11EditSession: number | undefined;
   private lastStatus: MouseStatus | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private exclusiveQueue: Promise<unknown> = Promise.resolve();
@@ -1176,6 +1178,7 @@ export class AttackSharkHidClient {
           activeDpiStage: Math.max(0, enabledStages.indexOf(dpiState.activeStage - 1)),
           angleSnapping: dpiState.angleSnap,
           rippleControl: dpiState.rippleControl,
+          ...(dpiState.base && this.x11ReadBack ? { motionSync: (dpiState.base[4] & 0x10) !== 0 } : {}),
         }
         : {}),
       pollingRateHz,
@@ -1305,18 +1308,21 @@ export class AttackSharkHidClient {
    * when there is one so bytes the edit does not touch are kept.
    */
   private async writeX11Dpi(): Promise<void> {
+    const session = this.x11EditSession ?? this.paw3395SessionId;
+    this.assertPaw3395Session(session);
     const state = x11DpiStateFor(this.device.productId);
     const report = buildX11DpiReport({
       stages: state.stages,
       activeStage: state.activeStage,
       angleSnap: state.angleSnap,
       rippleControl: state.rippleControl,
+      motionSync: state.motionSync,
       wired: this.x11UsesShortDpiReport(),
       enabledMask: state.enabledMask,
       base: state.base,
     });
-    if (this.x11ReadBack) await this.sendX11Confirmed(report);
-    else await this.sendConfigReport(X11_DPI_REPORT_ID, report.subarray(1));
+    if (this.x11ReadBack) await this.sendX11Confirmed(report, undefined, undefined, session);
+    else await this.sendConfigReport(X11_DPI_REPORT_ID, report.subarray(1), undefined, undefined, session);
     state.base = report.slice();
     await this.delay(CMD_DELAY_MS);
   }
@@ -1353,6 +1359,7 @@ export class AttackSharkHidClient {
       state.activeStage = decoded.activeStage;
       state.angleSnap = decoded.angleSnap;
       state.rippleControl = decoded.rippleControl;
+      state.motionSync = decoded.motionSync;
       state.enabledMask = decoded.enabledMask;
       state.base = decoded.base;
       x11RuntimeFor(this.device.productId).readBackWorks = true;
@@ -1416,10 +1423,11 @@ export class AttackSharkHidClient {
 
   private async editX11Power(changes: Partial<X11PowerSettings>): Promise<void> {
     await this.exclusive(async () => {
+      const session = this.paw3395SessionId;
       const current = await this.readX11Power();
       if (!current) throw new Error("The mouse did not return its power settings. Wake it and try again.");
       const report = buildX11PowerReport(current.base, changes, !this.isWireless());
-      await this.sendX11Confirmed(report);
+      await this.sendX11Confirmed(report, undefined, undefined, session);
       this.x11LastPower = decodeX11PowerReport(report);
     });
   }
@@ -1441,6 +1449,7 @@ export class AttackSharkHidClient {
 
   private async editX11Buttons(change: (actions: X11ButtonAction[]) => void, upload?: () => Promise<void>): Promise<void> {
     await this.exclusive(async () => {
+      const session = this.paw3395SessionId;
       const runtime = x11RuntimeFor(this.device.productId);
       const current = await this.readX11Buttons()
         ?? (this.x11ButtonRevision === runtime.buttonRevision ? this.x11LastButtons : null);
@@ -1451,16 +1460,16 @@ export class AttackSharkHidClient {
         throw new Error("Keep Left Click assigned to at least one mouse button.");
       }
       if (upload) await upload();
-      await this.writeX11Buttons(actions);
+      await this.writeX11Buttons(actions, session);
     });
   }
 
-  private async writeX11Buttons(actions: X11ButtonAction[]): Promise<void> {
+  private async writeX11Buttons(actions: X11ButtonAction[], session?: number): Promise<void> {
     const runtime = x11RuntimeFor(this.device.productId);
     // Invalidate previous live maps even if the receiver applies a write
     // without acknowledging it. A snapshot never has a live revision.
     const revision = ++runtime.buttonRevision;
-    await this.sendX11Confirmed(buildX11ButtonReport(actions));
+    await this.sendX11Confirmed(buildX11ButtonReport(actions), undefined, undefined, session);
     this.x11LastButtons = actions;
     this.x11ButtonRevision = revision;
   }
@@ -1584,13 +1593,18 @@ export class AttackSharkHidClient {
    */
   private editX11<T>(apply: (state: X11DpiState) => Promise<T>): Promise<T> {
     return this.exclusive(async () => {
-      const state = await this.x11DpiForEdit();
-      const previous = { ...state, stages: [...state.stages] };
+      this.x11EditSession = this.paw3395SessionId;
       try {
-        return await apply(state);
-      } catch (error) {
-        Object.assign(state, previous);
-        throw error;
+        const state = await this.x11DpiForEdit();
+        const previous = { ...state, stages: [...state.stages] };
+        try {
+          return await apply(state);
+        } catch (error) {
+          Object.assign(state, previous, { motionSync: previous.motionSync });
+          throw error;
+        }
+      } finally {
+        this.x11EditSession = undefined;
       }
     });
   }
@@ -2097,6 +2111,15 @@ export class AttackSharkHidClient {
     if (this.paw3395Active) {
       return this.editPaw3395Dpi((draft) => {
         draft.motionSync = enabled;
+        return enabled;
+      });
+    }
+    if (this.x11ReadBack) {
+      return this.editX11(async (state) => {
+        if (!state.base) throw new Error("The mouse did not return its DPI table.");
+        state.motionSync = enabled;
+        await this.writeX11Dpi();
+        if (this.lastStatus) this.lastStatus = { ...this.lastStatus, motionSync: enabled };
         return enabled;
       });
     }

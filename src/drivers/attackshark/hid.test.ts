@@ -493,6 +493,71 @@ test("a named X11 edit keeps the mouse's disabled stages and colours", async () 
   await assert.rejects(() => client.setActiveDpiStage(5), /no DPI stage 6/);
 });
 
+test("X11 status reports motion sync and setMotionSync flips only bit 0x10 of byte 4", async () => {
+  resetAttackSharkX11DpiState();
+  resetAttackSharkX11RuntimeState();
+  const { device, sent, announce, reports } = nativeX11WithReadBack();
+  const client = new AttackSharkHidClient(device, { batteryWaitMs: 0, receiverWriteGapMs: 0, x11QueryWaitMs: 50 });
+  await client.open();
+  announce(0x55);
+  const status = await client.readX11Configuration();
+  assert.equal(status.motionSync, false);
+  assert.equal(status.rippleControl, true);
+  const before = reports.get(0x04)!.slice(1);
+  sent.length = 0;
+
+  assert.equal(await client.setMotionSync(true), true);
+  assert.deepEqual(sent.map(({ reportId }) => reportId), [0xa0, 0x04]);
+  const payload = sent[1].data;
+  assert.equal(payload[3], 0x11);
+  const changed = payload.slice(0, 49).flatMap((byte, i) => (byte === before[i] ? [] : [i]));
+  assert.deepEqual(changed, [3]);
+  const sum = payload.slice(2, 49).reduce((acc, byte) => (acc + byte) & 0xffff, 0);
+  assert.equal((payload[49] << 8) | payload[50], sum);
+  assert.equal((await client.readStatus()).motionSync, true);
+  assert.equal((await client.readX11Configuration()).motionSync, true);
+
+  assert.equal(await client.setRippleControl(false), false);
+  assert.equal(sent.at(-1)?.data[3], 0x10);
+  assert.equal(await client.setMotionSync(false), false);
+  assert.equal(sent.at(-1)?.data[3], 0x00);
+});
+
+test("an X11 DPI write is dropped when another mouse takes the receiver during the edit", async () => {
+  resetAttackSharkX11DpiState();
+  resetAttackSharkX11RuntimeState();
+  const { device, sent, announce } = nativeX11WithReadBack();
+  const client = new AttackSharkHidClient(device, { batteryWaitMs: 0, receiverWriteGapMs: 80, x11QueryWaitMs: 50 });
+  await client.open();
+  announce(0x55);
+  await client.readX11Configuration();
+  sent.length = 0;
+  const receive = device.receiveFeatureReport.bind(device);
+  device.receiveFeatureReport = async (reportId: number) => {
+    const reply = await receive(reportId);
+    if (reportId === 0x04) setTimeout(() => announce(0x4d), 0);
+    return reply;
+  };
+  await assert.rejects(client.setMotionSync(true), /Device closed/);
+  assert.equal(sent.some(({ reportId }) => reportId === 0x04), false);
+});
+
+test("X3 motion sync on the shared receiver keeps its burst after an X11 was read", async () => {
+  resetAttackSharkX11DpiState();
+  resetAttackSharkX11RuntimeState();
+  const { device, sent, announce } = nativeX11WithReadBack();
+  const client = new AttackSharkHidClient(device, {
+    batteryWaitMs: 0, receiverWriteGapMs: 0, x11QueryWaitMs: 50, x3BurstGapMs: 0,
+  });
+  await client.open();
+  announce(0x55);
+  await client.readX11Configuration();
+  announce(0x4d);
+  sent.length = 0;
+  assert.equal(await client.setMotionSync(true), true);
+  assert.deepEqual(sent.map(({ reportId }) => reportId), [0x0c, 0x04, 0x05, 0x06, 0x08]);
+});
+
 test("an X11 edit before any status read fetches the live table first", async () => {
   resetAttackSharkX11DpiState();
   resetAttackSharkX11RuntimeState();
