@@ -509,6 +509,7 @@ export class HuaweiHidClient {
       !this.bluetooth && info.pollingRateHz !== factory.pollingRateHz && "polling rate",
       (lighting.effect !== factory.effect || lighting.brightness !== factory.brightness || lighting.speed !== factory.speed ||
         lighting.color1.join() !== color || lighting.color2.join() !== color) && "lighting",
+      huaweiOutlineEnabled(lighting.flags, this.definition.connectionType) !== factory.outline && "outline",
     ].filter(Boolean);
     if (kept.length) throw new Error(`${this.label} kept its ${kept.join(", ")} after the factory reset.`);
   }

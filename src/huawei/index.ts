@@ -420,6 +420,7 @@ export const HUAWEI_FACTORY_STATE = {
   brightness: 100,
   speed: 2,
   color: [0x00, 0x5a, 0xff],
+  outline: true,
 } as const;
 
 export function huaweiFactoryResetRequest(reportId: number): Uint8Array {

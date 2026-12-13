@@ -338,5 +338,6 @@ test("a factory reset the mouse ignores is reported", async () => {
   const mouse = new FakeMouse(0x10a8);
   mouse.ignoreReset = true;
   mouse.stages = [5, 10, 20, 30, 60];
-  await assert.rejects(client(mouse).resetProfile(), /kept its DPI stages/);
+  mouse.lighting = [0x04, 100, 2, 0, 0x00, 0x5a, 0xff, 0x00, 0x5a, 0xff, 0x00, 0x5a, 0xff, 0x55, 0];
+  await assert.rejects(client(mouse).resetProfile(), /kept its DPI stages, outline/);
 });
