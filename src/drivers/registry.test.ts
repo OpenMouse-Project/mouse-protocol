@@ -298,6 +298,13 @@ const NAMED_PROBES = [
   { vendorId: 0x3151, productId: 0x402a, productName: "Angry Miao Infinity", collections: [collection(0xffff, 0x02)] },
   { vendorId: 0x3151, productId: 0x5007, productName: "AM INFINITY 8K MOUSE", collections: [collection(0xffff, 0x02)] },
   { vendorId: 0x3151, productId: 0x402c, productName: "AM INFINITY BT MOUSE", collections: [collection(0xff55, 0x0202)] },
+  // HUAWEI Wireless Mouse GT over Bluetooth on Linux.
+  {
+    vendorId: 0,
+    productId: 0,
+    productName: "HUAWEI Wireless Mouse GT",
+    collections: [collection(0x01, 0x02, { input: [1] }), collection(0xff05, 0x01, { input: [4], output: [4] })],
+  },
 ] as const;
 
 function claimsFor(

@@ -63,5 +63,6 @@ export * as zaopin from "./zaopin/index.js";
 export * as roccat from "./roccat/index.js";
 export * as ajazzAj200p from "./ajazz/aj200p.js";
 export * as xiaomi from "./xiaomi/index.js";
+export * as huawei from "./huawei/index.js";
 export * as inphic from "./inphic/index.js";
 export * as bloody from "./bloody/index.js";
