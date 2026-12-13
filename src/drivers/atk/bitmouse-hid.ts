@@ -216,6 +216,17 @@ export class AtkBitmouseHidClient {
     const longRangeByte = this.features?.noFarDistance ? null : await this.readAddressByte(BITMOUSE_ADDRESS.farDistance);
     const longRange = longRangeByte === null ? null : longRangeByte === 1;
 
+    // The shared NearLink receiver's own link flag (target 0): non-zero while a mouse is linked. The
+    // receiver reports no RF identifier and no pairing countdown, and its pair-status
+    // byte is not a pairing-in-progress flag, so only the flag is passed on.
+    const link = this.product?.pairedMice
+      ? await this.readByte(
+        BITMOUSE_COMMAND.getDongleConnectStatus,
+        BITMOUSE_LENGTHS.getDongleConnectStatus,
+        BITMOUSE_TARGET.device,
+      )
+      : null;
+
     const usable = this.dpiBlock ? bitmouseEnabledStages(this.dpiBlock) : [];
     const stages = usable.map((stage) => stage.x);
     const activeStage = this.dpiBlock && this.dpiBlock.currentIndex < usable.length
@@ -224,6 +235,9 @@ export class AtkBitmouseHidClient {
     return this.lastStatus = {
       brand: this.deviceBrand(),
       atkCatalogFeatures: this.features,
+      ...(link === null
+        ? {}
+        : { atkReceiver: { online: link !== 0, status: link, rfId: null, pairingStatus: null, pairingSecondsRemaining: null } }),
       name: this.displayName(),
       ui: {
         family: "atk-bitmouse",
@@ -571,8 +585,12 @@ export class AtkBitmouseHidClient {
     return reply ? bitmouseDecodeConfig(reply.payload) : null;
   }
 
-  private async readByte(commandId: number, lengths: readonly [number, number]): Promise<number | null> {
-    const reply = await this.exchange({ commandId, paramLen: lengths[0], cmdLen: lengths[1] })
+  private async readByte(
+    commandId: number,
+    lengths: readonly [number, number],
+    target?: number,
+  ): Promise<number | null> {
+    const reply = await this.exchange({ commandId, paramLen: lengths[0], cmdLen: lengths[1], target })
       .catch(() => null);
     return reply && reply.payload.length ? reply.payload[0]! : null;
   }

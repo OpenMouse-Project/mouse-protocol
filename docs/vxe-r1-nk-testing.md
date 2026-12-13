@@ -49,6 +49,13 @@ Both transports return the same values.
 | Battery, charging | `0x07`, `0x0f` | |
 | Firmware | `0x1c`, `0x88` | Mouse, and the receiver when one is in use. |
 
+Through the receiver the driver also reports the receiver's link flag (`0x81` on
+target 0, non-zero while the mouse is linked) as receiver telemetry. The receiver
+returns no RF identifier, signal strength or pairing countdown, and its pair-status
+byte (`0x84`) reads `1` on a settled link, so none of those are reported: the
+driver leaves `rfId` and `pairingStatus` null. `0x89` (the paired mouse's cid/mid)
+returns zeros on this receiver, so the mouse's own `0x4a` is the only identity.
+
 The model has no long-range mode; the driver never reads it. Slot 4 (index 3) of
 the test unit held x = 3150, y = 3200 (set earlier with atk-control): the mouse
 keeps the two axes separately, and the driver reports the X value.

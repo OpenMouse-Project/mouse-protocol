@@ -81,6 +81,7 @@ function simulate(options: SimOptions = {}) {
       case BITMOUSE_COMMAND.mouseCidMid: emit(commandId, target, [0, cid, mid, 0, 0, 0]); break;
       case BITMOUSE_COMMAND.getDeviceVersion: emit(commandId, target, [1, 0, 12, 0x43]); break;
       case BITMOUSE_COMMAND.getDongleVersion: emit(commandId, target, [1, 0, 20, 0x41]); break;
+      case BITMOUSE_COMMAND.getDongleConnectStatus: emit(commandId, target, [target === 0 ? 1 : 0]); break;
       case BITMOUSE_COMMAND.getBatteryLevel: emit(commandId, target, [83, 0xcc, 0x0f]); break;
       case BITMOUSE_COMMAND.getBatteryChargingStatus: emit(commandId, target, [0, 0xcc, 0x0f]); break;
       case BITMOUSE_COMMAND.getCurrentMouseConfig: emit(commandId, target, [...config]); break;
@@ -188,10 +189,27 @@ test("behind the shared receiver the mouse is addressed on target 1 and the dong
   assert.equal(status.connectionType, "Wireless");
   assert.equal(status.connectionDetail, "NearLink receiver");
   assert.deepEqual(status.firmware, ["Mouse 1.0.12", "Dongle 1.0.20"]);
-  const mouseFrames = sent.filter((frame) => frame[5] !== BITMOUSE_COMMAND.getDongleVersion);
+  const receiverCommands = [BITMOUSE_COMMAND.getDongleVersion, BITMOUSE_COMMAND.getDongleConnectStatus];
+  const mouseFrames = sent.filter((frame) => !receiverCommands.includes(frame[5]!));
   assert.ok(mouseFrames.every((frame) => frame[4] === 1), "mouse commands go to target 1");
-  assert.equal(sent.find((frame) => frame[5] === BITMOUSE_COMMAND.getDongleVersion)![4], 0);
+  for (const command of receiverCommands) {
+    assert.equal(sent.find((frame) => frame[5] === command)![4], 0, "receiver commands go to target 0");
+  }
   assert.equal(commandsSent(sent)[0], BITMOUSE_COMMAND.mouseCidMid, "the model is confirmed first");
+});
+
+test("a receiver reports its link flag and no RF identifier; the cable reports no receiver", async () => {
+  const behindReceiver = await simulate({ productId: 0x1216 }).client.readStatus();
+  assert.deepEqual(behindReceiver.atkReceiver, {
+    online: true,
+    status: 1,
+    rfId: null,
+    pairingStatus: null,
+    pairingSecondsRemaining: null,
+  });
+
+  const cable = await simulate().client.readStatus();
+  assert.equal(cable.atkReceiver, undefined);
 });
 
 test("a shared receiver paired with a mouse it does not list is refused", async () => {
