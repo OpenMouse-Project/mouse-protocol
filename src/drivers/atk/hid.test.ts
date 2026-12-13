@@ -1299,6 +1299,39 @@ test(`X1 Pro Max captured settings respect receiver ${pid.toString(16)} capabili
 });
 }
 
+// ATK HUB offers V3 PRO NK only up to 1 kHz over NearLink; the wired 0x10e8 twin is not capped.
+for (const [pid, name, cidMid, nearlink] of [
+  [0x1214, "VXE V3 PRO NK", [2, 6], true],
+  [0x1306, "VXE V3 PRO NK", [2, 30], true],
+  [0x10c9, "NK mouse NANO dongle", [2, 6], true],
+  [0x10e8, "VXE V3 PRO NK", [2, 73], false],
+] as const) {
+test(`V3 PRO NK on ${pid.toString(16)} ${nearlink ? "caps polling at the NearLink 1 kHz" : "keeps the full polling ladder"}`, async () => {
+  const fake = device(pid, name);
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [...cidMid, 44]),
+    reply(0x04, 0, [25, 0]),
+    reply(0x08, 0, [0x40, 0x15, 2, 0x53, 1, 0x54]),
+    reply(0x08, 12, [0x0f, 0x0f, 0, 0x37]),
+    reply(0x08, 16, [0x17, 0x17, 0, 0x27]),
+    reply(0x12, 0, [2, 0x18]),
+    reply(0x08, 10, [2, 0x53]),
+    reply(0x08, 0xa9, [0, 0x55, 1, 0x54, 6, 0x4f, 1, 0x54, 1, 0x54]),
+    reply(0x08, 0xbd, [0xff, 0xff, 0xff, 0xff]),
+  ];
+  const client = new AtkHidClient(fake);
+  const status = await client.readStatus();
+  assert.equal(status.pollingRateHz, nearlink ? 1000 : 8000);
+  assert.deepEqual(status.supportedPollingRates, nearlink
+    ? [125, 250, 500, 1000] : [125, 250, 500, 1000, 2000, 4000, 8000]);
+  if (nearlink) {
+    const sent = (fake as unknown as FakeAtkDevice).sent.length;
+    for (const rate of [2000, 4000, 8000]) await assert.rejects(client.setPollingRate(rate), /does not support/);
+    assert.equal((fake as unknown as FakeAtkDevice).sent.length, sent);
+  }
+});
+}
+
 test("ATK 1K receiver rejects high polling rates before any HID command", async () => {
   const fake = device(0x101a, "ATK Mouse 1K Dongle");
   const client = new AtkHidClient(fake);
