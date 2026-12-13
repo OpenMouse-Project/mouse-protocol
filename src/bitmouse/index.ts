@@ -374,6 +374,22 @@ export function bitmouseDecodeDpiBlock(bytes: Uint8Array | readonly number[]): B
   return { currentIndex: bytes[0]!, stageCount: bytes[1]!, stages };
 }
 
+/**
+ * Lift-off as the sensor takes it. Both kinds read the level from the config
+ * block as `offsetCalibration + 1`; they differ in what a level means.
+ *
+ * - `slider`: tenths of a millimetre offset by six (code 1 = 0.7 mm), a
+ *   continuous range of which the shared control offers three `stops`.
+ * - `millimetres`: the level is the millimetre itself, and the `stops` are the
+ *   only heights the model offers.
+ */
+export type BitmouseLiftOff =
+  | { kind: "slider"; min: number; max: number; stops: readonly number[] }
+  | { kind: "millimetres"; stops: readonly number[] };
+
+/** The ATK ZERO's lift-off, which every product without its own inherits. */
+export const BITMOUSE_DEFAULT_LIFT_OFF: BitmouseLiftOff = { kind: "slider", min: 1, max: 11, stops: [1, 4, 11] };
+
 export interface BitmouseProduct {
   name: string;
   /** Defaults to "ATK" when omitted. */
@@ -384,10 +400,38 @@ export interface BitmouseProduct {
   /** Wired product whose ATK HUB capability flags also apply over the receiver. */
   catalogProductId?: number;
   maxPollingHz?: number;
-  sharedReceiver?: boolean;
+  /**
+   * Set when the receiver's USB id is shared by several mice. The mouse behind it
+   * must answer with one of these cid,mid pairs (each a key of
+   * BITMOUSE_MICE_BY_CID_MID) before anything is read; the pair picks the
+   * product whose limits apply.
+   */
+  pairedMice?: readonly string[];
+  /** Lift-off model; the ATK ZERO's slider when omitted. */
+  liftOff?: BitmouseLiftOff;
+  /** Onboard profiles the mouse switches between; none when omitted. */
+  profiles?: number;
+  /** The driver reads this model and refuses every write until each setting is verified. */
+  readOnly?: boolean;
   /** The cid,mid pair the mouse answers with, for confirming the model. */
   cidMid: string;
 }
+
+/**
+ * VXE R1 NK (PAW3395SE), on its cable (`373b:124c`) and behind the shared NearLink
+ * receiver. Traces: captures/vxe-r1-nk; notes: docs/vxe-r1-nk-testing.md.
+ */
+const VXE_R1_NK = {
+  name: "VXE R1 NK",
+  brand: "VXE",
+  sensor: "PAW3395SE",
+  cidMid: "2,8",
+  catalogProductId: 0x124c,
+  maxPollingHz: 1000,
+  liftOff: { kind: "millimetres", stops: [1, 2] },
+  profiles: 4,
+  readOnly: true,
+} as const satisfies Omit<BitmouseProduct, "receiver">;
 
 const A9_PLUS_2_0 = {
   name: "ATK A9 Plus 2.0+",
@@ -411,12 +455,12 @@ export const BITMOUSE_PRODUCTS: ReadonlyMap<number, BitmouseProduct> = new Map<n
   [0x1213, { name: "VXE V3 NK", brand: "VXE", receiver: false, sensor: "PAW3311", cidMid: "2,5", catalogProductId: 0x1213 }],
   [0x1214, { name: "VXE V3 PRO NK", brand: "VXE", receiver: false, sensor: "PAW3395SE", cidMid: "2,6", catalogProductId: 0x1214 }],
   [0x1215, { name: "VXE V3 Plus", brand: "VXE", receiver: false, sensor: "PAW3395Ultra", cidMid: "2,7", catalogProductId: 0x1215 }],
-  [0x1216, { ...A9_PLUS_2_0, receiver: true, sharedReceiver: true }],
+  [0x1216, { ...A9_PLUS_2_0, receiver: true, pairedMice: [A9_PLUS_2_0.cidMid, VXE_R1_NK.cidMid] }],
   [0x1222, { name: "ATK A9 SE NK", receiver: false, sensor: "PAW3311", cidMid: "2,2", catalogProductId: 0x1222 }],
   [0x1223, { name: "ATK A9 2.0 NK", receiver: false, sensor: "PAW3395SE", cidMid: "2,3", catalogProductId: 0x1223 }],
   [0x1224, { name: "ATK A9 Plus NK", receiver: false, sensor: "PAW3395Ultra", cidMid: "2,4", catalogProductId: 0x1224 }],
   [0x123a, { name: "ATK Ghost Ultimate", receiver: false, sensor: "PAW3950Ultra", cidMid: "1,3", catalogProductId: 0x123a }],
-  [0x124c, { name: "VXE R1 NK", brand: "VXE", receiver: false, sensor: "PAW3395SE", cidMid: "2,8", catalogProductId: 0x124c }],
+  [0x124c, { ...VXE_R1_NK, receiver: false }],
   [0x124d, { name: "VXE R1 S NK", brand: "VXE", receiver: false, sensor: "PAW3311", cidMid: "2,9", catalogProductId: 0x124d }],
   [0x124f, { name: "Wireless mouse 8k dongle-L0", receiver: true, sensor: "PAW3950Ultra", cidMid: "" }],
   [0x1251, { name: "ATK A9 Mini +", receiver: false, sensor: "PAW3955Master", cidMid: "1,4", catalogProductId: 0x1251 }],
@@ -551,7 +595,7 @@ export const BITMOUSE_MICE_BY_CID_MID: ReadonlyMap<string, BitmouseProduct> = ne
   ["2,5", { name: "VXE V3 NK", brand: "VXE", receiver: false, sensor: "PAW3311", cidMid: "2,5", catalogProductId: 0x1213 }],
   ["2,6", { name: "VXE V3 PRO NK", brand: "VXE", receiver: false, sensor: "PAW3395SE", cidMid: "2,6", catalogProductId: 0x1214 }],
   ["2,7", { name: "VXE V3 Plus", brand: "VXE", receiver: false, sensor: "PAW3395Ultra", cidMid: "2,7", catalogProductId: 0x1215 }],
-  ["2,8", { name: "VXE R1 NK", brand: "VXE", receiver: false, sensor: "PAW3395SE", cidMid: "2,8", catalogProductId: 0x124c }],
+  ["2,8", { ...VXE_R1_NK, receiver: false }],
   ["2,9", { name: "VXE R1 S NK", brand: "VXE", receiver: false, sensor: "PAW3311", cidMid: "2,9", catalogProductId: 0x124d }],
   ["2,13", { ...A9_PLUS_2_0, receiver: false }],
   ["2,14", { name: "ATK A9 Pro Max 2.0 NK", receiver: false, sensor: "PAW3950Ultra", cidMid: "2,14", catalogProductId: 0x1264 }],
