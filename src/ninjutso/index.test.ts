@@ -10,6 +10,7 @@ import {
   ninjutsoEncodePollingRate,
   ninjutsoLegacyDecodeDpi,
   ninjutsoLegacyEncodeDpi,
+  ninjutsoLegacyReply,
   ninjutsoResponseValue,
 } from "./index.ts";
 
@@ -58,4 +59,12 @@ test("converts NinjaForce's 1K through 8K polling codes", () => {
   assert.equal(ninjutsoEncodePollingRate(8000), 4);
   assert.equal(ninjutsoDecodePollingRate(3), 4000);
   assert.throws(() => ninjutsoEncodePollingRate(500), /1000, 2000, 4000, or 8000/);
+});
+
+test("restores the report id on legacy replies a native host stripped", () => {
+  const withId = Uint8Array.from([5, 13, 0, 0, 1, 0, 0, 22, 0, 1]);
+  assert.deepEqual([...ninjutsoLegacyReply(withId, 5, 13)], [...withId]);
+  assert.deepEqual([...ninjutsoLegacyReply(withId.slice(1), 5, 13)], [...withId]);
+  const settings = Uint8Array.from([4, 38, 0, 0, 1, 0, 1]);
+  assert.deepEqual([...ninjutsoLegacyReply(new DataView(settings.buffer, 1), 4, 38)], [...settings]);
 });
