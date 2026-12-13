@@ -523,6 +523,25 @@ test("X11 status reports motion sync and setMotionSync flips only bit 0x10 of by
   assert.equal(sent.at(-1)?.data[3], 0x00);
 });
 
+test("an X11 DPI write is dropped when another mouse takes the receiver during the edit", async () => {
+  resetAttackSharkX11DpiState();
+  resetAttackSharkX11RuntimeState();
+  const { device, sent, announce } = nativeX11WithReadBack();
+  const client = new AttackSharkHidClient(device, { batteryWaitMs: 0, receiverWriteGapMs: 80, x11QueryWaitMs: 50 });
+  await client.open();
+  announce(0x55);
+  await client.readX11Configuration();
+  sent.length = 0;
+  const receive = device.receiveFeatureReport.bind(device);
+  device.receiveFeatureReport = async (reportId: number) => {
+    const reply = await receive(reportId);
+    if (reportId === 0x04) setTimeout(() => announce(0x4d), 0);
+    return reply;
+  };
+  await assert.rejects(client.setMotionSync(true), /Device closed/);
+  assert.equal(sent.some(({ reportId }) => reportId === 0x04), false);
+});
+
 test("X3 motion sync on the shared receiver keeps its burst after an X11 was read", async () => {
   resetAttackSharkX11DpiState();
   resetAttackSharkX11RuntimeState();
