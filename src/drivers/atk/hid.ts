@@ -324,7 +324,9 @@ export class AtkHidClient {
   }
 
   private transportPollingRates(): number[] {
-    if (this.usesAtk1kReceiver()) return POLLING_RATES.map(([, hertz]) => hertz).filter((hertz) => hertz <= 1000);
+    if (this.usesAtk1kReceiver() || this.usesNearlinkLink()) {
+      return POLLING_RATES.map(([, hertz]) => hertz).filter((hertz) => hertz <= 1000);
+    }
     return this.usesR1LiveSettings()
       ? [...ATK_VXE_R1_POLLING_RATES]
       : this.isR1()
@@ -1026,6 +1028,9 @@ export class AtkHidClient {
     if (!this.usesR1LiveSettings()) await this.identify();
     if (pollingRateHz > (this.product?.maxPollingHz ?? Infinity)) {
       throw new Error(`This mouse does not support ${pollingRateHz} Hz.`);
+    }
+    if (this.usesNearlinkLink() && pollingRateHz > 1000) {
+      throw new Error(`This NearLink connection does not support ${pollingRateHz} Hz.`);
     }
     if (this.usesR1SystemRowPolling()) {
       // The 0xf58e receiver answers the same EEPROM write the F58A transport
@@ -2044,13 +2049,23 @@ export class AtkHidClient {
       return decoded ?? 1000;
     }
     const rate = this.decodePollingRate((system ?? await this.read(REGISTER.system, SYSTEM_LENGTH))[0]!);
-    // The mouse can retain its 8K setting when moved to the 1K receiver.
+    // The mouse can retain its 8K setting when moved to a 1K receiver or NearLink.
     // Report the transport ceiling, not an impossible rate from stored settings.
-    return this.usesAtk1kReceiver() ? Math.min(rate, 1000) : rate;
+    return this.usesAtk1kReceiver() || this.usesNearlinkLink() ? Math.min(rate, 1000) : rate;
   }
 
   private usesAtk1kReceiver(): boolean {
     return this.device.vendorId === VENDOR_ID.atk && this.device.productId === 0x101a;
+  }
+
+  /**
+   * ATK HUB tops out at 1 kHz over NearLink: HUB's generic NK receiver or a catalog-flagged NearLink interface.
+   * R1 transports keep their own polling lists; R1 CID/MIDs also match NearLink A9 entries in the catalog.
+   */
+  private usesNearlinkLink(): boolean {
+    if (this.isR1()) return false;
+    return this.features().isNearlink === true
+      || (this.device.vendorId === VENDOR_ID.atk && this.device.productId === NEARLINK_RECEIVER_PID);
   }
 
   /**

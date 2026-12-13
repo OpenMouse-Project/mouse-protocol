@@ -207,6 +207,25 @@ test("R1 receiver advertises only its stock polling rates", () => {
   assert.deepEqual(notR1.getSupportedPollingRates(), [125, 250, 500, 1000, 2000, 4000, 8000]);
 });
 
+// R1 SE+ / SE / Pro Max share CID/MID with NearLink-flagged A9 entries; on the
+// R1 receiver they must keep the R1 list, not the generic NearLink ladder.
+for (const mid of [32, 29, 27]) {
+test(`R1 receiver keeps its stock polling rates for identity 2,${mid}`, async () => {
+  const fake = device(0x1085);
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x02, mid]),
+    reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]),
+    reply(0x06, 0, [0, 0]),
+  ];
+  const client = new AtkHidClient(fake);
+  await client.readR1ReceiverInfo();
+
+  assert.equal(client.isR1(), true);
+  assert.deepEqual(client.getSupportedPollingRates(), [250, 500, 1000]);
+  await assert.rejects(client.setPollingRate(125), /does not support/);
+});
+}
+
 test("the COMPX receiver is wireless even without a product string", () => {
   const receiver = device(0xf58e, "");
   Object.assign(receiver, { vendorId: 0x3554 });
@@ -1296,6 +1315,39 @@ test(`X1 Pro Max captured settings respect receiver ${pid.toString(16)} capabili
   await assert.rejects(client.setSleepTimeout(600), /does not support/);
   await assert.rejects(client.setDebounceTime(3), /does not support/);
   await assert.rejects(client.setLiftOffScale(4), /does not support/);
+});
+}
+
+// ATK HUB offers V3 PRO NK only up to 1 kHz over NearLink; the wired 0x10e8 twin is not capped.
+for (const [pid, name, cidMid, nearlink] of [
+  [0x1214, "VXE V3 PRO NK", [2, 6], true],
+  [0x1306, "VXE V3 PRO NK", [2, 30], true],
+  [0x10c9, "NK mouse NANO dongle", [2, 6], true],
+  [0x10e8, "VXE V3 PRO NK", [2, 73], false],
+] as const) {
+test(`V3 PRO NK on ${pid.toString(16)} ${nearlink ? "caps polling at the NearLink 1 kHz" : "keeps the full polling ladder"}`, async () => {
+  const fake = device(pid, name);
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [...cidMid, 44]),
+    reply(0x04, 0, [25, 0]),
+    reply(0x08, 0, [0x40, 0x15, 2, 0x53, 1, 0x54]),
+    reply(0x08, 12, [0x0f, 0x0f, 0, 0x37]),
+    reply(0x08, 16, [0x17, 0x17, 0, 0x27]),
+    reply(0x12, 0, [2, 0x18]),
+    reply(0x08, 10, [2, 0x53]),
+    reply(0x08, 0xa9, [0, 0x55, 1, 0x54, 6, 0x4f, 1, 0x54, 1, 0x54]),
+    reply(0x08, 0xbd, [0xff, 0xff, 0xff, 0xff]),
+  ];
+  const client = new AtkHidClient(fake);
+  const status = await client.readStatus();
+  assert.equal(status.pollingRateHz, nearlink ? 1000 : 8000);
+  assert.deepEqual(status.supportedPollingRates, nearlink
+    ? [125, 250, 500, 1000] : [125, 250, 500, 1000, 2000, 4000, 8000]);
+  if (nearlink) {
+    const sent = (fake as unknown as FakeAtkDevice).sent.length;
+    for (const rate of [2000, 4000, 8000]) await assert.rejects(client.setPollingRate(rate), /does not support/);
+    assert.equal((fake as unknown as FakeAtkDevice).sent.length, sent);
+  }
 });
 }
 
