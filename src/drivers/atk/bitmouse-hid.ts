@@ -227,6 +227,8 @@ export class AtkBitmouseHidClient {
       name: this.displayName(),
       ui: {
         family: "atk-bitmouse",
+        // A read-only model shows what the mouse reports and hides the settings grid.
+        ...(this.activeProduct?.readOnly ? { settingsReady: false, valuesVerified: true } : {}),
         hideUnsupportedPollingRates: true,
         showAdvancedSection: true,
         forceShowBattery: battery !== null,

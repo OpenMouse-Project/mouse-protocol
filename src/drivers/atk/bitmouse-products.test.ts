@@ -148,6 +148,8 @@ test("the R1 NK reads as the unit in the wired capture", async () => {
 
   assert.equal(status.brand, "VXE");
   assert.equal(status.name, "VXE R1 NK");
+  assert.equal(status.ui?.settingsReady, false, "the app hides the settings grid of a read-only model");
+  assert.equal(status.ui?.valuesVerified, true, "but still shows the values the mouse reported");
   assert.equal(status.connectionType, "Wired");
   assert.deepEqual(status.dpiStages, [400, 800, 1600, 3150]);
   assert.equal(status.activeDpiStage, 2);
@@ -245,6 +247,7 @@ test("the ATK ZERO still writes, reads a three-stop slider and has no profile se
   assert.deepEqual(status.supportedLiftOffDistances, ["Low", "Medium", "High"]);
   assert.deepEqual({ min: status.liftOffScale?.min, max: status.liftOffScale?.max }, { min: 1, max: 11 });
   assert.equal(status.profileCount, undefined);
+  assert.equal(status.ui?.settingsReady, undefined, "a model that writes keeps its settings grid");
   assert.equal(status.activeProfile, 0, "zero-based, as before");
   assert.equal(await client.setLiftOffDistance("Medium"), "Medium");
   assert.equal(await client.setLiftOffScale(11), 11);
