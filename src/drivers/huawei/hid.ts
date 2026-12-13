@@ -177,7 +177,7 @@ export class HuaweiHidClient {
   }
 
   getSupportedPollingRates(): number[] {
-    return this.bluetooth ? [] : [...HUAWEI_POLLING_RATES];
+    return this.bluetooth ? [] : [...HUAWEI_POLLING_RATES].sort((a, b) => a - b);
   }
 
   private run<T>(task: () => Promise<T>): Promise<T> {

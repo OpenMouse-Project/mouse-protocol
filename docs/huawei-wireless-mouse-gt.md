@@ -46,7 +46,7 @@ The vendor app sends one 65-byte output report and reads one input report. In hi
 | read  | 0x02 | 5–11 action per button, 12–18 key per button |
 | read  | 0x04 | 7 × 3 parameter bytes from byte 5 |
 | read  | 0x0A | battery % at byte 11 |
-| write | 0x04 | polling index (125/250/500/1000) |
+| write | 0x04 | polling index: 0 = 1000, 1 = 500, 2 = 250, 3 = 125 Hz |
 | write | 0x05 | angle snapping 0/1 (never sent by the vendor app; not exposed) |
 | write | 0x06 | `stage, writeTable, d1..d5` (÷100, 100–16000) |
 | write | 0x10 | the lighting layout of read 0x01 from byte 5, 15 bytes |
@@ -97,7 +97,8 @@ Tested through `HuaweiHidClient` over hidraw, with every change read back.
 - The vendor collection is 0xFF00:1, unnumbered, 64 bytes in and out.
 - Info reply:
   - bytes 9–10 hold the PID (little endian);
-  - byte 12 is the polling index: writing 125/250/500/1000 reads back;
+  - byte 12 is the polling index. Counting movement reports gave 0 = 1000, 1 = 500,
+    2 = 250, 3 = 125 Hz, the reverse of rate order;
   - byte 14 is the active stage;
   - bytes 15–19 are the stages.
 - DPI table writes, stage selection, polling and lighting writes, and store (0x60) are all

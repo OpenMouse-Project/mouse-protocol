@@ -123,7 +123,8 @@ export const HUAWEI_DPI_MIN = 100;
 export const HUAWEI_DPI_MAX = 16_000;
 export const HUAWEI_DPI_STAGE_COUNT = 5;
 
-export const HUAWEI_POLLING_RATES = [125, 250, 500, 1000] as const;
+// Wire index order, measured on hardware: 0 is the fastest.
+export const HUAWEI_POLLING_RATES = [1000, 500, 250, 125] as const;
 
 export function huaweiDeviceInfoRequest(reportId: number): Uint8Array {
   return huaweiReadRequest(reportId, HUAWEI_COMMANDS.DEVICE_INFO, HUAWEI_DEVICE_INFO_KEY);

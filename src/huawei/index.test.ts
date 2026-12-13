@@ -60,8 +60,8 @@ test("DPI writes carry the stage, the table flag and the stages in units of 100"
 });
 
 test("polling writes send the rate index", () => {
-  assert.equal(hex(huaweiWritePollingRequest(0, 125), 6), "00 40 04 01 00 00");
-  assert.equal(hex(huaweiWritePollingRequest(0, 1000), 6), "00 40 04 01 00 03");
+  assert.equal(hex(huaweiWritePollingRequest(0, 125), 6), "00 40 04 01 00 03");
+  assert.equal(hex(huaweiWritePollingRequest(0, 1000), 6), "00 40 04 01 00 00");
   assert.throws(() => huaweiWritePollingRequest(0, 2000), RangeError);
 });
 
@@ -73,7 +73,7 @@ test("device info decodes polling, the DPI table and the firmware field of each 
   assert.deepEqual(cable, {
     productId: 0,
     firmware: ["1.0.1.5"],
-    pollingRateHz: 1000,
+    pollingRateHz: 125,
     activeDpiStage: 2,
     dpiStages: [400, 800, 1600, 3200, 7600],
   });
@@ -85,7 +85,7 @@ test("device info decodes the replies a real GT sent over the cable and over Blu
   // Captured from a mouse (firmware 0.0.2.8).
   const cable = reply("00 c0 00 18 00 00 00 02 08 a8 10 00 00 00 01 04 08 10 20 4c 00 00 00 00 00 00 00 00 00 00 00 00", 65);
   assert.deepEqual(huaweiDecodeDeviceInfo(cable, 0), {
-    productId: 0x10a8, firmware: ["0.0.2.8"], pollingRateHz: 125, activeDpiStage: 1, dpiStages: [400, 800, 1600, 3200, 7600],
+    productId: 0x10a8, firmware: ["0.0.2.8"], pollingRateHz: 1000, activeDpiStage: 1, dpiStages: [400, 800, 1600, 3200, 7600],
   });
   // The Bluetooth report ends after 20 data bytes.
   const bluetooth = reply("04 c0 00 18 00 00 00 02 08 b1 10 00 00 00 01 04 08 10 20 4c 00", 21);

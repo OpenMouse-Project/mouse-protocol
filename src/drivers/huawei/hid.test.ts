@@ -30,7 +30,7 @@ class FakeMouse {
   silent = new Set<number>();
   stages = [4, 8, 16, 32, 76];
   activeStage = 2;
-  rateIndex = 3;
+  rateIndex = 0;
   battery = 64;
   lighting = [0x00, 100, 2, 0, 0x00, 0x5a, 0xff, 0x00, 0x5a, 0xff, 0, 0, 0, 0x77, 0];
   actions = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
@@ -253,7 +253,7 @@ test("DPI writes keep the other stages, store the settings and read back", async
 test("polling writes on the cable store and read back", async () => {
   const mouse = new FakeMouse(0x10a8);
   assert.equal(await client(mouse).setPollingRate(250), 250);
-  assert.equal(mouse.rateIndex, 1);
+  assert.equal(mouse.rateIndex, 2);
 });
 
 test("lighting off and back on keeps colours, and the outline toggles alone", async () => {
