@@ -28,6 +28,8 @@ class FakeMouse {
 
   sent: Uint8Array[] = [];
   silent = new Set<number>();
+  ignoreButtonWrites = false;
+  ignoreReset = false;
   stages = [4, 8, 16, 32, 76];
   activeStage = 2;
   rateIndex = 0;
@@ -120,6 +122,7 @@ class FakeMouse {
         this.lighting = payload.slice(0, 15);
         return this.ack(command);
       case 0x1a: {
+        if (this.ignoreButtonWrites) return this.ack(command);
         const index = payload[0] - 1;
         this.actions[index] = payload[1];
         this.parameters.splice(index * 3, 3, payload[4], payload[5], payload[6]);
@@ -129,6 +132,12 @@ class FakeMouse {
         this.stores.push(payload);
         return this.ack(command);
       case 0x62:
+        if (this.ignoreReset) return this.ack(command);
+        this.actions.fill(0xff);
+        this.stages = [4, 8, 16, 32, 76];
+        this.activeStage = 2;
+        this.rateIndex = 0;
+        this.lighting = [0x04, 100, 2, 0, 0x00, 0x5a, 0xff, 0x00, 0x5a, 0xff, 0x00, 0x5a, 0xff, 0x77, 0];
         return this.ack(command);
       default:
         return null;
@@ -299,4 +308,35 @@ test("button mappings write the vendor layout and restore factory functions", as
   assert.deepEqual(mouse.stores.at(-1), [0xb0, 0x10, 0, 0, 1, 0, 0]);
   await assert.rejects(huawei.setButtonMapping("Wheel", "Back"), /Unknown/);
   await assert.rejects(huawei.setButtonMapping("Back", "Macro 4"), /Unknown/);
+});
+
+test("concurrent stage edits are applied one after the other", async () => {
+  const mouse = new FakeMouse(0x10b0);
+  const huawei = client(mouse);
+  await Promise.all([huawei.setDpiStageValue(0, 500), huawei.setDpiStageValue(4, 9000)]);
+  assert.deepEqual(mouse.stages, [5, 8, 16, 32, 90]);
+});
+
+test("a button write the mouse ignores is reported", async () => {
+  const mouse = new FakeMouse(0x10a8);
+  mouse.ignoreButtonWrites = true;
+  await assert.rejects(client(mouse).setButtonMapping("Back", "Middle click"), /kept Back on Back instead of Middle click/);
+});
+
+test("a factory reset is read back", async () => {
+  const mouse = new FakeMouse(0x10a8);
+  mouse.actions[2] = 0x40;
+  mouse.parameters.splice(6, 3, 0, 4, 0);
+  mouse.stages = [5, 10, 20, 30, 60];
+  mouse.rateIndex = 2;
+  await client(mouse).resetProfile();
+  assert.deepEqual(mouse.actions, [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+  assert.deepEqual(mouse.stages, [4, 8, 16, 32, 76]);
+});
+
+test("a factory reset the mouse ignores is reported", async () => {
+  const mouse = new FakeMouse(0x10a8);
+  mouse.ignoreReset = true;
+  mouse.stages = [5, 10, 20, 30, 60];
+  await assert.rejects(client(mouse).resetProfile(), /kept its DPI stages/);
 });

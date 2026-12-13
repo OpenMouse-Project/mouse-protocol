@@ -411,6 +411,17 @@ export function huaweiStoreRequest(reportId: number, productId: number, groups: 
   ]);
 }
 
+/** State after a factory reset, read back on hardware. */
+export const HUAWEI_FACTORY_STATE = {
+  pollingRateHz: 1000,
+  activeDpiStage: 2,
+  dpiStages: [400, 800, 1600, 3200, 7600],
+  effect: HUAWEI_EFFECTS.COLORFUL_LOOP,
+  brightness: 100,
+  speed: 2,
+  color: [0x00, 0x5a, 0xff],
+} as const;
+
 export function huaweiFactoryResetRequest(reportId: number): Uint8Array {
   return huaweiWriteRequest(reportId, HUAWEI_COMMANDS.FACTORY_RESET, HUAWEI_RESET_KEY);
 }

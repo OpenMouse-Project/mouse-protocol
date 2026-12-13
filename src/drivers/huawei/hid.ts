@@ -2,8 +2,10 @@ import type { MouseLighting, MouseLightingMode, MouseStatus } from "../mouse-typ
 import type { HuaweiButton, HuaweiButtonAssignment, HuaweiDeviceInfo, HuaweiLighting, HuaweiMouseFunction, HuaweiStoreGroups } from "@openmouse/protocol/huawei";
 import {
   HUAWEI_BUTTONS,
+  HUAWEI_BUTTON_ACTIONS,
   HUAWEI_BRIGHTNESS_MAX,
   HUAWEI_DEFAULT_FUNCTIONS,
+  HUAWEI_FACTORY_STATE,
   HUAWEI_DEVICES,
   HUAWEI_DPI_MAX,
   HUAWEI_DPI_MIN,
@@ -118,6 +120,8 @@ export class HuaweiHidClient {
   readonly device: HIDDevice;
 
   private queue: Promise<unknown> = Promise.resolve();
+  // Whole read-modify-write operations, so concurrent changes cannot overwrite each other.
+  private operations: Promise<unknown> = Promise.resolve();
   // Lets an effect switched on from Off reuse the previous colours.
   private lastLighting: HuaweiLighting | null = null;
 
@@ -183,6 +187,12 @@ export class HuaweiHidClient {
   private run<T>(task: () => Promise<T>): Promise<T> {
     const started = this.queue.then(task, task);
     this.queue = started.catch(() => undefined);
+    return started;
+  }
+
+  private serialized<T>(task: () => Promise<T>): Promise<T> {
+    const started = this.operations.then(task, task);
+    this.operations = started.catch(() => undefined);
     return started;
   }
 
@@ -291,7 +301,11 @@ export class HuaweiHidClient {
     return this.lightingZones(await this.readRawLighting());
   }
 
-  async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
+  setLighting(lighting: MouseLighting): Promise<MouseLighting> {
+    return this.serialized(() => this.writeLighting(lighting));
+  }
+
+  private async writeLighting(lighting: MouseLighting): Promise<MouseLighting> {
     if (!lighting.mode) throw new Error("Choose a lighting effect first.");
     const current = await this.readRawLighting();
     const outlineOn = huaweiOutlineEnabled(current.flags, this.definition.connectionType);
@@ -415,13 +429,19 @@ export class HuaweiHidClient {
     return status;
   }
 
-  async setDpi(dpi: number): Promise<number> {
-    const { activeDpiStage } = await this.readDeviceInfo();
-    await this.setDpiStageValue(Math.min(activeDpiStage, HUAWEI_DPI_STAGE_COUNT - 1), dpi);
-    return dpi;
+  setDpi(dpi: number): Promise<number> {
+    return this.serialized(async () => {
+      const { activeDpiStage } = await this.readDeviceInfo();
+      await this.writeDpiStage(Math.min(activeDpiStage, HUAWEI_DPI_STAGE_COUNT - 1), dpi);
+      return dpi;
+    });
   }
 
-  async setDpiStageValue(stage: number, dpi: number): Promise<number[]> {
+  setDpiStageValue(stage: number, dpi: number): Promise<number[]> {
+    return this.serialized(() => this.writeDpiStage(stage, dpi));
+  }
+
+  private async writeDpiStage(stage: number, dpi: number): Promise<number[]> {
     if (!Number.isInteger(stage) || stage < 0 || stage >= HUAWEI_DPI_STAGE_COUNT) {
       throw new RangeError(`${this.label} has DPI stages 1 to ${HUAWEI_DPI_STAGE_COUNT}.`);
     }
@@ -437,47 +457,93 @@ export class HuaweiHidClient {
     return confirmed.dpiStages;
   }
 
-  async setActiveDpiStage(stage: number): Promise<number> {
-    await this.write(huaweiSelectDpiStageRequest(this.reportId, stage));
-    await this.store({ settings: true });
-    const confirmed = await this.readDeviceInfo();
-    if (confirmed.activeDpiStage !== stage) {
-      throw new Error(`${this.label} stayed on DPI stage ${confirmed.activeDpiStage + 1} instead of ${stage + 1}.`);
-    }
-    return stage;
+  setActiveDpiStage(stage: number): Promise<number> {
+    return this.serialized(async () => {
+      await this.write(huaweiSelectDpiStageRequest(this.reportId, stage));
+      await this.store({ settings: true });
+      const confirmed = await this.readDeviceInfo();
+      if (confirmed.activeDpiStage !== stage) {
+        throw new Error(`${this.label} stayed on DPI stage ${confirmed.activeDpiStage + 1} instead of ${stage + 1}.`);
+      }
+      return stage;
+    });
   }
 
-  async setPollingRate(rate: number): Promise<number> {
-    if (this.bluetooth) throw new Error(`Over Bluetooth the ${this.label} has no polling rate setting. Connect the cable to change it.`);
-    await this.write(huaweiWritePollingRequest(this.reportId, rate));
-    await this.store({ settings: true });
-    const confirmed = await this.readDeviceInfo();
-    if (confirmed.pollingRateHz !== rate) {
-      throw new Error(`${this.label} kept ${confirmed.pollingRateHz ?? "an unknown rate"} Hz instead of ${rate} Hz.`);
-    }
-    return rate;
+  setPollingRate(rate: number): Promise<number> {
+    return this.serialized(async () => {
+      if (this.bluetooth) throw new Error(`Over Bluetooth the ${this.label} has no polling rate setting. Connect the cable to change it.`);
+      await this.write(huaweiWritePollingRequest(this.reportId, rate));
+      await this.store({ settings: true });
+      const confirmed = await this.readDeviceInfo();
+      if (confirmed.pollingRateHz !== rate) {
+        throw new Error(`${this.label} kept ${confirmed.pollingRateHz ?? "an unknown rate"} Hz instead of ${rate} Hz.`);
+      }
+      return rate;
+    });
   }
 
-  async setButtonMapping(button: string, action: string): Promise<void> {
-    if (!(HUAWEI_BUTTONS as readonly string[]).includes(button)) throw new Error(`Unknown ${this.label} button: ${button}`);
-    if (!(action in HUAWEI_MOUSE_FUNCTIONS)) throw new Error(`Unknown ${this.label} button action: ${action}`);
-    await this.write(huaweiWriteButtonRequest(this.reportId, button as HuaweiButton, action as HuaweiMouseFunction));
-    await this.store({ buttons: true });
+  /**
+   * Reads every button back and throws for one that does not do what is expected.
+   * Over Bluetooth the reply ends before the DPI buttons' parameters, so a mouse
+   * function there cannot be checked and is skipped.
+   */
+  private async verifyButtons(expected: Partial<Record<HuaweiButton, HuaweiMouseFunction>>): Promise<void> {
+    const assignments = await this.readButtonAssignments();
+    HUAWEI_BUTTONS.forEach((button, index) => {
+      const want = expected[button];
+      const assignment = assignments[index];
+      if (!want || (assignment.action === HUAWEI_BUTTON_ACTIONS.MOUSE && !assignment.parameters)) return;
+      const got = huaweiAssignmentLabel(button, assignment);
+      if (got !== want) throw new Error(`${this.label} kept ${button} on ${got} instead of ${want}.`);
+    });
   }
 
-  async resetButtonMappings(): Promise<void> {
-    for (const button of HUAWEI_BUTTONS) {
-      await this.write(huaweiResetButtonRequest(this.reportId, button));
-    }
-    await this.store({ buttons: true });
+  private async verifyFactoryState(): Promise<void> {
+    const factory = HUAWEI_FACTORY_STATE;
+    const info = await this.readDeviceInfo();
+    const lighting = await this.readRawLighting();
+    const color = factory.color.join();
+    const kept = [
+      info.dpiStages.join() !== factory.dpiStages.join() && "DPI stages",
+      info.activeDpiStage !== factory.activeDpiStage && "DPI stage",
+      !this.bluetooth && info.pollingRateHz !== factory.pollingRateHz && "polling rate",
+      (lighting.effect !== factory.effect || lighting.brightness !== factory.brightness || lighting.speed !== factory.speed ||
+        lighting.color1.join() !== color || lighting.color2.join() !== color) && "lighting",
+    ].filter(Boolean);
+    if (kept.length) throw new Error(`${this.label} kept its ${kept.join(", ")} after the factory reset.`);
   }
 
-  async resetButtonMap(): Promise<void> {
-    await this.resetButtonMappings();
+  setButtonMapping(button: string, action: string): Promise<void> {
+    return this.serialized(async () => {
+      if (!(HUAWEI_BUTTONS as readonly string[]).includes(button)) throw new Error(`Unknown ${this.label} button: ${button}`);
+      if (!(action in HUAWEI_MOUSE_FUNCTIONS)) throw new Error(`Unknown ${this.label} button action: ${action}`);
+      await this.write(huaweiWriteButtonRequest(this.reportId, button as HuaweiButton, action as HuaweiMouseFunction));
+      await this.store({ buttons: true });
+      await this.verifyButtons({ [button]: action as HuaweiMouseFunction });
+    });
   }
 
-  async resetProfile(): Promise<void> {
-    await this.write(huaweiFactoryResetRequest(this.reportId));
-    this.lastLighting = null;
+  resetButtonMappings(): Promise<void> {
+    return this.serialized(async () => {
+      for (const button of HUAWEI_BUTTONS) {
+        await this.write(huaweiResetButtonRequest(this.reportId, button));
+      }
+      await this.store({ buttons: true });
+      await this.verifyButtons(HUAWEI_DEFAULT_FUNCTIONS);
+    });
+  }
+
+  resetButtonMap(): Promise<void> {
+    return this.resetButtonMappings();
+  }
+
+  // Only the buttons are checked: the factory DPI and lighting values are not confirmed on hardware.
+  resetProfile(): Promise<void> {
+    return this.serialized(async () => {
+      await this.write(huaweiFactoryResetRequest(this.reportId));
+      this.lastLighting = null;
+      await this.verifyButtons(HUAWEI_DEFAULT_FUNCTIONS);
+      await this.verifyFactoryState();
+    });
   }
 }

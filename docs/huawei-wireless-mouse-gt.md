@@ -82,6 +82,20 @@ The vendor app sends one 65-byte output report and reads one input report. In hi
 - Actions `0x42` and `0x43` are DPI up and DPI down, with p1 = 6 and 7.
 - Actions 1–13 select a macro slot.
 
+## Factory state and firmware
+
+- A factory reset (0x62), run on the tested GT after changing every setting, restores:
+  - effect 4 (colourful loop), brightness 100, speed 2, colours `#005AFF`, flags `0x77`;
+  - DPI stages 400/800/1600/3200/7600, active stage 3 (1600);
+  - polling index 0 (1000 Hz);
+  - action `0xFF` on every button, with parameters `FF FF FF`.
+- The vendor app's `default_mouse.json` holds only app-side defaults: brightness 100,
+  speed 3 (wire 2), colour `#005AFF` and six predefined macros.
+- The app's update feed (`huaweigc.blob.core.windows.net/mouse/sw.json`) lists firmware
+  `0028` as `fw.zip`, which holds `AD21_mouse_v0028_20210531.sfw`. That file is encrypted
+  (`SFW\x02` header, near-random content). `FWUpdater.dll` expects it as `FWUpdater.hex`.
+  The firmware itself is not included here.
+
 ## Not implemented
 
 - Macro recording (the SetMacroKeyData and NameInfo commands)
