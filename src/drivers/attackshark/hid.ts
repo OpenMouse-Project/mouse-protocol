@@ -381,6 +381,7 @@ interface X11DpiState {
   activeStage: number;
   angleSnap: boolean;
   rippleControl: boolean;
+  motionSync?: boolean;
   /** Stage-enabled bits (bit i = stage i + 1). */
   enabledMask: number;
   /** The last report read from or written to the mouse, when there is one. */
@@ -1176,6 +1177,7 @@ export class AttackSharkHidClient {
           activeDpiStage: Math.max(0, enabledStages.indexOf(dpiState.activeStage - 1)),
           angleSnapping: dpiState.angleSnap,
           rippleControl: dpiState.rippleControl,
+          ...(dpiState.base && this.x11ReadBack ? { motionSync: (dpiState.base[4] & 0x10) !== 0 } : {}),
         }
         : {}),
       pollingRateHz,
@@ -1311,6 +1313,7 @@ export class AttackSharkHidClient {
       activeStage: state.activeStage,
       angleSnap: state.angleSnap,
       rippleControl: state.rippleControl,
+      motionSync: state.motionSync,
       wired: this.x11UsesShortDpiReport(),
       enabledMask: state.enabledMask,
       base: state.base,
@@ -1353,6 +1356,7 @@ export class AttackSharkHidClient {
       state.activeStage = decoded.activeStage;
       state.angleSnap = decoded.angleSnap;
       state.rippleControl = decoded.rippleControl;
+      state.motionSync = decoded.motionSync;
       state.enabledMask = decoded.enabledMask;
       state.base = decoded.base;
       x11RuntimeFor(this.device.productId).readBackWorks = true;
@@ -2097,6 +2101,15 @@ export class AttackSharkHidClient {
     if (this.paw3395Active) {
       return this.editPaw3395Dpi((draft) => {
         draft.motionSync = enabled;
+        return enabled;
+      });
+    }
+    if (this.x11ReadBack) {
+      return this.editX11(async (state) => {
+        if (!state.base) throw new Error("The mouse did not return its DPI table.");
+        state.motionSync = enabled;
+        await this.writeX11Dpi();
+        if (this.lastStatus) this.lastStatus = { ...this.lastStatus, motionSync: enabled };
         return enabled;
       });
     }
