@@ -230,6 +230,7 @@ import {
 } from "@openmouse/protocol/coolermaster";
 import { AJAZZ_AK820_WIRED_PID } from "../ajazz/ak820.ts";
 import { BLOODY_PRODUCT_IDS, BLOODY_VENDOR_ID } from "../bloody/index.ts";
+import { HUAWEI_DEVICES, HUAWEI_VENDOR_ID } from "../huawei/index.ts";
 import {
   INSTANT_PRODUCT_IDS,
   INSTANT_USAGE,
@@ -326,6 +327,7 @@ export const VENDOR_ID = {
   roccat: ROCCAT_VENDOR_ID,
   thermaltake: THERMALTAKE_VENDOR_ID,
   xiaomi: 0x2717,
+  huawei: HUAWEI_VENDOR_ID,
   // A4Tech Bloody; the configuration collection is report 7 on page 0xFF32.
   a4tech: 0x09da,
   hecate: HECATE_VENDOR_ID,
@@ -1150,6 +1152,17 @@ export const XIAOMI_HID_FILTERS: HIDDeviceFilter[] = [0x5009, 0x500b].map((produ
   productId,
 }));
 
+// The last filter is the Bluetooth mouse on Linux, which shows IDs 0:0; the driver checks its name.
+export const HUAWEI_HID_FILTERS: HIDDeviceFilter[] = [
+  ...[...HUAWEI_DEVICES].map(([productId, device]) => ({
+    vendorId: VENDOR_ID.huawei,
+    productId,
+    usagePage: device.usagePage,
+    usage: device.usage,
+  })),
+  { vendorId: 0, productId: 0, usagePage: 0xff05, usage: 0x0001 },
+];
+
 const A4TECH_CONFIG_USAGE_PAGE = 0xff32;
 
 /** R36 Ultra 2.4 GHz receiver: report 7 on the vendor collection. */
@@ -1338,6 +1351,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
     .map((productId) => ({ vendorId: VENDOR_ID.hitscan, productId })),
   ...BLOODY_HID_FILTERS,
   ...XIAOMI_HID_FILTERS,
+  ...HUAWEI_HID_FILTERS,
   // A4Tech ships mice, keyboards and audio under 0x09da, so this pins the
   // product id and the ff32 collection rather than the vendor id alone.
   ...A4TECH_HID_FILTERS,

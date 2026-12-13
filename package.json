@@ -330,6 +330,10 @@
     "./xiaomi": {
       "types": "./dist/xiaomi/index.d.ts",
       "import": "./dist/xiaomi/index.js"
+    },
+    "./huawei": {
+      "types": "./dist/huawei/index.d.ts",
+      "import": "./dist/huawei/index.js"
     }
   },
   "scripts": {
