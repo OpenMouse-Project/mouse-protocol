@@ -47,7 +47,7 @@ CompX OEM protocol of the Redragon M719RGB-PRO, M991 and M913, and is served by
 | commands | `0x01` handshake, `0x02` driver online, `0x03` connect status, `0x04` battery/status, `0x07` write, `0x08` read, `0x09` restore defaults, `0x0a` unsolicited event |
 | `0x0000` | polling rate `[v, 0x55-v]` (`01` = 1000 Hz, `02` = 500 Hz) |
 | `0x0002` / `0x0004` | stage count / active stage |
-| `0x000a` | `01 54` / `02 53` toggled by the software's "other" setting (meaning not confirmed) |
+| `0x000a` | lift-off distance: `01 54` = 1 mm, `02 53` = 2 mm |
 | `0x000c` | 8 DPI stage records `[code, code, hiByte, chk]` |
 | `0x002c` | 8 stage colour records `[r, g, b, chk]` |
 | `0x0060` | button matrix, 4 bytes per slot; Forward is slot 4 (`0x0070`) |
@@ -70,16 +70,14 @@ CompX OEM protocol of the Redragon M719RGB-PRO, M991 and M913, and is served by
 - **DPI writes**: only the stored results are known (1000 and 6000 DPI above),
   not the packets. Changing the DPI stage with the button produces only an
   unsolicited `0x0a` event (`01 01 61`).
-- **Stage count**: `0x0002` holds the number of enabled stages (`01` in the
-  cable capture, `03` on the owner's profile); the mouse's maximum is 7
-  (`DM=7`), the client uses 5.
-- **Buttons**: slots 5-9 hold records of types `02`-`07` (`04 28 03 26`,
-  `02 01 00 52`, `07 00 00 4e`, `03 02 00 50`, `05 00 00 50`). Only the five mouse
-  buttons are mapped.
+- **Buttons**: slots 6-9 hold records of types `02`, `03`, `05` and `07` that
+  belong to no physical button. The seven buttons are mapped (the DPI buttons
+  are slots 10 and 11).
 - **Lighting**: the client offers Static, Breathing, Neon and Off (codes 2, 1, 0,
   4), which are the tool's Steady, Respiration, Neon and OFF. Its fifth effect,
   "Streaming", has never been captured (code probably 3) and is not offered.
-- **Stages**: the mouse takes 7 (`DM=7`); this client handles the M719 family's 5.
+- **Restore over the receiver**: the vendor's Restore (a bare `0x09`, echoed by
+  the mouse) was captured on the cable only.
 - **Descriptor**: the collection holding input report `0x09` was not dumped. The
   client matches on report ids and usage pages, so it does not need it.
 

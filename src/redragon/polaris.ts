@@ -68,4 +68,11 @@ export const AQIRYS_POLARIS_BUTTONS = [
   { label: "Wheel click (3)", slot: 2, offset: 0x0068 },
   { label: "Forward (4)", slot: 4, offset: 0x0070 },
   { label: "Back (5)", slot: 3, offset: 0x006c },
+  { label: "DPI up (6)", slot: 10, offset: 0x0088 },
+  { label: "DPI down (7)", slot: 11, offset: 0x008c },
 ] as const;
+
+/** Cfg.ini DM=7. */
+export const AQIRYS_POLARIS_MAX_DPI_STAGES = 7;
+/** `[v, 0x55-v]`, captured toggling between 1 (1 mm) and 2 (2 mm). */
+export const AQIRYS_POLARIS_LOD_ADDRESS = 0x000a;

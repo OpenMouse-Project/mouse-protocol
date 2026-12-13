@@ -46,7 +46,6 @@ import {
   redragonM719ProDecodeDpiLedEffect,
   redragonM719ProDecodeDpiStage,
   redragonM719ProDecodeDpiStageColor,
-  redragonM719ProDecodeDpiStageColors,
   redragonM719ProDecodeHardwareNotification,
   redragonM719ProDecodePollingRate,
   redragonM719ProDecodeReadEeprom,
@@ -54,6 +53,7 @@ import {
   redragonM719ProDecodeWriteEeprom,
   redragonM719ProEncodeButtonAction,
   redragonM719ProEncodeDpiLedEffect,
+  redragonM719ProEncodeCommand,
   redragonM719ProEncodeDpiStage,
   redragonM719ProEncodeDpiStageColor,
   redragonM719ProEncodeGetBattery,
@@ -80,6 +80,8 @@ import {
   AQIRYS_POLARIS_DPI_MIN,
   AQIRYS_POLARIS_DPI_OPTIONS,
   AQIRYS_POLARIS_HANDSHAKE_KEY,
+  AQIRYS_POLARIS_LOD_ADDRESS,
+  AQIRYS_POLARIS_MAX_DPI_STAGES,
   AQIRYS_POLARIS_PRODUCT_IDS,
   AQIRYS_POLARIS_WIRED_PRODUCT_ID,
   aqirysPolarisDecodeDpiStage,
@@ -106,6 +108,12 @@ interface CompxModel {
   handshakeKey?: number;
   /** Cfg.ini ShowDpiEffect=0: no configurable DPI-indicator LED zone. */
   mainLightingOnly?: boolean;
+  /** DPI stages the mouse holds when it differs from the M719 family's 5. */
+  maxDpiStages?: number;
+  /** Lift-off distance record; absent on models where it was never captured. */
+  liftOffAddress?: number;
+  /** The vendor's Restore was captured as a bare 0x09 command. */
+  factoryReset?: boolean;
   wiredProductId: number;
   dpiMin: number;
   dpiMax: number;
@@ -163,6 +171,9 @@ const POLARIS_MODEL: CompxModel = {
   brand: "AQIRYS",
   handshakeKey: AQIRYS_POLARIS_HANDSHAKE_KEY,
   mainLightingOnly: true,
+  maxDpiStages: AQIRYS_POLARIS_MAX_DPI_STAGES,
+  liftOffAddress: AQIRYS_POLARIS_LOD_ADDRESS,
+  factoryReset: true,
   name: "AQIRYS Polaris",
   wiredProductId: AQIRYS_POLARIS_WIRED_PRODUCT_ID,
   dpiMin: AQIRYS_POLARIS_DPI_MIN,
@@ -174,6 +185,14 @@ const POLARIS_MODEL: CompxModel = {
   decodeDpiStage: aqirysPolarisDecodeDpiStage,
   buttons: AQIRYS_POLARIS_BUTTONS,
 };
+
+/** Lift-off codes 1 and 2 (1 mm and 2 mm), in the Pulsar driver's naming. */
+const LIFT_OFF_LEVELS = ["Medium", "High"] as const;
+
+function decodeLiftOff(record: Uint8Array): "Medium" | "High" | null {
+  const code = redragonM719ProUnpackScalar(record);
+  return code === null ? null : LIFT_OFF_LEVELS[code - 1] ?? null;
+}
 
 function isM913Product(productId: number, productName = ""): boolean {
   if (productId !== REDRAGON_M913_WIRELESS_PRODUCT_ID && productId !== REDRAGON_M913_WIRED_PRODUCT_ID) return false;
@@ -514,6 +533,10 @@ export class RedragonM719ProHidClient {
   /**
    * Return all discrete DPI steps supported by the PAW3325 hardware lookup table.
    */
+  private get maxDpiStages(): number {
+    return this.model.maxDpiStages ?? REDRAGON_M719_PRO_MAX_DPI_STAGES;
+  }
+
   getDpiOptions(): number[] {
     return [...this.model.dpiOptions];
   }
@@ -712,14 +735,14 @@ export class RedragonM719ProHidClient {
           hideUnsupportedPollingRates: true,
           dpiStageEditor: this.isM913()
             ? {
-                maxStages: REDRAGON_M719_PRO_MAX_DPI_STAGES,
+                maxStages: this.maxDpiStages,
                 countEditable: true,
                 minDpi: REDRAGON_M913_DPI_MIN,
                 maxDpi: REDRAGON_M913_DPI_MAX,
                 stepDpi: 100,
               }
             : {
-                maxStages: REDRAGON_M719_PRO_MAX_DPI_STAGES,
+                maxStages: this.maxDpiStages,
                 countEditable: true,
                 minDpi: this.model.dpiMin,
                 maxDpi: this.model.dpiMax,
@@ -744,7 +767,8 @@ export class RedragonM719ProHidClient {
         fixedButtons: snapshot.fixedButtons,
         connectionType: wireless ? "Wireless" : "Wired",
         connectionDetail: wireless ? "2.4 GHz receiver" : "USB",
-        liftOffDistance: null,
+        liftOffDistance: snapshot.liftOffDistance,
+        ...(this.model.liftOffAddress === undefined ? {} : { supportedLiftOffDistances: [...LIFT_OFF_LEVELS] }),
         lighting: mainLighting,
          // M913 has no configurable DPI-indicator LED zone. Its indicator
          // colours are fixed by firmware, so do not expose the M719 control.
@@ -794,8 +818,8 @@ export class RedragonM719ProHidClient {
    * Update the DPI value for a specific 0-based stage index (`0..4`).
    */
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    if (!Number.isInteger(stage) || stage < 0 || stage >= REDRAGON_M719_PRO_MAX_DPI_STAGES) {
-      throw new RangeError(`${this.model.name} DPI stage must be 0–${REDRAGON_M719_PRO_MAX_DPI_STAGES - 1}.`);
+    if (!Number.isInteger(stage) || stage < 0 || stage >= this.maxDpiStages) {
+      throw new RangeError(`${this.model.name} DPI stage must be 0–${this.maxDpiStages - 1}.`);
     }
     const min = this.isM913() ? REDRAGON_M913_DPI_MIN : this.model.dpiMin;
     const max = this.isM913() ? REDRAGON_M913_DPI_MAX : this.model.dpiMax;
@@ -815,8 +839,8 @@ export class RedragonM719ProHidClient {
    * Switch the active 0-based DPI stage index (`0..stageCount-1`) at EEPROM `0x0004`.
    */
   async setActiveDpiStage(stage: number): Promise<number> {
-    if (!Number.isInteger(stage) || stage < 0 || stage >= REDRAGON_M719_PRO_MAX_DPI_STAGES) {
-      throw new RangeError(`${this.model.name} active DPI stage must be 0–${REDRAGON_M719_PRO_MAX_DPI_STAGES - 1}.`);
+    if (!Number.isInteger(stage) || stage < 0 || stage >= this.maxDpiStages) {
+      throw new RangeError(`${this.model.name} active DPI stage must be 0–${this.maxDpiStages - 1}.`);
     }
     return await this.serialized(async () => {
       await this.requireReady();
@@ -838,8 +862,8 @@ export class RedragonM719ProHidClient {
    * `activeDpiStage` first if the active stage index would exceed `count - 1`.
    */
   async setDpiStageCount(count: number): Promise<number> {
-    if (!Number.isInteger(count) || count < 1 || count > REDRAGON_M719_PRO_MAX_DPI_STAGES) {
-      throw new RangeError(`${this.model.name} supports 1–${REDRAGON_M719_PRO_MAX_DPI_STAGES} DPI stages.`);
+    if (!Number.isInteger(count) || count < 1 || count > this.maxDpiStages) {
+      throw new RangeError(`${this.model.name} supports 1–${this.maxDpiStages} DPI stages.`);
     }
     return await this.serialized(async () => {
       await this.requireReady();
@@ -861,12 +885,38 @@ export class RedragonM719ProHidClient {
     });
   }
 
+  /** Write and verify the lift-off distance: "Medium" is 1 mm, "High" is 2 mm. */
+  async setLiftOffDistance(value: "Low" | "Medium" | "High"): Promise<"Medium" | "High"> {
+    const address = this.model.liftOffAddress;
+    if (address === undefined) throw new Error(`${this.model.name} has no configurable lift-off distance.`);
+    const code = LIFT_OFF_LEVELS.indexOf(value as "Medium" | "High") + 1;
+    if (code === 0) throw new RangeError(`${this.model.name} lift-off distance must be 1 mm or 2 mm.`);
+    return await this.serialized(async () => {
+      await this.requireReady();
+      await this.writeEeprom(address, redragonM719ProPackScalar(code));
+      const confirmed = decodeLiftOff(await this.readEeprom(address, 2));
+      if (confirmed !== value) throw new Error("The mouse did not keep the lift-off distance.");
+      return confirmed;
+    });
+  }
+
+  /** Restore every onboard setting to the factory default, like the vendor's Restore. */
+  async factoryReset(): Promise<void> {
+    if (!this.model.factoryReset) throw new Error(`${this.model.name} does not support factory reset.`);
+    await this.serialized(async () => {
+      await this.requireReady();
+      // 0x09 is named `commit` in the shared table; on the wire it restores defaults.
+      await this.exchange(redragonM719ProEncodeCommand(REDRAGON_M719_PRO_COMMAND.commit));
+      this.handshakeCompleted = false;
+    });
+  }
+
   /**
    * Set the indicator RGB colour (`#rrggbb`) for a specific 0-based DPI stage (`0..4`).
    */
   async setDpiStageColor(stage: number, color: string): Promise<string> {
-    if (!Number.isInteger(stage) || stage < 0 || stage >= REDRAGON_M719_PRO_MAX_DPI_STAGES) {
-      throw new RangeError(`${this.model.name} DPI stage must be 0–${REDRAGON_M719_PRO_MAX_DPI_STAGES - 1}.`);
+    if (!Number.isInteger(stage) || stage < 0 || stage >= this.maxDpiStages) {
+      throw new RangeError(`${this.model.name} DPI stage must be 0–${this.maxDpiStages - 1}.`);
     }
     const rgb = hexToRgb(color);
     const expectedHex = rgbToHex(rgb);
@@ -1431,7 +1481,7 @@ export class RedragonM719ProHidClient {
     if (count === null) {
       throw new Error("The mouse returned a corrupt DPI stage count record.");
     }
-    return Math.max(1, Math.min(REDRAGON_M719_PRO_MAX_DPI_STAGES, count));
+    return Math.max(1, Math.min(this.maxDpiStages, count));
   }
 
   /**
@@ -1444,7 +1494,7 @@ export class RedragonM719ProHidClient {
       throw new Error("The mouse returned a corrupt active DPI stage record.");
     }
     const index = scalar & 0x0f;
-    return Math.max(0, Math.min(REDRAGON_M719_PRO_MAX_DPI_STAGES - 1, index));
+    return Math.max(0, Math.min(this.maxDpiStages - 1, index));
   }
 
   /**
@@ -1541,21 +1591,21 @@ export class RedragonM719ProHidClient {
     const stageCount = await this.readStageCount();
     const activeStage = await this.readActiveStageIndex();
 
-    const stagesRaw = new Uint8Array(20);
-    stagesRaw.set(await this.readEeprom(0x000c, 8), 0);
-    stagesRaw.set(await this.readEeprom(0x0014, 8), 8);
-    stagesRaw.set(await this.readEeprom(0x001c, 4), 16);
+    const stagesRaw = await this.readStageRecords(REDRAGON_M719_PRO_EEPROM.dpiStages);
     const stages = this.isM913()
-      ? Array.from({ length: REDRAGON_M719_PRO_MAX_DPI_STAGES }, (_, i) =>
+      ? Array.from({ length: this.maxDpiStages }, (_, i) =>
         redragonM913DecodeDpiStage(stagesRaw.subarray(i * 4, i * 4 + 4)))
-      : Array.from({ length: REDRAGON_M719_PRO_MAX_DPI_STAGES }, (_, i) =>
+      : Array.from({ length: this.maxDpiStages }, (_, i) =>
         this.model.decodeDpiStage(stagesRaw.subarray(i * 4, i * 4 + 4)));
 
-    const colorsRaw = new Uint8Array(20);
-    colorsRaw.set(await this.readEeprom(0x002c, 8), 0);
-    colorsRaw.set(await this.readEeprom(0x0034, 8), 8);
-    colorsRaw.set(await this.readEeprom(0x003c, 4), 16);
-    const stageColors = redragonM719ProDecodeDpiStageColors(colorsRaw);
+    const colorsRaw = await this.readStageRecords(REDRAGON_M719_PRO_EEPROM.dpiColors);
+    const stageColors = Array.from({ length: this.maxDpiStages }, (_, i) =>
+      redragonM719ProDecodeDpiStageColor(colorsRaw.subarray(i * 4, i * 4 + 4)));
+
+    const liftOffRaw = this.model.liftOffAddress === undefined
+      ? null
+      : await this.readEeprom(this.model.liftOffAddress, 2);
+    const liftOffDistance = liftOffRaw ? decodeLiftOff(liftOffRaw) : null;
 
     // A failed read stays unknown (null) instead of being decoded as a made-up mode.
     const dpiLedRaw = await this.readEeprom(REDRAGON_M719_PRO_EEPROM.dpiLedEffect, 6).catch(() => null);
@@ -1604,7 +1654,17 @@ export class RedragonM719ProHidClient {
       buttonMappings,
       fixedButtons,
       rgb,
+      liftOffDistance,
     };
+  }
+
+  /** One 4-byte record per DPI stage, read two records at a time. */
+  private async readStageRecords(address: number): Promise<Uint8Array> {
+    const out = new Uint8Array(this.maxDpiStages * 4);
+    for (let offset = 0; offset < out.length; offset += 8) {
+      out.set(await this.readEeprom(address + offset, Math.min(8, out.length - offset)), offset);
+    }
+    return out;
   }
 
   /**
