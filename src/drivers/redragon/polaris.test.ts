@@ -141,8 +141,8 @@ test("the lighting record at 0x00a0 round-trips the captured writes", () => {
   }
 });
 
-test("the five mouse buttons sit where the capture wrote them", () => {
-  assert.deepEqual(AQIRYS_POLARIS_BUTTONS.map(({ offset }) => offset), [0x60, 0x64, 0x68, 0x70, 0x6c]);
+test("the seven mouse buttons sit where the mouse stores them", () => {
+  assert.deepEqual(AQIRYS_POLARIS_BUTTONS.map(({ offset }) => offset), [0x60, 0x64, 0x68, 0x70, 0x6c, 0x88, 0x8c]);
   const forward = AQIRYS_POLARIS_BUTTONS[3];
   assert.deepEqual([...LAUNCH_EEPROM.subarray(forward.offset, forward.offset + 4)], [0x01, 0x10, 0x00, 0x44]);
   assert.equal(redragonM719ProVerifyDataChecksum([0x01, 0x04, 0x00, 0x50]), true);
@@ -240,4 +240,52 @@ test("reads the Polaris start-up state and completes the handshake", async () =>
   assert.equal(status.lightingZones?.length, 1);
   // The 0x02 "driver online" notice only follows a handshake that verified.
   assert.ok(fake.commands.includes(REDRAGON_M719_PRO_COMMAND.tellDriverStatus));
+});
+
+/** The DPI buttons as the owner's mouse stores them, read over the receiver. */
+function polarisWithDpiButtons(): { fake: FakePolaris; client: RedragonM719ProHidClient } {
+  const fake = new FakePolaris(AQIRYS_POLARIS_WIRED_PRODUCT_ID);
+  fake.eeprom.set(bytes("02 02 00 51 02 03 00 50"), 0x88);
+  return { fake, client: new RedragonM719ProHidClient(fake as unknown as HIDDevice) };
+}
+
+test("reads lift-off distance and both DPI buttons, and remaps one", async () => {
+  const { fake, client } = polarisWithDpiButtons();
+  const status = await client.readStatus();
+  assert.equal(status.liftOffDistance, "Medium");
+  assert.deepEqual(status.supportedLiftOffDistances, ["Medium", "High"]);
+  assert.equal(status.buttonMappings?.["DPI up (6)"], "DPI up");
+  assert.equal(status.buttonMappings?.["DPI down (7)"], "DPI down");
+
+  await client.setButtonMapping("DPI down (7)", "DPI cycle");
+  assert.deepEqual([...fake.eeprom.subarray(0x8c, 0x90)], [...bytes("02 01 00 52")]);
+});
+
+test("lift-off distance writes the captured records", async () => {
+  const { fake, client } = polarisWithDpiButtons();
+  assert.equal(await client.setLiftOffDistance("High"), "High");
+  assert.deepEqual([...fake.eeprom.subarray(0x0a, 0x0c)], [0x02, 0x53]);
+  assert.equal(await client.setLiftOffDistance("Medium"), "Medium");
+  assert.deepEqual([...fake.eeprom.subarray(0x0a, 0x0c)], [0x01, 0x54]);
+  await assert.rejects(() => client.setLiftOffDistance("Low"), RangeError);
+});
+
+test("all seven DPI stages can be enabled, edited and selected", async () => {
+  const { fake, client } = polarisWithDpiButtons();
+  assert.equal((await client.readStatus()).ui?.dpiStageEditor?.maxStages, 7);
+  assert.equal(await client.setDpiStageCount(7), 7);
+  assert.equal(await client.setDpiStageValue(6, 6000), 6000);
+  assert.deepEqual([...fake.eeprom.subarray(0x24, 0x28)], [...bytes("47 47 00 c7")]);
+  assert.equal(await client.setActiveDpiStage(6), 6);
+  const status = await client.readStatus();
+  assert.equal(status.dpiStages?.length, 7);
+  assert.equal(status.dpiStageColors?.length, 7);
+  assert.equal(status.dpi, 6000);
+  await assert.rejects(() => client.setDpiStageValue(7, 800), RangeError);
+});
+
+test("factory reset sends the captured Restore command", async () => {
+  const { fake, client } = polarisWithDpiButtons();
+  await client.factoryReset();
+  assert.equal(fake.commands.at(-1), 0x09);
 });
