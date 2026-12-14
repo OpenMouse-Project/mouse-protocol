@@ -55,7 +55,7 @@ interface SimOptions {
 
 function simulate(options: SimOptions = {}) {
   const productId = options.productId ?? 0x124c;
-  const [cid, mid] = options.cidMid ?? [2, 8];
+  const identity = { cid: (options.cidMid ?? [2, 8])[0], mid: (options.cidMid ?? [2, 8])[1] };
   const memory = capturedMemory();
   const config = capturedConfig();
   const sent: Uint8Array[] = [];
@@ -78,7 +78,7 @@ function simulate(options: SimOptions = {}) {
     const target = frame[4]!;
     const args = frame.subarray(BITMOUSE_PAYLOAD_OFFSET);
     switch (commandId) {
-      case BITMOUSE_COMMAND.mouseCidMid: emit(commandId, target, [0, cid, mid, 0, 0, 0]); break;
+      case BITMOUSE_COMMAND.mouseCidMid: emit(commandId, target, [0, identity.cid, identity.mid, 0, 0, 0]); break;
       case BITMOUSE_COMMAND.getDeviceVersion: emit(commandId, target, [1, 0, 12, 0x43]); break;
       case BITMOUSE_COMMAND.getDongleVersion: emit(commandId, target, [1, 0, 20, 0x41]); break;
       case BITMOUSE_COMMAND.getDongleConnectStatus: emit(commandId, target, [target === 0 ? 1 : 0]); break;
@@ -137,7 +137,7 @@ function simulate(options: SimOptions = {}) {
     },
   } as unknown as HIDDevice;
 
-  return { client: new AtkBitmouseHidClient(device), sent, memory, config };
+  return { client: new AtkBitmouseHidClient(device), sent, memory, config, identity };
 }
 
 const commandsSent = (sent: Uint8Array[]) => sent.map((frame) => frame[5]);
@@ -216,6 +216,17 @@ test("a shared receiver paired with a mouse it does not list is refused", async 
   const { client } = simulate({ productId: 0x1216, cidMid: [1, 1] });
 
   await assert.rejects(() => client.readStatus(), /paired mouse \(model 1,1\) is not one this receiver supports/);
+});
+
+test("a write re-checks the paired mouse, so swapping it for a read-only one sends nothing", async () => {
+  const { client, sent, identity } = simulate({ productId: 0x1216, cidMid: [2, 13] });
+  await client.readStatus();
+  await client.setPollingRate(250);
+
+  identity.mid = 8;
+  const before = sent.length;
+  await assert.rejects(() => client.setPollingRate(500), /VXE R1 NK is read-only/);
+  assert.equal(sent.slice(before).some((frame) => frame[5] === BITMOUSE_COMMAND.setReportRate), false);
 });
 
 test("the R1 NK refuses every write and sends none", async () => {

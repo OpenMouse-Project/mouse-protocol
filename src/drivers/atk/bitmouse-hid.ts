@@ -673,14 +673,17 @@ export class AtkBitmouseHidClient {
    * A receiver whose USB id several mice share proves nothing about the mouse
    * behind it, so the mouse has to answer with one of the pairs the receiver
    * lists before anything is read or written. That pair also picks the product
-   * whose limits apply. Checked once per open device.
+   * whose limits apply. Status reads check it once per open device; a write
+   * checks again, because the mouse behind the receiver can change while the
+   * device stays open and the new one may have different limits or be read-only.
    */
-  private async checkPairedMouse(): Promise<void> {
+  private async checkPairedMouse(recheck = false): Promise<void> {
     const pairs = this.product?.pairedMice;
-    if (!pairs || this.identityConfirmed) return;
+    if (!pairs || (this.identityConfirmed && !recheck)) return;
     const cidMid = await this.readCidMid();
     const paired = cidMid && pairs.includes(cidMid) ? bitmouseProductForCidMid(cidMid) : undefined;
     if (!paired) {
+      this.identityConfirmed = false;
       this.dpiBlock = null;
       this.lastStatus = null;
       throw new Error(cidMid === null
@@ -692,7 +695,7 @@ export class AtkBitmouseHidClient {
   }
 
   private async write(request: BitmouseRequest): Promise<void> {
-    await this.checkPairedMouse();
+    await this.checkPairedMouse(true);
     if (this.activeProduct?.readOnly) {
       throw new Error(`The ${this.activeProduct.name} is read-only for now: its settings are not all verified yet.`);
     }
