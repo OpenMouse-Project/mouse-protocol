@@ -360,6 +360,24 @@ test("a cached X11 identity does not make a newly opened receiver ready to auto-
   assert.deepEqual(second.sent, []);
 });
 
+test("an X11 battery cached by an earlier connection expires after ten minutes", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  resetAttackSharkX11DpiState();
+  resetAttackSharkX11RuntimeState();
+  const first = nativeX11WithReadBack();
+  const client = new AttackSharkHidClient(first.device, { batteryWaitMs: 0 });
+  await client.open();
+  first.announce(0x55);
+  assert.equal((await client.readStatus()).batteryPercent, 80);
+  await client.close();
+  t.mock.timers.tick(9 * 60_000);
+  assert.equal((await new AttackSharkHidClient(nativeX11WithReadBack().device, { batteryWaitMs: 0 }).readStatus()).batteryPercent, 80);
+  t.mock.timers.tick(2 * 60_000);
+  const expired = await new AttackSharkHidClient(nativeX11WithReadBack().device, { batteryWaitMs: 0 }).readStatus();
+  assert.equal(expired.batteryPercent, null);
+  assert.equal(expired.batteryState, "Unknown");
+});
+
 test("an X11 settings scan stops after its first unanswered report", async () => {
   resetAttackSharkX11DpiState();
   resetAttackSharkX11RuntimeState();
@@ -1451,6 +1469,21 @@ test("PAW3395 wireless requires both DPI and polling for valuesVerified and stop
   fx.sent.length = 0;
   await assert.rejects(() => client.setPollingRate(250), /did not return its polling rate/);
   assert.equal(fx.sent.filter((r) => r.reportId === 0x06).length, 0);
+});
+
+test("a PAW3395 wireless battery heard by the same client expires after ten minutes", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  resetAttackSharkX11DpiState();
+  resetAttackSharkX11RuntimeState();
+  const fx = createPaw3395WirelessFixture();
+  const client = new AttackSharkHidClient(fx.unit, { batteryWaitMs: 0, receiverWriteGapMs: 0, x11QueryWaitMs: 0 });
+  await client.open();
+  fx.push([0x03, 0xbc, 0x40, 0x01, 0x3d]);
+  assert.equal((await client.readStatus()).batteryPercent, 61);
+  t.mock.timers.tick(11 * 60_000);
+  const expired = await client.readStatus();
+  assert.equal(expired.batteryPercent, null);
+  assert.equal(expired.batteryState, "Unknown");
 });
 
 test("PAW3395 wireless invalidates affected cached blocks after unconfirmed writes and preserves stage notifications on failed edits", async () => {

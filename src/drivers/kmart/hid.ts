@@ -41,6 +41,14 @@ function hasControlCollection(collections: readonly HIDCollectionInfo[]): boolea
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+function kmartBattery(status: KmartStatus, asleep: boolean): Pick<MouseStatus, "batteryPercent" | "batteryState"> {
+  if (asleep) return { batteryPercent: null, batteryState: "Unknown" };
+  return {
+    batteryPercent: status.batteryPercent,
+    batteryState: status.chargeState === 1 ? "Charging" : status.chargeState === 2 ? "Full" : "Discharging",
+  };
+}
+
 /**
  * Feature-report client for XCTECH 0x248a:0x5b2e/0x5b2f gaming mice:
  * - Kmart 43499755 (model tag "M361*", sensor 0x25 PMW3325)
@@ -165,8 +173,7 @@ export class KmartHidClient {
       return {
         brand: "Kmart",
         name: "Kmart Wireless Gaming Mouse",
-        batteryPercent: status.batteryPercent,
-        batteryState: status.chargeState === 1 ? "Charging" : status.chargeState === 2 ? "Full" : "Discharging",
+        ...kmartBattery(status, asleep),
         dpi: this.stagesWritten ? this.stages[stage]! : 0,
         pollingRateHz: status.pollingRateHz,
         supportedPollingRates: this.getSupportedPollingRates(),
@@ -249,8 +256,7 @@ export class KmartHidClient {
     return {
       brand: "Delux",
       name: "Delux M800 Pro",
-      batteryPercent: status.batteryPercent,
-      batteryState: status.chargeState === 1 ? "Charging" : status.chargeState === 2 ? "Full" : "Discharging",
+      ...kmartBattery(status, asleep),
       dpi: this.stagesUncertain ? 0 : this.stages[stage]!,
       ...(this.stagesUncertain ? {} : { dpiStages: this.stages.slice(0, enabled) }),
       activeDpiStage: stage,
@@ -314,8 +320,7 @@ export class KmartHidClient {
     return {
       brand: "INPHIC",
       name: "INPHIC IN9",
-      batteryPercent: status.batteryPercent,
-      batteryState: status.chargeState === 1 ? "Charging" : status.chargeState === 2 ? "Full" : "Discharging",
+      ...kmartBattery(status, asleep),
       dpi: this.stagesUncertain ? 0 : this.stages[stage]!,
       ...(this.stagesUncertain ? {} : { dpiStages: this.stages.slice(0, enabled) }),
       activeDpiStage: stage,

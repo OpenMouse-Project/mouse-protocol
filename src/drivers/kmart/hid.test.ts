@@ -184,6 +184,17 @@ test("Kmart readStatus reports an asleep receiver without throwing", async () =>
   assert.equal(status.ui?.settingsReady, false);
 });
 
+test("Kmart, Delux M800 Pro and INPHIC IN9 report no battery while the receiver says the mouse is asleep", async () => {
+  for (const fake of [device({ asleep: true, battery: 0x64, chargeState: 0x02 }), m800ProDevice({ asleep: true }), inphicIn9Device({ asleep: true })]) {
+    const status = await new KmartHidClient(fake.hid).readStatus();
+    assert.equal(status.batteryPercent, null);
+    assert.equal(status.batteryState, "Unknown");
+  }
+  const awake = await new KmartHidClient(device({ battery: 0x58 }).hid).readStatus();
+  assert.equal(awake.batteryPercent, 0x58);
+  assert.equal(awake.batteryState, "Discharging");
+});
+
 test("Kmart readStatus does not present an unknown polling interval as 125 Hz", async () => {
   await assert.rejects(() => new KmartHidClient(device({ interval: 3 }).hid).readStatus(), /polling interval/);
 });

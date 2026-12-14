@@ -156,6 +156,20 @@ test("wireless battery input updates subsequent status reads", async () => {
   assert.equal(status.batteryState, "Discharging");
 });
 
+test("a battery cached by an earlier connection expires after ten minutes", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  resetDeluxRuntimeState();
+  const device = fakeDevice(DELUX_M800_MINI_WIRELESS_PID);
+  await new DeluxHidClient(device).readStatus();
+  device.emitInputReport(0x03, new Uint8Array([0x55, 0x40, 0x01, 73]));
+  t.mock.timers.tick(9 * 60_000);
+  assert.equal((await new DeluxHidClient(fakeDevice(DELUX_M800_MINI_WIRELESS_PID)).readStatus()).batteryPercent, 73);
+  t.mock.timers.tick(2 * 60_000);
+  const expired = await new DeluxHidClient(fakeDevice(DELUX_M800_MINI_WIRELESS_PID)).readStatus();
+  assert.equal(expired.batteryPercent, null);
+  assert.equal(expired.batteryState, "Unknown");
+});
+
 // Linux hidraw shape of the M600 Pro's interface 2 as WebHID sees it: the
 // config channel lives in a 0x0b collection beside system control/consumer.
 const M600_PRO_CONFIG_COLLECTIONS = [

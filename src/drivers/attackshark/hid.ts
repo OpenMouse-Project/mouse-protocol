@@ -439,6 +439,11 @@ const X11_WIRED_QUERY_WAIT_MS = 100;
 const X11_BATTERY_TTL_MS = 30_000;
 /** Longest a status read waits for the receiver's next battery packet. */
 const X11_BATTERY_WAIT_MS = 2_500;
+const CACHED_BATTERY_MAX_AGE_MS = 10 * 60_000;
+
+function freshBattery(percent: number | null, at: number): number | null {
+  return Date.now() - at < CACHED_BATTERY_MAX_AGE_MS ? percent : null;
+}
 
 interface X11RuntimeState {
   pollingRateHz: number;
@@ -569,7 +574,7 @@ const X3_LOD = ["Low", "High"] as const;
 
 interface X3State {
   settings: X3Settings;
-  battery: { percent: number; voltageMv: number; charging: boolean } | null;
+  battery: { percent: number; voltageMv: number; charging: boolean; at: number } | null;
 }
 
 const x3States = new Map<number, X3State>();
@@ -723,6 +728,7 @@ export class AttackSharkHidClient {
   private exclusiveQueue: Promise<unknown> = Promise.resolve();
   private batteryPercent: number | null = null;
   private batteryCharging = false;
+  private batteryAt = 0;
   private listening = false;
 
   private readonly x3BurstGapMs: number | undefined;
@@ -835,7 +841,7 @@ export class AttackSharkHidClient {
     if (packet[0] === BATTERY_REPORT_ID && packet[1] === 0x10 && this.x3Active) {
       const battery = parseX3Battery(packet);
       if (battery) {
-        const entry = { percent: battery.percent, voltageMv: Math.round(battery.voltage * 1000), charging: battery.charging };
+        const entry = { percent: battery.percent, voltageMv: Math.round(battery.voltage * 1000), charging: battery.charging, at: Date.now() };
         x3StateFor(this.device.productId).battery = entry;
         if (this.lastStatus) {
           this.lastStatus = {
@@ -901,6 +907,7 @@ export class AttackSharkHidClient {
       const charging = packet[3] === 0x03;
       this.batteryPercent = percent;
       this.batteryCharging = charging;
+      this.batteryAt = Date.now();
       const runtime = x11RuntimeFor(this.device.productId);
       runtime.batteryPercent = percent;
       runtime.batteryCharging = charging;
@@ -1057,7 +1064,13 @@ export class AttackSharkHidClient {
   async readStatus(readX11Configuration = false): Promise<MouseStatus> {
     const paw3395Session = this.paw3395SessionId;
     await this.open();
-    if (this.x3Active) return this.readX3Status();
+    if (this.x3Active) {
+      const state = x3StateFor(this.device.productId);
+      if (this.isWireless() && this.lastStatus === null && state.battery) {
+        await this.waitForFreshBattery(() => state.battery?.at ?? 0);
+      }
+      return this.readX3Status();
+    }
 
     let pollingRateHz = 0;
     let dpi = 0;
@@ -1116,7 +1129,9 @@ export class AttackSharkHidClient {
     const buttons = confirmedX11 ? this.x11LastButtons : null;
     const x11Processing = this.receiverModelId === X11_MODEL_ID && dpiState?.base !== undefined;
     const enabledStages = dpiState ? x11EnabledStages(dpiState) : [];
-    const batteryPercent = x11Runtime ? x11Runtime.batteryPercent : this.batteryPercent;
+    const batteryPercent = x11Runtime
+      ? freshBattery(x11Runtime.batteryPercent, x11Runtime.batteryAt)
+      : freshBattery(this.batteryPercent, this.batteryAt);
     const batteryCharging = x11Runtime ? x11Runtime.batteryCharging : this.batteryCharging;
 
     return this.lastStatus = {
@@ -1546,6 +1561,12 @@ export class AttackSharkHidClient {
    * the last sample is still fresh — the desktop app re-reads every few
    * seconds and should not pay this each time.
    */
+  private async waitForFreshBattery(sampledAt: () => number): Promise<void> {
+    const start = Date.now();
+    if (start - sampledAt() < X11_BATTERY_TTL_MS) return;
+    for (let waited = 0; waited < this.batteryWaitMs && sampledAt() < start; waited += 100) await this.delay(100);
+  }
+
   private async waitForX11Battery(runtime: X11RuntimeState): Promise<void> {
     if (runtime.batteryPercent !== null && Date.now() - runtime.batteryAt < X11_BATTERY_TTL_MS) return;
     // A named model whose battery scale is unchecked never yields a reading.
@@ -1790,7 +1811,7 @@ export class AttackSharkHidClient {
 
   private readX3Status(): MouseStatus {
     const state = x3StateFor(this.device.productId);
-    const battery = state.battery;
+    const battery = state.battery && freshBattery(state.battery.percent, state.battery.at) !== null ? state.battery : null;
     return this.lastStatus = {
       brand: this.deviceBrand(),
       name: this.displayName(),
@@ -2292,8 +2313,9 @@ export class AttackSharkHidClient {
       }
     }
 
-    const batteryPercent = runtime.batteryPercent ?? this.batteryPercent;
-    const batteryCharging = runtime.batteryPercent !== null ? runtime.batteryCharging : this.batteryCharging;
+    const cached = freshBattery(runtime.batteryPercent, runtime.batteryAt);
+    const batteryPercent = cached ?? freshBattery(this.batteryPercent, this.batteryAt);
+    const batteryCharging = cached !== null ? runtime.batteryCharging : this.batteryCharging;
 
     return this.lastStatus = {
       brand: "VortexSeries",

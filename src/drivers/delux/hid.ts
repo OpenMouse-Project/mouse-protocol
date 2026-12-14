@@ -102,7 +102,12 @@ function dpiStateFor(productId: number): DeluxDpiState {
 interface DeluxRuntimeState {
   pollingRateHz: number;
   batteryPercent: number | null;
+  batteryAt: number;
 }
+
+const CACHED_BATTERY_MAX_AGE_MS = 10 * 60_000;
+const FRESH_BATTERY_MS = 30_000;
+const BATTERY_WAIT_MS = 2_500;
 
 const runtimeStates = new Map<number, DeluxRuntimeState>();
 
@@ -117,7 +122,7 @@ export function resetDeluxRuntimeState(productId?: number): void {
 function runtimeFor(productId: number): DeluxRuntimeState {
   let state = runtimeStates.get(productId);
   if (!state) {
-    state = { pollingRateHz: 1000, batteryPercent: null };
+    state = { pollingRateHz: 1000, batteryPercent: null, batteryAt: 0 };
     runtimeStates.set(productId, state);
   }
   return state;
@@ -221,7 +226,9 @@ export class DeluxHidClient {
     if (event.reportId === 0x03 && data.length >= 4 && data[0] === 0x55 && data[1] === 0x40 && data[2] === 0x01) {
       const pct = data[3];
       if (typeof pct === "number" && pct <= 100) {
-        runtimeFor(this.device.productId).batteryPercent = pct;
+        const runtime = runtimeFor(this.device.productId);
+        runtime.batteryPercent = pct;
+        runtime.batteryAt = Date.now();
         if (this.lastStatus) {
           this.lastStatus = {
             ...this.lastStatus,
@@ -262,6 +269,11 @@ export class DeluxHidClient {
       await this.readDpiState();
     }
     const runtime = runtimeFor(this.device.productId);
+    const start = Date.now();
+    if (this.isWireless() && this.lastStatus === null && runtime.batteryPercent !== null && start - runtime.batteryAt >= FRESH_BATTERY_MS) {
+      for (let waited = 0; waited < BATTERY_WAIT_MS && runtime.batteryAt < start; waited += 100) await this.delay(100);
+    }
+    const battery = Date.now() - runtime.batteryAt < CACHED_BATTERY_MAX_AGE_MS ? runtime.batteryPercent : null;
     const dpi = dpiState.stages[dpiState.activeStage - 1] ?? 1600;
 
     const status: MouseStatus = {
@@ -284,8 +296,8 @@ export class DeluxHidClient {
           stepDpi: DELUX_DPI_STEP,
         },
       },
-      batteryPercent: runtime.batteryPercent,
-      batteryState: runtime.batteryPercent !== null ? "Discharging" : "Unknown",
+      batteryPercent: battery,
+      batteryState: battery !== null ? "Discharging" : "Unknown",
       dpi,
       dpiStages: [...dpiState.stages],
       activeDpiStage: dpiState.activeStage - 1,
