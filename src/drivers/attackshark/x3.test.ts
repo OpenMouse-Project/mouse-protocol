@@ -198,6 +198,20 @@ test("X3 battery packet 03 10 raw 01 09 is parsed once the X3 is named, not read
   assert.equal(await client.setPollingRate(500), 500);
 });
 
+test("an X3 battery cached by an earlier connection expires after ten minutes", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  fresh();
+  const first = await namedX3();
+  first.push([0x03, 0x10, 0x40, 0x01, 0x09]);
+  assert.equal((await first.client.readStatus()).batteryPercent, 77);
+  t.mock.timers.tick(9 * 60_000);
+  assert.equal((await (await namedX3()).client.readStatus()).batteryPercent, 77);
+  t.mock.timers.tick(2 * 60_000);
+  const expired = await (await namedX3()).client.readStatus();
+  assert.equal(expired.batteryPercent, null);
+  assert.equal(expired.batteryState, "Unknown");
+});
+
 test("X3 works through a Bridge rebuilt config collection", async () => {
   fresh();
   const { client, sent } = await namedX3(0xfa60, -1, BRIDGE_COLLECTIONS);
