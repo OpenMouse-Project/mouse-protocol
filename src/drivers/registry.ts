@@ -90,7 +90,7 @@ import { MchoseHidClient } from "./mchose/hid.ts";
 import { MchoseDockHidClient } from "./mchose/dock-hid.ts";
 import { MchoseA5ProMaxHidClient } from "./mchose/a5-gen1-hid.ts";
 import { KsnakeHidClient } from "./ksnake/hid.ts";
-import { isNoirM2NexDevice } from "../ksnake/index.ts";
+import { isAjazzAj139V2McDevice, isNoirM2NexDevice } from "../ksnake/index.ts";
 import { MicrosoftHidClient } from "./microsoft/hid.ts";
 import { MotospeedHidClient } from "./motospeed/hid.ts";
 import { DareuHidClient } from "./dareu/hid.ts";
@@ -372,5 +372,6 @@ export function deviceBrand(client: SupportedClient): string {
   if (client instanceof Sinowealth520HidClient) return client.deviceBrand();
   if (client instanceof RedragonM719ProHidClient) return client.deviceBrand();
   if (client instanceof KsnakeHidClient && isNoirM2NexDevice(client.device)) return "Noir Gear";
+  if (client instanceof KsnakeHidClient && isAjazzAj139V2McDevice(client.device)) return "AJAZZ";
   return driverFor(client.device)?.brand ?? "Unknown";
 }

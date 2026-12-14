@@ -30,6 +30,7 @@ import {
   ksnakeIsKnownKeyType,
   ksnakeIsValidDpi,
   ksnakeKeysLookPlausible,
+  isAjazzAj139V2McDevice,
   isNoirM2NexDevice,
 } from "../../ksnake/index.js";
 import { KsnakeHidClient } from "./hid.ts";
@@ -146,6 +147,16 @@ describe("KsnakeHidClient", () => {
     const client = createSupportedClient(fakeDevice({ vendorId: 0xa8a4, productName: "M2-NEX" }));
     assert.ok(client instanceof KsnakeHidClient);
     assert.equal(deviceBrand(client), "Noir Gear");
+  });
+
+  it("recognizes the AJAZZ AJ139 V2 MC by its USB product name", () => {
+    assert.equal(isAjazzAj139V2McDevice(fakeDevice({ productName: "AJAZZ AJ139 V2 MC" })), true);
+    assert.equal(isAjazzAj139V2McDevice(fakeDevice({ productName: "AJ139 V2 MC" })), true);
+    assert.equal(isAjazzAj139V2McDevice(fakeDevice({ productName: "AJAZZ AJ139 V2 MAX" })), false);
+    assert.equal(isAjazzAj139V2McDevice(fakeDevice({ productName: "USB Receiver" })), false);
+    const client = createSupportedClient(fakeDevice({ vendorId: 0xa8a4, productName: "AJAZZ AJ139 V2 MC" }));
+    assert.ok(client instanceof KsnakeHidClient);
+    assert.equal(deviceBrand(client), "AJAZZ");
   });
 
   it("rejects unsupported polling rates without touching HID", async () => {
@@ -685,6 +696,27 @@ describe("KsnakeHidClient writes", () => {
     const wirelessStatus = await fastClient(receiver).readStatus();
     assert.equal(wirelessStatus.brand, "Noir Gear");
     assert.equal(wirelessStatus.connectionDetail, "2.4 GHz receiver");
+  });
+
+  it("reports the AJAZZ AJ139 V2 MC under its own brand and firmware label", async () => {
+    const device = new FakeKsnakeDevice();
+    device.vendorId = 0xa8a4;
+    device.productName = "AJAZZ AJ139 V2 MC";
+    const status = await fastClient(device).readStatus();
+    assert.equal(status.brand, "AJAZZ");
+    assert.equal(status.name, "AJAZZ AJ139 V2 MC");
+    assert.equal(status.connectionDetail, "Wired USB");
+    assert.deepEqual(status.firmware, ["AJ139 V2 MC 2.1.7"]);
+  });
+
+  it("keeps the wakeup and move-light nibbles in place across writes", async () => {
+    const device = new FakeKsnakeDevice();
+    device.flags = 0x64;
+    const client = fastClient(device);
+    await client.setPollingRate(500);
+    assert.equal(device.flags, 0x64);
+    await client.setPollingRate(1000);
+    assert.equal(device.flags, 0x64);
   });
 
   it("opens the shared Buttons tab when M2-NEX returns a readable key map", async () => {
