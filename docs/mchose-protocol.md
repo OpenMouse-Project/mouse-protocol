@@ -308,11 +308,16 @@ lift-off offers exactly 0.7/1/2 mm, polling offers
 125/500/1000/2000/4000/8000 Hz, six DPI levels are available and the separate
 X/Y DPI toggle is exposed.
 
-On the 2.4 GHz link the OpenMouse hardware test read back the DPI stages,
-2000 Hz polling and Low lift-off, and write round-trips for DPI, 4000 Hz polling
-and lift-off all passed and were restored. That validates the wireless config
-layout and lift-off indices; the wired config path still reuses the L7 Ultra's
-synthetic config in tests and has not been read back on this mouse.
+Both links were verified on retail hardware (firmware 5.34.5.0) through
+OpenMouse's hardware test: 14 OK / 0 failed / 1 skipped on 2.4 GHz and 13 OK /
+0 failed / 2 skipped over USB. On the 2.4 GHz link the test read back the DPI
+stages, 2000 Hz polling, Low lift-off, the receiver link state and the battery
+and firmware strings, and write round-trips for DPI, 4000 Hz polling and
+lift-off all passed and were restored. Over USB (`3837:4016`) the same config
+values, battery and firmware read back, and write round-trips for DPI, 2000 Hz
+polling and Medium lift-off also passed and were restored. This validates both
+config paths, including the wired half of the per-link byte pair. The skips are
+receiver-only checks on the wired link and polling-rate sampling on 2.4 GHz.
 
 ## L7 Pro+
 

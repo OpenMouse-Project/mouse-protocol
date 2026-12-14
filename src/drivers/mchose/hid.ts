@@ -43,7 +43,7 @@ import {
   MCHOSE_BUTTONS,
   MCHOSE_BUTTON_ACTIONS,
   mchoseFindProduct,
-  isMchoseL7UltraFamilyProductId,
+  mchoseL7UltraFamilyIsProductId,
   mchoseV3IsProductId,
   mchosePollingRates,
   type MchoseBattery,
@@ -97,7 +97,7 @@ export class MchoseHidClient {
   private readonly unansweredCommands = new Set<string>();
 
   private get isL7UltraFamily(): boolean {
-    return isMchoseL7UltraFamilyProductId(this.cachedProduct?.productId);
+    return mchoseL7UltraFamilyIsProductId(this.cachedProduct?.productId);
   }
 
   private get isSharedRealtekReceiver(): boolean {
@@ -129,7 +129,7 @@ export class MchoseHidClient {
     const declared = this.device.collections.map(reportBytes).find((bytes) => bytes !== null);
     const product = this.cachedProduct ?? (this.receiverProductId === null
       ? mchoseFindProduct(null, this.device.productName) : null);
-    const length = declared === MCHOSE_SHORT_TOKENS || ((declared == null || declared === 0) && isMchoseL7UltraFamilyProductId(product?.productId))
+    const length = declared === MCHOSE_SHORT_TOKENS || ((declared == null || declared === 0) && mchoseL7UltraFamilyIsProductId(product?.productId))
       ? MCHOSE_SHORT_TOKENS : MCHOSE_LONG_TOKENS;
     return length === MCHOSE_SHORT_TOKENS ? body.slice(0, length) : body;
   }
@@ -249,7 +249,7 @@ export class MchoseHidClient {
       if (length < 1 || reply.payload.length < length) continue;
       const meaningful = reply.payload.subarray(0, length);
       if (command === MCHOSE_COMMAND.battery
-        && isMchoseL7UltraFamilyProductId(mchoseDecodeBattery(reply.payload)?.productId)) {
+        && mchoseL7UltraFamilyIsProductId(mchoseDecodeBattery(reply.payload)?.productId)) {
         return reply.payload;
       }
       if (previous && previous.length === length && meaningful.every((byte, index) => byte === previous![index])) {
@@ -406,12 +406,12 @@ export class MchoseHidClient {
       return { identity, version, battery, product, configPayload };
     });
     const config = configPayload
-      ? mchoseDecodeConfig(configPayload, isMchoseL7UltraFamilyProductId(product?.productId) ? "l7-ultra" : "legacy")
+      ? mchoseDecodeConfig(configPayload, mchoseL7UltraFamilyIsProductId(product?.productId) ? "l7-ultra" : "legacy")
       : null;
     const stageIndex = config ? (wired ? config.wiredDpiIndex : config.wirelessDpiIndex) : 0;
     const rateIndex = config ? (wired ? config.wiredRateIndex : config.wirelessRateIndex) : -1;
     const stages = config?.dpiStages ?? [];
-    const separateAxes = isMchoseL7UltraFamilyProductId(product?.productId);
+    const separateAxes = mchoseL7UltraFamilyIsProductId(product?.productId);
     // Byte 16 is how many stages the DPI button cycles. A legacy model has been
     // captured sitting on a stage past that count, so there the count is only
     // trusted when the active stage falls inside it.

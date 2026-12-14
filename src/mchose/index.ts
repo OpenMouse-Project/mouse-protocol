@@ -31,11 +31,13 @@ export const MCHOSE_A7_ULTRA_WIRED_PRODUCT_ID = 0x0011;
 const MCHOSE_A7_ULTRA_LEGACY_PRODUCT_ID = 0x1011;
 export const MCHOSE_L7_ULTRA_PRODUCT_ID = 0x00b1;
 /**
- * Mouse id reported in the L7 Ultra+'s battery reply; the host PID stays 0x1020.
- * It takes the same wire paths as the L7 Ultra but is a distinct model.
+ * Mouse id reported in the L7 Ultra+'s battery reply. Over 2.4 GHz the host PID
+ * is the shared 0x1020 receiver; over USB it is 0x4016 as well. The mouse takes
+ * the same wire paths as the L7 Ultra but is a distinct model.
  */
 export const MCHOSE_L7_ULTRA_PLUS_PRODUCT_ID = 0x4016;
-export function isMchoseL7UltraFamilyProductId(id: number | null | undefined): boolean {
+/** True for the L7 Ultra and L7 Ultra+ mouse ids, on either link. */
+export function mchoseL7UltraFamilyIsProductId(id: number | null | undefined): boolean {
   return id === MCHOSE_L7_ULTRA_PRODUCT_ID || id === MCHOSE_L7_ULTRA_PLUS_PRODUCT_ID;
 }
 export const MCHOSE_REALTEK_PRODUCT_IDS: readonly number[] = [
@@ -365,7 +367,7 @@ export function mchoseDecodeBattery(payload: Uint8Array): MchoseBattery | null {
   if (payload.length < 11) return null;
   // L7 Ultra-family mice use the low nibble; older receivers use the high nibble.
   const flags = payload[8] ?? 0;
-  const l7Ultra = isMchoseL7UltraFamilyProductId(u16(payload, 2));
+  const l7Ultra = mchoseL7UltraFamilyIsProductId(u16(payload, 2));
   return {
     vendorId: u16(payload, 0),
     productId: u16(payload, 2),
