@@ -223,6 +223,7 @@ used directly when the mouse is on a cable:
 | A7 V2 Ultra+ | `0x4021` | 42000 | 0.7 mm, 1 mm, 2 mm |
 | L7 Pro+ | `0x4015` | 26000 | 1 mm, 2 mm (indices 1 and 2) |
 | L7 Ultra | `0x00b1` | 42000 | 0.7 mm, 1 mm, 2 mm |
+| L7 Ultra+ | `0x4016` | 42000 | 0.7 mm, 1 mm, 2 mm |
 
 MCHOSE's own firmware-version table cross-checks this: the Ultra reports
 `5.44.2.4` and the Ultra+ `5.46.2.4`. The test hardware reported `5.46.2.4`.
@@ -291,6 +292,27 @@ uses `0x40` to apply both DPI tables, the stage count and the active indices.
 The packet carries the reserved byte at config offset 3 and the observed
 `diff` value of `0xff`. Post-cleanup physical testing was reported successful.
 The L7 Pro+ retains the previously hardware-tested `0x57` write path.
+
+## L7 Ultra+
+
+The **L7 Ultra+** uses the same protocol and the same `5253:1020` receiver, whose
+product string names it `MCHOSE L7 Ultra+`. On the test hardware, USB enumeration
+reported `3837:4016`, so the cable PID is the mouse's own id; the driver resolves
+the model from the USB id alone and reads battery on the wired link. Its `0x06`
+reply reports the mouse's own id `0x4016`, with the same low-nibble connection
+flags (bit 3 connected, bits 0–2 mode) and the same extended X/Y config layout
+as the L7 Ultra. `0x4016` is therefore a separate model entry; both ids share the
+L7 Ultra's 20-byte reports, extended DPI write and battery-retry paths. M HUB's
+L7 Ultra+ page confirms the catalog values: the DPI slider tops out at 42000,
+lift-off offers exactly 0.7/1/2 mm, polling offers
+125/500/1000/2000/4000/8000 Hz, six DPI levels are available and the separate
+X/Y DPI toggle is exposed.
+
+On the 2.4 GHz link the OpenMouse hardware test read back the DPI stages,
+2000 Hz polling and Low lift-off, and write round-trips for DPI, 4000 Hz polling
+and lift-off all passed and were restored. That validates the wireless config
+layout and lift-off indices; the wired config path still reuses the L7 Ultra's
+synthetic config in tests and has not been read back on this mouse.
 
 ## L7 Pro+
 
