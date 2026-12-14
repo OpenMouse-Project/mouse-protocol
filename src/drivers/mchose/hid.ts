@@ -43,6 +43,7 @@ import {
   MCHOSE_BUTTONS,
   MCHOSE_BUTTON_ACTIONS,
   mchoseFindProduct,
+  isMchoseL7UltraFamilyProductId,
   mchoseV3IsProductId,
   mchosePollingRates,
   type MchoseBattery,
@@ -95,8 +96,8 @@ export class MchoseHidClient {
   private receiverProductId: number | null = null;
   private readonly unansweredCommands = new Set<string>();
 
-  private get isL7Ultra(): boolean {
-    return this.cachedProduct?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID;
+  private get isL7UltraFamily(): boolean {
+    return isMchoseL7UltraFamilyProductId(this.cachedProduct?.productId);
   }
 
   private get isSharedRealtekReceiver(): boolean {
@@ -128,7 +129,7 @@ export class MchoseHidClient {
     const declared = this.device.collections.map(reportBytes).find((bytes) => bytes !== null);
     const product = this.cachedProduct ?? (this.receiverProductId === null
       ? mchoseFindProduct(null, this.device.productName) : null);
-    const length = declared === MCHOSE_SHORT_TOKENS || ((declared == null || declared === 0) && product?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID)
+    const length = declared === MCHOSE_SHORT_TOKENS || ((declared == null || declared === 0) && isMchoseL7UltraFamilyProductId(product?.productId))
       ? MCHOSE_SHORT_TOKENS : MCHOSE_LONG_TOKENS;
     return length === MCHOSE_SHORT_TOKENS ? body.slice(0, length) : body;
   }
@@ -215,9 +216,9 @@ export class MchoseHidClient {
   ): Promise<Uint8Array | null> {
     const key = [reportId, command, ...extraTokens].join(":");
     const discovering = this.isUnidentifiedRealtekReceiver;
-    // Unknown receivers can be waiting for their first mouse reply. An L7
-    // Ultra can also leave battery and config empty while the mouse sleeps.
-    const retryEmpty = (discovering || this.isL7Ultra)
+    // Unknown receivers can be waiting for their first mouse reply. L7
+    // Ultra-family mice can also leave battery and config empty while asleep.
+    const retryEmpty = (discovering || this.isL7UltraFamily)
       && (command === MCHOSE_COMMAND.battery || command === MCHOSE_COMMAND.config
         || (discovering && command === MCHOSE_COMMAND.identity));
     const suppressEmpty = this.device.vendorId === VENDOR_ID.mchoseRealtek && !retryEmpty;
@@ -247,7 +248,10 @@ export class MchoseHidClient {
       const length = stableLength?.(reply.payload) ?? reply.payload.length;
       if (length < 1 || reply.payload.length < length) continue;
       const meaningful = reply.payload.subarray(0, length);
-      if (command === MCHOSE_COMMAND.battery && mchoseDecodeBattery(reply.payload)?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID) return reply.payload;
+      if (command === MCHOSE_COMMAND.battery
+        && isMchoseL7UltraFamilyProductId(mchoseDecodeBattery(reply.payload)?.productId)) {
+        return reply.payload;
+      }
       if (previous && previous.length === length && meaningful.every((byte, index) => byte === previous![index])) {
         return reply.payload;
       }
@@ -293,7 +297,7 @@ export class MchoseHidClient {
       MCHOSE_LONG_TOKENS,
       MchoseHidClient.looksLikeConfig,
       [],
-      this.isL7Ultra ? () => 63 : undefined,
+      this.isL7UltraFamily ? () => 63 : undefined,
     );
   }
 
@@ -318,13 +322,13 @@ export class MchoseHidClient {
           throw new Error("Identify the mouse with readStatus() before changing DPI.");
         }
       }
-      const layout = this.isL7Ultra ? "l7-ultra" : "legacy";
+      const layout = this.isL7UltraFamily ? "l7-ultra" : "legacy";
       const before = await this.readConfigPayloadNow();
       if (!before) throw new Error("The mouse did not return its configuration.");
       const current = mchoseDecodeConfig(before, layout);
       if (!current) throw new Error("The mouse did not return its configuration.");
       const edit = dpiEdit ? changes(current) : changes;
-      const extended = dpiEdit && this.isL7Ultra;
+      const extended = dpiEdit && this.isL7UltraFamily;
       const tokens = extended ? mchoseEncodeDpiWrite(before, edit) : mchoseEncodeConfigWrite(before, edit);
       await this.device.sendFeatureReport(MCHOSE_LONG_REPORT_ID, mchoseEncodeCommand(tokens, MCHOSE_LONG_TOKENS));
       await delay(WRITE_SETTLE_MS);
@@ -402,12 +406,12 @@ export class MchoseHidClient {
       return { identity, version, battery, product, configPayload };
     });
     const config = configPayload
-      ? mchoseDecodeConfig(configPayload, product?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID ? "l7-ultra" : "legacy")
+      ? mchoseDecodeConfig(configPayload, isMchoseL7UltraFamilyProductId(product?.productId) ? "l7-ultra" : "legacy")
       : null;
     const stageIndex = config ? (wired ? config.wiredDpiIndex : config.wirelessDpiIndex) : 0;
     const rateIndex = config ? (wired ? config.wiredRateIndex : config.wirelessRateIndex) : -1;
     const stages = config?.dpiStages ?? [];
-    const separateAxes = product?.productId === MCHOSE_L7_ULTRA_PRODUCT_ID;
+    const separateAxes = isMchoseL7UltraFamilyProductId(product?.productId);
     // Byte 16 is how many stages the DPI button cycles. A legacy model has been
     // captured sitting on a stage past that count, so there the count is only
     // trusted when the active stage falls inside it.
@@ -517,7 +521,7 @@ export class MchoseHidClient {
     }
     const key = this.isWired() ? "wiredDpiIndex" : "wirelessDpiIndex";
     const after = await this.updateConfig((current) => {
-      if (this.isL7Ultra && stage >= current.stageCount) throw new RangeError("DPI stage is not enabled.");
+      if (this.isL7UltraFamily && stage >= current.stageCount) throw new RangeError("DPI stage is not enabled.");
       return { [key]: stage };
     });
     const applied = this.isWired() ? after.wiredDpiIndex : after.wirelessDpiIndex;
@@ -530,24 +534,24 @@ export class MchoseHidClient {
 
   get setDpiStageAxes(): ((stage: number, x: number, y: number) => Promise<void>) | undefined {
     // Older consumers detect axis support by checking for a callable setter.
-    return this.isL7Ultra ? (stage, x, y) => this.setStageDpi(stage, x, y) : undefined;
+    return this.isL7UltraFamily ? (stage, x, y) => this.setStageDpi(stage, x, y) : undefined;
   }
 
   private async setStageDpi(stage: number | null, x: number, y?: number): Promise<void> {
     const after = await this.updateConfig((current) => {
-      if (y !== undefined && !this.isL7Ultra) throw new Error("Separate DPI axes are not verified for this model.");
+      if (y !== undefined && !this.isL7UltraFamily) throw new Error("Separate DPI axes are not verified for this model.");
       stage ??= this.isWired() ? current.wiredDpiIndex : current.wirelessDpiIndex;
       if (!Number.isInteger(stage) || stage < 0 || stage >= MCHOSE_DPI_STAGES) {
         throw new RangeError(`DPI stage must be 0-${MCHOSE_DPI_STAGES - 1}.`);
       }
-      if (this.isL7Ultra && stage >= current.stageCount) throw new RangeError("DPI stage is not enabled.");
+      if (this.isL7UltraFamily && stage >= current.stageCount) throw new RangeError("DPI stage is not enabled.");
       const max = this.cachedProduct?.dpiMax ?? 26000;
       for (const dpi of [x, y ?? x]) {
         if (!Number.isFinite(dpi) || dpi < DPI_MIN || dpi > max) throw new RangeError(`DPI must be between ${DPI_MIN} and ${max}.`);
       }
       const dpiStages = [...current.dpiStages];
       dpiStages[stage] = Math.round(x / DPI_STEP) * DPI_STEP;
-      if (!this.isL7Ultra) return { dpiStages };
+      if (!this.isL7UltraFamily) return { dpiStages };
       const dpiStagesY = [...current.dpiStagesY!];
       dpiStagesY[stage] = Math.round((y ?? x) / DPI_STEP) * DPI_STEP;
       return { dpiStages, dpiStagesY };
@@ -716,8 +720,8 @@ export class MchoseHidClient {
     }
     const after = await this.updateConfig((current) => ({
       stageCount: count,
-      ...(this.isL7Ultra && current.wiredDpiIndex >= count ? { wiredDpiIndex: count - 1 } : {}),
-      ...(this.isL7Ultra && current.wirelessDpiIndex >= count ? { wirelessDpiIndex: count - 1 } : {}),
+      ...(this.isL7UltraFamily && current.wiredDpiIndex >= count ? { wiredDpiIndex: count - 1 } : {}),
+      ...(this.isL7UltraFamily && current.wirelessDpiIndex >= count ? { wirelessDpiIndex: count - 1 } : {}),
     }));
     if (after.stageCount !== count) {
       throw new Error("The mouse did not accept the new DPI stage count.");
