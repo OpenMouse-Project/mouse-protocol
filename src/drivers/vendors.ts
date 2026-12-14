@@ -1141,6 +1141,9 @@ export const EIGHTBITDO_HID_FILTERS: HIDDeviceFilter[] = EIGHTBITDO_PRODUCT_IDS.
   vendorId: EIGHTBITDO_VENDOR_ID, productId, usagePage: EIGHTBITDO_USAGE_PAGE, usage: EIGHTBITDO_USAGE,
 }));
 
+/** AJAZZ AJ139 V2 MC over Bluetooth LE; it reports Xiaomi's vendor id. */
+export const AJAZZ_AJ139_BLUETOOTH_PRODUCT_ID = 0x32b0;
+
 /**
  * Xiaomi Mi Gaming Mouse, wired (0x5009) and wireless (0x500b). No HID
  * descriptor has been captured, so the usage page is unknown; the driver
@@ -1333,6 +1336,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   { vendorId: VENDOR_ID.ksnakeUsb, productId: 0x2255, usagePage: 0xff01, usage: 0x10 },
   { vendorId: VENDOR_ID.ksnakeDongle, productId: 0x2255, usagePage: 0xff01, usage: 0x10 },
   ...AJAZZ_HID_FILTERS,
+  { vendorId: VENDOR_ID.xiaomi, productId: AJAZZ_AJ139_BLUETOOTH_PRODUCT_ID },
   ...MICROSOFT_HID_FILTERS,
   ...INCOTT_HID_FILTERS,
   ...HYPERX_HID_FILTERS,
