@@ -309,7 +309,25 @@ export interface RedragonModel {
    * profile at `0x448 + 8p` (M724, `PRODUCT/Light=0`). Omitted where the
    * effect table is unknown.
    */
-  lighting?: "effect" | "profile";
+  lighting?: "effect" | "profile" | "profileEffects";
+  /**
+   * For `lighting: "profileEffects"`: the per-profile block at `0x448 + 8p`
+   * (M724 layout) with this model's own effect table, keyed by byte 4
+   * (`mode`) and byte 6 (`kind`). Animated effects keep the speed byte
+   * (5) as read, falling back to `defaultSpeed`; still ones write 00.
+   * Byte 7 is set to `fixedByte7`; the flag byte is kept as read.
+   */
+  profileEffects?: {
+    effects: ReadonlyArray<{
+      name: "Off" | "Static" | "Breathing single" | "Spectrum" | "Wave" | "Chase" | "Reactive" | "Single Flash";
+      mode: number;
+      kind: number;
+      color: boolean;
+      animated: boolean;
+    }>;
+    defaultSpeed: number;
+    fixedByte7: number;
+  };
   /** Lift-off `[level, 00]` (0 low, 1 medium, 2 high), where the mouse honours it. */
   liftOffAddress?: number;
 }

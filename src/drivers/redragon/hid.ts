@@ -78,7 +78,7 @@ const hex = (bytes: ArrayLike<number>) => Array.from(bytes).map((byte) => byte.t
 
 /**
  * Redragon Holtek mice (K1NG 1K M724 `04d9:fc7a`, Predator M612 `04d9:fc61`,
- * M901 Perdition `04d9:fc5e`) over WebHID.
+ * M901 Perdition `04d9:fc5e`, M908 Impact `04d9:fc4d`) over WebHID.
  *
  * They keep their settings in one flat memory on the `0xFFA0:0x01`
  * collection (see `@openmouse/protocol/redragon`): every value shown is
@@ -88,7 +88,8 @@ const hex = (bytes: ArrayLike<number>) => Array.from(bytes).map((byte) => byte.t
  * lighting live per onboard profile, so they follow the active profile.
  * The M901 model leaves buttons and lighting unset because its physical
  * button order and effect names are not verified yet; the shared client
- * then omits them from the status.
+ * then omits them from the status. The M908 brings its own lighting effect
+ * table (`profileEffects`), keyed on the block's mode and kind bytes.
  */
 export class RedragonHidClient {
   readonly device: HIDDevice;
@@ -168,7 +169,8 @@ export class RedragonHidClient {
           buttonMappings: await this.readButtonMappings(settings.profile),
           buttonOptions: [...this.model.buttons.options],
         }),
-        ...(this.model.lighting === "profile" ? { lighting: await this.readProfileLighting(settings.profile) }
+        ...(this.model.lighting === "profileEffects" ? { lighting: await this.readProfileEffectsLighting(settings.profile) }
+          : this.model.lighting === "profile" ? { lighting: await this.readProfileLighting(settings.profile) }
           : this.model.lighting === "effect" ? { lighting: await this.readEffectLighting() }
           : {}),
         connectionType: "Wired",
@@ -302,6 +304,23 @@ export class RedragonHidClient {
       throw new Error(`Redragon ${model} brightness ${lighting.brightness}% is not one of ${BRIGHTNESS.join(", ")}.`);
     }
     const rgb = lighting.color == null ? null : parseColor(lighting.color, model);
+    const table = this.model.profileEffects;
+    if (this.model.lighting === "profileEffects" && table) {
+      const info = table.effects.find((candidate) => candidate.name === lighting.mode);
+      if (!info) throw new Error(`The Redragon ${model} has no "${lighting.mode}" lighting effect.`);
+      await this.run(async () => {
+        await this.open();
+        const address = redragonM724LightingAddress(await this.readActiveProfile());
+        const block = [...await this.readBytes(address, REDRAGON_M724_LIGHTING_BLOCK_LENGTH)];
+        block[4] = info.mode;
+        block[6] = info.kind;
+        block[5] = info.animated ? (block[5] || table.defaultSpeed) : 0x00;
+        block[7] = table.fixedByte7;
+        if (info.color && rgb) block.splice(1, 3, ...rgb);
+        await this.writeAndConfirm(address, block);
+      });
+      return;
+    }
     if (this.model.lighting === "profile") {
       const info = REDRAGON_M724_EFFECTS.find((candidate) => candidate.name === lighting.mode);
       if (!info) throw new Error(`The Redragon ${model} has no "${lighting.mode}" lighting effect.`);
@@ -353,6 +372,25 @@ export class RedragonHidClient {
     const bytes = await this.readRange(REDRAGON_BUTTON_BASES[profile]!, offsets.at(-1)! + REDRAGON_BUTTON_LENGTH);
     return Object.fromEntries(names.map((name, slot) =>
       [name, decode(bytes.subarray(offsets[slot]!, offsets[slot]! + REDRAGON_BUTTON_LENGTH))]));
+  }
+
+  /** M908-style: the profile's block with the model's own effect table; no speed or brightness. */
+  private async readProfileEffectsLighting(profile: number): Promise<MouseLighting> {
+    const { effects } = this.model.profileEffects!;
+    const block = await this.readBytes(redragonM724LightingAddress(profile), REDRAGON_M724_LIGHTING_BLOCK_LENGTH);
+    const info = effects.find((effect) => effect.mode === block[4] && effect.kind === block[6]);
+    return {
+      zone: "Mouse",
+      modes: effects.map((effect) => effect.name),
+      mode: info?.name ?? null,
+      color: `#${hex(block.subarray(1, 4)).replaceAll(" ", "")}`,
+      color2: null,
+      colorModes: effects.filter((effect) => effect.color).map((effect) => effect.name),
+      dualColorModes: [],
+      reactiveModes: [],
+      speeds: [],
+      speed: null,
+    };
   }
 
   /** M724: the profile's block; brightness is hidden when the effect is Off. */
