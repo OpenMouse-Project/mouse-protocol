@@ -1,10 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import type {} from "../webhid.ts";
 import { MchoseHidClient } from "./hid.ts";
 import { SUPPORTED_HID_FILTERS } from "../vendors.ts";
 import {
   MCHOSE_COMMAND,
-  MCHOSE_LONG_REPORT_ID,
   MCHOSE_LONG_TOKENS,
   MCHOSE_SHORT_REPORT_ID,
   MCHOSE_SHORT_TOKENS,
@@ -78,6 +78,14 @@ function countCommands(device: HIDDevice): Map<number, number> {
   return counts;
 }
 
+/** Declares an N-byte short feature report on a fake device's config collection. */
+function declareDeviceShortFeatureReport(device: HIDDevice, bytes: number): void {
+  // WebHID collections are read-only; tests may widen the fake's own copy.
+  (device.collections[0]! as unknown as { featureReports: HIDReportInfo[] }).featureReports = [
+    { reportId: MCHOSE_SHORT_REPORT_ID, items: [{ reportCount: bytes, reportSize: 8 }] },
+  ];
+}
+
 /** Profile 2 as captured from the same mouse: 1000 Hz on stage 2. */
 const PROFILE_2 = [
   0x02, 0x32, 0x22, 0x00, 0x40, 0x06, 0x20, 0x03, 0x40, 0x06,
@@ -101,8 +109,8 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
     unansweredButtonNames: [] as number[],
   };
   let pendingButton = 0;
-  let pendingShort = MCHOSE_COMMAND.identity;
-  let pendingLong = MCHOSE_COMMAND.config;
+  let pendingShort: number = MCHOSE_COMMAND.identity;
+  let pendingLong: number = MCHOSE_COMMAND.config;
 
   const device = {
     vendorId: 0x3837,
@@ -246,7 +254,7 @@ describe("MchoseHidClient", () => {
       const { device, state } = l7UltraDevice(wired);
       const send = device.sendFeatureReport;
       const read = device.receiveFeatureReport;
-      device.collections[0]!.featureReports = [{ reportId: MCHOSE_SHORT_REPORT_ID, items: [{ reportCount: 20, reportSize: 8 }] }] as HIDReportInfo[];
+      declareDeviceShortFeatureReport(device, MCHOSE_SHORT_TOKENS);
       device.sendFeatureReport = async (id, body) => {
         if (id === MCHOSE_SHORT_REPORT_ID) assert.equal(body.byteLength, 20);
         return send(id, body);
@@ -279,7 +287,7 @@ describe("MchoseHidClient", () => {
     state.batteryPayload = [0x37, 0x38, 0x16, 0x40, 0x22, 0x05, 0x05, 0x00, 0x09, 0x56, 0x00];
     const send = device.sendFeatureReport;
     const read = device.receiveFeatureReport;
-    device.collections[0]!.featureReports = [{ reportId: MCHOSE_SHORT_REPORT_ID, items: [{ reportCount: 20, reportSize: 8 }] }] as HIDReportInfo[];
+    declareDeviceShortFeatureReport(device, MCHOSE_SHORT_TOKENS);
     device.sendFeatureReport = async (id, body) => {
       if (id === MCHOSE_SHORT_REPORT_ID) assert.equal(body.byteLength, 20);
       return send(id, body);
@@ -427,7 +435,7 @@ describe("MchoseHidClient", () => {
     for (const ultra of [true, false]) {
       const { device } = ultra ? l7UltraDevice() : fakeDevice();
       if (ultra) {
-        device.collections[0]!.featureReports = [{ reportId: MCHOSE_SHORT_REPORT_ID, items: [{ reportCount: 20, reportSize: 8 }] }] as HIDReportInfo[];
+        declareDeviceShortFeatureReport(device, MCHOSE_SHORT_TOKENS);
       }
       const send = device.sendFeatureReport;
       device.sendFeatureReport = async (id, body) => {
