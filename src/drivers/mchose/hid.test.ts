@@ -274,6 +274,56 @@ describe("MchoseHidClient", () => {
     }
   });
 
+  it("identifies an L7 Ultra+ by its battery reply and writes separate X/Y DPI", async () => {
+    const { device, state } = l7UltraDevice();
+    state.batteryPayload = [0x37, 0x38, 0x16, 0x40, 0x22, 0x05, 0x05, 0x00, 0x09, 0x56, 0x00];
+    const send = device.sendFeatureReport;
+    const read = device.receiveFeatureReport;
+    device.collections[0]!.featureReports = [{ reportId: MCHOSE_SHORT_REPORT_ID, items: [{ reportCount: 20, reportSize: 8 }] }] as HIDReportInfo[];
+    device.sendFeatureReport = async (id, body) => {
+      if (id === MCHOSE_SHORT_REPORT_ID) assert.equal(body.byteLength, 20);
+      return send(id, body);
+    };
+    device.receiveFeatureReport = async (id) => {
+      const reply = await read(id);
+      return new DataView(reply.buffer, reply.byteOffset + 1, reply.byteLength - 1);
+    };
+    const client = new MchoseHidClient(device);
+    assert.equal(MchoseHidClient.isSupported(device), true);
+    const status = await client.readStatus();
+    assert.equal(status.name, "MCHOSE L7 Ultra+");
+    assert.equal(status.batteryPercent, 86);
+    assert.equal(status.connectionType, "Wireless");
+    assert.equal(status.supportsSeparateDpiAxes, true);
+    assert.equal(typeof client.setDpiStageAxes, "function");
+    await client.setDpiStageAxes!(0, 1600, 2400);
+    assert.equal(state.writes.at(-1)?.[0], MCHOSE_COMMAND.writeDpi);
+    const after = await client.readStatus();
+    assert.deepEqual(after.dpiStages, [1600]);
+    assert.deepEqual(after.dpiStagesY, [2400]);
+  });
+
+  it("reads a cable-connected L7 Ultra+ as a wired model with battery", async () => {
+    // The cable enumerates as 3837:4016, the same id the battery reply reports.
+    // Reuse the L7 Ultra's synthetic X/Y config; only the link and battery differ.
+    const wiredUltra = l7UltraDevice(true);
+    const { device, state } = fakeDevice({
+      vendorId: 0x3837,
+      productId: 0x4016,
+      productName: "MCHOSE L7 Ultra+",
+    } as Partial<HIDDevice>);
+    state.config = [...wiredUltra.state.config];
+    state.batteryPayload = [0x37, 0x38, 0x16, 0x40, 0x0e, 0x05, 0x05, 0x00, 0x09, 0x5a, 0x01];
+    const client = new MchoseHidClient(device);
+    assert.equal(MchoseHidClient.isSupported(device), true);
+    const status = await client.readStatus();
+    assert.equal(status.name, "MCHOSE L7 Ultra+");
+    assert.equal(status.connectionType, "Wired");
+    assert.equal(status.batteryPercent, 90);
+    assert.equal(status.batteryState, "Charging");
+    assert.equal(status.supportsSeparateDpiAxes, true);
+  });
+
   it("recovers L7 Ultra battery and config after a sleeping receiver poll", async () => {
     const { device, state } = l7UltraDevice();
     const client = new MchoseHidClient(device);

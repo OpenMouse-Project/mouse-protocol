@@ -120,6 +120,28 @@ test("battery reports the mouse's own id, not the receiver's", () => {
   assert.equal(battery.charging, false);
 });
 
+test("the L7 Ultra+ id uses the low-nibble flag layout", () => {
+  // Observed on the L7 Ultra+ behind the 0x1020 receiver: product id 0x4016,
+  // flags byte 0x09 (low nibble: mode 1, connected), 86%, not charging.
+  const battery = mchoseDecodeBattery(bytes("37 38 16 40 22 05 05 00 09 56 00 57"));
+  assert.ok(battery);
+  assert.equal(battery.productId, 0x4016);
+  assert.equal(battery.batteryPercent, 86);
+  assert.equal(battery.connectMode, 1);
+  assert.equal(battery.connected, true);
+  assert.equal(battery.charging, false);
+});
+
+test("the L7 Ultra+ id and receiver product string identify its model", () => {
+  const byId = mchoseFindProduct(0x4016);
+  assert.ok(byId);
+  assert.equal(byId.name, "L7 Ultra+");
+  // The 8K receiver's product string names the L7 Ultra+ too; the longer
+  // model must win over the L7 Ultra substring.
+  assert.equal(mchoseFindProduct(null, "MCHOSE L7 Ultra+")?.name, "L7 Ultra+");
+  assert.equal(mchoseFindProduct(0x00b1)?.name, "L7 Ultra");
+});
+
 test("config decodes the DPI stage table past the reserved byte", () => {
   const config = mchoseDecodeConfig(CONFIG);
   assert.ok(config);
