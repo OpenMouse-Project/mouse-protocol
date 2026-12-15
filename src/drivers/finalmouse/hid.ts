@@ -37,10 +37,6 @@ const POLLING_RATES = [500, 1000, 2000, 4000, 8000] as const;
 const DPI_MIN = 50;
 const DPI_MAX = 26000;
 
-function pause(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
 export class FinalmouseHidClient {
   readonly device: HIDDevice;
   private telemetry: FinalmouseTelemetry = {};
@@ -145,6 +141,14 @@ export class FinalmouseHidClient {
       await this.write(tx, FINALMOUSE_COMMAND.tmrMsp);
       await this.write(tx, FINALMOUSE_COMMAND.profileEnable);
       await this.write(tx, FINALMOUSE_COMMAND.pawLod);
+    }
+    // On SLX every command shares output report 0x01 (xpanel `_r`); on ULX
+    // the wake/all + dongle-info reports keep their historical IDs.
+    await this.write(tx, FINALMOUSE_COMMAND.wakeAll);
+    if (!slxMouse) {
+      await this.write(slx ? tx : FINALMOUSE_REPORT.dongle, FINALMOUSE_COMMAND.dongleInfo);
+    }
+    if (slx) {
       await this.write(tx, FINALMOUSE_COMMAND.indicatorColor);
       if (!slxMouse) {
         for (let id = 0; id < FINALMOUSE_PROFILE.maxCount; id += 1) {
@@ -153,19 +157,20 @@ export class FinalmouseHidClient {
         }
       }
     }
-    // On SLX every command shares output report 0x01 (xpanel `_r`); on ULX
-    // the wake/all + dongle-info reports keep their historical IDs.
-    await this.write(tx, FINALMOUSE_COMMAND.wakeAll);
-    if (!slxMouse) {
-      await this.write(slx ? tx : FINALMOUSE_REPORT.dongle, FINALMOUSE_COMMAND.dongleInfo);
-    }
-    await this.waitForReport(revision, 1000);
-    // Status arrives as a short burst of separate feature reports.
-    await pause(75);
-
     const state = this.telemetry;
+    await this.waitFor(
+      () => this.reportRevision > revision && state.dpi !== undefined && state.pollingRateHz !== undefined,
+      1000,
+    );
+    // Status arrives as a short burst of separate feature reports.
+    const settled = Date.now() + 500;
+    for (let seen = -1; seen !== this.reportRevision && Date.now() < settled;) {
+      seen = this.reportRevision;
+      await this.waitFor(() => this.reportRevision > seen, 75);
+    }
+
     if (state.dpi === undefined || state.pollingRateHz === undefined) {
-      throw new Error("The Finalmouse UltralightX did not return its current settings. Make sure the mouse is on and close xpanel or other Finalmouse software.");
+      throw new Error(`The ${this.displayName()} did not return its current settings. Make sure the mouse is on and close xpanel or other Finalmouse software.`);
     }
     const firmware = [
       state.mouseFirmware ? `Mouse ${state.mouseFirmware}` : null,
@@ -282,7 +287,7 @@ export class FinalmouseHidClient {
   }
 
   async setDpi(dpi: number): Promise<number> {
-    if (!Number.isInteger(dpi) || dpi < DPI_MIN || dpi > DPI_MAX) throw new Error("Finalmouse UltralightX DPI must be between 50 and 26,000.");
+    if (!Number.isInteger(dpi) || dpi < DPI_MIN || dpi > DPI_MAX) throw new Error(`${this.displayName()} DPI must be between 50 and 26,000.`);
     await this.writeU16(FINALMOUSE_COMMAND.dpi, dpi);
     this.telemetry.dpi = dpi;
     return dpi;
@@ -314,7 +319,7 @@ export class FinalmouseHidClient {
 
   async setLiftOffDistance(value: NonNullable<MouseStatus["liftOffDistance"]>): Promise<NonNullable<MouseStatus["liftOffDistance"]>> {
     const millimeters = value === "Medium" ? 1 : value === "High" ? 2 : null;
-    if (millimeters === null) throw new Error("Finalmouse UltralightX lift-off distance must be 1 mm or 2 mm.");
+    if (millimeters === null) throw new Error(`${this.displayName()} lift-off distance must be 1 mm or 2 mm.`);
     await this.write(this.txReport, FINALMOUSE_COMMAND.liftOffDistance, new Uint8Array([millimeters]));
     this.telemetry.liftOffDistanceMm = millimeters;
     return value;
@@ -559,16 +564,19 @@ export class FinalmouseHidClient {
     await this.device.sendReport(reportId, report.buffer as ArrayBuffer);
   }
 
-  private async waitForReport(afterRevision: number, timeoutMs: number): Promise<void> {
-    if (this.reportRevision > afterRevision) return;
+  private async waitFor(done: () => boolean, timeoutMs: number): Promise<void> {
+    if (done()) return;
     await new Promise<void>((resolve) => {
       const finish = (): void => {
         clearTimeout(timer);
-        this.reportWaiters.delete(finish);
+        this.reportWaiters.delete(check);
         resolve();
       };
+      const check = (): void => {
+        if (done()) finish();
+      };
       const timer = setTimeout(finish, timeoutMs);
-      this.reportWaiters.add(finish);
+      this.reportWaiters.add(check);
     });
   }
 }
