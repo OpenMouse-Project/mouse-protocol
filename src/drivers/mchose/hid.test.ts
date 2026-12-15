@@ -1,10 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import type {} from "../webhid.ts";
 import { MchoseHidClient } from "./hid.ts";
 import { SUPPORTED_HID_FILTERS } from "../vendors.ts";
 import {
   MCHOSE_COMMAND,
-  MCHOSE_LONG_REPORT_ID,
   MCHOSE_LONG_TOKENS,
   MCHOSE_SHORT_REPORT_ID,
   MCHOSE_SHORT_TOKENS,
@@ -78,6 +78,14 @@ function countCommands(device: HIDDevice): Map<number, number> {
   return counts;
 }
 
+/** Declares an N-byte short feature report on a fake device's config collection. */
+function declareDeviceShortFeatureReport(device: HIDDevice, bytes: number): void {
+  // WebHID collections are read-only; tests may widen the fake's own copy.
+  (device.collections[0]! as unknown as { featureReports: HIDReportInfo[] }).featureReports = [
+    { reportId: MCHOSE_SHORT_REPORT_ID, items: [{ reportCount: bytes, reportSize: 8 }] },
+  ];
+}
+
 /** Profile 2 as captured from the same mouse: 1000 Hz on stage 2. */
 const PROFILE_2 = [
   0x02, 0x32, 0x22, 0x00, 0x40, 0x06, 0x20, 0x03, 0x40, 0x06,
@@ -101,8 +109,8 @@ function fakeDevice(overrides?: Partial<HIDDevice>) {
     unansweredButtonNames: [] as number[],
   };
   let pendingButton = 0;
-  let pendingShort = MCHOSE_COMMAND.identity;
-  let pendingLong = MCHOSE_COMMAND.config;
+  let pendingShort: number = MCHOSE_COMMAND.identity;
+  let pendingLong: number = MCHOSE_COMMAND.config;
 
   const device = {
     vendorId: 0x3837,
@@ -246,7 +254,7 @@ describe("MchoseHidClient", () => {
       const { device, state } = l7UltraDevice(wired);
       const send = device.sendFeatureReport;
       const read = device.receiveFeatureReport;
-      device.collections[0]!.featureReports = [{ reportId: MCHOSE_SHORT_REPORT_ID, items: [{ reportCount: 20, reportSize: 8 }] }] as HIDReportInfo[];
+      declareDeviceShortFeatureReport(device, MCHOSE_SHORT_TOKENS);
       device.sendFeatureReport = async (id, body) => {
         if (id === MCHOSE_SHORT_REPORT_ID) assert.equal(body.byteLength, 20);
         return send(id, body);
@@ -272,6 +280,56 @@ describe("MchoseHidClient", () => {
       assert.deepEqual(after.dpiStagesY, [2400]);
       assert.deepEqual(after.dpiStoredStagesY?.slice(1), status.dpiStoredStagesY?.slice(1));
     }
+  });
+
+  it("identifies an L7 Ultra+ by its battery reply and writes separate X/Y DPI", async () => {
+    const { device, state } = l7UltraDevice();
+    state.batteryPayload = [0x37, 0x38, 0x16, 0x40, 0x22, 0x05, 0x05, 0x00, 0x09, 0x56, 0x00];
+    const send = device.sendFeatureReport;
+    const read = device.receiveFeatureReport;
+    declareDeviceShortFeatureReport(device, MCHOSE_SHORT_TOKENS);
+    device.sendFeatureReport = async (id, body) => {
+      if (id === MCHOSE_SHORT_REPORT_ID) assert.equal(body.byteLength, 20);
+      return send(id, body);
+    };
+    device.receiveFeatureReport = async (id) => {
+      const reply = await read(id);
+      return new DataView(reply.buffer, reply.byteOffset + 1, reply.byteLength - 1);
+    };
+    const client = new MchoseHidClient(device);
+    assert.equal(MchoseHidClient.isSupported(device), true);
+    const status = await client.readStatus();
+    assert.equal(status.name, "MCHOSE L7 Ultra+");
+    assert.equal(status.batteryPercent, 86);
+    assert.equal(status.connectionType, "Wireless");
+    assert.equal(status.supportsSeparateDpiAxes, true);
+    assert.equal(typeof client.setDpiStageAxes, "function");
+    await client.setDpiStageAxes!(0, 1600, 2400);
+    assert.equal(state.writes.at(-1)?.[0], MCHOSE_COMMAND.writeDpi);
+    const after = await client.readStatus();
+    assert.deepEqual(after.dpiStages, [1600]);
+    assert.deepEqual(after.dpiStagesY, [2400]);
+  });
+
+  it("reads a cable-connected L7 Ultra+ as a wired model with battery", async () => {
+    // The cable enumerates as 3837:4016, the same id the battery reply reports.
+    // Reuse the L7 Ultra's synthetic X/Y config; only the link and battery differ.
+    const wiredUltra = l7UltraDevice(true);
+    const { device, state } = fakeDevice({
+      vendorId: 0x3837,
+      productId: 0x4016,
+      productName: "MCHOSE L7 Ultra+",
+    } as Partial<HIDDevice>);
+    state.config = [...wiredUltra.state.config];
+    state.batteryPayload = [0x37, 0x38, 0x16, 0x40, 0x0e, 0x05, 0x05, 0x00, 0x09, 0x5a, 0x01];
+    const client = new MchoseHidClient(device);
+    assert.equal(MchoseHidClient.isSupported(device), true);
+    const status = await client.readStatus();
+    assert.equal(status.name, "MCHOSE L7 Ultra+");
+    assert.equal(status.connectionType, "Wired");
+    assert.equal(status.batteryPercent, 90);
+    assert.equal(status.batteryState, "Charging");
+    assert.equal(status.supportsSeparateDpiAxes, true);
   });
 
   it("recovers L7 Ultra battery and config after a sleeping receiver poll", async () => {
@@ -377,7 +435,7 @@ describe("MchoseHidClient", () => {
     for (const ultra of [true, false]) {
       const { device } = ultra ? l7UltraDevice() : fakeDevice();
       if (ultra) {
-        device.collections[0]!.featureReports = [{ reportId: MCHOSE_SHORT_REPORT_ID, items: [{ reportCount: 20, reportSize: 8 }] }] as HIDReportInfo[];
+        declareDeviceShortFeatureReport(device, MCHOSE_SHORT_TOKENS);
       }
       const send = device.sendFeatureReport;
       device.sendFeatureReport = async (id, body) => {
