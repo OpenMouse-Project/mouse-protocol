@@ -672,7 +672,7 @@ test("HITS press stream start replays G HUB's captured arm sequence, stop clears
  * mode, current profile, memory read, and the address/data/end write sequence.
  * Starts blank (every sector erased) like a mouse G HUB has never linked.
  */
-function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: number; macroFormatId?: number; preload?: Record<number, Uint8Array>; info?: number[]; unwritten?: Uint8Array } = {}) {
+function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: number; macroFormatId?: number; preload?: Record<number, Uint8Array>; info?: number[]; unwritten?: Uint8Array; rejectUnwritten?: number | "timeout" } = {}) {
   const FEATURE_INDEX = 0x21;
   const memory = new Map<number, Uint8Array>(Object.entries(options.preload ?? {}).map(([sector, bytes]) => [Number(sector), bytes.slice()]));
   const state = { mode: 0x01, current: 0x0001, writes: 0, sectors: [] as number[] };
@@ -695,6 +695,9 @@ function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: nu
     if (fn === 5) {
       const sector = (params[0] << 8) | params[1];
       const offset = (params[2] << 8) | params[3];
+      if (options.rejectUnwritten !== undefined && !memory.has(sector)) {
+        return options.rejectUnwritten === "timeout" ? null : new Uint8Array([deviceIndex, 0xff, FEATURE_INDEX, request[2], options.rejectUnwritten, 0, 0]);
+      }
       return successReply(deviceIndex, FEATURE_INDEX, 0x50, Array.from(sectorBytes(sector).slice(offset, offset + 16)));
     }
     if (fn === 6) {
@@ -945,6 +948,41 @@ test("initialising refuses a mouse that reports fewer profiles than the captured
   await assert.rejects(client.initializeBlankOnboardProfiles(), /reports 3 profiles/);
   assert.equal(state.writes, 0);
   assert.equal(state.mode, 0x01);
+});
+
+const G305_INFO = [0x01, 0x03, 0x01, 0x01, 0x01, 0x06, 0x06, 0x00, 0xff];
+
+test("a G305 that rejects reading its never-written directory has no onboard profiles", async () => {
+  const { client, state } = onboardMemoryMouse({ info: G305_INFO, rejectUnwritten: 0x02 });
+  await resolveIndex(client);
+  assert.deepEqual(await client.readOnboardProfiles(), []);
+  assert.equal(state.writes, 0);
+});
+
+test("a G305 with no onboard profiles refuses initialising and profile writes and writes nothing", async () => {
+  const { client, state } = onboardMemoryMouse({ info: G305_INFO, rejectUnwritten: 0x02 });
+  await resolveIndex(client);
+  await assert.rejects(client.initializeBlankOnboardProfiles(), /not been captured for profile format 3/);
+  await assert.rejects(client.writeActiveProfile({ sector: 1, name: "G305" }), /invalid argument/);
+  assert.equal(state.writes, 0);
+});
+
+test("a directory read that fails any other way still fails the onboard profile read", async () => {
+  for (const [rejectUnwritten, error] of [[0x05, /Logitech internal error/], [0x08, /device busy/], ["timeout", /did not answer/]] as const) {
+    const { client, state } = onboardMemoryMouse({ info: G305_INFO, rejectUnwritten });
+    await resolveIndex(client);
+    await assert.rejects(client.readOnboardProfiles(), error, String(rejectUnwritten));
+    assert.equal(state.writes, 0);
+  }
+});
+
+test("a listed profile sector that rejects its read still fails the onboard profile read", async () => {
+  const directory = new Uint8Array(255).fill(0xff);
+  directory.set([0x00, 0x01, 0x01, 0x00]);
+  const { client, state } = onboardMemoryMouse({ info: G305_INFO, rejectUnwritten: 0x02, preload: { 0: directory } });
+  await resolveIndex(client);
+  await assert.rejects(client.readOnboardProfiles(), /invalid argument/);
+  assert.equal(state.writes, 0);
 });
 
 test("LightForce switch mode is refused on a HITS mouse and nothing is sent to Mode Status", async () => {
