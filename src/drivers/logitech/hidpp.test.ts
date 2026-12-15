@@ -976,6 +976,15 @@ test("a directory read that fails any other way still fails the onboard profile 
   }
 });
 
+test("a listed profile sector that rejects its read still fails the onboard profile read", async () => {
+  const directory = new Uint8Array(255).fill(0xff);
+  directory.set([0x00, 0x01, 0x01, 0x00]);
+  const { client, state } = onboardMemoryMouse({ info: G305_INFO, rejectUnwritten: 0x02, preload: { 0: directory } });
+  await resolveIndex(client);
+  await assert.rejects(client.readOnboardProfiles(), /invalid argument/);
+  assert.equal(state.writes, 0);
+});
+
 test("LightForce switch mode is refused on a HITS mouse and nothing is sent to Mode Status", async () => {
   const { client } = analogButtonsMouse();
   await resolveIndex(client);
