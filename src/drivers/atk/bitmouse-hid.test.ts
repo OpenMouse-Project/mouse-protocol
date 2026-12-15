@@ -149,16 +149,21 @@ test("A9 Plus 2.0+ exposes a 1K transport and one reported 800 DPI stage on both
     assert.equal(status.dpi, 800);
     assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000]);
     assert.equal(status.connectionDetail, productId === 0x1216 ? "NearLink receiver" : "Wired USB");
-    assert.equal(status.ui?.dpiStageEditor?.stepDpi, 50);
+    assert.equal(status.ui?.dpiStageEditor?.stepDpi, 10);
+    assert.equal(status.ui?.dpiStageEditor?.minDpi, 10);
+    assert.equal(status.ui?.dpiStageEditor?.maxDpi, 42000);
     assert.equal(status.longRangeMode, null);
     if (productId === 0x1216) assert.deepEqual([...sent[0]!.slice(4, 7)], [1, BITMOUSE_COMMAND.mouseCidMid, 6]);
     sent.length = 0;
     await assert.rejects(client.setPollingRate(8000), /support/);
-    await assert.rejects(client.setDpi(810), /DPI/);
+    await assert.rejects(client.setDpi(42050), /DPI/);
     await assert.rejects(client.setLongRangeMode(true), /long-range/);
     await assert.rejects(client.setSensorMode("Ultra"), /sensor mode/);
     await assert.rejects(client.setDebounceTime(0), /debounce/);
     assert.equal(sent.length, 0);
+    // 850 is on the PAW3950 Ultra 10-step segment below 10,000 DPI (it is
+    // not a 50-step value), and the fake confirms it by read-back.
+    assert.equal(await client.setDpi(850), 850);
   }
 });
 

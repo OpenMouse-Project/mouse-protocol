@@ -435,7 +435,7 @@ const VXE_R1_NK = {
 
 const A9_PLUS_2_0 = {
   name: "ATK A9 Plus 2.0+",
-  sensor: "PAW3395Ultra",
+  sensor: "PAW3950Ultra",
   cidMid: "2,13",
   catalogProductId: 0x1263,
   maxPollingHz: 1000,
