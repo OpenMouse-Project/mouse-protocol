@@ -727,8 +727,8 @@ export class LogitechHidppClient {
       const outcome = await this.probeHidpp20Root();
       if (outcome !== "hidpp20") continue;
       if (!receiverAttached && !excluded) return;
-      answeredWithoutSensor = true;
       if (await this.hasDpiFeature()) return;
+      if (!receiverAttached || candidate !== DEVICE_INDEX_DIRECT) answeredWithoutSensor = true;
     }
     this.resolvedDeviceIndex = null;
     if (answeredWithoutSensor) {

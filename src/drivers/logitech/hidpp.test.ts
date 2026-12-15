@@ -448,6 +448,13 @@ test("a receiver holding only a keyboard is reported as not a mouse", async () =
   assert.match((error as Error).message, /not a mouse/);
 });
 
+test("a sleeping mouse behind a receiver that answers by itself is reported as no answer", async () => {
+  const { client } = harness(0xc547, { 0xff: "keyboard" });
+  const error = await resolveIndex(client).catch((reason) => reason);
+  assert.notEqual((error as Error).name, "NotAMouseError");
+  assert.match((error as Error).message, /did not answer on any HID\+\+ device index/);
+});
+
 test("a direct-connect mouse is latched on its own index without a sensor probe", async () => {
   const { client, device } = harness(G402, { 0xff: "mouse" });
   assert.equal(await resolveIndex(client), 0xff);
