@@ -163,6 +163,7 @@ import {
   reportRatesForDevice,
   setDirectoryEnabled,
   storedCrc,
+  supportsOnboardMacros,
   supportsProfileWriteProbe,
   validateBunnyHoppingMs,
   type OnboardProfile,
@@ -1857,6 +1858,9 @@ export class LogitechHidppClient {
     if (values.dpiStages || values.reportRateWirelessHz || values.reportRateWiredHz) {
       await this.ensureProfileLinkContext(formatId);
     }
+    if (values.buttonMacros?.length && !supportsOnboardMacros(formatId)) {
+      throw new Error(`Onboard macros have not been verified on profile format ${formatId}.`);
+    }
     let updated: Uint8Array = profile.slice();
     const macroWrites: Array<{ sector: number; bytes: Uint8Array; backup: Uint8Array }> = [];
 
@@ -2159,7 +2163,7 @@ export class LogitechHidppClient {
   }
 
   /**
-   * Reads and retains everything required to recover a legacy format-2/3/4 profile before
+   * Reads and retains everything required to recover a legacy format-2/3/4/5 profile before
    * the semantic write probe starts. The UI copies this object first.
    */
   async prepareProfileContentWriteProbe(): Promise<ProfileContentWriteProbeBackup> {
@@ -2168,7 +2172,7 @@ export class LogitechHidppClient {
     if (!feature.index) throw new Error("This mouse does not expose onboard-profile controls.");
     const info = parseProfilesInfo(await this.request(feature.index, PROFILE_FN.getInfo));
     if (!supportsProfileWriteProbe(info.profileFormatId)) {
-      throw new Error(`The guided content probe currently supports profile formats 2, 3, and 4, not ${info.profileFormatId}.`);
+      throw new Error(`The guided content probe currently supports profile formats 2, 3, 4, and 5, not ${info.profileFormatId}.`);
     }
     const sectorSize = info.sectorSize > 0 && info.sectorSize <= 1024 ? info.sectorSize : 255;
     const modeReply = await this.request(feature.index, PROFILE_FN.getMode);
@@ -2185,7 +2189,7 @@ export class LogitechHidppClient {
     const dpiFeature = await this.resolveDpiFeature();
     const rateFeature = await this.resolveReportRateFeature();
     if (!dpiFeature.index || !dpiFeature.legacy || !rateFeature.index || !rateFeature.legacy) {
-      throw new Error("Format-4 verification requires legacy DPI and report-rate features.");
+      throw new Error("This verification requires legacy DPI and report-rate features.");
     }
     return {
       formatId: info.profileFormatId,
@@ -2201,7 +2205,7 @@ export class LogitechHidppClient {
   }
 
   /**
-   * Applies temporary format-2/3/4 name, DPI and rate values, confirms each sector
+   * Applies temporary format-2/3/4/5 name, DPI and rate values, confirms each sector
    * read-back, confirms live DPI/rate, and restores the original after every
    * step. The caller must copy the backup before invoking this method.
    */
@@ -2210,7 +2214,7 @@ export class LogitechHidppClient {
   ): Promise<ProfileContentWriteProbeReport> {
     await this.open();
     if (!supportsProfileWriteProbe(backup.formatId)) {
-      throw new Error("Only profile formats 2, 3, and 4 are supported by this probe.");
+      throw new Error("Only profile formats 2, 3, 4, and 5 are supported by this probe.");
     }
     const feature = await this.getFeature(FEATURE.onboardProfiles);
     if (!feature.index) throw new Error("This mouse does not expose onboard-profile controls.");
@@ -3077,7 +3081,7 @@ export class LogitechHidppClient {
     const feature = await this.getFeature(FEATURE.onboardProfiles);
     if (!feature.index) return null;
     const info = parseProfilesInfo(await this.request(feature.index, PROFILE_FN.getInfo));
-    if (info.macroFormatId === 0 || !isProfileWritable(describeProfileFormat(info.profileFormatId).id)) return null;
+    if (info.macroFormatId === 0 || !supportsOnboardMacros(info.profileFormatId)) return null;
     const sectorSize = info.sectorSize > 0 && info.sectorSize <= 1024 ? info.sectorSize : 255;
     return { sectorSize, buttonCount: info.buttonCount };
   }

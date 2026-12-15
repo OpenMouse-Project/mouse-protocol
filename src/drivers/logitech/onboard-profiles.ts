@@ -63,8 +63,11 @@ const PROFILE_FORMAT_NAMES: Record<number, string> = {
  * full dump: profile sector 1 from a PRO X 3 diagnostic, all 255 bytes, checks
  * out against its own stored CRC (0x2a38, identical on the PRO X 2). That
  * confirms the layout, so profiles can be opened, switched and enabled.
+ *
+ * Format 5 joins on a G502 X PLUS dump: the directory and all five profile
+ * sectors match their CRCs and decode on base v1.
  */
-const VERIFIED_FORMATS = new Set([2, 3, 4, 6, 7, 8]);
+const VERIFIED_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8]);
 /**
  * Format 8 is a testing-phase addition: the same base-v6 stage table and write
  * sequence format 7 already proved on hardware, and its layout is verified, but
@@ -73,10 +76,15 @@ const VERIFIED_FORMATS = new Set([2, 3, 4, 6, 7, 8]);
  * written; openActiveProfile() still re-reads the live sector and refuses on a
  * bad CRC. Pull it back out if a write-then-reconnect check does not come back
  * clean.
+ *
+ * Format 5 (G502 X PLUS) is writable on the same terms: its DPI, rate, name and
+ * button fields sit where formats 2-4 keep them, Solaar and libratbag write
+ * the same layout, and no encoder touches its lighting bytes at 0xd0-0xfc.
  */
-const WRITABLE_FORMATS = new Set([2, 3, 4, 6, 7, 8]);
-const PROFILE_WRITE_PROBE_FORMATS = new Set([2, 3, 4]);
+const WRITABLE_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8]);
+const PROFILE_WRITE_PROBE_FORMATS = new Set([2, 3, 4, 5]);
 const FACTORY_RESET_FORMATS = new Set([7, 8]);
+const UNVERIFIED_MACRO_FORMATS = new Set([5]);
 
 /** Whether profile-content writes for `profileFormatId` are trusted at all. */
 export function isProfileWritable(profileFormatId: number | null | undefined): boolean {
@@ -128,6 +136,10 @@ export function supportsFactoryReset(profileFormatId: number | null | undefined)
   return profileFormatId !== null
     && profileFormatId !== undefined
     && FACTORY_RESET_FORMATS.has(profileFormatId);
+}
+
+export function supportsOnboardMacros(profileFormatId: number | null | undefined): boolean {
+  return isProfileWritable(profileFormatId) && !UNVERIFIED_MACRO_FORMATS.has(profileFormatId ?? -1);
 }
 
 export interface ProfileFormat {
@@ -283,6 +295,14 @@ const FORMAT_CAPABILITIES: Record<number, ProfileFormatCapabilities> = {
     supportedLods: [],
     lodEncoding: LOD_ENCODING,
     dpiStages: { maxStages: 5, minDpi: 50, maxDpi: 8000, stepDpi: 50 },
+    reportRates: { wirelessMaxHz: 1000, wiredMaxHz: 1000 },
+    maxNameLength: PROFILE_NAME_MAX_CHARS,
+    bunnyHop: false,
+  },
+  5: {
+    supportedLods: [],
+    lodEncoding: LOD_ENCODING,
+    dpiStages: { maxStages: 5, minDpi: 100, maxDpi: 25600, stepDpi: 50 },
     reportRates: { wirelessMaxHz: 1000, wiredMaxHz: 1000 },
     maxNameLength: PROFILE_NAME_MAX_CHARS,
     bunnyHop: false,

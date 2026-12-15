@@ -25,7 +25,7 @@ import {
   isWiredHidppConnection,
   supportsLiveLiftOffControl,
 } from "./hidpp.ts";
-import { applyCrc, encodeButtonAssignment, encodeMacroButtonAssignment, encodeMacroSector, factoryDirectoryForFormat, factoryProfileForFormat } from "./onboard-profiles.ts";
+import { applyCrc, encodeButtonAssignment, encodeMacroButtonAssignment, encodeMacroSector, factoryDirectoryForFormat, factoryProfileForFormat, profileCrc, storedCrc } from "./onboard-profiles.ts";
 
 const G402 = 0xc07e;
 const G403_HERO = 0xc08f;
@@ -714,7 +714,7 @@ function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: nu
     }
     return null;
   };
-  return { client, memory, state };
+  return { client, device, memory, state };
 }
 
 test("initialising a blank format 8 mouse writes the factory sectors, then the directory, then selects profile 1", async () => {
@@ -1125,6 +1125,64 @@ test("a mouse with onboard macro storage reports its sector size and button coun
   const { client } = onboardMemoryMouse({ macroFormatId: 1 });
   await resolveIndex(client);
   assert.deepEqual(await client.readOnboardMacroSupport(), { sectorSize: 255, buttonCount: 6 });
+});
+
+const G502_X_PLUS_INFO = [0x01, 0x05, 0x01, 0x05, 0x02, 0x0b, 0x10, 0x00, 0xff, 0x0a, 0x04];
+const G502_X_PLUS_PROFILE_1 = Uint8Array.from(`
+  01 01 00 20 03 b0 04 40 06 60 09 80 0c ff ff ff
+  ff 00 ff ff ff ff ff ff ff ff ff ff 3c 00 ff ff
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  00 06 00 00 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0c 00 00 90 03 00 00 90 04 00 00 90 10 00 00
+  90 11 00 00 ff ff ff ff ff ff ff ff ff ff ff ff
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  00 06 00 16 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0c 00 00 90 03 00 00 90 04 00 00 90 10 00 00
+  90 11 00 00 ff ff ff ff ff ff ff ff ff ff ff ff
+  50 00 52 00 4f 00 46 00 49 00 4c 00 45 00 5f 00
+  4e 00 41 00 4d 00 45 00 5f 00 44 00 45 00 46 00
+  41 00 55 00 4c 00 54 00 00 00 00 00 00 00 00 00
+  04 00 00 00 00 00 00 88 01 64 13 00 00 00 00 00
+  00 00 00 00 00 00 10 00 00 00 00 00 00 20 64 00
+  00 00 00 00 00 00 00 00 00 00 00 00 03 bb 1d
+`.trim().split(/\s+/), (byte) => parseInt(byte, 16));
+
+async function g502XPlusMouse() {
+  const directory = new Uint8Array(255).fill(0xff);
+  [1, 2, 3, 4, 5].forEach((sector, index) => directory.set([0x00, sector, index === 0 ? 0x01 : 0x00, 0xff], index * 4));
+  const mouse = onboardMemoryMouse({ info: G502_X_PLUS_INFO, preload: { 0: applyCrc(directory), 1: G502_X_PLUS_PROFILE_1 } });
+  await resolveIndex(mouse.client);
+  const onboard = mouse.device.onRequest;
+  mouse.device.onRequest = (request) => {
+    const featureId = (request[3] << 8) | request[4];
+    if (request[1] === 0x00 && featureId === 0x0003) return successReply(request[0], 0x00, 0x00, [0x00]);
+    if (request[1] === 0x00 && featureId === 0x2202) return successReply(request[0], 0x00, 0x00, [0x00]);
+    if (request[1] === 0x00 && featureId === 0x2201) return successReply(request[0], 0x00, 0x00, [0x07]);
+    if (request[1] === 0x07) return successReply(request[0], 0x07, 0x10, [0x00, 0x00, 0x64, 0xe0, 0x32, 0x64, 0x00]);
+    return onboard(request);
+  };
+  return mouse;
+}
+
+test("a G502 X PLUS DPI slot write stores a CRC-valid format-5 sector that differs only in that slot", async () => {
+  const { client, memory, state } = await g502XPlusMouse();
+  await client.setProfileDpiStages({
+    stages: [800, 1200, 1600, 2000, 3200].map((dpi) => ({ x: dpi, y: dpi, lod: 0 })),
+    defaultIndex: 1,
+  });
+  const stored = memory.get(1)!;
+  const changed = [...stored].flatMap((byte, index) => (byte === G502_X_PLUS_PROFILE_1[index] ? [] : [index]));
+  assert.deepEqual(changed, [0x09, 0x0a, 0xfd, 0xfe]);
+  assert.deepEqual([...stored.slice(0x09, 0x0b)], [0xd0, 0x07]);
+  assert.equal(profileCrc(stored), storedCrc(stored));
+  assert.deepEqual(state.sectors, [1]);
+});
+
+test("a G502 X PLUS reports no onboard macro support and refuses a macro save without writing", async () => {
+  const { client, state } = await g502XPlusMouse();
+  assert.equal(await client.readOnboardMacroSupport(), null);
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO] }), /not been verified on profile format 5/);
+  assert.equal(state.writes, 0);
 });
 
 test("a client opened just to write lighting reads Color LED Effects zones first", async () => {

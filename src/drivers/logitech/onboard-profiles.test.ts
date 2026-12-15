@@ -32,6 +32,8 @@ import {
   factoryProfileForFormat,
   isBlankDirectory,
   supportsFactoryReset,
+  supportsOnboardMacros,
+  supportsProfileWriteProbe,
   reportRateCapabilitiesFor,
   reportRatesFor,
   reportRatesForDevice,
@@ -826,6 +828,14 @@ test("the captured G502 X PLUS format-5 directory and profile sectors match thei
 });
 
 test("parses the captured G502 X PLUS format-5 geometry and directory", () => {
+  assert.deepEqual(
+    { verified: describeProfileFormat(5).verified, writable: describeProfileFormat(5).writable },
+    { verified: true, writable: true },
+  );
+  assert.equal(describeProfileFormat(5).base, "v1");
+  assert.equal(supportsProfileWriteProbe(5), true);
+  assert.equal(supportsOnboardMacros(5), false);
+  for (const format of [2, 3, 4, 6, 7, 8]) assert.equal(supportsOnboardMacros(format), true, `format ${format}`);
   assert.deepEqual(parseProfilesInfo(G502_X_PLUS_INFO_REPLY), {
     memoryModelId: 1,
     profileFormatId: 5,
@@ -884,6 +894,48 @@ test("decodes the captured G502 X PLUS format-5 profiles", () => {
     assert.equal(spare.reportRateWired, 1000);
     assert.equal(spare.powerOffTimeoutSeconds, 300);
   }
+});
+
+test("format-5 limits match the G502 X PLUS 0x2201 DPI list and 0x8060 rates", () => {
+  const capabilities = capabilitiesForFormat(5);
+  assert.deepEqual(capabilities.supportedLods, []);
+  assert.deepEqual(capabilities.dpiStages, { maxStages: 5, minDpi: 100, maxDpi: 25600, stepDpi: 50 });
+  const advertised = Array.from({ length: 511 }, (_, step) => 100 + step * 50);
+  assert.deepEqual(dpiStageCapabilitiesForOptions(capabilities.dpiStages, advertised), capabilities.dpiStages);
+  assert.deepEqual(reportRatesFor(capabilities.reportRates, "wired"), [125, 250, 500, 1000]);
+  assert.deepEqual(reportRatesFor(capabilities.reportRates, "wireless"), [125, 250, 500, 1000]);
+  assert.equal(capabilities.maxNameLength, PROFILE_NAME_MAX_CHARS);
+  assert.equal(capabilities.bunnyHop, false);
+});
+
+test("format-5 encoders change only the requested fields and keep lighting, write counter and timeouts", () => {
+  const original = G502_X_PLUS_PROFILE_1;
+  const stages = [800, 1200, 1600, 2000, 3200].map((dpi) => ({ x: dpi, y: dpi, lod: 0 }));
+  let updated = encodeDpiStages(original, 5, { stages, defaultIndex: 2 });
+  updated = encodeReportRate(updated, 5, "wireless", 500);
+  updated = encodeProfileName(updated, 5, "OM_VERIFY");
+  updated = encodeButtonAssignment(updated, 5, "primary", 5, "Back");
+
+  const decoded = decodeOnboardProfile(updated, 5, { sector: 1, enabled: true }, true);
+  assert.deepEqual(decoded.dpiStages, stages);
+  assert.equal(decoded.defaultDpiIndex, 2);
+  assert.equal(decoded.reportRateWireless, 500);
+  assert.equal(decoded.reportRateWired, 500);
+  assert.equal(decoded.name, "OM_VERIFY");
+  assert.equal(decoded.buttonAssignments[5].action, "Back");
+  assert.equal(decoded.crcValid, true);
+  assert.equal(profileCrc(updated), storedCrc(updated));
+
+  for (const [from, to] of [[0xd0, 0xfd], [0x12, 0x14], [0x1c, 0x20], [0x60, 0xa0]]) {
+    assert.deepEqual([...updated.slice(from, to)], [...original.slice(from, to)], `bytes 0x${from.toString(16)}-0x${(to - 1).toString(16)}`);
+  }
+  const intended = (offset: number) => offset <= 0x0c
+    || (offset >= 0x34 && offset < 0x38)
+    || (offset >= 0xa0 && offset < 0xd0)
+    || offset >= 0xfd;
+  const changed = [...updated].flatMap((byte, index) => (byte === original[index] ? [] : [index]));
+  assert.deepEqual(changed.filter((offset) => !intended(offset)), []);
+  assert.deepEqual(changed.filter((offset) => offset <= 0x0c), [0x00, 0x01, 0x09, 0x0a]);
 });
 
 test("factory reset image is exact, CRC-valid and limited to captured geometry", () => {
@@ -1433,7 +1485,7 @@ test("only the per-stage lift-off byte is refused on the original G Pro X Superl
   assert.equal(isLodWritableForProduct(7, null), true);
   assert.equal(isLodWritableForProduct(7, undefined), true);
   // Unwritable formats stay refused regardless of product id.
-  assert.equal(isLodWritableForProduct(5, 0xc099), false);
+  assert.equal(isLodWritableForProduct(1, 0xc099), false);
   assert.equal(isLodWritableForProduct(null, 0xc099), false);
   // Format 8 (PRO X 2 / PRO X 3 Superstrike) is writable in the testing phase,
   // including its per-stage lift-off byte.
