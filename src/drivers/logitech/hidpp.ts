@@ -101,6 +101,7 @@ import {
   decodeUnifiedBatteryState,
   hidppDeviceIndexCandidates,
   hidppErrorForRequest,
+  hidppErrorMessage,
   isBoltReceiverProduct,
   isDirectConnectProduct,
   isDirectConnection,
@@ -2372,7 +2373,12 @@ export class LogitechHidppClient {
     const currentSector = ((active[3] ?? 0) << 8) | (active[4] ?? 0);
     const sectorSize = info.sectorSize > 0 && info.sectorSize <= 1024 ? info.sectorSize : 255;
 
-    const directory = parseDirectory(await this.readProfileSector(feature.index, 0x0000, Math.min(sectorSize, 64)));
+    const directoryBytes = await this.readProfileSector(feature.index, 0x0000, Math.min(sectorSize, 64)).catch((error: unknown) => {
+      if (error instanceof Error && error.message.startsWith(hidppErrorMessage(0x02))) return null;
+      throw error;
+    });
+    if (!directoryBytes) return [];
+    const directory = parseDirectory(directoryBytes);
     const profiles: OnboardProfile[] = [];
     for (const entry of directory) {
       const bytes = await this.readProfileSector(feature.index, entry.sector, sectorSize);
