@@ -298,6 +298,8 @@ const NAMED_PROBES = [
   { vendorId: 0x3151, productId: 0x402a, productName: "Angry Miao Infinity", collections: [collection(0xffff, 0x02)] },
   { vendorId: 0x3151, productId: 0x5007, productName: "AM INFINITY 8K MOUSE", collections: [collection(0xffff, 0x02)] },
   { vendorId: 0x3151, productId: 0x402c, productName: "AM INFINITY BT MOUSE", collections: [collection(0xff55, 0x0202)] },
+  // AJAZZ AJ139 V2 MC over Bluetooth, on Xiaomi's vendor id.
+  { vendorId: 0x2717, productId: 0x32b0, productName: "AJ139 V2 MC", collections: [collection(0x01, 0x02, { input: [1] })] },
   // HUAWEI Wireless Mouse GT over Bluetooth on Linux.
   {
     vendorId: 0,
