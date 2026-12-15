@@ -369,6 +369,7 @@ type Reply = [command: number, payload: number[]];
 
 function replyingDevice(productId: number, answer: (command: number, id: number) => Reply[], gapMs = 0) {
   const sent: number[][] = [];
+  const timing = { gapMs };
   const inputReportId = productId === 0x0100 ? FINALMOUSE_REPORT.mainInput : FINALMOUSE_REPORT.slxInput;
   let listener: ((event: HIDInputReportEvent) => void) | null = null;
   let queue = Promise.resolve();
@@ -386,12 +387,12 @@ function replyingDevice(productId: number, answer: (command: number, id: number)
       sent.push([reportId, ...bytes]);
       for (const [command, payload] of answer(bytes[1]! & 0x7f, bytes[3]!)) {
         const deliver = (): void => listener?.({ reportId: inputReportId, data: input(command, payload) } as unknown as HIDInputReportEvent);
-        if (gapMs === 0) deliver();
-        else queue = queue.then(() => new Promise<void>((resolve) => setTimeout(resolve, gapMs))).then(deliver);
+        if (timing.gapMs === 0) deliver();
+        else queue = queue.then(() => new Promise<void>((resolve) => setTimeout(resolve, timing.gapMs))).then(deliver);
       }
     },
   } as unknown as HIDDevice;
-  return { sent, client: new FinalmouseHidClient(device) };
+  return { sent, timing, client: new FinalmouseHidClient(device) };
 }
 
 function slxReplies(command: number, id: number): Reply[] {
@@ -421,6 +422,9 @@ test("Finalmouse Starlight X waits for DPI and polling rate when replies trickle
   assert.equal(status.dpi, 1600);
   assert.equal(status.pollingRateHz, 1000);
   assert.equal(status.batteryPercent, 76);
+  assert.deepEqual(status.finalmouseIndicatorColor, { r: 1, g: 2, b: 3 });
+  assert.deepEqual(status.finalmouseProfileNames, { 0: "P1", 1: "P2", 2: "P3", 3: "P4", 4: "P5" });
+  assert.deepEqual(status.finalmouseProfileLeds?.[4], { id: 4, mode: 2, brightness: 200, r: 4, g: 4, b: 4 });
   assert.equal((client as unknown as { reportWaiters: Set<unknown> }).reportWaiters.size, 0);
 });
 
@@ -438,6 +442,38 @@ test("Finalmouse readStatus names the model when DPI and polling rate never arri
     assert.ok(performance.now() - started >= 1000);
     assert.equal((client as unknown as { reportWaiters: Set<unknown> }).reportWaiters.size, 0);
   }));
+});
+
+test("Finalmouse readStatus on a reused client waits for a fresh reply", async () => {
+  let fresh = false;
+  const { client, timing } = replyingDevice(0x0300, (command, id) => {
+    if (!fresh) return slxReplies(command, id);
+    return command === FINALMOUSE_COMMAND.profile ? [[57, [0, 4]]] : [];
+  });
+  assert.equal((await client.readStatus()).finalmouseProfileCount, 5);
+  fresh = true;
+  timing.gapMs = 150;
+  const status = await client.readStatus();
+  assert.equal(status.finalmouseProfileCount, 4);
+  assert.equal(status.dpi, 1600);
+});
+
+test("Finalmouse wired Starlight X keeps its shorter request sequence", async () => {
+  const { client, sent } = replyingDevice(0x0310, slxReplies);
+  const status = await client.readStatus();
+  const slx = (command: number): number[] => frame(FINALMOUSE_REPORT.slx, command);
+  assert.deepEqual(sent, [
+    slx(FINALMOUSE_COMMAND.profile),
+    slx(FINALMOUSE_COMMAND.clickMode),
+    slx(FINALMOUSE_COMMAND.tmrActuation),
+    slx(FINALMOUSE_COMMAND.tmrMsp),
+    slx(FINALMOUSE_COMMAND.profileEnable),
+    slx(FINALMOUSE_COMMAND.pawLod),
+    slx(FINALMOUSE_COMMAND.wakeAll),
+    slx(FINALMOUSE_COMMAND.indicatorColor),
+  ]);
+  assert.equal(status.dpi, 1600);
+  assert.equal(status.pollingRateHz, 1000);
 });
 
 test("Finalmouse Ultralight X readStatus keeps its request sequence", async () => {

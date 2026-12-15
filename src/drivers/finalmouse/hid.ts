@@ -37,10 +37,6 @@ const POLLING_RATES = [500, 1000, 2000, 4000, 8000] as const;
 const DPI_MIN = 50;
 const DPI_MAX = 26000;
 
-function pause(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
 export class FinalmouseHidClient {
   readonly device: HIDDevice;
   private telemetry: FinalmouseTelemetry = {};
@@ -167,7 +163,11 @@ export class FinalmouseHidClient {
       1000,
     );
     // Status arrives as a short burst of separate feature reports.
-    await pause(75);
+    const settled = Date.now() + 500;
+    for (let seen = -1; seen !== this.reportRevision && Date.now() < settled;) {
+      seen = this.reportRevision;
+      await this.waitFor(() => this.reportRevision > seen, 75);
+    }
 
     if (state.dpi === undefined || state.pollingRateHz === undefined) {
       throw new Error(`The ${this.displayName()} did not return its current settings. Make sure the mouse is on and close xpanel or other Finalmouse software.`);
@@ -287,7 +287,7 @@ export class FinalmouseHidClient {
   }
 
   async setDpi(dpi: number): Promise<number> {
-    if (!Number.isInteger(dpi) || dpi < DPI_MIN || dpi > DPI_MAX) throw new Error("Finalmouse UltralightX DPI must be between 50 and 26,000.");
+    if (!Number.isInteger(dpi) || dpi < DPI_MIN || dpi > DPI_MAX) throw new Error(`${this.displayName()} DPI must be between 50 and 26,000.`);
     await this.writeU16(FINALMOUSE_COMMAND.dpi, dpi);
     this.telemetry.dpi = dpi;
     return dpi;
@@ -319,7 +319,7 @@ export class FinalmouseHidClient {
 
   async setLiftOffDistance(value: NonNullable<MouseStatus["liftOffDistance"]>): Promise<NonNullable<MouseStatus["liftOffDistance"]>> {
     const millimeters = value === "Medium" ? 1 : value === "High" ? 2 : null;
-    if (millimeters === null) throw new Error("Finalmouse UltralightX lift-off distance must be 1 mm or 2 mm.");
+    if (millimeters === null) throw new Error(`${this.displayName()} lift-off distance must be 1 mm or 2 mm.`);
     await this.write(this.txReport, FINALMOUSE_COMMAND.liftOffDistance, new Uint8Array([millimeters]));
     this.telemetry.liftOffDistanceMm = millimeters;
     return value;
