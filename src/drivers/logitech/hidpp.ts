@@ -1864,31 +1864,45 @@ export class LogitechHidppClient {
       if (info.macroFormatId === 0) throw new Error("This mouse does not advertise onboard macro storage.");
       const directoryBytes = await this.readProfileSector(featureIndex, 0, Math.min(sectorSize, 64));
       const profileSectors = new Set(parseDirectory(directoryBytes).map((entry) => entry.sector));
-      const referenced = new Set<number>();
+      const references = new Map<string, number>();
       for (const profileSector of profileSectors) {
         const raw = await this.readProfileSector(featureIndex, profileSector, sectorSize);
         const decoded = decodeOnboardProfile(raw, formatId, { sector: profileSector, enabled: true }, false);
-        for (const assignment of [...decoded.buttonAssignments, ...decoded.gShiftAssignments]) {
-          const sector = macroSectorOf(assignment.raw);
-          if (sector) referenced.add(sector);
+        for (const [layer, assignments] of [["primary", decoded.buttonAssignments], ["g-shift", decoded.gShiftAssignments]] as const) {
+          for (const assignment of assignments) {
+            const target = macroSectorOf(assignment.raw);
+            if (target) references.set(`${profileSector}:${layer}:${assignment.button}`, target);
+          }
         }
       }
+      const referenced = new Set(references.values());
       const currentAssignments = macro.layer === "primary"
         ? decodeOnboardProfile(updated, formatId, { sector, enabled: true }, false).buttonAssignments
         : decodeOnboardProfile(updated, formatId, { sector, enabled: true }, false).gShiftAssignments;
       const currentMacro = currentAssignments[macro.button]?.raw;
-      let macroSector = macroSectorOf(currentMacro);
+      const ownSector = macroSectorOf(currentMacro);
+      const owner = `${sector}:${macro.layer}:${macro.button}`;
+      const shared = [...references].some(([key, target]) => target === ownSector && key !== owner);
+      let macroSector = ownSector && currentMacro?.[3] === 0x00 && !shared && !profileSectors.has(ownSector) ? ownSector : undefined;
+      const rejected: string[] = [];
       if (!macroSector) {
         for (let candidate = info.profileCount + 1; candidate < info.sectorCount; candidate += 1) {
-          if (profileSectors.has(candidate) || referenced.has(candidate) || macroWrites.some((write) => write.sector === candidate)) continue;
+          const reason = profileSectors.has(candidate) ? "is a profile"
+            : referenced.has(candidate) ? "in use"
+              : macroWrites.some((write) => write.sector === candidate) ? "taken by this save" : null;
+          if (reason) {
+            rejected.push(`${candidate} ${reason}`);
+            continue;
+          }
           const bytes = await this.readProfileSector(featureIndex, candidate, sectorSize);
-          if (bytes.every((byte) => byte === 0xff) || bytes.every((byte, index) => byte === 0xff || (index === bytes.length - 1 && byte === 0x00))) {
+          if (bytes.every((byte) => byte === 0x00) || bytes.every((byte, index) => byte === 0xff || (index === bytes.length - 1 && byte === 0x00))) {
             macroSector = candidate;
             break;
           }
+          rejected.push(`${candidate} holds data`);
         }
       }
-      if (!macroSector) throw new Error("No free onboard macro sector is available.");
+      if (!macroSector) throw new Error(`No free onboard macro sector is available${rejected.length ? ` (${rejected.join(", ")})` : ""}.`);
       const backup = await this.readProfileSector(featureIndex, macroSector, sectorSize);
       const encoded = encodeMacroSector(sectorSize, macro.steps, macro);
       updated = encodeMacroButtonAssignment(updated, formatId, macro.layer, macro.button, macroSector);
