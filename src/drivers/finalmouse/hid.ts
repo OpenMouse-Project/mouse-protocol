@@ -145,6 +145,14 @@ export class FinalmouseHidClient {
       await this.write(tx, FINALMOUSE_COMMAND.tmrMsp);
       await this.write(tx, FINALMOUSE_COMMAND.profileEnable);
       await this.write(tx, FINALMOUSE_COMMAND.pawLod);
+    }
+    // On SLX every command shares output report 0x01 (xpanel `_r`); on ULX
+    // the wake/all + dongle-info reports keep their historical IDs.
+    await this.write(tx, FINALMOUSE_COMMAND.wakeAll);
+    if (!slxMouse) {
+      await this.write(slx ? tx : FINALMOUSE_REPORT.dongle, FINALMOUSE_COMMAND.dongleInfo);
+    }
+    if (slx) {
       await this.write(tx, FINALMOUSE_COMMAND.indicatorColor);
       if (!slxMouse) {
         for (let id = 0; id < FINALMOUSE_PROFILE.maxCount; id += 1) {
@@ -153,19 +161,16 @@ export class FinalmouseHidClient {
         }
       }
     }
-    // On SLX every command shares output report 0x01 (xpanel `_r`); on ULX
-    // the wake/all + dongle-info reports keep their historical IDs.
-    await this.write(tx, FINALMOUSE_COMMAND.wakeAll);
-    if (!slxMouse) {
-      await this.write(slx ? tx : FINALMOUSE_REPORT.dongle, FINALMOUSE_COMMAND.dongleInfo);
-    }
-    await this.waitForReport(revision, 1000);
+    const state = this.telemetry;
+    await this.waitFor(
+      () => this.reportRevision > revision && state.dpi !== undefined && state.pollingRateHz !== undefined,
+      1000,
+    );
     // Status arrives as a short burst of separate feature reports.
     await pause(75);
 
-    const state = this.telemetry;
     if (state.dpi === undefined || state.pollingRateHz === undefined) {
-      throw new Error("The Finalmouse UltralightX did not return its current settings. Make sure the mouse is on and close xpanel or other Finalmouse software.");
+      throw new Error(`The ${this.displayName()} did not return its current settings. Make sure the mouse is on and close xpanel or other Finalmouse software.`);
     }
     const firmware = [
       state.mouseFirmware ? `Mouse ${state.mouseFirmware}` : null,
@@ -559,16 +564,19 @@ export class FinalmouseHidClient {
     await this.device.sendReport(reportId, report.buffer as ArrayBuffer);
   }
 
-  private async waitForReport(afterRevision: number, timeoutMs: number): Promise<void> {
-    if (this.reportRevision > afterRevision) return;
+  private async waitFor(done: () => boolean, timeoutMs: number): Promise<void> {
+    if (done()) return;
     await new Promise<void>((resolve) => {
       const finish = (): void => {
         clearTimeout(timer);
-        this.reportWaiters.delete(finish);
+        this.reportWaiters.delete(check);
         resolve();
       };
+      const check = (): void => {
+        if (done()) finish();
+      };
       const timer = setTimeout(finish, timeoutMs);
-      this.reportWaiters.add(finish);
+      this.reportWaiters.add(check);
     });
   }
 }

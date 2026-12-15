@@ -19,6 +19,7 @@ import {
   finalmousePawLodRawIsCustom,
   finalmousePawLodRawToMm,
   finalmouseSignalStrength,
+  FINALMOUSE_COMMAND,
   FINALMOUSE_REPORT,
 } from "@openmouse/protocol/finalmouse";
 
@@ -362,4 +363,121 @@ test("Finalmouse SLX supports Intent Trigger (cmd 31), TMR release (cmd 53), TMR
   assert.deepEqual(writes[0]!.bytes.slice(0, 4), [3, 0x94, 1, 4]);
   assert.deepEqual(writes[1]!.bytes.slice(0, 9), [8, 0x9f, 6, 1, 1, 0, 0, 1, 0]);
   assert.deepEqual(writes[2]!.bytes.slice(0, 11), [10, 0xa9, 8, 0x70, 0x61, 0x69, 0x72, 0xef, 0xbe, 0xad, 0xde]);
+});
+
+type Reply = [command: number, payload: number[]];
+
+function replyingDevice(productId: number, answer: (command: number, id: number) => Reply[], gapMs = 0) {
+  const sent: number[][] = [];
+  const inputReportId = productId === 0x0100 ? FINALMOUSE_REPORT.mainInput : FINALMOUSE_REPORT.slxInput;
+  let listener: ((event: HIDInputReportEvent) => void) | null = null;
+  let queue = Promise.resolve();
+  const device = {
+    vendorId: 0x361d,
+    productId,
+    collections: [{ usagePage: 0xff00, usage: 1 }],
+    opened: true,
+    async open() {},
+    async close() {},
+    addEventListener(_type: string, handler: (event: HIDInputReportEvent) => void) { listener = handler; },
+    removeEventListener() {},
+    async sendReport(reportId: number, data: ArrayBuffer) {
+      const bytes = new Uint8Array(data);
+      sent.push([reportId, ...bytes]);
+      for (const [command, payload] of answer(bytes[1]! & 0x7f, bytes[3]!)) {
+        const deliver = (): void => listener?.({ reportId: inputReportId, data: input(command, payload) } as unknown as HIDInputReportEvent);
+        if (gapMs === 0) deliver();
+        else queue = queue.then(() => new Promise<void>((resolve) => setTimeout(resolve, gapMs))).then(deliver);
+      }
+    },
+  } as unknown as HIDDevice;
+  return { sent, client: new FinalmouseHidClient(device) };
+}
+
+function slxReplies(command: number, id: number): Reply[] {
+  const replies: Record<number, Reply[]> = {
+    [FINALMOUSE_COMMAND.profile]: [[57, [0, 5]]],
+    [FINALMOUSE_COMMAND.clickMode]: [[31, [1, 0]]],
+    [FINALMOUSE_COMMAND.tmrActuation]: [[53, [20, 0, 10, 0, 220, 0, 230, 0]]],
+    [FINALMOUSE_COMMAND.tmrMsp]: [[55, [100, 0, 110, 0]]],
+    [FINALMOUSE_COMMAND.profileEnable]: [[63, [0, 5, 0b11111]]],
+    [FINALMOUSE_COMMAND.pawLod]: [[25, [3]]],
+    [FINALMOUSE_COMMAND.wakeAll]: [[16, [0x40, 0x06]], [17, [0xe8, 0x03]], [38, [76, 0x44, 0x0f]]],
+    [FINALMOUSE_COMMAND.dongleInfo]: [[10, [49, 0]]],
+    [FINALMOUSE_COMMAND.indicatorColor]: [[54, [1, 2, 3]]],
+    [FINALMOUSE_COMMAND.profileName]: [[62, [id, 80, 49 + id, 0]]],
+    [FINALMOUSE_COMMAND.dongleLedData]: [[61, [id, 2, 200, id, id, id]]],
+  };
+  return replies[command] ?? [];
+}
+
+function frame(reportId: number, command: number, ...payload: number[]): number[] {
+  return [reportId, ...buildFinalmouseReport(command, new Uint8Array(payload))];
+}
+
+test("Finalmouse Starlight X waits for DPI and polling rate when replies trickle in", async () => {
+  const { client } = replyingDevice(0x0300, slxReplies, 15);
+  const status = await client.readStatus();
+  assert.equal(status.dpi, 1600);
+  assert.equal(status.pollingRateHz, 1000);
+  assert.equal(status.batteryPercent, 76);
+  assert.equal((client as unknown as { reportWaiters: Set<unknown> }).reportWaiters.size, 0);
+});
+
+test("Finalmouse readStatus names the model when DPI and polling rate never arrive", async () => {
+  const cases: Array<[number, (command: number, id: number) => Reply[], string]> = [
+    [0x0300, (command, id) => (command === FINALMOUSE_COMMAND.wakeAll ? [] : slxReplies(command, id)), "Finalmouse Starlight X"],
+    [0x0100, (command) => (command === FINALMOUSE_COMMAND.liftOffDistance ? [[21, [1]]] : []), "Finalmouse UltralightX"],
+  ];
+  await Promise.all(cases.map(async ([productId, answer, model]) => {
+    const { client } = replyingDevice(productId, answer);
+    const started = performance.now();
+    await assert.rejects(client.readStatus(), {
+      message: `The ${model} did not return its current settings. Make sure the mouse is on and close xpanel or other Finalmouse software.`,
+    });
+    assert.ok(performance.now() - started >= 1000);
+    assert.equal((client as unknown as { reportWaiters: Set<unknown> }).reportWaiters.size, 0);
+  }));
+});
+
+test("Finalmouse Ultralight X readStatus keeps its request sequence", async () => {
+  const { client, sent } = replyingDevice(
+    0x0100,
+    (command) => (command === FINALMOUSE_COMMAND.wakeAll ? [[3, [0x40, 0x06]], [4, [0xe8, 0x03]]] : []),
+  );
+  const status = await client.readStatus();
+  assert.equal(status.dpi, 1600);
+  assert.equal(status.pollingRateHz, 1000);
+  assert.deepEqual(sent, [
+    frame(FINALMOUSE_REPORT.main, FINALMOUSE_COMMAND.liftOffDistance),
+    frame(FINALMOUSE_REPORT.main, FINALMOUSE_COMMAND.wakeAll),
+    frame(FINALMOUSE_REPORT.dongle, FINALMOUSE_COMMAND.dongleInfo),
+  ]);
+});
+
+test("Finalmouse Starlight X dongle asks for DPI and polling rate before the profile queries", async () => {
+  const { client, sent } = replyingDevice(0x0300, slxReplies);
+  const status = await client.readStatus();
+  const slx = (command: number, ...payload: number[]): number[] => frame(FINALMOUSE_REPORT.slx, command, ...payload);
+  assert.deepEqual(sent, [
+    slx(FINALMOUSE_COMMAND.profile),
+    slx(FINALMOUSE_COMMAND.clickMode),
+    slx(FINALMOUSE_COMMAND.tmrActuation),
+    slx(FINALMOUSE_COMMAND.tmrMsp),
+    slx(FINALMOUSE_COMMAND.profileEnable),
+    slx(FINALMOUSE_COMMAND.pawLod),
+    slx(FINALMOUSE_COMMAND.wakeAll),
+    slx(FINALMOUSE_COMMAND.dongleInfo),
+    slx(FINALMOUSE_COMMAND.indicatorColor),
+    ...[0, 1, 2, 3, 4].flatMap((id) => [
+      slx(FINALMOUSE_COMMAND.profileName, id),
+      slx(FINALMOUSE_COMMAND.dongleLedData, id),
+    ]),
+  ]);
+  assert.equal(status.dpi, 1600);
+  assert.equal(status.pollingRateHz, 1000);
+  assert.equal(status.finalmouseProfileCount, 5);
+  assert.deepEqual(status.finalmouseIndicatorColor, { r: 1, g: 2, b: 3 });
+  assert.deepEqual(status.finalmouseProfileNames, { 0: "P1", 1: "P2", 2: "P3", 3: "P4", 4: "P5" });
+  assert.deepEqual(status.finalmouseProfileLeds?.[4], { id: 4, mode: 2, brightness: 200, r: 4, g: 4, b: 4 });
 });
