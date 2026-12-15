@@ -65,6 +65,8 @@
       "@openmouse/protocol/coolermaster": ["./src/coolermaster/index.ts"],
       "@openmouse/protocol/ajazz": ["./src/ajazz/index.ts"],
       "@openmouse/protocol/hitscan": ["./src/hitscan/index.ts"],
+      "@openmouse/protocol/hyperx": ["./src/hyperx/index.ts"],
+      "@openmouse/protocol/hyperx/universal": ["./src/hyperx/universal.ts"],
       "@openmouse/protocol/xiaomi": ["./src/xiaomi/index.ts"],
       "@openmouse/protocol/huawei": ["./src/huawei/index.ts"]
     }

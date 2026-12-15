@@ -154,6 +154,7 @@ import {
 import {
   HYPERX_PULSEFIRE_HASTE_KINGSTON_PIDS,
   HYPERX_PULSEFIRE_HASTE_HP_PIDS,
+  HYPERX_UNIVERSAL_PRODUCTS,
   HYPERX_USAGE_PAGE,
   HYPERX_VENDOR_ID_HP,
   HYPERX_VENDOR_ID_KINGSTON,
@@ -1073,9 +1074,19 @@ export const HYPERX_HP_HID_FILTERS: HIDDeviceFilter[] = [...HYPERX_PULSEFIRE_HAS
   (productId) => ({ vendorId: VENDOR_ID.hyperxHp, productId, usagePage: HYPERX_USAGE_PAGE }),
 );
 
+export const HYPERX_UNIVERSAL_HID_FILTERS: HIDDeviceFilter[] = [...HYPERX_UNIVERSAL_PRODUCTS.values()].map(
+  (product) => ({
+    vendorId: VENDOR_ID.hyperxHp,
+    productId: product.productId,
+    usagePage: product.usagePage,
+    usage: product.usage,
+  }),
+);
+
 export const HYPERX_HID_FILTERS: HIDDeviceFilter[] = [
   ...HYPERX_KINGSTON_HID_FILTERS,
   ...HYPERX_HP_HID_FILTERS,
+  ...HYPERX_UNIVERSAL_HID_FILTERS,
 ];
 
 // The Kone Pro Air's vendor collection: usage page 0xFF00 on interface 2 of the

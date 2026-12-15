@@ -5,6 +5,18 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { DEVICE_DRIVERS, createSupportedClient, deviceBrand } from "./registry.ts";
+import { HyperXUniversalHidClient } from "./hyperx/universal-hid.js";
+import { HyperXHidClient } from "./hyperx/hid.ts";
+import {
+  HYPERX_HASTE_2_S_PID,
+  HYPERX_HASTE_2_WIRELESS_PID,
+  HYPERX_HASTE_2_WIRELESS_USAGE,
+  HYPERX_HASTE_2_WIRELESS_USAGE_PAGE,
+  HYPERX_UNIVERSAL_PIDS,
+  HYPERX_UNIVERSAL_USAGE,
+  HYPERX_UNIVERSAL_USAGE_PAGE,
+  HYPERX_UNIVERSAL_VENDOR_ID,
+} from "@openmouse/protocol/hyperx/universal";
 import { UtechsmartVenusHidClient } from "./utechsmart/hid.ts";
 import { RedragonHidClient } from "./redragon/hid.ts";
 import { LamzuAtlantisHidClient } from "./lamzu-atlantis/hid.ts";
@@ -36,6 +48,48 @@ import {
   REDGEAR_X13_USAGE_PAGE,
   REDGEAR_X13_USAGE,
 } from "../redgear/index.ts";
+
+test("HyperX Pulsefire Haste 2 S routes to HyperXUniversalHidClient without overlapping legacy HyperX", () => {
+  assert.equal(VENDOR_ID.hyperxHp, HYPERX_UNIVERSAL_VENDOR_ID);
+  assert.deepEqual(
+    SUPPORTED_HID_FILTERS.filter((filter) => filter.productId === HYPERX_HASTE_2_S_PID),
+    [{
+      vendorId: HYPERX_UNIVERSAL_VENDOR_ID,
+      productId: HYPERX_HASTE_2_S_PID,
+      usagePage: HYPERX_UNIVERSAL_USAGE_PAGE,
+      usage: HYPERX_UNIVERSAL_USAGE,
+    }],
+  );
+  const haste2s = {
+    vendorId: HYPERX_UNIVERSAL_VENDOR_ID,
+    productId: HYPERX_HASTE_2_S_PID,
+    collections: [{
+      ...collection(HYPERX_UNIVERSAL_USAGE_PAGE, HYPERX_UNIVERSAL_USAGE),
+      inputReports: [report(0x11, 63)],
+      outputReports: [report(0x10, 63)],
+    }],
+  } as unknown as HIDDevice;
+  const client = createSupportedClient(haste2s)!;
+  assert.ok(client instanceof HyperXUniversalHidClient);
+  assert.equal(deviceBrand(client), "HyperX");
+  assert.equal(HyperXHidClient.isSupported(haste2s), false);
+  assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(haste2s)).length, 1);
+
+  const haste2w = {
+    vendorId: HYPERX_UNIVERSAL_VENDOR_ID,
+    productId: HYPERX_HASTE_2_WIRELESS_PID,
+    collections: [{
+      ...collection(HYPERX_HASTE_2_WIRELESS_USAGE_PAGE, HYPERX_HASTE_2_WIRELESS_USAGE),
+      inputReports: [report(0x11, 63)],
+      outputReports: [report(0x10, 63)],
+    }],
+  } as unknown as HIDDevice;
+  const wClient = createSupportedClient(haste2w)!;
+  assert.ok(wClient instanceof HyperXUniversalHidClient);
+  assert.equal(deviceBrand(wClient), "HyperX");
+  assert.equal(HyperXHidClient.isSupported(haste2w), false);
+  assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(haste2w)).length, 1);
+});
 
 test("Redgear picker filter uses the protocol identity constants", () => {
   assert.equal(VENDOR_ID.redgear, REDGEAR_X13_VENDOR_ID);
@@ -180,6 +234,8 @@ function collectionShapes(): HIDCollectionInfo[][] {
   shapes.push([collection(0xffa1, 0x00a5, { feature: [0] })]);
   // The G3M Pro uses 63 payload bytes on report 4 on the FF1C:0092 collection.
   shapes.push([{ ...collection(0xff1c, 0x92), inputReports: [report(4, 63)], outputReports: [report(4, 63)] }]);
+  // HyperX Pulsefire Haste 2 S uses 63-byte numbered reports on FF90:FF00.
+  shapes.push([{ ...collection(0xff90, 0xff00), inputReports: [report(0x11, 63)], outputReports: [report(0x10, 63)] }]);
   return shapes;
 }
 
@@ -215,6 +271,7 @@ function candidateProductIds(): number[] {
     ...KEYCHRON_8K_NORDIC_PRODUCT_IDS,
     // Pro ids live in the codec package, outside the driver source scan.
     ...PULSAR_PRO_PRODUCT_IDS,
+    ...HYPERX_UNIVERSAL_PIDS,
     // The Cooler Master driver matches on an id allowlist, but its only
     // product id (0x0101) is defined in src/coolermaster/ and appears as no
     // literal under src/drivers/, so the source scan below would not find it.
