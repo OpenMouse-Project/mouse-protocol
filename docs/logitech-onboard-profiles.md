@@ -3,9 +3,11 @@
 Reference notes for implementing onboard profile support. Everything here is
 recorded with its provenance so it can be re-derived rather than trusted.
 
-**Status: protocol recovered, unverified on hardware.** All eight profile format
-layouts and the checksum algorithm are documented below, read out of Logitech's
-native code. Nothing here has been confirmed against a real device. See
+**Status: protocol recovered; formats 2-8 verified on hardware.** All eight
+profile format layouts and the checksum algorithm are documented below, read
+out of Logitech's native code. Formats 2 to 8 have since been confirmed against
+CRC-valid dumps from real devices (`VERIFIED_FORMATS` in `onboard-profiles.ts`);
+format 1 decodes from one capture but is not marked verified. See
 [What is still unknown](#what-is-still-unknown) and
 [Verifying before writing](#verifying-before-writing).
 
@@ -295,7 +297,7 @@ A dispatcher (`FUN_1800e7810`) switches on a format byte and composes builders:
 | 1 | base v1 | |
 | 2, 3 | base v1 + x8070 lighting | |
 | 4 | base v1 + x8070 lighting + extras | |
-| 5 | base v1 + x8071 lighting + counters | |
+| 5 | base v1 + x8071 lighting + counters | G502 X PLUS; verified from a dump, writable |
 | 6 | base v6 | |
 | 7 | base v6 + bunny hopping | |
 | 8 | base v6 + bunny hopping + analog buttons | HITS / Superstrike |
@@ -396,6 +398,7 @@ named in the driver.
 
 | Format | LOD levels | Encoding | DPI slots | DPI range | Source |
 |---|---|---|---|---|---|
+| 5 | none | - | 5 | 100-25600, step 50 | G502 X PLUS 0x2201 list and 0x8060 rates |
 | 7 | Low, Medium, High | 1, 2, 3 | 5 | 100–32000, step 50 | Captured from G HUB on a Pro X Superlight 2 |
 | 8 | Low, High | 0, 1, 2 | — | — | Observed on a PRO X 2 Superstrike |
 | everything else, and unknown | Medium, High | 0, 1, 2 | — | — | Prior driver default |
@@ -460,6 +463,21 @@ The PRO X 2 (C0A8) keeps 1 kHz until it shows the same.
 | `0xe6` | `0x0b` | `0x10` | `lighting_x8071` cluster 0 passive |
 | `0xf1` | `0x0b` | `0x12` | `lighting_x8071` cluster 1 passive |
 | `0xfc` | 1 | `0x13` | `lighting_flag` |
+
+**Format 5 verified on hardware (G502 X PLUS).** A read-only dump over its
+Lightspeed receiver (`046d:c547`, BL1 42.00 / MPM 27.00) reported format 5,
+macro format 1, five profiles and 16 sectors of 255 bytes. The directory and
+all five profile sectors match their stored CRCs and decode on base v1: profile
+1 holds 800/1200/1600/2400/3200 DPI with 1200 as the default slot, a 1 ms
+interval (1000 Hz) and the name `PROFILE_NAME_DEFAULT`, and `0xfc` reads `0x03`
+on every profile. Profile 1 links button 4 and its G-Shift entry to a macro in
+sector 6. The dump is pinned in `onboard-profiles.test.ts`.
+
+Format 5 is writable. OpenMouse writes only the rate, DPI, button, name and
+checksum bytes, never the lighting clusters, the lighting flag, the write
+counter or the timeouts. Solaar (formats up to 5 on this layout) and libratbag
+(G502 X PLUS DPI and button writes) write the same layout. Onboard macros stay
+off on format 5 until a macro write is confirmed on this mouse.
 
 **Id 7** (`FUN_1800eab60`) — base v6 plus:
 

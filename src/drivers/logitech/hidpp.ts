@@ -939,8 +939,8 @@ export class LogitechHidppClient {
     this.profileFormatId = onboardProfileFormat?.id ?? null;
     this.lodCapabilities = capabilitiesForFormat(onboardProfileFormat?.id);
     if (dpiCapabilities.liftOff && ![7, 8].includes(onboardProfileFormat?.id ?? -1)) {
-      // Solaar's 0x2202 definition for G502 X-family firmware advertises LOD
-      // independently of profile format and numbers Low/Medium/High from zero.
+      // Solaar's 0x2202 definition advertises LOD independently of profile
+      // format and numbers Low/Medium/High from zero.
       this.lodCapabilities = {
         ...this.lodCapabilities,
         supportedLods: ["Low", "Medium", "High"],
