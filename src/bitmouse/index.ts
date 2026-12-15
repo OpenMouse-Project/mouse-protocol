@@ -435,7 +435,7 @@ const VXE_R1_NK = {
 
 const A9_PLUS_2_0 = {
   name: "ATK A9 Plus 2.0+",
-  sensor: "PAW3395Ultra",
+  sensor: "PAW3950Ultra",
   cidMid: "2,13",
   catalogProductId: 0x1263,
   maxPollingHz: 1000,
@@ -694,6 +694,22 @@ export function bitmouseDpiOptions(range: BitmouseDpiRange): number[] {
   }
   if (options[options.length - 1] !== range.max) options.push(range.max);
   return options;
+}
+
+/**
+ * Whether `dpi` sits on the range's step grid, mirroring the values
+ * `bitmouseDpiOptions` generates: each segment steps from the previous
+ * segment's `until` (from `min` for the first), so boundary values such
+ * as 10000 and 30000 on the PAW3950 Ultra range are on-grid.
+ */
+export function bitmouseDpiIsOnGrid(range: BitmouseDpiRange, dpi: number): boolean {
+  let start = range.min;
+  for (const segment of range.segments) {
+    if (dpi < segment.until) return (dpi - start) % segment.step === 0;
+    start = segment.until;
+  }
+  const last = range.segments[range.segments.length - 1];
+  return last ? (dpi - start) % last.step === 0 : true;
 }
 
 /**

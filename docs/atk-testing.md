@@ -401,6 +401,7 @@ Mouse firmware was 1.0.14 and receiver firmware 1.0.20. The config read
 returned 1,000 Hz, 2 ms debounce and 120 s sleep. The DPI block had one
 populated slot: index 0, X and Y both 800, matching the owner's ATK HUB
 settings. The stage table stores DPI directly in little-endian integers.
-The owner identifies the sensor as PAW3395 Ultra; the vendor catalog labels
-PID 1263 as PAW3950Ultra. These reads do not identify the optical chip.
-The profile uses the narrower PAW3395 Ultra range.
+The owner confirms the sensor is PAW3950 Ultra, matching the vendor
+catalogue label for PID 1263 (CID/MID 2,13; the PAW3395Ultra sibling is
+PID 0x1224 at 2,4). The profile uses the PAW3950 Ultra range: 10 to
+42,000 DPI, stepped 10 below 10,000, 50 to 30,000 and 100 above.
