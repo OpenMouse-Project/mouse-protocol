@@ -233,7 +233,8 @@ export interface AtkStoredButton {
 export interface AtkReceiverInfo {
   online: boolean;
   status: number;
-  rfId: string;
+  /** The receiver's radio identifier; null when the receiver reports none (the BITMOUSE receivers). */
+  rfId: string | null;
   pairingStatus: number | null;
   pairingSecondsRemaining: number | null;
 }
