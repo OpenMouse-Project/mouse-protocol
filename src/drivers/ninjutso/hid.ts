@@ -21,6 +21,7 @@ import {
   ninjutsoLegacyDecodeDpi,
   ninjutsoLegacyEncodeDpi,
   ninjutsoLegacyRequest,
+  ninjutsoLegacyReply,
   ninjutsoResponseValue,
 } from "@openmouse/protocol/ninjutso";
 
@@ -517,7 +518,7 @@ export class NinjutsoHidClient {
       payload.set([40, 0, 0, 1, 0, 0, 2]);
       await this.device.sendFeatureReport(NINJUTSO_LEGACY_REPORT_ID, buffer(payload));
       await delay(5);
-      const response = await this.device.receiveFeatureReport(NINJUTSO_LEGACY_REPORT_ID);
+      const response = await this.receiveLegacyReply(NINJUTSO_LEGACY_REPORT_ID, 40);
       return this.effectiveProductId = response.getUint8(10) << 8 | response.getUint8(9);
     }
     const response = await this.readCurrent(NINJUTSO_COMMAND.pairedProductId);
@@ -628,15 +629,21 @@ export class NinjutsoHidClient {
     await delay(30);
   }
 
+  /** A legacy reply with its report id at byte 0, whether or not the host stripped it. */
+  private async receiveLegacyReply(reportId: number, command: number): Promise<DataView> {
+    const bytes = ninjutsoLegacyReply(await this.device.receiveFeatureReport(reportId), reportId, command);
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+
   private async readLegacySettings(): Promise<{ profile: number; data: Uint8Array }> {
     const profileRequest = ninjutsoLegacyRequest(13);
     await this.device.sendFeatureReport(NINJUTSO_LEGACY_REPORT_ID, buffer(profileRequest));
     await delay(15);
-    let profileReply = await this.device.receiveFeatureReport(NINJUTSO_LEGACY_REPORT_ID);
+    let profileReply = await this.receiveLegacyReply(NINJUTSO_LEGACY_REPORT_ID, 13);
     if (profileReply.getUint8(9) === 0) {
       await this.device.sendFeatureReport(NINJUTSO_LEGACY_REPORT_ID, buffer(profileRequest));
       await delay(15);
-      profileReply = await this.device.receiveFeatureReport(NINJUTSO_LEGACY_REPORT_ID);
+      profileReply = await this.receiveLegacyReply(NINJUTSO_LEGACY_REPORT_ID, 13);
     }
     const profile = profileReply.getUint8(9);
     const compact = this.device.productName === "Ninjutso Sora V2 8K";
@@ -645,7 +652,7 @@ export class NinjutsoHidClient {
     request.set([38, 0, 0, 1, 0, profile]);
     await this.device.sendFeatureReport(4, buffer(request));
     await delay(90);
-    const response = await this.device.receiveFeatureReport(4);
+    const response = await this.receiveLegacyReply(4, 38);
     const bytes = new Uint8Array(response.buffer, response.byteOffset, response.byteLength);
     const sumEnd = compact ? 71 : 701;
     const checksumOffset = compact ? 72 : 702;
@@ -661,7 +668,7 @@ export class NinjutsoHidClient {
       request[6] = selector;
       await this.device.sendFeatureReport(NINJUTSO_LEGACY_REPORT_ID, buffer(request));
       await delay(15);
-      const response = await this.device.receiveFeatureReport(NINJUTSO_LEGACY_REPORT_ID);
+      const response = await this.receiveLegacyReply(NINJUTSO_LEGACY_REPORT_ID, 9);
       return [12, 11, 10, 9].map((offset) => response.getUint8(offset).toString(16).padStart(2, "0")).join("").toUpperCase();
     };
     const versions = [`Mouse ${await read(this.isWireless() ? 0 : 4)}`];
