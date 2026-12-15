@@ -247,9 +247,9 @@ export interface HyperXUniversalDeviceInfo {
   readonly vendorId: number;
   readonly productIds: readonly number[];
   readonly category: number;
-  /** Primary firmware version decoded from BCD u16 LE at [42..43] (matches USB bcdDevice, e.g. 0x4101 -> "4.1.0.1"). */
+  /** Receiver firmware version decoded from BCD u16 LE at [42..43] (matches receiver USB bcdDevice, e.g. 0x4101 -> "4.1.0.1"; 0x0000 on wired 0D97). */
   readonly firmware: string | null;
-  /** Secondary (receiver/paired) firmware version at [46..47] when present (e.g. 0x1101 -> "1.1.0.1"). */
+  /** Mouse firmware version decoded from BCD u16 LE at [46..47] (matches wired mouse USB bcdDevice, e.g. 0x1101 -> "1.1.0.1"). */
   readonly secondaryFirmware: string | null;
 }
 
@@ -271,10 +271,11 @@ function decodeBcdVersion16(lo: number, hi: number): string | null {
  *   [1..12]  = 12-byte device ID (not exported to avoid exposing hardware IDs)
  *   [30]     = product category
  *   [34..35] = USB vendor ID (u16 LE)
- *   [36..41] = related USB product IDs (u16 LE, 0 when unused)
- *   [42..43] = primary firmware version (u16 LE BCD, matches USB bcdDevice)
- *   [44..45] = sibling USB product ID (u16 LE, 0 when unused)
- *   [46..47] = secondary firmware version (u16 LE BCD, e.g. receiver/mouse MCU)
+ *   [36..39] = related USB product IDs (u16 LE, 0 when unused)
+ *   [40..41] = 2.4 GHz receiver USB product ID (u16 LE)
+ *   [42..43] = receiver firmware version (u16 LE BCD, matches receiver bcdDevice; 0 on wired 0D97)
+ *   [44..45] = wired mouse USB product ID (u16 LE)
+ *   [46..47] = mouse firmware version (u16 LE BCD, matches wired mouse bcdDevice)
  */
 export function hyperxUniversalDecodeDeviceInfo(
   reportId: number,
@@ -520,6 +521,7 @@ export function hyperxUniversalEncodeDpiTable(
     activeStage: number;
     stages: readonly HyperXUniversalDpiStage[];
     storedStages?: readonly HyperXUniversalDpiStage[];
+    enabledMask?: number;
   },
   slot: number = HYPERX_UNIVERSAL_ONBOARD_SLOT,
 ): HyperXUniversalPacket | null {
@@ -528,13 +530,50 @@ export function hyperxUniversalEncodeDpiTable(
   if (table.stages.length < 1 || table.stages.length > HYPERX_UNIVERSAL_MAX_STAGES) return null;
   if (table.activeStage < 0 || table.activeStage >= table.stages.length) return null;
 
-  const enabledMask = (1 << table.stages.length) - 1;
+  const fullMask = (1 << HYPERX_UNIVERSAL_MAX_STAGES) - 1;
+  const preservedSlots: number[] = [];
+  if (table.enabledMask !== undefined) {
+    const masked = table.enabledMask & fullMask;
+    for (let i = 0; i < HYPERX_UNIVERSAL_MAX_STAGES; i += 1) {
+      if ((masked >> i) & 1) preservedSlots.push(i);
+    }
+  }
+  const preservePhysicalLayout = preservedSlots.length === table.stages.length;
+  const enabledMask = preservePhysicalLayout
+    ? (table.enabledMask! & fullMask)
+    : (1 << table.stages.length) - 1;
+  const activePhysicalSlot = preservePhysicalLayout
+    ? preservedSlots[table.activeStage]
+    : table.activeStage;
+
   const allStages: HyperXUniversalDpiStage[] = [];
-  for (let i = 0; i < HYPERX_UNIVERSAL_MAX_STAGES; i += 1) {
-    if (i < table.stages.length) {
-      allStages.push(table.stages[i]);
-    } else if (table.storedStages && i < table.storedStages.length) {
-      allStages.push(table.storedStages[i]);
+  if (preservePhysicalLayout) {
+    const highestSlot = preservedSlots[preservedSlots.length - 1];
+    const totalSlots = Math.min(
+      HYPERX_UNIVERSAL_MAX_STAGES,
+      Math.max(table.storedStages?.length ?? 0, highestSlot + 1),
+    );
+    const slotToOrdinal = new Map<number, number>();
+    for (let ordinal = 0; ordinal < preservedSlots.length; ordinal += 1) {
+      slotToOrdinal.set(preservedSlots[ordinal], ordinal);
+    }
+    for (let i = 0; i < totalSlots; i += 1) {
+      const ordinal = slotToOrdinal.get(i);
+      if (ordinal !== undefined) {
+        allStages.push(table.stages[ordinal]);
+      } else if (table.storedStages && i < table.storedStages.length) {
+        allStages.push(table.storedStages[i]);
+      } else {
+        allStages.push({ dpi: 800, color: "#ffffff" });
+      }
+    }
+  } else {
+    for (let i = 0; i < HYPERX_UNIVERSAL_MAX_STAGES; i += 1) {
+      if (i < table.stages.length) {
+        allStages.push(table.stages[i]);
+      } else if (table.storedStages && i < table.storedStages.length) {
+        allStages.push(table.storedStages[i]);
+      }
     }
   }
 
@@ -543,7 +582,7 @@ export function hyperxUniversalEncodeDpiTable(
   payload[1] = (slot >> 8) & 0xff;
   payload[2] = rateCode;
   payload[3] = enabledMask;
-  payload[4] = table.activeStage;
+  payload[4] = activePhysicalSlot;
 
   for (let i = 0; i < allStages.length; i += 1) {
     const stage = allStages[i];

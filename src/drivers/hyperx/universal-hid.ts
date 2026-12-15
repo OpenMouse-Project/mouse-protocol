@@ -14,6 +14,7 @@ import {
   HYPERX_UNIVERSAL_ONBOARD_SLOT,
   HYPERX_UNIVERSAL_PRODUCTS,
   HYPERX_UNIVERSAL_VENDOR_ID,
+  hyperxUniversalBrightnessRawToPercent,
   hyperxUniversalDecodeBattery,
   hyperxUniversalDecodeBrightness,
   hyperxUniversalDecodeButtonMappings,
@@ -24,6 +25,7 @@ import {
   hyperxUniversalDecodeKeyPageCount,
   hyperxUniversalDecodeLighting,
   hyperxUniversalDecodeSensor,
+  hyperxUniversalDurationToSpeed,
   hyperxUniversalEncodeBatteryAlert,
   hyperxUniversalEncodeBrightness,
   hyperxUniversalEncodeCommand,
@@ -35,10 +37,13 @@ import {
   hyperxUniversalEncodeLighting,
   hyperxUniversalEncodeProfileQuery,
   hyperxUniversalEncodeSensor,
+  hyperxUniversalFormatHexColor,
   hyperxUniversalIsReply,
   hyperxUniversalLabelToKeyEntry,
   hyperxUniversalMatchAck,
   hyperxUniversalParseHexColor,
+  hyperxUniversalPercentToBrightnessRaw,
+  hyperxUniversalSpeedToDuration,
   type HyperXUniversalButtonName,
   type HyperXUniversalCommand,
   type HyperXUniversalDpiStage,
@@ -248,6 +253,11 @@ export class HyperXUniversalHidClient {
         `HyperX command ${hex(command.reportId)} ${hex(command.sub)} was not acknowledged.`,
       );
     }
+    if (awaitReply && requireAck) {
+      throw new Error(
+        `HyperX command ${hex(command.reportId)} ${hex(command.sub)} was not confirmed by the mouse.`,
+      );
+    }
   }
 
   private validateDpi(dpi: number): void {
@@ -321,7 +331,10 @@ export class HyperXUniversalHidClient {
         hyperxUniversalEncodeKeyPageQuery(page, HYPERX_UNIVERSAL_LIVE_SLOT),
       );
       const decoded = hyperxUniversalDecodeKeyPage(pageReport.reportId, pageReport.data);
-      if (decoded) entries.push(...decoded);
+      if (!decoded) {
+        throw new Error(`Failed to decode HyperX button mapping page ${page}.`);
+      }
+      entries.push(...decoded);
     }
     return entries;
   }
@@ -377,11 +390,10 @@ export class HyperXUniversalHidClient {
         throw new Error("HyperX control interface returned invalid device information.");
       }
 
+      const isWired = this.product.connectionType === "Wired";
       const firmware: string[] = [];
       if (info.secondaryFirmware) firmware.push(`Mouse v${info.secondaryFirmware}`);
-      if (info.firmware) firmware.push(`Receiver v${info.firmware}`);
-
-      const isWired = this.product.connectionType === "Wired";
+      if (!isWired && info.firmware) firmware.push(`Receiver v${info.firmware}`);
       const connReport = isWired
         ? null
         : await this.query(HYPERX_UNIVERSAL_CMD.CONNECTION).catch(() => null);
@@ -504,6 +516,7 @@ export class HyperXUniversalHidClient {
       activeStage: number;
       stages: HyperXUniversalDpiStage[];
       storedStages: HyperXUniversalDpiStage[];
+      enabledMask?: number;
     },
     matches: (confirmed: HyperXUniversalDpiTable) => boolean,
     mismatchMessage: (confirmed: HyperXUniversalDpiTable) => string,
@@ -526,14 +539,12 @@ export class HyperXUniversalHidClient {
           const stages = current.stages.map((stage, i) =>
             i === current.activeStage ? { ...stage, dpi } : stage,
           );
-          const storedStages = current.storedStages.map((stage, i) =>
-            i < stages.length ? stages[i] : stage,
-          );
           return {
             pollingRateHz: current.pollingRateHz,
             activeStage: current.activeStage,
             stages,
-            storedStages,
+            storedStages: [...current.storedStages],
+            enabledMask: current.enabledMask,
           };
         },
         (table) => table.stages[table.activeStage]?.dpi === dpi,
@@ -553,14 +564,12 @@ export class HyperXUniversalHidClient {
             throw new Error(`DPI stage ${stage + 1} is out of range.`);
           }
           const stages = current.stages.map((entry, i) => (i === stage ? { ...entry, dpi } : entry));
-          const storedStages = current.storedStages.map((entry, i) =>
-            i < stages.length ? stages[i] : entry,
-          );
           return {
             pollingRateHz: current.pollingRateHz,
             activeStage: current.activeStage,
             stages,
-            storedStages,
+            storedStages: [...current.storedStages],
+            enabledMask: current.enabledMask,
           };
         },
         (table) => table.stages[stage]?.dpi === dpi,
@@ -584,14 +593,12 @@ export class HyperXUniversalHidClient {
           const stages = current.stages.map((entry, i) =>
             i === stage ? { ...entry, color: normalized } : entry,
           );
-          const storedStages = current.storedStages.map((entry, i) =>
-            i < stages.length ? stages[i] : entry,
-          );
           return {
             pollingRateHz: current.pollingRateHz,
             activeStage: current.activeStage,
             stages,
-            storedStages,
+            storedStages: [...current.storedStages],
+            enabledMask: current.enabledMask,
           };
         },
         (table) => table.stages[stage]?.color === normalized,
@@ -611,6 +618,15 @@ export class HyperXUniversalHidClient {
     return this.enqueue(async () => {
       const confirmed = await this.updateDpiTable(
         (current) => {
+          if (count === current.stages.length) {
+            return {
+              pollingRateHz: current.pollingRateHz,
+              activeStage: current.activeStage,
+              stages: [...current.stages],
+              storedStages: [...current.storedStages],
+              enabledMask: current.enabledMask,
+            };
+          }
           const stages: HyperXUniversalDpiStage[] = [];
           const fallbackDpi = current.stages.at(-1)?.dpi ?? 800;
           for (let i = 0; i < count; i += 1) {
@@ -656,6 +672,7 @@ export class HyperXUniversalHidClient {
             activeStage: stage,
             stages: [...current.stages],
             storedStages: [...current.storedStages],
+            enabledMask: current.enabledMask,
           };
         },
         (table) => table.activeStage === stage,
@@ -678,6 +695,7 @@ export class HyperXUniversalHidClient {
           activeStage: current.activeStage,
           stages: [...current.stages],
           storedStages: [...current.storedStages],
+          enabledMask: current.enabledMask,
         }),
         (table) => table.pollingRateHz === rate,
         (table) => `The mouse kept ${table.pollingRateHz} Hz instead of ${rate} Hz.`,
@@ -814,7 +832,11 @@ export class HyperXUniversalHidClient {
               ? 100
               : currentBrightness;
 
-      if (mode !== "Off" && targetBrightness !== currentBrightness) {
+      const wroteBrightness = mode !== "Off" && targetBrightness !== currentBrightness;
+      const expectedBrightness = hyperxUniversalBrightnessRawToPercent(
+        hyperxUniversalPercentToBrightnessRaw(targetBrightness),
+      );
+      if (wroteBrightness) {
         // Haste 2 Wireless (03F0:0F98) applies 40 01 without emitting an ACK; confirm via read-back below.
         await this.write(
           HYPERX_UNIVERSAL_CMD.BRIGHTNESS,
@@ -823,6 +845,7 @@ export class HyperXUniversalHidClient {
         );
       }
 
+      // 42 02 does not emit a 43 02 completion reply on Haste 2 S hardware; rely on read-back confirmation below.
       await this.write(
         HYPERX_UNIVERSAL_CMD.LIGHTING_PRESET,
         hyperxUniversalEncodeLighting(
@@ -835,14 +858,52 @@ export class HyperXUniversalHidClient {
         ),
       );
 
-      const confirmedPreset = await this.confirm(
-        () => this.readLightingPreset(),
-        (preset) => preset.mode === (mode as MouseLightingMode),
+      const usesColor = mode === "Static" || mode === "Breathing single" || mode === "Reactive";
+      const usesSpeed =
+        mode === "Breathing single" || mode === "Wave" || mode === "Cycling" || mode === "Reactive";
+      const expectedRgb =
+        (lighting.color ? hyperxUniversalParseHexColor(lighting.color) : null) ?? [0xff, 0x00, 0x00];
+      const expectedColor = hyperxUniversalFormatHexColor(
+        expectedRgb[0],
+        expectedRgb[1],
+        expectedRgb[2],
       );
+      const expectedSpeed = hyperxUniversalDurationToSpeed(
+        hyperxUniversalSpeedToDuration(lighting.speed ?? 4),
+      );
+      const presetMatches = (preset: HyperXUniversalLightingPreset): boolean => {
+        if (preset.mode !== (mode as MouseLightingMode)) return false;
+        if (usesColor && preset.color !== expectedColor) return false;
+        if (usesSpeed && preset.speed !== expectedSpeed) return false;
+        return true;
+      };
+
+      const confirmedPreset = await this.confirm(() => this.readLightingPreset(), presetMatches);
       if (confirmedPreset.mode !== mode) {
         throw new Error(`The mouse kept lighting mode "${confirmedPreset.mode}" instead of "${mode}".`);
       }
-      const confirmedBrightness = await this.readBrightness();
+      if (usesColor && confirmedPreset.color !== expectedColor) {
+        throw new Error(
+          `The mouse kept lighting color "${confirmedPreset.color}" instead of "${expectedColor}".`,
+        );
+      }
+      if (usesSpeed && confirmedPreset.speed !== expectedSpeed) {
+        throw new Error(
+          `The mouse kept lighting speed ${confirmedPreset.speed} instead of ${expectedSpeed}.`,
+        );
+      }
+
+      const confirmedBrightness = wroteBrightness
+        ? await this.confirm(
+            () => this.readBrightness(),
+            (val) => val === expectedBrightness,
+          )
+        : await this.readBrightness();
+      if (wroteBrightness && confirmedBrightness !== expectedBrightness) {
+        throw new Error(
+          `The mouse kept LED brightness at ${confirmedBrightness}% instead of ${expectedBrightness}%.`,
+        );
+      }
       return this.buildLightingStatus(confirmedPreset, confirmedBrightness);
     });
   }
@@ -868,7 +929,10 @@ export class HyperXUniversalHidClient {
       }
 
       const nextMappings: Record<string, string> = { ...decoded.mappings, [buttonName]: action };
-      if (!Object.values(nextMappings).includes("Left click")) {
+      const hasEffectiveLeftClick = HYPERX_UNIVERSAL_BUTTON_NAMES.some(
+        (name) => !decoded.fixedButtons.includes(name) && nextMappings[name] === "Left click",
+      );
+      if (!hasEffectiveLeftClick) {
         throw new Error("Keep Left click on at least one button, or the mouse cannot click.");
       }
 
@@ -901,13 +965,17 @@ export class HyperXUniversalHidClient {
         }
       }
 
+      const editableButtons = HYPERX_UNIVERSAL_BUTTON_NAMES.filter(
+        (name) => !decoded.fixedButtons.includes(name),
+      );
       const confirmed = await this.confirm(
         async () => hyperxUniversalDecodeButtonMappings(await this.readKeyEntries()).mappings,
-        (mappings) => mappings[buttonName] === action,
+        (mappings) => editableButtons.every((name) => mappings[name] === nextMappings[name]),
       );
-      if (confirmed[buttonName] !== action) {
+      const mismatch = editableButtons.find((name) => confirmed[name] !== nextMappings[name]);
+      if (mismatch) {
         throw new Error(
-          `The mouse kept ${buttonName} mapped to "${confirmed[buttonName]}" instead of "${action}".`,
+          `The mouse kept ${mismatch} mapped to "${confirmed[mismatch]}" instead of "${nextMappings[mismatch]}".`,
         );
       }
     });

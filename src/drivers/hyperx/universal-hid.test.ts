@@ -62,8 +62,26 @@ interface SentFrame {
  * Enforces the verified Haste 2 S quirk that slot 0 writes to 32 01 / 36 01 do
  * not modify state while slot 1 writes update both slot 0 and slot 1.
  */
-function createFakeHaste2S(options: { awake?: boolean } = {}) {
+function createFakeHaste2S(
+  options: {
+    awake?: boolean;
+    omitWriteAcks?: boolean;
+    omitKeyPageReply?: boolean;
+    truncateKeyPage?: boolean;
+    ignoreBrightnessWrite?: boolean;
+    ignoreLightingWrite?: boolean;
+    receiverFirmwareBcd?: [number, number];
+    mouseFirmwareBcd?: [number, number];
+  } = {},
+) {
   let awake = options.awake ?? true;
+  const omitWriteAcks = options.omitWriteAcks ?? false;
+  const omitKeyPageReply = options.omitKeyPageReply ?? false;
+  const truncateKeyPage = options.truncateKeyPage ?? false;
+  const ignoreBrightnessWrite = options.ignoreBrightnessWrite ?? false;
+  let ignoreLightingWrite = options.ignoreLightingWrite ?? false;
+  const receiverFirmwareBcd = options.receiverFirmwareBcd ?? [0x01, 0x41];
+  const mouseFirmwareBcd = options.mouseFirmwareBcd ?? [0x01, 0x11];
   let dpiTable = report63([
     0x02, // sub
     0x08, // 1000 Hz
@@ -145,12 +163,12 @@ function createFakeHaste2S(options: { awake?: boolean } = {}) {
           info[39] = 0x0c; // 0x0CB8
           info[40] = 0xb8;
           info[41] = 0x0b; // 0x0BB8
-          info[42] = 0x01;
-          info[43] = 0x41; // 0x4101 -> 4.1.0.1
+          info[42] = receiverFirmwareBcd[0];
+          info[43] = receiverFirmwareBcd[1];
           info[44] = 0xb8;
           info[45] = 0x0a; // 0x0AB8
-          info[46] = 0x01;
-          info[47] = 0x11; // 0x1101 -> 1.1.0.1
+          info[46] = mouseFirmwareBcd[0];
+          info[47] = mouseFirmwareBcd[1];
           emit(0x11, info);
           return;
         }
@@ -185,7 +203,7 @@ function createFakeHaste2S(options: { awake?: boolean } = {}) {
         // 32 01 DPI write (only slot 1 takes effect on Haste 2 S!)
         if (reportId === 0x32 && sub === 0x01) {
           const slot = bytes[1] | (bytes[2] << 8);
-          emit(0xff, ackPayload(0x32, 0x01, 0));
+          if (!omitWriteAcks) emit(0xff, ackPayload(0x32, 0x01, 0));
           if (slot === HYPERX_UNIVERSAL_ONBOARD_SLOT) {
             const next = report63([0x02]);
             next.set(bytes.subarray(3, 3 + 28), 1);
@@ -216,8 +234,8 @@ function createFakeHaste2S(options: { awake?: boolean } = {}) {
         }
         // 40 01 Brightness write
         if (reportId === 0x40 && sub === 0x01) {
-          emit(0xff, ackPayload(0x40, 0x01, 0));
-          brightness = report63([0x02, bytes[3]]);
+          if (!omitWriteAcks) emit(0xff, ackPayload(0x40, 0x01, 0));
+          if (!ignoreBrightnessWrite) brightness = report63([0x02, bytes[3]]);
           return;
         }
         // 42 03 Lighting read
@@ -228,10 +246,12 @@ function createFakeHaste2S(options: { awake?: boolean } = {}) {
         }
         // 42 02 Lighting preset write
         if (reportId === 0x42 && sub === 0x02) {
-          emit(0xff, ackPayload(0x42, 0x02, 0));
-          const next = report63([0x03]);
-          next.set(bytes.subarray(3, 3 + 28), 1);
-          lighting = next;
+          if (!omitWriteAcks) emit(0xff, ackPayload(0x42, 0x02, 0));
+          if (!ignoreLightingWrite) {
+            const next = report63([0x03]);
+            next.set(bytes.subarray(3, 3 + 28), 1);
+            lighting = next;
+          }
           return;
         }
         // 20 03 Key pages read
@@ -244,6 +264,10 @@ function createFakeHaste2S(options: { awake?: boolean } = {}) {
         // 20 04 Key page read
         if (reportId === 0x20 && sub === 0x04) {
           emit(0xff, ackPayload(0x21, 0x04, 0));
+          if (truncateKeyPage) {
+            emit(0x21, new Uint8Array([0x04]));
+            return;
+          }
           const page = bytes[2];
           const slice = keyEntries.slice(page * 15, (page + 1) * 15);
           const payload = report63([0x04, page, 0x00]);
@@ -253,24 +277,24 @@ function createFakeHaste2S(options: { awake?: boolean } = {}) {
         }
         // 20 05 Key reset
         if (reportId === 0x20 && sub === 0x05) {
-          emit(0xff, ackPayload(0x20, 0x05, 0));
+          if (!omitWriteAcks) emit(0xff, ackPayload(0x20, 0x05, 0));
           keyEntries = [];
           return;
         }
         // 20 01 Key header
         if (reportId === 0x20 && sub === 0x01) {
-          emit(0xff, ackPayload(0x20, 0x01, 0));
+          if (!omitWriteAcks) emit(0xff, ackPayload(0x20, 0x01, 0));
           return;
         }
         // 20 02 Key page write
         if (reportId === 0x20 && sub === 0x02) {
-          emit(0xff, ackPayload(0x21, 0x02, 0));
+          if (!omitWriteAcks) emit(0xff, ackPayload(0x21, 0x02, 0));
           for (let i = 0; i < 15; i += 1) {
             const off = 3 + i * 4;
             if (bytes[off] === 0) break;
             keyEntries.push(bytes.subarray(off, off + 4).slice());
           }
-          emit(0x21, report63([0x02]));
+          if (!omitKeyPageReply) emit(0x21, report63([0x02]));
           return;
         }
       });
@@ -288,6 +312,13 @@ function createFakeHaste2S(options: { awake?: boolean } = {}) {
     },
     setSensorRaw: (bytes: number[]) => {
       sensor = report63([0x02, ...bytes]);
+    },
+    setDpiTableRaw: (bytes: number[]) => {
+      dpiTable = report63([0x02, ...bytes]);
+    },
+    getDpiTableRaw: () => dpiTable.slice(),
+    setIgnoreLightingWrite: (next: boolean) => {
+      ignoreLightingWrite = next;
     },
   };
 }
@@ -598,7 +629,7 @@ describe("HyperXUniversalHidClient", () => {
     await client.close();
   });
 
-  it("supports Pulsefire Haste 2 S wired USB-C (03F0:0AB8) without querying 52 01", async () => {
+  it("supports Pulsefire Haste 2 S wired USB-C (03F0:0AB8) without querying 52 01 or reporting Receiver firmware", async () => {
     const fake = createFakeHaste2S();
     const device = Object.assign(fake.device, { productId: HYPERX_HASTE_2_S_WIRED_PID });
     assert.equal(HyperXUniversalHidClient.isSupported(device), true);
@@ -606,13 +637,17 @@ describe("HyperXUniversalHidClient", () => {
     const status = await client.readStatus();
     assert.equal(status.connectionType, "Wired");
     assert.equal(status.connectionDetail, "USB-C");
+    assert.deepEqual(status.firmware, ["Mouse v1.1.0.1"]);
     assert.equal(fake.sent.some((f) => f.reportId === 0x52), false);
     await client.close();
   });
 
   it("supports Pulsefire Haste 2 Wireless wired USB-C (03F0:0D97) without requiring dongle ACKs", async () => {
-    const fake = createFakeHaste2S();
-    const origSend = fake.device.sendReport.bind(fake.device);
+    const fake = createFakeHaste2S({
+      omitWriteAcks: true,
+      receiverFirmwareBcd: [0x00, 0x00],
+      mouseFirmwareBcd: [0x14, 0x11],
+    });
     const device = Object.assign(fake.device, {
       productId: HYPERX_HASTE_2_WIRELESS_WIRED_PID,
       productName: "HyperX Pulsefire Haste 2 Wireless",
@@ -626,7 +661,6 @@ describe("HyperXUniversalHidClient", () => {
           featureReports: [],
         },
       ],
-      sendReport: origSend,
     });
     assert.equal(HyperXUniversalHidClient.isSupported(device), true);
     assert.equal(HyperXHidClient.isSupported(device), false);
@@ -634,7 +668,162 @@ describe("HyperXUniversalHidClient", () => {
     const status = await client.readStatus();
     assert.equal(status.connectionType, "Wired");
     assert.equal(status.connectionDetail, "USB-C");
+    assert.deepEqual(status.firmware, ["Mouse v1.1.1.4"]);
     assert.equal(await client.setPollingRate(500), 500);
     await client.close();
+  });
+
+  it("preserves sparse physical DPI slots and disabled slot data on read-modify-write", async () => {
+    const fake = createFakeHaste2S();
+    // enabledMask = 0x05 (slots 0 and 2 enabled, slot 1 disabled), active physical slot = 2
+    fake.setDpiTableRaw([
+      0x08, // 1000 Hz
+      0x05, // slots 0 and 2 enabled
+      0x02, // physical slot 2 active (1600 DPI)
+      0x07, 0x00, 0xff, 0x00, 0x00, // slot 0: 400 DPI #ff0000 (enabled)
+      0x0b, 0x00, 0x11, 0x22, 0x33, // slot 1: 600 DPI #112233 (disabled)
+      0x1f, 0x00, 0xff, 0xff, 0x00, // slot 2: 1600 DPI #ffff00 (enabled, active)
+      0x3f, 0x00, 0x00, 0xff, 0x00, // slot 3: 3200 DPI #00ff00 (disabled)
+      0x7f, 0x00, 0xff, 0x00, 0xff, // slot 4: 6400 DPI #ff00ff (disabled)
+    ]);
+
+    const decoded = hyperxUniversalDecodeDpiTable(0x33, fake.getDpiTableRaw());
+    assert.ok(decoded);
+    assert.equal(decoded.enabledMask, 0x05);
+    assert.equal(decoded.activeStage, 1);
+    const reencoded = hyperxUniversalEncodeDpiTable(decoded, HYPERX_UNIVERSAL_ONBOARD_SLOT);
+    assert.ok(reencoded);
+    assert.equal(reencoded.data[4], 0x05);
+    assert.equal(reencoded.data[5], 0x02);
+    // Disabled slot 1 (600 DPI, #112233) stays at byte offset 6 + 5
+    assert.equal(reencoded.data[11], 0x0b);
+    assert.equal(reencoded.data[13], 0x11);
+    assert.equal(reencoded.data[14], 0x22);
+    assert.equal(reencoded.data[15], 0x33);
+
+    const client = new HyperXUniversalHidClient(fake.device);
+    assert.equal(await client.setPollingRate(500), 500);
+    const afterPoll = fake.getDpiTableRaw();
+    assert.equal(afterPoll[2], 0x05);
+    assert.equal(afterPoll[3], 0x02);
+    assert.equal(afterPoll[9], 0x0b); // slot 1 DPI untouched
+    assert.equal(afterPoll[11], 0x11); // slot 1 RGB untouched
+
+    assert.equal(await client.setDpi(2000), 2000);
+    const afterDpi = fake.getDpiTableRaw();
+    assert.equal(afterDpi[2], 0x05);
+    assert.equal(afterDpi[3], 0x02);
+    assert.equal(afterDpi[9], 0x0b); // slot 1 still untouched
+    assert.equal(afterDpi[14], 0x27); // slot 2 updated to 2000 DPI (code 39 = 0x27)
+    await client.close();
+  });
+
+  it("rejects removing the only effective Left click when physical Left has a fixed unknown binding", async () => {
+    const fake = createFakeHaste2S();
+    // Physical Left (0x01) has a vendor keyboard binding; Right (0x02) is mapped to Left click (type 0x01, a=0x01, b=0x01)
+    fake.injectRawKeyEntry(new Uint8Array([0x02, 0x01, 0x04, 0x00]));
+    fake.injectRawKeyEntry(new Uint8Array([0x01, 0x02, 0x01, 0x01]));
+    const client = new HyperXUniversalHidClient(fake.device);
+
+    await assert.rejects(
+      () => client.setButtonMapping("Right", "Right click"),
+      /Keep Left click/,
+    );
+    await client.close();
+  });
+
+  it("rejects truncated key pages instead of treating the table as defaults", async () => {
+    const fake = createFakeHaste2S({ truncateKeyPage: true });
+    fake.injectRawKeyEntry(new Uint8Array([0x01, 0x04, 0x08, 0x00]));
+    const client = new HyperXUniversalHidClient(fake.device);
+
+    await assert.rejects(
+      () => client.setButtonMapping("DPI", "Mute"),
+      /Failed to decode HyperX button mapping page 0/,
+    );
+    await client.close();
+  });
+
+  it("throws when an awaitReply write receives only a dongle ACK without a mouse completion reply", async () => {
+    const fake = createFakeHaste2S({ omitKeyPageReply: true });
+    const client = new HyperXUniversalHidClient(fake.device);
+
+    await assert.rejects(
+      () => client.setButtonMapping("DPI", "Mute"),
+      /was not confirmed by the mouse/,
+    );
+    await client.close();
+  });
+
+  it("rejects same-mode lighting color/speed mismatches and unapplied brightness writes", async () => {
+    // 1. Same-mode color mismatch (Static red -> Static blue ignored by device)
+    const fakeColor = createFakeHaste2S();
+    const clientColor = new HyperXUniversalHidClient(fakeColor.device);
+    await clientColor.setLighting({
+      zone: "Scroll wheel",
+      modes: ["Off", "Static", "Breathing single", "Wave", "Cycling", "Reactive"],
+      mode: "Static",
+      color: "#ff0000",
+      speed: 4,
+      brightness: 100,
+    });
+    fakeColor.setIgnoreLightingWrite(true);
+    await assert.rejects(
+      () =>
+        clientColor.setLighting({
+          zone: "Scroll wheel",
+          modes: ["Off", "Static", "Breathing single", "Wave", "Cycling", "Reactive"],
+          mode: "Static",
+          color: "#0000ff",
+          speed: 4,
+          brightness: 100,
+        }),
+      /kept lighting color "#ff0000" instead of "#0000ff"/,
+    );
+    await clientColor.close();
+
+    // 2. Same-mode speed mismatch (Cycling speed 4 -> Cycling speed 2 ignored by device)
+    const fakeIgnored = createFakeHaste2S({ ignoreLightingWrite: true });
+    const clientIgnored = new HyperXUniversalHidClient(fakeIgnored.device);
+    await assert.rejects(
+      () =>
+        clientIgnored.setLighting({
+          zone: "Scroll wheel",
+          modes: ["Off", "Static", "Breathing single", "Wave", "Cycling", "Reactive"],
+          mode: "Cycling",
+          color: "#ff0000",
+          speed: 2,
+          brightness: 100,
+        }),
+      /kept lighting speed 4 instead of 2/,
+    );
+    await clientIgnored.close();
+
+    // 3. Unapplied brightness write (100% -> 50% ignored by device)
+    const fakeBright = createFakeHaste2S({ ignoreBrightnessWrite: true });
+    const clientBright = new HyperXUniversalHidClient(fakeBright.device);
+    await assert.rejects(
+      () =>
+        clientBright.setLighting({
+          zone: "Scroll wheel",
+          modes: ["Off", "Static", "Breathing single", "Wave", "Cycling", "Reactive"],
+          mode: "Static",
+          color: "#00ff00",
+          speed: 4,
+          brightness: 50,
+        }),
+      /kept LED brightness at 100% instead of 50%/,
+    );
+    // Turning Off does not require a brightness change
+    const off = await clientBright.setLighting({
+      zone: "Scroll wheel",
+      modes: ["Off", "Static", "Breathing single", "Wave", "Cycling", "Reactive"],
+      mode: "Off",
+      color: "#00ff00",
+      speed: 4,
+      brightness: 50,
+    });
+    assert.equal(off.mode, "Off");
+    await clientBright.close();
   });
 });

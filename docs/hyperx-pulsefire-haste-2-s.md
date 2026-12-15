@@ -31,10 +31,12 @@ All commands below were exercised on physical Pulsefire Haste 2 S (`03F0:0BB8`)
 hardware with reversible round-trip write + read-back tests:
 
 - **`10 01` -> `11 01` (Device info & firmware)**: Verified. Answered by the
-  receiver even when the mouse is asleep. Receiver (dongle) firmware BCD at wire
-  bytes `[43..44]` (`01 41` -> `4.1.0.1`, confirmed matching the dongle's USB
-  `bcdDevice = 0x4101`) and paired mouse firmware BCD at `[47..48]` (`01 11` ->
-  `1.1.0.1`).
+  receiver even when the mouse is asleep. Receiver (dongle) firmware BCD sits at
+  wire bytes `[43..44]` (`01 41` -> `4.1.0.1` on Haste 2 S, `00 00` on wired
+  Haste 2 Wireless `0D97`) and mouse firmware BCD sits at `[47..48]` (`01 11` ->
+  `1.1.0.1` on Haste 2 S, `14 11` -> `1.1.1.4` on Haste 2 Wireless, matching the
+  wired mouse USB `bcdDevice`). Over USB-C wired connections the driver reports
+  only the mouse firmware line.
 - **`52 01` -> `53 01` (Connection / wake state)**: Verified (`0x01` awake,
   `0x00` asleep). Unsolicited `FB 0A 00` / `FB 0A 01` events fire on sleep/wake.
 - **`50 02` -> `51 02` & `50 01` (Battery & low-battery alert)**: Verified (`level %`,
