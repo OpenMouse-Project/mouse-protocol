@@ -301,6 +301,81 @@ const G102_LIGHTSYNC_DIRECTORY = (() => {
   return sector;
 })();
 
+const G502_X_PLUS_PROFILE_1 = bytes(`
+  01 01 00 20 03 b0 04 40 06 60 09 80 0c ff ff ff
+  ff 00 ff ff ff ff ff ff ff ff ff ff 3c 00 ff ff
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  00 06 00 00 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0c 00 00 90 03 00 00 90 04 00 00 90 10 00 00
+  90 11 00 00 ff ff ff ff ff ff ff ff ff ff ff ff
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  00 06 00 16 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0c 00 00 90 03 00 00 90 04 00 00 90 10 00 00
+  90 11 00 00 ff ff ff ff ff ff ff ff ff ff ff ff
+  50 00 52 00 4f 00 46 00 49 00 4c 00 45 00 5f 00
+  4e 00 41 00 4d 00 45 00 5f 00 44 00 45 00 46 00
+  41 00 55 00 4c 00 54 00 00 00 00 00 00 00 00 00
+  04 00 00 00 00 00 00 88 01 64 13 00 00 00 00 00
+  00 00 00 00 00 00 10 00 00 00 00 00 00 20 64 00
+  00 00 00 00 00 00 00 00 00 00 00 00 03 bb 1d
+`);
+
+const G502_X_PLUS_PROFILE_2 = bytes(`
+  02 02 00 20 03 b0 04 40 06 60 09 80 0c ff ff ff
+  ff 00 ff ff ff ff ff ff ff ff ff ff 3c 00 2c 01
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  90 0b 00 00 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0a 00 00 90 03 00 00 90 04 00 00 90 10 00 00
+  90 11 00 00 ff ff ff ff ff ff ff ff ff ff ff ff
+  80 01 00 01 80 01 00 02 80 02 01 17 80 01 00 08
+  ff ff ff ff 80 01 00 10 80 02 03 2b 80 02 01 2b
+  80 02 01 27 80 02 01 1d 80 02 01 1b 80 03 00 ea
+  80 03 00 e9 ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  0f 00 00 00 00 00 00 00 64 00 00 0f 00 00 00 00
+  00 00 00 64 00 00 10 00 00 00 00 00 00 00 64 00
+  00 10 00 00 00 00 00 00 00 64 00 00 03 0b 6e
+`);
+
+const G502_X_PLUS_PROFILE_3_TO_5 = bytes(`
+  01 02 00 20 03 b0 04 40 06 60 09 80 0c ff ff ff
+  ff 00 ff ff ff ff ff ff ff ff ff ff 3c 00 2c 01
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  90 07 00 00 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0a 00 00 90 03 00 00 90 04 00 00 ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  0f 00 00 00 00 00 00 00 64 00 00 0f 00 00 00 00
+  00 00 00 64 00 00 10 00 00 00 00 00 00 00 64 00
+  00 10 00 00 00 00 00 00 00 64 00 00 03 94 fb
+`);
+
+const G502_X_PLUS_SECTORS = [
+  G502_X_PLUS_PROFILE_1,
+  G502_X_PLUS_PROFILE_2,
+  G502_X_PLUS_PROFILE_3_TO_5,
+  G502_X_PLUS_PROFILE_3_TO_5,
+  G502_X_PLUS_PROFILE_3_TO_5,
+];
+
+const G502_X_PLUS_INFO_REPLY = bytes(
+  "01 0b 0a 01 05 01 05 02 0b 10 00 ff 0a 04 00 00 00 00 00",
+);
+const G502_X_PLUS_DIRECTORY = (() => {
+  const sector = new Uint8Array(255).fill(0xff);
+  sector.set(bytes("00 01 01 ff 00 02 00 ff 00 03 00 ff 00 04 00 ff 00 05 00 ff"));
+  sector.set([0x40, 0x37], sector.length - 2);
+  return sector;
+})();
+
 test("parses getOnboardProfilesInfo", () => {
   assert.deepEqual(parseProfilesInfo(INFO_REPLY), {
     memoryModelId: 1,
@@ -736,6 +811,79 @@ test("format-4 encoders prepare reversible scalar DPI, shared-rate and name prob
   const named = encodeProfileName(G102_LIGHTSYNC_PROFILE, 4, "OM_VERIFY");
   assert.equal(decodeOnboardProfile(named, 4, { sector: 1, enabled: true }, false).name, "OM_VERIFY");
   assert.equal(profileCrc(named), storedCrc(named));
+});
+
+test("the captured G502 X PLUS format-5 directory and profile sectors match their stored CRCs", () => {
+  assert.equal(G502_X_PLUS_DIRECTORY.length, 255);
+  assert.equal(storedCrc(G502_X_PLUS_DIRECTORY), 0x4037);
+  assert.equal(profileCrc(G502_X_PLUS_DIRECTORY), 0x4037);
+  const expected = [0xbb1d, 0x0b6e, 0x94fb, 0x94fb, 0x94fb];
+  G502_X_PLUS_SECTORS.forEach((sector, index) => {
+    assert.equal(sector.length, 255, `sector ${index + 1}`);
+    assert.equal(storedCrc(sector), expected[index], `sector ${index + 1}`);
+    assert.equal(profileCrc(sector), expected[index], `sector ${index + 1}`);
+  });
+});
+
+test("parses the captured G502 X PLUS format-5 geometry and directory", () => {
+  assert.deepEqual(parseProfilesInfo(G502_X_PLUS_INFO_REPLY), {
+    memoryModelId: 1,
+    profileFormatId: 5,
+    macroFormatId: 1,
+    profileCount: 5,
+    buttonCount: 11,
+    sectorCount: 16,
+    sectorSize: 255,
+  });
+  assert.deepEqual(parseDirectory(G502_X_PLUS_DIRECTORY), [
+    { sector: 1, enabled: true },
+    { sector: 2, enabled: false },
+    { sector: 3, enabled: false },
+    { sector: 4, enabled: false },
+    { sector: 5, enabled: false },
+  ]);
+});
+
+test("decodes the captured G502 X PLUS format-5 profiles", () => {
+  const factoryStages = [800, 1200, 1600, 2400, 3200].map((dpi) => ({ x: dpi, y: dpi, lod: 0 }));
+  const active = decodeOnboardProfile(G502_X_PLUS_PROFILE_1, 5, { sector: 1, enabled: true }, true);
+  assert.equal(active.crcValid, true);
+  assert.equal(active.enabled, true);
+  assert.equal(active.isCurrent, true);
+  assert.equal(active.name, "PROFILE_NAME_DEFAULT");
+  assert.deepEqual(active.dpiStages, factoryStages);
+  assert.equal(active.defaultDpiIndex, 1);
+  assert.equal(active.reportRateWireless, 1000);
+  assert.equal(active.reportRateWired, 1000);
+  assert.equal(active.angleSnapping, false);
+  assert.equal(active.powerSaveTimeoutSeconds, 60);
+  assert.equal(active.powerOffTimeoutSeconds, null);
+  assert.equal(active.bunnyHoppingMs, null);
+  assert.deepEqual(active.buttonAssignments[4].binding, { kind: "macro", sector: 6, offset: 0, label: "Macro (sector 6)" });
+
+  const disabled = decodeOnboardProfile(G502_X_PLUS_PROFILE_2, 5, { sector: 2, enabled: false }, false);
+  assert.equal(disabled.crcValid, true);
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.isCurrent, false);
+  assert.equal(disabled.name, null);
+  assert.deepEqual(disabled.dpiStages, factoryStages);
+  assert.equal(disabled.defaultDpiIndex, 2);
+  assert.equal(disabled.reportRateWireless, 500);
+  assert.equal(disabled.reportRateWired, 500);
+  assert.equal(disabled.angleSnapping, false);
+  assert.equal(disabled.powerSaveTimeoutSeconds, 60);
+  assert.equal(disabled.powerOffTimeoutSeconds, 300);
+  assert.equal(disabled.bunnyHoppingMs, null);
+
+  for (let sector = 3; sector <= 5; sector += 1) {
+    const spare = decodeOnboardProfile(G502_X_PLUS_SECTORS[sector - 1], 5, { sector, enabled: false }, false);
+    assert.equal(spare.crcValid, true);
+    assert.equal(spare.name, null);
+    assert.deepEqual(spare.dpiStages, factoryStages);
+    assert.equal(spare.defaultDpiIndex, 2);
+    assert.equal(spare.reportRateWired, 1000);
+    assert.equal(spare.powerOffTimeoutSeconds, 300);
+  }
 });
 
 test("factory reset image is exact, CRC-valid and limited to captured geometry", () => {
