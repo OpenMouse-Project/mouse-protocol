@@ -428,7 +428,7 @@ export type DecodedOnboardButtonBinding =
   | { kind: "action"; action: LogitechButtonAction }
   | { kind: "keyboard"; key: number; modifiers: number; label: string }
   | { kind: "consumer"; usage: number; label: string }
-  | { kind: "macro"; button: number; sector: number; offset: number; label: string }
+  | { kind: "macro"; sector: number; offset: number; label: string }
   | { kind: "custom"; raw: readonly number[]; label: string };
 
 export interface OnboardButtonAssignment {
@@ -581,12 +581,8 @@ export function decodeOnboardButtonBinding(raw: readonly number[]): DecodedOnboa
     const usage = ((raw[2] ?? 0) << 8) | (raw[3] ?? 0);
     return { kind: "consumer", usage, label: logitechConsumerUsageName(usage) };
   }
-  if (raw[0] === 0x00 && (raw[2] ?? 0) > 0) {
-    const button = raw[1] ?? 0;
-    const sector = raw[2] ?? 0;
-    const offset = raw[3] ?? 0;
-    return { kind: "macro", button, sector, offset, label: `Macro (sector ${sector})` };
-  }
+  const sector = macroSectorOf(raw);
+  if (sector) return { kind: "macro", sector, offset: raw[3] ?? 0, label: `Macro (sector ${sector})` };
   const hex = raw.map((byte) => byte.toString(16).padStart(2, "0")).join(" ");
   return { kind: "custom", raw: [...raw], label: `Custom (${hex})` };
 }

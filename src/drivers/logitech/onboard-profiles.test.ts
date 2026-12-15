@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   applyCrc,
+  decodeOnboardButtonBinding,
   decodeOnboardProfile,
   parseDirectory,
   parseProfilesInfo,
@@ -323,6 +324,9 @@ test("encodes an onboard keyboard macro and links it to a button", () => {
   ]);
   const linked = encodeMacroButtonAssignment(G502_SECTORS[0], 2, "primary", 5, 9);
   assert.deepEqual([...linked.slice(0x20 + 20, 0x20 + 24)], [0, 9, 0, 0]);
+  assert.deepEqual(decodeOnboardButtonBinding([...linked.slice(0x20 + 20, 0x20 + 24)]), { kind: "macro", sector: 9, offset: 0, label: "Macro (sector 9)" });
+  assert.deepEqual(decodeOnboardButtonBinding([0, 6, 0, 0x22]), { kind: "macro", sector: 6, offset: 0x22, label: "Macro (sector 6)" });
+  assert.equal(decodeOnboardButtonBinding([0, 3, 6, 0]).kind, "custom");
   assert.equal(macroSectorOf([0, 9, 0, 0]), 9);
   assert.equal(macroSectorOf([0, 5, 9, 0]), undefined);
   assert.equal(macroSectorOf([0, 0, 0, 0]), undefined);

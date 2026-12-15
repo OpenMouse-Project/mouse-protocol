@@ -265,9 +265,8 @@ test("0x8100 onboard button decoder names keyboard shortcuts, media keys, macros
     usage: 0x00e9,
     label: "Volume Up",
   });
-  assert.deepEqual(decodeOnboardButtonBinding([0x00, 0x03, 0x06, 0x00]), {
+  assert.deepEqual(decodeOnboardButtonBinding([0x00, 0x06, 0x00, 0x00]), {
     kind: "macro",
-    button: 3,
     sector: 6,
     offset: 0,
     label: "Macro (sector 6)",
