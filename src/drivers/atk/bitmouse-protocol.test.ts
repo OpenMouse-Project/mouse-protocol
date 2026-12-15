@@ -16,6 +16,7 @@ import {
   bitmouseLiftOffCode,
   bitmouseLiftOffMillimetres,
   bitmouseDecodeSensorMode,
+  bitmouseDpiIsOnGrid,
   bitmouseDpiOptions,
   bitmouseEnabledStages,
   bitmouseEncodePollingRate,
@@ -257,6 +258,24 @@ test("the PAW3950 Ultra DPI ladder changes step at 10k and 30k", () => {
   assert.ok(!options.includes(30050));
   // Strictly ascending, no duplicates.
   assert.ok(options.every((dpi, index) => index === 0 || dpi > options[index - 1]!));
+});
+
+test("the DPI grid check accepts every generated option and rejects off-grid values", () => {
+  for (const range of Object.values(BITMOUSE_DPI_RANGES)) {
+    for (const dpi of bitmouseDpiOptions(range)) {
+      assert.ok(bitmouseDpiIsOnGrid(range, dpi), `${dpi} should be on its range grid`);
+    }
+  }
+  const ultra = BITMOUSE_DPI_RANGES.PAW3950Ultra;
+  for (const dpi of [810, 9990, 10000, 10050, 30000, 30100, 42000]) {
+    assert.ok(bitmouseDpiIsOnGrid(ultra, dpi), `${dpi} should be on the PAW3950 Ultra grid`);
+  }
+  for (const dpi of [811, 10005, 30050]) {
+    assert.ok(!bitmouseDpiIsOnGrid(ultra, dpi), `${dpi} should be off the PAW3950 Ultra grid`);
+  }
+  const ultra3395 = BITMOUSE_DPI_RANGES.PAW3395Ultra;
+  assert.ok(bitmouseDpiIsOnGrid(ultra3395, 850));
+  assert.ok(!bitmouseDpiIsOnGrid(ultra3395, 810));
 });
 
 test("sleep is written as little-endian seconds", () => {

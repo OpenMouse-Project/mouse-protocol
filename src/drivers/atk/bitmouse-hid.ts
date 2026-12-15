@@ -9,6 +9,7 @@ import {
   bitmouseLiftOffMillimetres,
   bitmouseDecodeVersion,
   bitmouseDpiBlockAddresses,
+  bitmouseDpiIsOnGrid,
   bitmouseDpiOptions,
   bitmouseEnabledStages,
   bitmouseEncodePollingRate,
@@ -348,8 +349,11 @@ export class AtkBitmouseHidClient {
 
   private async writeStage(index: number, dpi: number): Promise<number> {
     const range = BITMOUSE_DPI_RANGES[this.activeProduct?.sensor ?? "PAW3950Ultra"];
+    // Reject off-grid values before encoding: the segments step from the
+    // previous segment's ceiling, so 811, 10005 and 30050 are not stops on
+    // the PAW3950 Ultra grid even though they sit inside its range.
     if (!Number.isInteger(dpi) || dpi < range.min || dpi > range.max
-      || (this.activeProduct?.sensor === "PAW3395Ultra" && (dpi - range.min) % range.segments[0].step !== 0)) {
+      || !bitmouseDpiIsOnGrid(range, dpi)) {
       throw new Error(`${dpi.toLocaleString("en-US")} is not a supported DPI value.`);
     }
     if (!this.dpiBlock) this.dpiBlock = await this.readDpiBlock();

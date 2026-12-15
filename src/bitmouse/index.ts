@@ -697,6 +697,22 @@ export function bitmouseDpiOptions(range: BitmouseDpiRange): number[] {
 }
 
 /**
+ * Whether `dpi` sits on the range's step grid, mirroring the values
+ * `bitmouseDpiOptions` generates: each segment steps from the previous
+ * segment's `until` (from `min` for the first), so boundary values such
+ * as 10000 and 30000 on the PAW3950 Ultra range are on-grid.
+ */
+export function bitmouseDpiIsOnGrid(range: BitmouseDpiRange, dpi: number): boolean {
+  let start = range.min;
+  for (const segment of range.segments) {
+    if (dpi < segment.until) return (dpi - start) % segment.step === 0;
+    start = segment.until;
+  }
+  const last = range.segments[range.segments.length - 1];
+  return last ? (dpi - start) % last.step === 0 : true;
+}
+
+/**
  * The stages that actually hold a DPI value.
  *
  * Byte 1 of the block reads 8 on an ATK ZERO carrying only two configured

@@ -160,10 +160,21 @@ test("A9 Plus 2.0+ exposes a 1K transport and one reported 800 DPI stage on both
     await assert.rejects(client.setLongRangeMode(true), /long-range/);
     await assert.rejects(client.setSensorMode("Ultra"), /sensor mode/);
     await assert.rejects(client.setDebounceTime(0), /debounce/);
+    // Off-grid values on every PAW3950 Ultra segment are refused before
+    // anything is sent, through both entry points that funnel into
+    // writeStage.
+    await assert.rejects(client.setDpi(811), /DPI/);
+    await assert.rejects(client.setDpiStageValue(0, 811), /DPI/);
+    await assert.rejects(client.setDpi(10005), /DPI/);
+    await assert.rejects(client.setDpi(30050), /DPI/);
     assert.equal(sent.length, 0);
-    // 850 is on the PAW3950 Ultra 10-step segment below 10,000 DPI (it is
-    // not a 50-step value), and the fake confirms it by read-back.
-    assert.equal(await client.setDpi(850), 850);
+    // 810 is on the 10-step segment below 10,000 DPI but is not a 50-step
+    // value from the old 100 minimum, so accepting it (and 10050 / 30100,
+    // one stop into each later segment) proves the 3950 grid rather than
+    // the old range; the fake confirms each by read-back.
+    assert.equal(await client.setDpi(810), 810);
+    assert.equal(await client.setDpi(10050), 10050);
+    assert.equal(await client.setDpi(30100), 30100);
   }
 });
 
