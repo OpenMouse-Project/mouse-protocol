@@ -1883,7 +1883,7 @@ export class LogitechHidppClient {
       const ownSector = macroSectorOf(currentMacro);
       const owner = `${sector}:${macro.layer}:${macro.button}`;
       const shared = [...references].some(([key, target]) => target === ownSector && key !== owner);
-      let macroSector = ownSector && currentMacro?.[3] === 0x00 && !shared && !profileSectors.has(ownSector) ? ownSector : undefined;
+      let macroSector = ownSector && ownSector > info.profileCount && ownSector < info.sectorCount && currentMacro?.[3] === 0x00 && !shared && !profileSectors.has(ownSector) ? ownSector : undefined;
       const rejected: string[] = [];
       if (!macroSector) {
         for (let candidate = info.profileCount + 1; candidate < info.sectorCount; candidate += 1) {
