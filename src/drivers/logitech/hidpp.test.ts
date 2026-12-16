@@ -1185,6 +1185,43 @@ test("a G502 X PLUS reports no onboard macro support and refuses a macro save wi
   assert.equal(state.writes, 0);
 });
 
+function withLiveRates<T extends { client: LogitechHidppClient }>(mouse: T): T {
+  Object.assign(mouse.client, { linkIdentityRead: true, supportedPollingRatesCache: [125, 250, 500, 1000] });
+  return mouse;
+}
+
+test("a shared-interval profile refuses unequal wireless and wired rates and writes nothing", async () => {
+  const hero = g502HeroMouse();
+  await resolveIndex(hero.client);
+  for (const { client, state } of [withLiveRates(await g502XPlusMouse()), withLiveRates(hero)]) {
+    await assert.rejects(
+      client.writeActiveProfile({ reportRateWirelessHz: 500, reportRateWiredHz: 1000 }),
+      /stores one report rate for both links/,
+    );
+    assert.equal(state.writes, 0);
+  }
+});
+
+test("a shared-interval profile still writes an equal rate pair or a single rate", async () => {
+  const hero = g502HeroMouse();
+  await resolveIndex(hero.client);
+  for (const { client, memory } of [withLiveRates(await g502XPlusMouse()), withLiveRates(hero)]) {
+    await client.writeActiveProfile({ reportRateWirelessHz: 500, reportRateWiredHz: 500 });
+    assert.equal(memory.get(1)![0], 2);
+    await client.writeActiveProfile({ reportRateWiredHz: 250 });
+    assert.equal(memory.get(1)![0], 4);
+    await client.writeActiveProfile({ reportRateWirelessHz: 125 });
+    assert.equal(memory.get(1)![0], 8);
+  }
+});
+
+test("a format 8 profile stores unequal wireless and wired rates in their own bytes", async () => {
+  const { client, memory } = withLiveRates(onboardMemoryMouse({ preload: { 0: factoryDirectoryForFormat(8, 255)!, 1: factoryProfileForFormat(8, 255)! } }));
+  await resolveIndex(client);
+  await client.writeActiveProfile({ reportRateWirelessHz: 500, reportRateWiredHz: 250 });
+  assert.deepEqual([...memory.get(1)!.slice(0, 2)], [2, 1]);
+});
+
 test("a client opened just to write lighting reads Color LED Effects zones first", async () => {
   // A G502 HERO has 0x8070 (Primary + Logo) and no 0x8071. Apps that open a
   // client per write call setLighting before any readStatus; the zone must

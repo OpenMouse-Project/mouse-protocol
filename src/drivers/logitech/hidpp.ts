@@ -1855,6 +1855,15 @@ export class LogitechHidppClient {
     sector?: number;
   }): Promise<void> {
     const { featureIndex, sector, sectorSize, formatId, profile } = await this.openActiveProfile(values.sector);
+    const rateLayout = layoutForFormat(formatId);
+    if (
+      values.reportRateWirelessHz
+      && values.reportRateWiredHz
+      && values.reportRateWirelessHz !== values.reportRateWiredHz
+      && rateLayout.reportRateWireless === rateLayout.reportRateWired
+    ) {
+      throw new Error(`Profile format ${formatId} stores one report rate for both links, so the wireless and wired rates must match.`);
+    }
     if (values.dpiStages || values.reportRateWirelessHz || values.reportRateWiredHz) {
       await this.ensureProfileLinkContext(formatId);
     }
