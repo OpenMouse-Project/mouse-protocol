@@ -102,6 +102,7 @@ export const ATK_PRODUCTS: Record<string, AtkProduct> = {
  */
 export const ATK_COMPX_PRODUCTS: Record<string, AtkProduct> = {
   "2,8": { brand: "VXE", model: "R1 Pro", sensor: "PAW3395", family: "r1", verified: true },
+  "2,28": ATK_PRODUCTS["2,27"],
 };
 
 const COMPX_VENDOR_ID = 0x3554;
