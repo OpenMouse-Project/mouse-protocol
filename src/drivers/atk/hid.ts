@@ -406,7 +406,7 @@ export class AtkHidClient {
         // A catalog-only model (no hand-verified identity) is read/written with
         // the generic protocol, so be explicit that it is unverified.
         statusNote: readOnly
-          ? `This R1 variant (CID/MID ${this.cidMid ?? "unknown"}) has not been verified on hardware yet, so its settings are shown read-only.`
+          ? `This R1 (CID/MID ${this.cidMid ?? "unknown"}) has not been verified over this connection yet, so its settings are shown read-only.`
           : this.product === null && this.catalogEntry() !== null
           ? "Model identified from the ATK catalog; settings use the generic protocol and are not yet verified on this exact model."
           : undefined,

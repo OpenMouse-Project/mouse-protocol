@@ -176,7 +176,7 @@ for (const [mid, pair] of [[0x1c, "2,28"], [0x63, "2,99"]] as const) {
     assert.equal(status.ui?.pollingReadOnly, true);
     assert.equal(
       status.ui?.statusNote,
-      `This R1 variant (CID/MID ${pair}) has not been verified on hardware yet, so its settings are shown read-only.`,
+      `This R1 (CID/MID ${pair}) has not been verified over this connection yet, so its settings are shown read-only.`,
     );
 
     fake.replies = [reply(0x08, 0x0000, SYSTEM_1000_HZ_ONE_STAGE)];
