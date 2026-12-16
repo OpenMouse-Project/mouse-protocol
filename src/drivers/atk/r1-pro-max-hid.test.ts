@@ -150,6 +150,58 @@ test("R1 Pro Max wired transport accepts PAW3395 30K DPI with independent X/Y va
   assert.deepEqual([...write!.subarray(5, 9)], packed);
 });
 
+function wiredR1ProMax(mid: number): FakeR1ProMaxDevice {
+  const fake = device(0xf58c, "VXE R1 PRO MAX") as unknown as FakeR1ProMaxDevice;
+  fake.replies = [
+    reply(0x10, 0, [0x02, mid]),
+    reply(0x04, 0, [0x14, 0x00]),
+    reply(0x08, 0x0000, SYSTEM_1000_HZ_ONE_STAGE),
+    reply(0x08, 0x000c, [0x04, 0x04, 0x00, 0x4d]),
+    reply(0x12, 0, [0x01, 0x20]),
+    reply(0x08, 0x000a, [0x01, 0x54]),
+    reply(0x08, 0x00a9, [0x04, 0x51, 0x00, 0x55, 0x06, 0x4f, 0x00, 0x55, 0x00, 0x55]),
+    reply(0x08, 0x00bd, [0xff, 0xff, 0xff, 0xff]),
+  ];
+  return fake;
+}
+
+for (const [mid, pair] of [[0x1c, "2,28"], [0x63, "2,99"]] as const) {
+  test(`a wired R1 Pro Max answering unverified CID/MID ${pair} is read-only and refuses DPI writes`, async () => {
+    const fake = wiredR1ProMax(mid);
+    const client = new AtkHidClient(fake as unknown as HIDDevice);
+    const status = await client.readStatus();
+
+    assert.equal(status.ui?.settingsReady, false);
+    assert.equal(status.ui?.valuesVerified, true);
+    assert.equal(status.ui?.pollingReadOnly, true);
+    assert.equal(
+      status.ui?.statusNote,
+      `This R1 (CID/MID ${pair}) has not been verified over this connection yet, so its settings are shown read-only.`,
+    );
+
+    fake.replies = [reply(0x08, 0x0000, SYSTEM_1000_HZ_ONE_STAGE)];
+    await assert.rejects(client.setDpi(800), {
+      message: `Persistent R1 EEPROM writes are available only over a verified wired transport (CID/MID ${pair}).`,
+    });
+    assert.equal(writes(fake as unknown as HIDDevice).length, 0);
+  });
+}
+
+test("a wired R1 Pro Max answering the verified CID/MID 2,27 keeps its settings editable", async () => {
+  const fake = wiredR1ProMax(0x1b);
+  const client = new AtkHidClient(fake as unknown as HIDDevice);
+  const status = await client.readStatus();
+
+  assert.equal(status.ui?.settingsReady, undefined);
+  assert.equal(status.ui?.pollingReadOnly, undefined);
+  assert.equal(status.ui?.statusNote, undefined);
+
+  const packed = atkPackDpiStageForSensor("PAW3395", 800, 800)!;
+  fake.replies = [reply(0x08, 0x0000, SYSTEM_1000_HZ_ONE_STAGE), reply(0x08, 0x000c, packed)];
+  assert.equal(await client.setDpi(800), 800);
+  assert.equal(writes(fake as unknown as HIDDevice).length, 1);
+});
+
 test("R1 Pro Max receiver writes a non-active DPI stage through the captured two-stage group", async () => {
   const fake = device(0xf58a, "VXE R1 Pro Max Receiver");
   const hardware = fake as unknown as FakeR1ProMaxDevice;
@@ -837,6 +889,7 @@ test("R1 Pro over the Compx 1K dongle decodes PAW3395 stages instead of borrowin
   assert.equal(status.dpi, 1200);
   assert.equal(status.pollingRateHz, 1000);
   assert.equal(status.connectionDetail, "2.4 GHz receiver");
+  assert.equal(status.ui?.settingsReady, undefined, "the verified receiver writes through its own helpers");
   assert.deepEqual(status.atkCatalogFeatures, { identifyByCidMid: true }, "only Compx catalog flags apply, no ATK-vendor flags leak");
   assert.equal(client.maxDpi(), 30000);
 });
