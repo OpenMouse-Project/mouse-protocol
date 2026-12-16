@@ -394,16 +394,20 @@ export class AtkHidClient {
     const angleSnapping = angle ? weUnpackScalarPair(angle[2], angle[3]) : null;
     const sensor = this.sensorKey();
     const sensorProfile = sensor ? ATK_SENSORS[sensor] : null;
+    const readOnly = this.refusesR1EepromWrites() && !this.usesVerifiedR1ProMaxReceiverTransport();
     return this.lastStatus = {
       brand: this.deviceBrand(),
       name: this.displayName(),
       ui: {
         family: "atk",
+        ...(readOnly ? { settingsReady: false, valuesVerified: true, pollingReadOnly: true } : {}),
         hideUnsupportedPollingRates: true,
         forceShowBattery: battery !== null && this.features().noShowPower !== true,
         // A catalog-only model (no hand-verified identity) is read/written with
         // the generic protocol, so be explicit that it is unverified.
-        statusNote: this.product === null && this.catalogEntry() !== null
+        statusNote: readOnly
+          ? `This R1 variant (CID/MID ${this.cidMid ?? "unknown"}) has not been verified on hardware yet, so its settings are shown read-only.`
+          : this.product === null && this.catalogEntry() !== null
           ? "Model identified from the ATK catalog; settings use the generic protocol and are not yet verified on this exact model."
           : undefined,
         // Vendor catalog: models flagged noSensorAngle have no angle control.
@@ -2277,6 +2281,10 @@ export class AtkHidClient {
       || (this.device.productId === VXE_R1_PRO_MAX_MOUSE_PID && this.isR1ProMax());
   }
 
+  private refusesR1EepromWrites(): boolean {
+    return this.isR1() && !this.usesR1LiveSettings() && !this.usesVerifiedR1WiredTransport();
+  }
+
   /**
    * Command 0x12 (GetMouseVersion) reports the version as BCD, matching the
    * Endgame Gear siblings: an A9 Nearlink dongle answering 0x01 0x23 is 1.23.
@@ -2333,8 +2341,8 @@ export class AtkHidClient {
 
   /** Writes a run of EEPROM bytes, taking the queue for the whole exchange. */
   private async write(address: number, data: readonly number[]): Promise<void> {
-    if (this.isR1() && !this.usesR1LiveSettings() && !this.usesVerifiedR1WiredTransport()) {
-      throw new Error("Persistent R1 EEPROM writes are available only over a verified wired transport.");
+    if (this.refusesR1EepromWrites()) {
+      throw new Error(`Persistent R1 EEPROM writes are available only over a verified wired transport (CID/MID ${this.cidMid ?? "unknown"}).`);
     }
     await this.run(() => this.writeUnqueued(address, data));
   }
