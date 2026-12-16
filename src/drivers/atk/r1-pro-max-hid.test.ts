@@ -165,7 +165,7 @@ function wiredR1ProMax(mid: number): FakeR1ProMaxDevice {
   return fake;
 }
 
-for (const [mid, pair] of [[0x1c, "2,28"], [0x63, "2,99"]] as const) {
+for (const [mid, pair] of [[0x63, "2,99"]] as const) {
   test(`a wired R1 Pro Max answering unverified CID/MID ${pair} is read-only and refuses DPI writes`, async () => {
     const fake = wiredR1ProMax(mid);
     const client = new AtkHidClient(fake as unknown as HIDDevice);
@@ -187,20 +187,22 @@ for (const [mid, pair] of [[0x1c, "2,28"], [0x63, "2,99"]] as const) {
   });
 }
 
-test("a wired R1 Pro Max answering the verified CID/MID 2,27 keeps its settings editable", async () => {
-  const fake = wiredR1ProMax(0x1b);
-  const client = new AtkHidClient(fake as unknown as HIDDevice);
-  const status = await client.readStatus();
+for (const [mid, pair] of [[0x1b, "2,27"], [0x1c, "2,28"]] as const) {
+  test(`a wired R1 Pro Max answering the verified CID/MID ${pair} keeps its settings editable`, async () => {
+    const fake = wiredR1ProMax(mid);
+    const client = new AtkHidClient(fake as unknown as HIDDevice);
+    const status = await client.readStatus();
 
-  assert.equal(status.ui?.settingsReady, undefined);
-  assert.equal(status.ui?.pollingReadOnly, undefined);
-  assert.equal(status.ui?.statusNote, undefined);
+    assert.equal(status.ui?.settingsReady, undefined);
+    assert.equal(status.ui?.pollingReadOnly, undefined);
+    assert.equal(status.ui?.statusNote, undefined);
 
-  const packed = atkPackDpiStageForSensor("PAW3395", 800, 800)!;
-  fake.replies = [reply(0x08, 0x0000, SYSTEM_1000_HZ_ONE_STAGE), reply(0x08, 0x000c, packed)];
-  assert.equal(await client.setDpi(800), 800);
-  assert.equal(writes(fake as unknown as HIDDevice).length, 1);
-});
+    const packed = atkPackDpiStageForSensor("PAW3395", 800, 800)!;
+    fake.replies = [reply(0x08, 0x0000, SYSTEM_1000_HZ_ONE_STAGE), reply(0x08, 0x000c, packed)];
+    assert.equal(await client.setDpi(800), 800);
+    assert.equal(writes(fake as unknown as HIDDevice).length, 1);
+  });
+}
 
 test("R1 Pro Max receiver writes a non-active DPI stage through the captured two-stage group", async () => {
   const fake = device(0xf58a, "VXE R1 Pro Max Receiver");
