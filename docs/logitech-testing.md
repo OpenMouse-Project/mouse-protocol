@@ -28,6 +28,11 @@ additionally advertises RGB zones and effects through `0x8071`. OpenMouse
 enumerates those capabilities at runtime rather than enabling them by product
 name, and releases software RGB control when the device is closed.
 
+**G502 X PLUS onboard profiles (format 5).** Format 5 is in
+`WRITABLE_FORMATS` on Solaar and libratbag evidence, not on an OpenMouse write.
+Before a release, run the guided content probe on a G502 X PLUS and pull 5 out
+of `WRITABLE_FORMATS` if it does not pass.
+
 For Logi Bolt, authorize **both** HID++ collections when the picker offers them
 (`usagePage 0xff00`, `usage 0x0001` and `usage 0x0002`). Device feature traffic
 uses the long-report collection (`usage 0x0002`). Close Logi Options+ first —

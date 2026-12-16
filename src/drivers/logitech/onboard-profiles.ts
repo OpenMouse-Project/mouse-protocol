@@ -77,9 +77,11 @@ const VERIFIED_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8]);
  * bad CRC. Pull it back out if a write-then-reconnect check does not come back
  * clean.
  *
- * Format 5 (G502 X PLUS) is writable on the same terms: its DPI, rate, name and
- * button fields sit where formats 2-4 keep them, Solaar and libratbag write
- * the same layout, and no encoder touches its lighting bytes at 0xd0-0xfc.
+ * Format 5 (G502 X PLUS) is writable on Solaar and libratbag evidence, not on
+ * an OpenMouse write: its DPI, rate, name and button fields sit where formats
+ * 2-4 keep them, both tools write the same layout, and no encoder touches its
+ * lighting bytes at 0xd0-0xfc. Pull it back out if the guided content probe
+ * does not pass on a G502 X PLUS.
  */
 const WRITABLE_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8]);
 const PROFILE_WRITE_PROBE_FORMATS = new Set([2, 3, 4, 5]);
@@ -151,7 +153,7 @@ export interface ProfileFormat {
   supported: boolean;
   /** The layout has been confirmed against real hardware. */
   verified: boolean;
-  /** Profile-content writes have been applied and restored on hardware. */
+  /** Profile-content writes are trusted; WRITABLE_FORMATS records the evidence per format. */
   writable: boolean;
 }
 
