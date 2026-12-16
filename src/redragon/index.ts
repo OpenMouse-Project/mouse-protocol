@@ -1,5 +1,6 @@
 import { REDRAGON_M612_MODEL } from "./m612.js";
 import { REDRAGON_M724_MODEL } from "./m724.js";
+import { REDRAGON_M808_MODEL } from "./m808.js";
 import { REDRAGON_M901_MODEL } from "./m901.js";
 import { REDRAGON_M908_MODEL } from "./m908.js";
 import type { RedragonModel } from "./holtek.js";
@@ -54,6 +55,16 @@ export const REDRAGON_PRODUCTS: ReadonlyMap<number, RedragonProduct> = new Map([
     stages: 5,
     maxDpi: 12400,
   }],
+  // M808 Storm: polling, DPI and lighting exercised on one unit over
+  // WebHID (docs/redragon-m808-testing.md).
+  [REDRAGON_M808_MODEL.productId, {
+    model: "M808",
+    name: "M808 Storm",
+    transport: "wired",
+    verified: true,
+    stages: 5,
+    maxDpi: 6200,
+  }],
 ]);
 
 export const REDRAGON_PRODUCT_IDS: readonly number[] = [...REDRAGON_PRODUCTS.keys()];
@@ -64,11 +75,13 @@ export const REDRAGON_MODELS: ReadonlyMap<number, RedragonModel> = new Map([
   [REDRAGON_M612_MODEL.productId, REDRAGON_M612_MODEL],
   [REDRAGON_M901_MODEL.productId, REDRAGON_M901_MODEL],
   [REDRAGON_M908_MODEL.productId, REDRAGON_M908_MODEL],
+  [REDRAGON_M808_MODEL.productId, REDRAGON_M808_MODEL],
 ]);
 
 export * from "./holtek.js";
 export * from "./m612.js";
 export * from "./m724.js";
+export * from "./m808.js";
 export * from "./m901.js";
 export * from "./m908.js";
 export * from "./deprecated.js";
