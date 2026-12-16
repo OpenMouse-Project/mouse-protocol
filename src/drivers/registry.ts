@@ -149,7 +149,7 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   {brand: "ASUS",supports: (device) => AsusHidClient.isSupported(device), create: (device) => new AsusHidClient(device), score: () => 10,},
   { brand: "Dareu", supports: (device) => DareuHidClient.isSupported(device), create: (device) => new DareuHidClient(device), score: () => 9 },
   // Also serves the Redragon M901 Perdition (04d9:fc5e) and M908 Impact
-  // (04d9:fc4d), Holtek siblings in the same catalog: same collection and
+  // (04d9:fc4d) and M808 Storm (04d9:fc5f), Holtek siblings in the same catalog: same collection and
   // transport, with the 0x60 read-answer header.
   { brand: "Redragon", supports: (device) => RedragonHidClient.isSupported(device), create: (device) => new RedragonHidClient(device), score: () => 9 },
   // Same Holtek VID/config collection as Redragon; disjoint by PID 0xfc55.
