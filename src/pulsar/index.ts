@@ -12,8 +12,8 @@ export const PULSAR_COMMAND = {
 export const PULSAR_FLASH = {
   reportRate: 0, currentDpi: 4, liftOffDistance: 10, dpiValues: 12,
   debounceTime: 169, motionSync: 171, sleepTime: 173,
-  angleSnapping: 175, rippleControl: 177, performanceState: 181,
-  performanceTime: 183,
+  angleSnapping: 175, rippleControl: 177, lightsOffWhileMoving: 179,
+  performanceState: 181, performanceTime: 183,
 } as const;
 
 export const PULSAR_PRO_WIRED_PRODUCT_IDS: ReadonlySet<number> = new Set([
