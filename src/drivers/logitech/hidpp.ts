@@ -142,6 +142,7 @@ import {
   encodeAnalogButtons,
   encodeButtonAssignment,
   encodeMacroButtonAssignment,
+  macroJumpTargets,
   macroSectorOf,
   encodeMacroSector,
   encodeProfileName,
@@ -1900,6 +1901,7 @@ export class LogitechHidppClient {
       let macroSector = ownSector && ownSector > info.profileCount && ownSector < info.sectorCount && currentMacro?.[3] === 0x00 && !shared && !profileSectors.has(ownSector) ? ownSector : undefined;
       const rejected: string[] = [];
       if (!macroSector) {
+        const dead: number[] = [];
         for (let candidate = info.profileCount + 1; candidate < info.sectorCount; candidate += 1) {
           const reason = profileSectors.has(candidate) ? "is a profile"
             : referenced.has(candidate) ? "in use"
@@ -1913,8 +1915,22 @@ export class LogitechHidppClient {
             macroSector = candidate;
             break;
           }
+          if (macroJumpTargets(bytes)) dead.push(candidate);
           rejected.push(`${candidate} holds data`);
         }
+        const inUse = new Set<number>();
+        const queue = [...referenced];
+        let readable = !macroSector && dead.length > 0;
+        while (readable && queue.length) {
+          const next = queue.pop()!;
+          if (inUse.has(next)) continue;
+          inUse.add(next);
+          if (next <= info.profileCount || next >= info.sectorCount || profileSectors.has(next)) continue;
+          const targets = macroJumpTargets(await this.readProfileSector(featureIndex, next, sectorSize));
+          if (targets) queue.push(...targets);
+          else readable = false;
+        }
+        if (readable) macroSector = dead.find((candidate) => !inUse.has(candidate));
       }
       if (!macroSector) throw new Error(`No free onboard macro sector is available${rejected.length ? ` (${rejected.join(", ")})` : ""}.`);
       const backup = await this.readProfileSector(featureIndex, macroSector, sectorSize);

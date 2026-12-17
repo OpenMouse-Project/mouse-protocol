@@ -776,11 +776,33 @@ test("a replaced macro whose sector another profile or the G-Shift layer also li
 
 test("a save refused for another setting leaves the stored macro alone", async () => {
   const { client, memory, state, macro } = mouseWithStoredMacro();
-  for (let sector = 7; sector < 16; sector += 1) memory.set(sector, macro.slice());
+  for (let sector = 7; sector < 16; sector += 1) memory.set(sector, new Uint8Array(255).fill(0x90));
   await resolveIndex(client);
   await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO], bunnyHoppingMs: -1 }));
   await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO, { ...NEW_MACRO, button: 4 }] }), /^Error: No free onboard macro sector is available \(6 in use, 7 holds data, .*, 15 holds data\)\.$/);
   assert.deepEqual([...memory.get(6)!], [...macro]);
+  assert.equal(state.writes, 0);
+});
+
+test("with no blank sector left, a macro takes a sector that no button and no macro in use reaches", async () => {
+  const { client, memory, state, macro } = mouseWithStoredMacro();
+  const linked = macro.slice();
+  linked.set([0x60, 0x00, 0x07, 0x00, 0x00], 200);
+  memory.set(6, applyCrc(linked));
+  for (let sector = 7; sector < 16; sector += 1) memory.set(sector, macro.slice());
+  await resolveIndex(client);
+  await client.writeActiveProfile({ buttonMacros: [{ ...NEW_MACRO, button: 4 }] });
+  assert.deepEqual(state.sectors, [8, 1]);
+  assert.deepEqual([...memory.get(8)!], [...encodeMacroSector(255, NEW_MACRO.steps)]);
+  assert.deepEqual([...memory.get(7)!], [...macro]);
+});
+
+test("no sector is reclaimed while a macro in use cannot be read", async () => {
+  const { client, memory, state, macro } = mouseWithStoredMacro();
+  memory.set(6, new Uint8Array(255).fill(0x90));
+  for (let sector = 7; sector < 16; sector += 1) memory.set(sector, macro.slice());
+  await resolveIndex(client);
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [{ ...NEW_MACRO, button: 4 }] }), /No free onboard macro sector/);
   assert.equal(state.writes, 0);
 });
 
@@ -859,12 +881,13 @@ test("a G502 HERO keeps a G HUB macro and takes the next unwritten sector", asyn
 });
 
 test("a G502 HERO with no blank candidate refuses the macro, says why for each sector and writes nothing", async () => {
-  const continuation = new Uint8Array(256);
-  continuation.set([0x60, 0x00, 0x08, 0x00, 0x00]);
+  const first = gHubMacroSector();
+  first.set([0x60, 0x00, 0x07, 0x00, 0x00], 251);
   const { client, state } = g502HeroMouse({
     2: encodeMacroButtonAssignment(G502_HERO_PROFILE, 2, "primary", 5, 6),
+    6: first,
     7: gHubMacroSector(),
-    ...Object.fromEntries([8, 9, 10, 11, 12, 13, 14, 15].map((sector) => [sector, continuation])),
+    ...Object.fromEntries([8, 9, 10, 11, 12, 13, 14, 15].map((sector) => [sector, new Uint8Array(256).fill(0x90)])),
   });
   await resolveIndex(client);
   await assert.rejects(client.writeActiveProfile({ buttonMacros: [ZOOM_OUT] }), {
@@ -876,7 +899,7 @@ test("a G502 HERO with no blank candidate refuses the macro, says why for each s
 test("a G502 HERO refusal names the listed profile sectors and the sectors this save already took", async () => {
   const { client, state } = g502HeroMouse({
     7: G502_HERO_PROFILE,
-    ...Object.fromEntries([8, 9, 10, 11, 12, 13, 14, 15].map((sector) => [sector, gHubMacroSector()])),
+    ...Object.fromEntries([8, 9, 10, 11, 12, 13, 14, 15].map((sector) => [sector, new Uint8Array(256).fill(0x90)])),
   }, [1, 2, 3, 4, 5, 7]);
   await resolveIndex(client);
   await assert.rejects(client.writeActiveProfile({ buttonMacros: [ZOOM_OUT, { ...ZOOM_OUT, button: 8 }] }), {

@@ -473,6 +473,8 @@ export interface LogitechMacroStep {
   modifiers: number;
   /** Pause before this chord, in milliseconds. */
   delayMs: number;
+  /** How long the key stays down, in milliseconds. */
+  holdMs?: number;
 }
 
 export type LogitechMacroKind = "once" | "hold" | "sequence";
@@ -494,7 +496,7 @@ export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMa
     throw new Error("The macro sector geometry or sequence is invalid.");
   }
   const records: number[][] = [];
-  macroRecords(steps, records);
+  macroRecords(steps, records, kind === "hold");
   if (kind === "hold") records.push([MACRO_REPEAT_WHILE_PRESSED]);
   if (kind === "sequence") {
     records.push([MACRO_WAIT_FOR_RELEASE]);
@@ -516,16 +518,31 @@ function macroRecords(steps: readonly LogitechMacroStep[], records: number[][], 
   for (const [index, step] of steps.entries()) {
     if (!Number.isInteger(step.key) || step.key < 1 || step.key > 0xff
       || !Number.isInteger(step.modifiers) || step.modifiers < 0 || step.modifiers > 0xff
-      || !Number.isInteger(step.delayMs) || step.delayMs < 0 || step.delayMs > 0xffff) {
+      || !Number.isInteger(step.delayMs) || step.delayMs < 0 || step.delayMs > 0xffff
+      || !Number.isInteger(step.holdMs ?? 0) || (step.holdMs ?? 0) < 0 || (step.holdMs ?? 0) > 0xffff) {
       throw new Error("The macro contains an invalid key, modifier, or delay.");
     }
     if ((index > 0 || leadingDelay) && step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
     const modifiers = Array.from({ length: 8 }, (_, bit) => 1 << bit)
       .filter((bit) => (step.modifiers & bit) !== 0);
     for (const modifier of modifiers) records.push([0x43, modifier, 0x00]);
-    records.push([0x43, 0x00, step.key], [0x44, 0x00, step.key]);
+    records.push([0x43, 0x00, step.key]);
+    if (step.holdMs) records.push([0x40, step.holdMs >> 8, step.holdMs & 0xff]);
+    records.push([0x44, 0x00, step.key]);
     for (const modifier of modifiers.reverse()) records.push([0x44, modifier, 0x00]);
   }
+}
+
+export function macroJumpTargets(bytes: ArrayLike<number>): number[] | null {
+  const targets: number[] = [];
+  for (let index = 0; index < bytes.length - 2;) {
+    const code = bytes[index]!;
+    const size = code === 0xff || code < 0x40 ? 1 : code < 0x60 ? 3 : code < 0x80 ? 5 : 0;
+    if (!size || index + size > bytes.length - 2) return null;
+    if (size === 5) targets.push((bytes[index + 1]! << 8) | bytes[index + 2]!);
+    index += size;
+  }
+  return targets;
 }
 
 export function macroSectorOf(raw: ArrayLike<number> | undefined): number | undefined {

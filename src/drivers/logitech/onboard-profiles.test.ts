@@ -1632,6 +1632,14 @@ test("repeat while holding ends with its code and toggle is refused", () => {
   assert.throws(() => encodeMacroSector(36, a, { kind: "toggle" } as never), /Toggle/);
 });
 
+test("a key keeps its hold time, and repeat while holding keeps its first delay as the gap between passes", () => {
+  const a = [{ key: 0x04, modifiers: 0, delayMs: 100, holdMs: 30 }];
+  const held = [0x43, 0, 0x04, 0x40, 0, 30, 0x44, 0, 0x04];
+  assert.deepEqual([...encodeMacroSector(36, a).slice(0, 10)], [...held, 0xff]);
+  assert.deepEqual([...encodeMacroSector(36, a, { kind: "hold" }).slice(0, 14)], [0x40, 0, 100, ...held, 0x02, 0xff]);
+  assert.throws(() => encodeMacroSector(36, [{ ...a[0]!, holdMs: 0x10000 }]), /invalid key, modifier, or delay/);
+});
+
 test("a sequence waits for the release before its release part", () => {
   const macro = encodeMacroSector(36, [{ key: 0x04, modifiers: 0, delayMs: 0 }], {
     kind: "sequence",
