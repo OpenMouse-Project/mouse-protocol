@@ -26,6 +26,13 @@ import { SCYROX_PRODUCTS } from "@openmouse/protocol/scyrox";
 import { ZAOPIN_PRODUCTS } from "@openmouse/protocol/zaopin";
 import { HITSCAN_PRODUCTS, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
 import { ORBITAL_DEVICES } from "@openmouse/protocol/orbital";
+import {
+  DARMOSHARK_PRODUCT_IDS,
+  DARMOSHARK_USAGE,
+  DARMOSHARK_USAGE_PAGE,
+  DARMOSHARK_VENDOR_ID,
+} from "@openmouse/protocol/darmoshark";
+import { DarmosharkHidClient } from "./darmoshark/hid.ts";
 import { MCHOSE_V3_PRODUCT_IDS } from "@openmouse/protocol/mchose";
 import { KEYCHRON_8K_NORDIC_PRODUCT_IDS } from "@openmouse/protocol/keychron";
 import { PULSAR_PRO_PRODUCT_IDS } from "@openmouse/protocol/pulsar";
@@ -156,6 +163,21 @@ test("8BitDo picker filters ask for the receiver's vendor collection only", () =
   );
 });
 
+test("Darmoshark M5 V2 wired and 8KPL receiver route to DarmosharkHidClient without clashing on 0x1915", () => {
+  assert.equal(VENDOR_ID.darmoshark, DARMOSHARK_VENDOR_ID);
+  for (const productId of [0x0801, 0x0808]) {
+    const device = {
+      vendorId: DARMOSHARK_VENDOR_ID,
+      productId,
+      collections: [collection(DARMOSHARK_USAGE_PAGE, DARMOSHARK_USAGE)],
+    } as unknown as HIDDevice;
+    const client = createSupportedClient(device)!;
+    assert.ok(client instanceof DarmosharkHidClient);
+    assert.equal(deviceBrand(client), "Darmoshark");
+    assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(device)).length, 1);
+  }
+});
+
 const DEVICES_DIR = dirname(fileURLToPath(import.meta.url));
 
 const REPORT_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0x09, 0x0e, 0x0f, 0x10, 0x11, 0x20, 0x51, 0xa0, 0xa1, 0xb3, 0xb4, 0xb5];
@@ -263,6 +285,7 @@ function candidateProductIds(): number[] {
     ...HITSCAN_PRODUCTS.keys(),
     ...HITSCAN_XVI_PRODUCTS.keys(),
     ...ORBITAL_DEVICES.keys(),
+    ...DARMOSHARK_PRODUCT_IDS,
     // The MCHOSE V3 driver matches on an id allowlist and shares its usage
     // page with the V2, so the probe needs a real one to reach it at all.
     ...MCHOSE_V3_PRODUCT_IDS,
