@@ -63,6 +63,7 @@
       "@openmouse/protocol/fater": ["./src/fater/index.ts"],
       "@openmouse/protocol/thermaltake": ["./src/thermaltake/index.ts"],
       "@openmouse/protocol/coolermaster": ["./src/coolermaster/index.ts"],
+      "@openmouse/protocol/coolermaster/mm712": ["./src/coolermaster/mm712.ts"],
       "@openmouse/protocol/ajazz": ["./src/ajazz/index.ts"],
       "@openmouse/protocol/hitscan": ["./src/hitscan/index.ts"],
       "@openmouse/protocol/hyperx": ["./src/hyperx/index.ts"],

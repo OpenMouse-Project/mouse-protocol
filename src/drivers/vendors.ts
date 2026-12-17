@@ -229,6 +229,7 @@ import {
   COOLERMASTER_USAGE_PAGE,
   COOLERMASTER_VENDOR_ID,
 } from "@openmouse/protocol/coolermaster";
+import { MM712_PRODUCT_IDS, MM712_USAGE, MM712_USAGE_PAGE } from "@openmouse/protocol/coolermaster/mm712";
 import { AJAZZ_AK820_WIRED_PID } from "../ajazz/ak820.ts";
 import { BLOODY_PRODUCT_IDS, BLOODY_VENDOR_ID } from "../bloody/index.ts";
 import { HUAWEI_DEVICES, HUAWEI_VENDOR_ID } from "../huawei/index.ts";
@@ -1357,6 +1358,9 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...AMKETTE_XS_FLOW_HID_FILTERS,
   ...RAPOO_HID_FILTERS,
   { vendorId: VENDOR_ID.coolermaster, usagePage: COOLERMASTER_USAGE_PAGE, usage: COOLERMASTER_USAGE },
+  ...MM712_PRODUCT_IDS.map((productId) => ({
+    vendorId: VENDOR_ID.coolermaster, productId, usagePage: MM712_USAGE_PAGE, usage: MM712_USAGE,
+  })),
   { vendorId: VENDOR_ID.ajazz, productId: AJAZZ_AK820_WIRED_PID, usagePage: 0xff00 },
   { vendorId: VENDOR_ID.ajazz, productId: AJAZZ_AK820_WIRED_PID, usagePage: 0xff60 },
   // No HID descriptor has been captured, so the usage page is unknown; the
