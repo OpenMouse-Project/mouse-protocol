@@ -70,6 +70,10 @@ const LIGHTING_MODES: ReadonlyMap<MouseLightingMode, number> = new Map([
 /** A write that was not confirmed, and how to take it back. */
 interface Unfinished {
   profile: number;
+  /** The profile the user switched to meanwhile, to go back to afterwards. */
+  returnTo: number | null;
+  /** The connection it belongs to; see `recover`. */
+  generation: number;
   /** Whether a commit was sent, so the mouse may already have stored it. */
   committed: boolean;
   /** Write the old value back and check it; throws when it cannot tell. */
@@ -442,13 +446,16 @@ export class CoolerMasterMm712HidClient {
       const profile = await this.readProfile();
       const { apply, undo } = await prepare();
       await this.expectProfile(profile);
-      const unfinished: Unfinished = { profile, committed: false, undo };
+      const unfinished: Unfinished = { profile, returnTo: null, generation: this.generation, committed: false, undo };
       this.unfinished = unfinished;
       try {
         const result = await apply();
         await this.expectProfile(profile);
         unfinished.committed = true;
         await this.commit();
+        // A commit stores whichever profile is active, so it only counts when
+        // this one still is.
+        await this.expectProfile(profile);
         this.unfinished = null;
         return result;
       } catch (error) {
@@ -463,22 +470,32 @@ export class CoolerMasterMm712HidClient {
   private async recover(): Promise<void> {
     const unfinished = this.unfinished;
     if (!unfinished) return;
-    const active = await this.readProfile();
-    if (active === unfinished.profile) {
-      await unfinished.undo();
-      if (unfinished.committed) await this.commit();
-    } else {
-      // The profile button was pressed midway, so part of the write may have
-      // landed on the new profile. Leaving and returning reloads both as stored.
-      await this.switchProfile(unfinished.profile);
-      await this.switchProfile(active);
+    if (unfinished.generation !== this.generation) {
+      // Another client may have changed the mouse since this one was closed,
+      // and an old value must not overwrite that. The next read shows what is live.
+      this.unfinished = null;
+      return;
     }
+    const active = await this.readProfile();
+    if (active !== unfinished.profile) {
+      // The profile button was pressed midway, so part of the write may be live
+      // on the new profile. Leaving it drops that, and returning reloads it.
+      unfinished.returnTo = active;
+      await this.switchProfile(unfinished.profile);
+    }
+    await unfinished.undo();
+    await this.expectProfile(unfinished.profile);
+    if (unfinished.committed) {
+      await this.commit();
+      await this.expectProfile(unfinished.profile);
+    }
+    if (unfinished.returnTo !== null) await this.switchProfile(unfinished.returnTo);
     this.unfinished = null;
   }
 
   private async expectProfile(profile: number): Promise<void> {
     if (await this.readProfile() !== profile) {
-      throw new Error("The MM712 switched profile during the change, so nothing was saved. Try again.");
+      throw new Error("The MM712 switched profile during the change, so the change was not kept. Try again.");
     }
   }
 

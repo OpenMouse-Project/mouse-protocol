@@ -445,6 +445,78 @@ test("MM712 restores the stored value when the save itself is not confirmed", as
   assert.equal(fake.stored[0]!.performance[7], 4);
 });
 
+/** Press the profile button just before the first request matching `when`. */
+function switchBefore(fake: FakeMm712, when: RegExp, profile: number): void {
+  fake.onRequest = (request) => {
+    if (!when.test(request)) return;
+    fake.onRequest = null;
+    fake.pressProfileButton(profile);
+  };
+}
+
+test("MM712 does not report a save that landed on another profile", async () => {
+  const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+  fake.stored[1]!.performance[7] = 2;
+  const stored = structuredClone(fake.stored);
+  const client = clientFor(fake);
+  await client.open();
+  switchBefore(fake, /^548101/, 1);
+  await assert.rejects(client.setPollingRate(500), /switched profile/);
+  assert.deepEqual(fake.stored, stored);
+  assert.equal(fake.active, 1);
+  assert.deepEqual(fake.live, stored[1]);
+});
+
+test("MM712 takes back an unconfirmed save after the profile changed", async () => {
+  const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+  const stored = structuredClone(fake.stored);
+  const client = clientFor(fake);
+  await client.open();
+  // The save works, its answer is lost, and then the profile button is pressed.
+  fake.mute = /^548101/;
+  fake.onRequest = (request) => {
+    if (request !== "448102" || !fake.sent.includes(COMMIT)) return;
+    fake.onRequest = null;
+    fake.mute = null;
+    fake.pressProfileButton(1);
+  };
+  await assert.rejects(client.setPollingRate(500), /did not answer/);
+  assert.deepEqual(fake.stored, stored, "profile 1 holds its old value again");
+  assert.equal(fake.active, 1);
+});
+
+test("MM712 still returns to the user's profile when recovery needs a second try", async () => {
+  const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+  const client = clientFor(fake);
+  await client.open();
+  switchBefore(fake, /^4a0202/, 3);
+  // Recovery reaches profile 1, but the switch back to profile 4 never lands.
+  fake.ignore = /^44810103/;
+  await assert.rejects(client.setPollingRate(500));
+  assert.equal(fake.active, 0);
+  fake.ignore = null;
+  assert.equal((await client.readStatus()).activeProfile, 4);
+  assert.ok(!fake.sent.includes(COMMIT));
+});
+
+test("MM712 never undoes over another client's change after being closed", async () => {
+  const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+  const first = clientFor(fake);
+  await first.open();
+  fake.onRequest = (request) => {
+    if (request.startsWith("5c8102")) fake.mute = /^5c81/;
+  };
+  await assert.rejects(first.setDebounceTime(6), /did not answer/);
+  await first.close();
+  fake.onRequest = null;
+  fake.mute = null;
+
+  const second = clientFor(fake);
+  assert.equal(await second.setDebounceTime(5), 5);
+  await second.close();
+  assert.equal((await first.readStatus()).debounceMs, 5);
+});
+
 test("MM712 never borrows an interface that may belong to a second dongle", async (context) => {
   const dongles = Array.from({ length: 4 }, () => new FakeMm712(MM712_DONGLE_PRODUCT_ID));
   dongles[0]!.silent = true;
