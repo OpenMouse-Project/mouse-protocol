@@ -18,6 +18,7 @@ import {
   MM712_DPI_STAGE_COUNT,
   MM712_DPI_STEP,
   MM712_LIGHTING_BREATHING,
+  MM712_LIGHTING_CUSTOM_COLOR,
   MM712_LIGHTING_CYCLE,
   MM712_LIGHTING_OFF,
   MM712_LIGHTING_STATIC,
@@ -39,18 +40,22 @@ import {
   mm712IsReply,
   mm712LightingEffectRequest,
   mm712ReadPageRequest,
+  mm712ReplaceStage,
   mm712Request,
   mm712SetButtonRequest,
   mm712StageCountUpdate,
   mm712StageOrder,
   mm712UpdatePerformance,
   mm712WriteBlockRequests,
+  MM712_BUTTONS,
   type Mm712ButtonMap,
+  type Mm712LightingEffect,
   type Mm712Performance,
   type Mm712PerformanceUpdate,
 } from "@openmouse/protocol/coolermaster/mm712";
 
 const RESPONSE_TIMEOUT_MS = 1000;
+const STATUS_ATTEMPTS = 3;
 const NAME = "Cooler Master MM712";
 /** What the app passes to `setSleepTimeout` to turn auto sleep off. */
 const SLEEP_OFF = 0xffff;
@@ -61,6 +66,15 @@ const LIGHTING_MODES: ReadonlyMap<MouseLightingMode, number> = new Map([
   ["Cycling", MM712_LIGHTING_CYCLE],
   ["Off", MM712_LIGHTING_OFF],
 ]);
+
+/** A write that was not confirmed, and how to take it back. */
+interface Unfinished {
+  profile: number;
+  /** Whether a commit was sent, so the mouse may already have stored it. */
+  committed: boolean;
+  /** Write the old value back and check it; throws when it cannot tell. */
+  undo: () => Promise<void>;
+}
 
 interface Waiter {
   request: Uint8Array;
@@ -74,7 +88,11 @@ interface Waiter {
  *
  * Writes take effect at once but are lost at power off or on a profile switch
  * until a commit stores them, so every setter writes, reads back, and only
- * then commits. A write that does not read back is undone and never stored.
+ * then commits. A write that cannot be confirmed is undone, and no later change
+ * is accepted until that worked, because a commit stores everything that is live.
+ *
+ * Settings belong to whichever profile is active, and a button on the mouse can
+ * change that at any moment, so each operation checks it stayed on one profile.
  */
 export class CoolerMasterMm712HidClient {
   readonly device: HIDDevice;
@@ -82,6 +100,9 @@ export class CoolerMasterMm712HidClient {
   private link: HIDDevice | null = null;
   private waiter: Waiter | null = null;
   private queue: Promise<unknown> = Promise.resolve();
+  private unfinished: Unfinished | null = null;
+  /** Counts `close()` calls, so work queued before one never runs after it. */
+  private generation = 0;
 
   private readonly onInputReport = (event: HIDInputReportEvent): void => {
     if (event.reportId !== MM712_REPORT_ID) return;
@@ -132,20 +153,11 @@ export class CoolerMasterMm712HidClient {
   }
 
   async open(): Promise<void> {
-    if (!CoolerMasterMm712HidClient.isSupported(this.device)) {
-      throw new Error("The MM712 configuration collection is unavailable.");
-    }
-    if (this.link?.opened) return;
-    for (const candidate of await this.candidates()) {
-      if (await this.attach(candidate)) return;
-    }
-    throw new Error(
-      "The MM712 did not answer. Move the mouse to wake it and close MasterPlus+, then try again. "
-      + "If the browser lists the dongle twice, choose the other entry.",
-    );
+    await this.serialized(async () => undefined);
   }
 
   async close(): Promise<void> {
+    this.generation += 1;
     this.failWaiter(new Error("The MM712 was closed."));
     const link = this.link;
     this.link = null;
@@ -160,11 +172,8 @@ export class CoolerMasterMm712HidClient {
 
   readStatus(): Promise<MouseStatus> {
     return this.serialized(async () => {
-      const status = mm712DecodeStatus(await this.read(this.request(MM712_CMD_STATUS, 0x00)));
-      const performance = mm712DecodePerformance(await this.readBlock(MM712_CMD_PERFORMANCE, MM712_PERFORMANCE_SIZE));
-      const debounceMs = (await this.read(this.request(MM712_CMD_DEBOUNCE, 0x01)))[3]!;
-      const lighting = await this.readLighting().catch(() => undefined);
-      const buttons = await this.readButtons().catch(() => null);
+      await this.recover();
+      const { status, performance, debounceMs, lighting, buttons } = await this.readSnapshot();
 
       const order = mm712StageOrder(performance);
       const active = performance.stages[performance.activeStage]!;
@@ -221,7 +230,7 @@ export class CoolerMasterMm712HidClient {
 
   async setDpi(dpi: number, dpiY = dpi): Promise<number> {
     const result = await this.updatePerformance((current) => ({
-      stages: replaceStage(current, current.activeStage, dpi, dpiY),
+      stages: mm712ReplaceStage(current.stages, current.activeStage, dpi, dpiY),
     }));
     return result.stages[result.activeStage]!.x;
   }
@@ -237,7 +246,7 @@ export class CoolerMasterMm712HidClient {
 
   async setDpiStageAxes(stage: number, x: number, y: number): Promise<{ x: number; y: number }> {
     const result = await this.updatePerformance((current) => ({
-      stages: replaceStage(current, visibleSlot(current, stage), x, y),
+      stages: mm712ReplaceStage(current.stages, visibleSlot(current, stage), x, y),
     }));
     return result.stages[visibleSlot(result, stage)]!;
   }
@@ -267,12 +276,14 @@ export class CoolerMasterMm712HidClient {
 
   async setDebounceTime(ms: number): Promise<number> {
     if (!MM712_DEBOUNCE_OPTIONS.includes(ms)) throw new RangeError("The MM712 debounce time is 1-6 ms.");
-    return this.serialized(async () => {
-      await this.exchange(this.request(MM712_CMD_DEBOUNCE, 0x02, [ms]));
-      const stored = (await this.read(this.request(MM712_CMD_DEBOUNCE, 0x01)))[3]!;
-      if (stored !== ms) throw new Error("The MM712 did not keep the debounce time.");
-      await this.commit();
-      return stored;
+    return this.transaction(async () => {
+      const before = await this.readDebounce();
+      const write = async (value: number): Promise<number> => {
+        await this.exchange(this.request(MM712_CMD_DEBOUNCE, 0x02, [value]));
+        if (await this.readDebounce() !== value) throw new Error("The MM712 did not keep the debounce time.");
+        return value;
+      };
+      return { apply: () => write(ms), undo: async () => { await write(before); } };
     });
   }
 
@@ -282,53 +293,103 @@ export class CoolerMasterMm712HidClient {
       throw new RangeError(`The MM712 profile must be 1-${MM712_PROFILE_COUNT}.`);
     }
     return this.serialized(async () => {
-      await this.exchange(this.request(MM712_CMD_PROFILE, 0x01, [profile - 1]));
-      const active = (await this.read(this.request(MM712_CMD_PROFILE, 0x02)))[3]! + 1;
-      if (active !== profile) throw new Error("The MM712 did not switch profile.");
-      return active;
+      await this.recover();
+      await this.switchProfile(profile - 1);
+      return profile;
     });
   }
 
   async setButtonMapping(button: string, action: string): Promise<string> {
-    return this.serialized(async () => {
-      const before = await this.readButtons();
-      if (fixedButtons(before).includes(button)) throw new Error(`The MM712 ${button} button cannot be remapped here.`);
-      await this.exchange(mm712SetButtonRequest(this.reportSize(), button, action));
-      const after = (await this.readButtons()).mappings as Record<string, string>;
-      if (after[button] !== action) throw new Error("The MM712 did not keep the button assignment.");
-      await this.commit();
-      return action;
+    return this.transaction(async () => {
+      const before = await this.readBlock(MM712_CMD_BUTTONS, MM712_BUTTONS_SIZE);
+      if (fixedButtons(mm712DecodeButtons(before)).includes(button)) {
+        throw new Error(`The MM712 ${button} button cannot be remapped here.`);
+      }
+      const request = mm712SetButtonRequest(this.reportSize(), button, action);
+      const offset = 1 + (MM712_BUTTONS as readonly string[]).indexOf(button) * 2;
+      const write = async (type: number, value: number): Promise<void> => {
+        await this.exchange(this.request(MM712_CMD_BUTTONS, 0x04, [request[3]!, type, value]));
+        const after = await this.readBlock(MM712_CMD_BUTTONS, MM712_BUTTONS_SIZE);
+        if (after[offset] !== type || after[offset + 1] !== value) {
+          throw new Error("The MM712 did not keep the button assignment.");
+        }
+      };
+      return {
+        apply: async () => {
+          await write(request[4]!, request[5]!);
+          return action;
+        },
+        undo: () => write(before[offset]!, before[offset + 1]!),
+      };
     });
   }
 
   async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
     const mode = lighting.mode === null ? undefined : LIGHTING_MODES.get(lighting.mode);
     if (mode === undefined) throw new Error(`Unsupported MM712 lighting mode: ${lighting.mode}`);
-    return this.serialized(async () => {
-      if (mode !== MM712_LIGHTING_OFF) {
-        // Start from what the mouse stores for this effect, so a control the
-        // app did not send keeps its value.
-        const stored = mm712DecodeLightingEffect(await this.read(this.request(MM712_CMD_LIGHTING, 0x03, [mode])));
-        await this.exchange(mm712LightingEffectRequest(this.reportSize(), mode, {
-          brightness: lighting.brightness == null ? stored.brightness : (lighting.brightness * 255) / 100,
-          speed: lighting.speed == null ? stored.speed : lighting.speed - 1,
-          color: lighting.color ? coolermasterParseHexColor(lighting.color) : stored.color,
-        }));
-      }
-      await this.exchange(this.request(MM712_CMD_LIGHTING, 0x08, [mode]));
-      const result = await this.readLighting();
-      if (result.mode !== lighting.mode) throw new Error("The MM712 did not change its lighting.");
-      await this.commit();
-      return result;
+    return this.transaction(async () => {
+      const modeBefore = await this.readLightingMode();
+      const stored = mode === MM712_LIGHTING_OFF ? null : await this.readLightingEffect(mode);
+      const write = async (effect: Mm712LightingEffect | null, activeMode: number): Promise<void> => {
+        if (effect) {
+          const request = mm712LightingEffectRequest(this.reportSize(), mode, effect);
+          await this.exchange(request);
+          // Compare the bytes that were sent, after rounding and clamping.
+          const after = mm712LightingEffectRequest(this.reportSize(), mode, await this.readLightingEffect(mode));
+          if (after.some((byte, index) => byte !== request[index])) throw new Error("The MM712 did not keep the lighting settings.");
+        }
+        await this.exchange(this.request(MM712_CMD_LIGHTING, 0x08, [activeMode]));
+        if (await this.readLightingMode() !== activeMode) throw new Error("The MM712 did not change its lighting.");
+      };
+      return {
+        apply: async () => {
+          await write(stored && lightingTarget(stored, lighting), mode);
+          return this.readLighting();
+        },
+        undo: () => write(stored, modeBefore),
+      };
     });
   }
 
+  /** Everything the status shows, read while one profile stayed active. */
+  private async readSnapshot() {
+    for (let attempt = 0; attempt < STATUS_ATTEMPTS; attempt += 1) {
+      const status = mm712DecodeStatus(await this.read(this.request(MM712_CMD_STATUS, 0x00)));
+      const performance = mm712DecodePerformance(await this.readBlock(MM712_CMD_PERFORMANCE, MM712_PERFORMANCE_SIZE));
+      const debounceMs = await this.readDebounce();
+      const lighting = await this.readLighting().catch(() => undefined);
+      const buttons = await this.readButtons().catch(() => null);
+      if (await this.readProfile() === status.profile) return { status, performance, debounceMs, lighting, buttons };
+    }
+    throw new Error("The MM712 kept changing profile while it was being read.");
+  }
+
+  private async readProfile(): Promise<number> {
+    return (await this.read(this.request(MM712_CMD_PROFILE, 0x02)))[3]!;
+  }
+
+  /** Zero-based. The mouse loads the profile as stored, dropping anything uncommitted. */
+  private async switchProfile(profile: number): Promise<void> {
+    await this.exchange(this.request(MM712_CMD_PROFILE, 0x01, [profile]));
+    if (await this.readProfile() !== profile) throw new Error("The MM712 did not switch profile.");
+  }
+
+  private async readDebounce(): Promise<number> {
+    return (await this.read(this.request(MM712_CMD_DEBOUNCE, 0x01)))[3]!;
+  }
+
+  private async readLightingMode(): Promise<number> {
+    return (await this.read(this.request(MM712_CMD_LIGHTING, 0x07)))[3]!;
+  }
+
+  private async readLightingEffect(mode: number): Promise<Mm712LightingEffect> {
+    return mm712DecodeLightingEffect(await this.read(this.request(MM712_CMD_LIGHTING, 0x03, [mode])));
+  }
+
   private async readLighting(): Promise<MouseLighting> {
-    const modeId = (await this.read(this.request(MM712_CMD_LIGHTING, 0x07)))[3]!;
+    const modeId = await this.readLightingMode();
     const mode = [...LIGHTING_MODES].find(([, id]) => id === modeId)?.[0] ?? "Off";
-    const effect = mode === "Off"
-      ? null
-      : mm712DecodeLightingEffect(await this.read(this.request(MM712_CMD_LIGHTING, 0x03, [modeId])));
+    const effect = mode === "Off" ? null : await this.readLightingEffect(modeId);
     return {
       zone: "Logo",
       modes: [...LIGHTING_MODES.keys()],
@@ -340,7 +401,7 @@ export class CoolerMasterMm712HidClient {
       reactiveModes: ["Breathing single", "Cycling"],
       speeds: [1, 2, 3, 4, 5],
       speed: effect && mode !== "Static" ? effect.speed + 1 : null,
-      brightness: effect ? Math.round((effect.brightness * 100) / 255) : null,
+      brightness: effect ? brightnessPercent(effect) : null,
       brightnessLevels: [0, 25, 50, 75, 100],
       brightnessModes: ["Static", "Breathing single", "Cycling"],
     };
@@ -351,23 +412,74 @@ export class CoolerMasterMm712HidClient {
   }
 
   private updatePerformance(change: (current: Mm712Performance) => Mm712PerformanceUpdate): Promise<Mm712Performance> {
-    return this.serialized(async () => {
+    return this.transaction(async () => {
       // Always from a fresh read: the DPI and profile buttons on the mouse
       // change this block behind the app's back.
       const before = await this.readBlock(MM712_CMD_PERFORMANCE, MM712_PERFORMANCE_SIZE);
       const next = mm712UpdatePerformance(before, change(mm712DecodePerformance(before)));
-      try {
-        await this.writeBlock(MM712_CMD_PERFORMANCE, next);
+      const write = async (block: Uint8Array): Promise<void> => {
+        await this.writeBlock(MM712_CMD_PERFORMANCE, block);
         const after = await this.readBlock(MM712_CMD_PERFORMANCE, MM712_PERFORMANCE_SIZE);
-        if (after.some((byte, index) => byte !== next[index])) throw new Error("The MM712 did not keep the new settings.");
+        if (after.some((byte, index) => byte !== block[index])) throw new Error("The MM712 did not keep the new settings.");
+      };
+      return {
+        apply: async () => {
+          await write(next);
+          return mm712DecodePerformance(next);
+        },
+        undo: () => write(before),
+      };
+    });
+  }
+
+  /**
+   * Run one change: `prepare` reads the current value without writing, `apply`
+   * writes the new one and checks it, and only then is it stored.
+   */
+  private transaction<T>(prepare: () => Promise<{ apply: () => Promise<T>; undo: () => Promise<void> }>): Promise<T> {
+    return this.serialized(async () => {
+      await this.recover();
+      const profile = await this.readProfile();
+      const { apply, undo } = await prepare();
+      await this.expectProfile(profile);
+      const unfinished: Unfinished = { profile, committed: false, undo };
+      this.unfinished = unfinished;
+      try {
+        const result = await apply();
+        await this.expectProfile(profile);
+        unfinished.committed = true;
+        await this.commit();
+        this.unfinished = null;
+        return result;
       } catch (error) {
-        // Nothing was committed, so putting the old block back undoes it.
-        await this.writeBlock(MM712_CMD_PERFORMANCE, before).catch(() => undefined);
+        // When this fails too, the next operation starts by trying it again.
+        await this.recover().catch(() => undefined);
         throw error;
       }
-      await this.commit();
-      return mm712DecodePerformance(next);
     });
+  }
+
+  /** Take back an unconfirmed write. Throws while that has not worked. */
+  private async recover(): Promise<void> {
+    const unfinished = this.unfinished;
+    if (!unfinished) return;
+    const active = await this.readProfile();
+    if (active === unfinished.profile) {
+      await unfinished.undo();
+      if (unfinished.committed) await this.commit();
+    } else {
+      // The profile button was pressed midway, so part of the write may have
+      // landed on the new profile. Leaving and returning reloads both as stored.
+      await this.switchProfile(unfinished.profile);
+      await this.switchProfile(active);
+    }
+    this.unfinished = null;
+  }
+
+  private async expectProfile(profile: number): Promise<void> {
+    if (await this.readProfile() !== profile) {
+      throw new Error("The MM712 switched profile during the change, so nothing was saved. Try again.");
+    }
   }
 
   private async readBlock(command: number, size: number): Promise<Uint8Array> {
@@ -408,18 +520,39 @@ export class CoolerMasterMm712HidClient {
     const authorized = typeof navigator !== "undefined" && navigator.hid?.getDevices
       ? await navigator.hid.getDevices().catch(() => [])
       : [];
-    return [
-      this.device,
-      ...authorized.filter((other) => other !== this.device
-        && other.productId === this.device.productId
-        && CoolerMasterMm712HidClient.isSupported(other)),
-    ];
+    const siblings = authorized.filter((other) => other !== this.device
+      && other.productId === this.device.productId
+      && CoolerMasterMm712HidClient.isSupported(other));
+    // One dongle has exactly two such interfaces. More means a second dongle,
+    // and nothing tells which belongs to which, so never guess between mice.
+    return siblings.length > 1 ? [this.device] : [this.device, ...siblings];
+  }
+
+  private async connect(generation: number): Promise<void> {
+    if (!CoolerMasterMm712HidClient.isSupported(this.device)) {
+      throw new Error("The MM712 configuration collection is unavailable.");
+    }
+    if (this.link?.opened) return;
+    for (const candidate of await this.candidates()) {
+      const attached = await this.attach(candidate, generation);
+      this.expectGeneration(generation);
+      if (attached) return;
+    }
+    throw new Error(
+      "The MM712 did not answer. Move the mouse to wake it and close MasterPlus+, then try again. "
+      + "If the browser lists the dongle twice, choose the other entry.",
+    );
+  }
+
+  private expectGeneration(generation: number): void {
+    if (generation !== this.generation) throw new Error("The MM712 was closed.");
   }
 
   /** Keep `candidate` if it answers a status request, the one read-only query sent before that is known. */
-  private async attach(candidate: HIDDevice): Promise<boolean> {
+  private async attach(candidate: HIDDevice, generation: number): Promise<boolean> {
     try {
       if (!candidate.opened) await candidate.open();
+      this.expectGeneration(generation);
       candidate.addEventListener("inputreport", this.onInputReport);
       this.link = candidate;
       mm712DecodeStatus(await this.exchange(this.request(MM712_CMD_STATUS, 0x00)));
@@ -453,8 +586,10 @@ export class CoolerMasterMm712HidClient {
   }
 
   private serialized<T>(operation: () => Promise<T>): Promise<T> {
+    const generation = this.generation;
     const run = this.queue.then(async () => {
-      await this.open();
+      this.expectGeneration(generation);
+      await this.connect(generation);
       return operation();
     });
     this.queue = run.catch(() => undefined);
@@ -477,8 +612,23 @@ function visibleSlot(performance: Mm712Performance, stage: number): number {
   return slot;
 }
 
-function replaceStage(performance: Mm712Performance, slot: number, x: number, y: number): Mm712Performance["stages"] {
-  return performance.stages.map((stage, index) => (index === slot ? { x, y } : stage));
+function brightnessPercent(effect: Mm712LightingEffect): number {
+  return Math.round((effect.brightness * 100) / 255);
+}
+
+/** The stored effect with the values the app sent on top. */
+function lightingTarget(stored: Mm712LightingEffect, lighting: MouseLighting): Mm712LightingEffect {
+  const color = lighting.color ? coolermasterParseHexColor(lighting.color) : stored.color;
+  const recolored = color.r !== stored.color.r || color.g !== stored.color.g || color.b !== stored.color.b;
+  return {
+    preset: recolored ? MM712_LIGHTING_CUSTOM_COLOR : stored.preset,
+    // The app sends back the rounded percentage it was shown.
+    brightness: lighting.brightness == null || lighting.brightness === brightnessPercent(stored)
+      ? stored.brightness
+      : (lighting.brightness * 255) / 100,
+    speed: lighting.speed == null ? stored.speed : lighting.speed - 1,
+    color,
+  };
 }
 
 /**

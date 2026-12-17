@@ -217,11 +217,10 @@ export interface Mm712PerformanceUpdate {
   stages?: readonly Mm712DpiStage[];
 }
 
-function dpiValue(dpi: number): number {
+function checkDpi(dpi: number): void {
   if (!Number.isInteger(dpi) || dpi < MM712_DPI_MIN || dpi > MM712_DPI_MAX) {
     throw new RangeError(`MM712 DPI must be between ${MM712_DPI_MIN} and ${MM712_DPI_MAX}.`);
   }
-  return dpi;
 }
 
 function stageSlot(slot: number): number {
@@ -231,9 +230,22 @@ function stageSlot(slot: number): number {
   return slot;
 }
 
-/** A copy of `block` with only the given settings changed. */
+/** The stage table with one slot set to new, range-checked values. */
+export function mm712ReplaceStage(stages: readonly Mm712DpiStage[], slot: number, x: number, y: number): Mm712DpiStage[] {
+  stageSlot(slot);
+  checkDpi(x);
+  checkDpi(y);
+  return stages.map((stage, index) => (index === slot ? { x, y } : stage));
+}
+
+/**
+ * A copy of `block` with only the given settings changed. Stages are written as
+ * given: a stored value the UI would not offer, such as the Y of 0 the vendor
+ * software has been seen to write, must survive being moved to another slot.
+ * New values are checked by `mm712ReplaceStage`.
+ */
 export function mm712UpdatePerformance(block: Uint8Array, update: Mm712PerformanceUpdate): Uint8Array {
-  const before = mm712DecodePerformance(block);
+  mm712DecodePerformance(block);
   const next = new Uint8Array(block);
   const view = new DataView(next.buffer);
   if (update.angleSnapping !== undefined) {
@@ -260,11 +272,8 @@ export function mm712UpdatePerformance(block: Uint8Array, update: Mm712Performan
     next[PERF_STAGE_MASK] = (next[PERF_STAGE_MASK]! & ~ALL_STAGES) | mask;
   }
   update.stages?.slice(0, MM712_DPI_STAGE_COUNT).forEach((stage, slot) => {
-    const stored = before.stages[slot]!;
-    // Only changed values are range checked: a slot the user did not touch is
-    // carried over even if it holds something the UI would not offer.
-    if (stage.x !== stored.x) view.setUint16(PERF_DPI_TABLE + slot * 4, dpiValue(stage.x), true);
-    if (stage.y !== stored.y) view.setUint16(PERF_DPI_TABLE + slot * 4 + 2, dpiValue(stage.y), true);
+    view.setUint16(PERF_DPI_TABLE + slot * 4, stage.x, true);
+    view.setUint16(PERF_DPI_TABLE + slot * 4 + 2, stage.y, true);
   });
   return next;
 }
@@ -308,7 +317,16 @@ export const MM712_LIGHTING_BREATHING = 1;
 export const MM712_LIGHTING_CYCLE = 2;
 export const MM712_LIGHTING_OFF = 3;
 
+/** The preset byte that goes with a colour of the user's own. */
+export const MM712_LIGHTING_CUSTOM_COLOR = 0xff;
+
 export interface Mm712LightingEffect {
+  /**
+   * Per-effect byte of unknown meaning, probably the mouse's own colour palette
+   * index. Kept as read unless the colour changes; the vendor software writes
+   * `MM712_LIGHTING_CUSTOM_COLOR` with every colour it sets.
+   */
+  preset: number;
   /** 0-255. */
   brightness: number;
   /** 0 (slowest) to 4. */
@@ -319,6 +337,7 @@ export interface Mm712LightingEffect {
 /** Decode `4d 81 03 PRESET BRIGHT SPEED R G B`. Not meaningful for mode 3 (off). */
 export function mm712DecodeLightingEffect(reply: Uint8Array): Mm712LightingEffect {
   return {
+    preset: reply[3]!,
     brightness: reply[4]!,
     speed: Math.min(4, reply[5]!),
     color: { r: reply[6]!, g: reply[7]!, b: reply[8]! },
@@ -331,8 +350,7 @@ export function mm712LightingEffectRequest(reportSize: number, mode: number, eff
   }
   const byte = (value: number, max = 255): number => Math.max(0, Math.min(max, Math.round(value)));
   return mm712Request(reportSize, MM712_CMD_LIGHTING, 0x04, [
-    // 0xff marks a custom colour and is what the vendor software always sends.
-    mode, 0xff, byte(effect.brightness), byte(effect.speed, 4),
+    mode, byte(effect.preset), byte(effect.brightness), byte(effect.speed, 4),
     byte(effect.color.r), byte(effect.color.g), byte(effect.color.b), 0xff,
   ]);
 }

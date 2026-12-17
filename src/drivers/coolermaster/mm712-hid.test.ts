@@ -42,6 +42,11 @@ class FakeMm712 {
   silent = false;
   /** Lose the write of this performance page. */
   dropPage: number | null = null;
+  /** Runs before each request is handled, e.g. to press the profile button. */
+  onRequest: ((request: string) => void) | null = null;
+  /** Requests whose effect or whose answer gets lost. */
+  ignore: RegExp | null = null;
+  mute: RegExp | null = null;
   readonly sent: string[] = [];
   readonly collections = [{ usagePage: 0xff0a, usage: 0x01, children: [], inputReports: [], outputReports: [], featureReports: [] }];
   readonly size: number;
@@ -66,8 +71,11 @@ class FakeMm712 {
     assert.equal(reportId, 0);
     const request = new Uint8Array(data as ArrayBuffer);
     assert.equal(request.length, this.size);
-    this.sent.push(Buffer.from(request).toString("hex").replace(/(00)+$/, ""));
+    const text = Buffer.from(request).toString("hex").replace(/(00)+$/, "");
+    this.sent.push(text);
+    this.onRequest?.(text);
     if (this.silent) return;
+    if (this.ignore?.test(text)) return this.emit(Uint8Array.from(request, (byte, index) => (index === 0 ? byte + 1 : byte)));
     const [command, page, sub, a, b, c] = request as unknown as number[];
     const reply = new Uint8Array(request);
     reply[0] = command! + 1;
@@ -101,7 +109,12 @@ class FakeMm712 {
     }
     // The real mouse interleaves its own status reports with replies.
     this.emitStatus();
-    this.emit(reply);
+    if (!this.mute?.test(text)) this.emit(reply);
+  }
+
+  pressProfileButton(profile: number): void {
+    this.active = profile;
+    this.reload();
   }
 
   private emitStatus(): void {
@@ -270,6 +283,7 @@ test("MM712 lighting keeps values the app did not send and stores the result", a
   assert.equal(result.color, "#00ff00");
   assert.equal(result.brightness, 50);
   assert.ok(fake.sent.includes("4c810400ff800200ff00ff"));
+  assert.deepEqual(fake.stored[0]!.effects[0], [0xff, 0x80, 2, 0, 0xff, 0]);
 
   fake.sent.length = 0;
   assert.equal((await client.setLighting({ ...result, mode: "Off" })).mode, "Off");
@@ -295,6 +309,154 @@ test("MM712 finds the dongle's answering interface behind a silent twin", async 
 
   answering.silent = true;
   await assert.rejects(clientFor(silent).readStatus(), /did not answer/);
+});
+
+test("MM712 moves a stored DPI value the app would not offer", async () => {
+  const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+  // Seen in a capture of the vendor software: stage 2 stored as X 800, Y 0.
+  fake.live.performance.set([0, 0], 22);
+  const client = clientFor(fake);
+  assert.equal(await client.setDpiStageCount(3), 3);
+  const status = await client.readStatus();
+  assert.deepEqual(status.dpiStages, [800, 1600, 400]);
+  assert.deepEqual(status.dpiStagesY, [0, 1600, 400]);
+  await assert.rejects(client.setDpiStageAxes(0, 800, 0), RangeError);
+});
+
+test("MM712 keeps the lighting preset and exact brightness unless they change", async () => {
+  const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+  fake.live.effects[1] = [0x07, 0x7e, 0, 0xff, 0x80, 0x00];
+  const client = clientFor(fake);
+  const lighting = (await client.readStatus()).lighting!;
+  await client.setLighting({ ...lighting, speed: 3 });
+  assert.deepEqual(fake.stored[0]!.effects[1], [0x07, 0x7e, 2, 0xff, 0x80, 0x00]);
+  await client.setLighting({ ...lighting, color: "#0000ff" });
+  assert.deepEqual(fake.stored[0]!.effects[1], [0xff, 0x7e, 0, 0, 0, 0xff]);
+});
+
+test("MM712 does not store lighting whose parameters did not arrive", async () => {
+  const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+  const client = clientFor(fake);
+  const lighting = (await client.readStatus()).lighting!;
+  fake.ignore = /^4c8104/;
+  await assert.rejects(client.setLighting({ ...lighting, color: "#00ff00" }), /did not keep the lighting/);
+  assert.ok(!fake.sent.includes(COMMIT));
+});
+
+test("MM712 drops work queued before close and can be used again", async () => {
+  const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+  const client = clientFor(fake);
+  const queued = client.setPollingRate(500);
+  await client.close();
+  await assert.rejects(queued, /closed/);
+  assert.equal(fake.opened, false);
+  assert.deepEqual(fake.sent, []);
+
+  // Closed while the browser is still opening the device.
+  let finishOpening = (): void => undefined;
+  const open = fake.open.bind(fake);
+  fake.open = () => new Promise<void>((resolve) => {
+    finishOpening = () => { void open().then(resolve); };
+  });
+  const opening = client.open();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await client.close();
+  finishOpening();
+  await assert.rejects(opening, /closed/);
+  assert.equal(fake.opened, false);
+
+  fake.open = open;
+  assert.equal(await client.setPollingRate(500), 500);
+});
+
+test("MM712 never mixes two profiles in one status", async () => {
+  const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+  fake.stored[1]!.performance[7] = 3;
+  fake.onRequest = (request) => {
+    if (request !== "4a8101") return;
+    fake.onRequest = null;
+    fake.pressProfileButton(1);
+  };
+  const status = await clientFor(fake).readStatus();
+  assert.equal(status.activeProfile, 2);
+  assert.equal(status.pollingRateHz, 500);
+});
+
+for (const page of ["4a8402", "4a0202", "4a8101"]) {
+  test(`MM712 saves nothing when the profile button is pressed before ${page}`, async () => {
+    const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+    fake.stored[1]!.performance.set([0x02, 0x01, 0xff, 0x01], 0);
+    const stored = structuredClone(fake.stored);
+    const client = clientFor(fake);
+    await client.open();
+    fake.onRequest = (request) => {
+      if (!request.startsWith(page)) return;
+      fake.onRequest = null;
+      fake.pressProfileButton(1);
+    };
+    await assert.rejects(client.setPollingRate(125), /switched profile|did not keep/);
+    assert.ok(!fake.sent.includes(COMMIT));
+    assert.deepEqual(fake.stored, stored);
+    assert.equal(fake.active, 1, "the user's profile choice stays");
+    assert.deepEqual(fake.live, stored[1], "and runs as stored");
+  });
+}
+
+for (const [label, change, readBack] of [
+  ["button", (client: CoolerMasterMm712HidClient) => client.setButtonMapping("Back", "Mute"), /^4881010?/],
+  ["debounce", (client: CoolerMasterMm712HidClient) => client.setDebounceTime(6), /^5c8101/],
+  ["polling", (client: CoolerMasterMm712HidClient) => client.setPollingRate(125), /^4a8101/],
+] as const) {
+  test(`MM712 takes back an unconfirmed ${label} change before storing anything else`, async () => {
+    const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+    const client = clientFor(fake);
+    await client.open();
+    const before = structuredClone(fake.live);
+    // The write lands, then every read-back is lost, the undo's included.
+    let written = false;
+    fake.onRequest = (request) => {
+      if (!written && /^(488104|5c8102|4a0302)/.test(request)) {
+        written = true;
+        fake.mute = readBack;
+      }
+    };
+    await assert.rejects(change(client), /did not answer/);
+    await assert.rejects(client.setAngleSnapping(true), /did not answer/, "still uncertain, so refused");
+    assert.ok(!fake.sent.includes(COMMIT));
+
+    fake.mute = null;
+    assert.equal(await client.setAngleSnapping(true), true);
+    assert.equal(fake.debounce, 3);
+    assert.deepEqual(fake.stored[0]!.buttons, before.buttons);
+    assert.equal(fake.stored[0]!.performance[7], before.performance[7]);
+    assert.equal(fake.stored[0]!.performance[0]! & 1, 1);
+  });
+}
+
+test("MM712 restores the stored value when the save itself is not confirmed", async () => {
+  const fake = new FakeMm712(MM712_DONGLE_PRODUCT_ID);
+  const client = clientFor(fake);
+  await client.open();
+  fake.mute = /^548101/;
+  await assert.rejects(client.setPollingRate(500), /did not answer/);
+  assert.equal(fake.live.performance[7], 4);
+  fake.mute = null;
+  assert.equal((await client.readStatus()).pollingRateHz, 1000);
+  assert.equal(fake.stored[0]!.performance[7], 4);
+});
+
+test("MM712 never borrows an interface that may belong to a second dongle", async (context) => {
+  const dongles = Array.from({ length: 4 }, () => new FakeMm712(MM712_DONGLE_PRODUCT_ID));
+  dongles[0]!.silent = true;
+  dongles[2]!.silent = true;
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { hid: { getDevices: async () => dongles } } });
+  context.after(() => {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+  });
+  await assert.rejects(clientFor(dongles[0]!).readStatus(), /choose the other entry/);
+  assert.deepEqual(dongles.slice(1).map(({ sent }) => sent), [[], [], []]);
+  assert.equal((await clientFor(dongles[3]!).readStatus()).batteryPercent, 42);
 });
 
 test("MM712 is registered, filtered and limited to its configuration collection", () => {
