@@ -4,6 +4,7 @@ import {
   COOLERMASTER_CMD_HANDSHAKE_1,
   COOLERMASTER_CMD_HANDSHAKE_2,
   COOLERMASTER_COLOR_CYCLE_SPEED_MAP,
+  COOLERMASTER_DEBOUNCE_PRODUCT_IDS,
   COOLERMASTER_DPI_MAX,
   COOLERMASTER_DPI_MIN,
   COOLERMASTER_DPI_OPTIONS,
@@ -14,6 +15,8 @@ import {
   COOLERMASTER_LIGHTING_MODE_CUSTOM,
   COOLERMASTER_LIGHTING_MODE_OFF,
   COOLERMASTER_LIGHTING_MODE_STATIC,
+  COOLERMASTER_LIGHTING_PRODUCT_IDS,
+  COOLERMASTER_MM710_PRODUCT_ID,
   COOLERMASTER_POLLING_RATES,
   COOLERMASTER_PRODUCT_IDS,
   COOLERMASTER_PRODUCT_NAMES,
@@ -42,6 +45,7 @@ import {
   coolermasterEncodeSetGeneralEffect,
   coolermasterEncodeSetPerformance,
   coolermasterEncodeSetPollingRate,
+  coolermasterIsPlausiblePerformance,
   coolermasterParseHexColor,
   coolermasterToHexColor,
   type CoolerMasterCustomEffect,
@@ -79,7 +83,7 @@ function matchesReply(request: Uint8Array, reply: Uint8Array): boolean {
 }
 
 /**
- * WebHID driver for Cooler Master mice (MM711 and compatible models).
+ * WebHID driver for the wired Cooler Master MM710 and MM711.
  */
 export class CoolerMasterHidClient {
   readonly device: HIDDevice;
@@ -119,6 +123,14 @@ export class CoolerMasterHidClient {
     return device.vendorId === COOLERMASTER_VENDOR_ID
       && (COOLERMASTER_PRODUCT_IDS as readonly number[]).includes(device.productId)
       && hasControlCollection(device.collections);
+  }
+
+  private get hasLighting(): boolean {
+    return COOLERMASTER_LIGHTING_PRODUCT_IDS.includes(this.device.productId);
+  }
+
+  private get hasDebounce(): boolean {
+    return COOLERMASTER_DEBOUNCE_PRODUCT_IDS.includes(this.device.productId);
   }
 
   get pollIntervalMs(): number {
@@ -167,9 +179,7 @@ export class CoolerMasterHidClient {
       await this.exchange(coolermasterEncodeHandshake()).catch(() => undefined);
 
       // Step 2: Read performance block (DPI stages, active stage, LOD, angle snap, angle tune)
-      const perfReply = await this.exchange(coolermasterEncodeGetPerformance());
-      const perf = coolermasterDecodePerformance(perfReply);
-      this.lastPerformance = perf;
+      const perf = await this.readPerformance();
 
       // Step 3: Read polling rate
       const pollingReply = await this.exchange(coolermasterEncodeGetPollingRate());
@@ -177,19 +187,23 @@ export class CoolerMasterHidClient {
 
       // Step 4: Read debounce time
       let debounceMs: number | null = null;
-      try {
-        const debounceReply = await this.exchange(coolermasterEncodeGetDebounce());
-        debounceMs = coolermasterDecodeDebounce(debounceReply);
-      } catch {
-        debounceMs = null;
+      if (this.hasDebounce) {
+        try {
+          const debounceReply = await this.exchange(coolermasterEncodeGetDebounce());
+          debounceMs = coolermasterDecodeDebounce(debounceReply);
+        } catch {
+          debounceMs = null;
+        }
       }
 
       // Step 5: Read lighting
       let lighting: MouseLighting | undefined;
-      try {
-        lighting = await this.readLighting();
-      } catch {
-        lighting = undefined;
+      if (this.hasLighting) {
+        try {
+          lighting = await this.readLighting();
+        } catch {
+          lighting = undefined;
+        }
       }
 
       const name = COOLERMASTER_PRODUCT_NAMES.get(this.device.productId) ?? "Cooler Master MM711";
@@ -345,6 +359,7 @@ export class CoolerMasterHidClient {
   }
 
   async setDebounceTime(ms: number): Promise<number> {
+    if (!this.hasDebounce) throw new Error("The debounce time of this Cooler Master mouse cannot be changed here.");
     if (!Number.isInteger(ms) || ms < 1 || ms > 32) {
       throw new RangeError("Cooler Master debounce time must be an integer between 1 and 32 ms.");
     }
@@ -405,6 +420,7 @@ export class CoolerMasterHidClient {
   }
 
   async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
+    if (!this.hasLighting) throw new Error("This Cooler Master mouse has no lighting.");
     if (lighting.zone && lighting.zone !== "Mouse") {
       throw new Error(`Unknown Cooler Master lighting zone: ${lighting.zone}`);
     }
@@ -577,10 +593,17 @@ export class CoolerMasterHidClient {
 
   private async ensurePerformance(): Promise<CoolerMasterPerformance> {
     await this.open();
-    if (this.lastPerformance) return this.lastPerformance;
+    return this.lastPerformance ?? await this.readPerformance();
+  }
+
+  private async readPerformance(): Promise<CoolerMasterPerformance> {
     const reply = await this.exchange(coolermasterEncodeGetPerformance());
-    this.lastPerformance = coolermasterDecodePerformance(reply);
-    return this.lastPerformance;
+    const performance = coolermasterDecodePerformance(reply);
+    if (this.device.productId === COOLERMASTER_MM710_PRODUCT_ID && !coolermasterIsPlausiblePerformance(performance)) {
+      throw new Error("This MM710 answered with a settings layout OpenMouse does not know, so nothing was changed.");
+    }
+    this.lastPerformance = performance;
+    return performance;
   }
 
   private async exchange(request: Uint8Array): Promise<Uint8Array> {

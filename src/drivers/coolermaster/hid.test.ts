@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  COOLERMASTER_MM710_PRODUCT_ID,
   COOLERMASTER_MM711_PRODUCT_ID,
   COOLERMASTER_REPORT_ID,
   COOLERMASTER_USAGE,
@@ -24,7 +25,7 @@ function fromHex(text: string): Uint8Array {
 
 class FakeCoolerMasterDevice {
   vendorId = COOLERMASTER_VENDOR_ID;
-  productId = COOLERMASTER_MM711_PRODUCT_ID;
+  productId: number = COOLERMASTER_MM711_PRODUCT_ID;
   productName = "Cooler Master MM711";
   opened = false;
   collections: HIDCollectionInfo[] = [
@@ -40,7 +41,7 @@ class FakeCoolerMasterDevice {
 
   // Internal state modeled after captured MM711 hardware responses
   private activeStage = 1;
-  private stageCount = 7;
+  stageCount = 7;
   private dpiStages = [400, 800, 1600, 1200, 3200, 6400, 16000];
   private pollingCode = 1; // 1000 Hz
   private debounceMs = 5;
@@ -431,3 +432,29 @@ test("CoolerMasterHidClient sets breathing and color cycle lighting", async () =
 });
 
 
+
+test("MM710 reads its settings and is never sent a lighting or debounce command", async () => {
+  const fake = new FakeCoolerMasterDevice();
+  fake.productId = COOLERMASTER_MM710_PRODUCT_ID;
+  const client = createSupportedClient(fake as unknown as HIDDevice);
+  assert.ok(client instanceof CoolerMasterHidClient);
+  const status = await client.readStatus();
+  assert.equal(status.name, "Cooler Master MM710");
+  assert.equal(status.dpi, 800);
+  assert.equal(status.lighting, undefined);
+  assert.equal(status.debounceMs, null);
+  await assert.rejects(client.setLighting({} as never), /no lighting/);
+  await assert.rejects(client.setDebounceTime(4), /cannot be changed/);
+  assert.equal(await client.setPollingRate(500), 500);
+  assert.ok(fake.sentReports.every(({ data }) => ![0x10, 0x28, 0x2b, 0xa8].includes(data[1]!)));
+});
+
+test("MM710 with an unknown settings layout is refused before any write", async () => {
+  const fake = new FakeCoolerMasterDevice();
+  fake.productId = COOLERMASTER_MM710_PRODUCT_ID;
+  fake.stageCount = 0;
+  const client = new CoolerMasterHidClient(fake as unknown as HIDDevice);
+  await assert.rejects(client.readStatus(), /does not know/);
+  await assert.rejects(client.setDpi(800), /does not know/);
+  assert.ok(fake.sentReports.every(({ data }) => data[0] !== 0x51));
+});

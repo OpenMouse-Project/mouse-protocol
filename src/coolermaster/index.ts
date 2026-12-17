@@ -1,5 +1,5 @@
 /**
- * Cooler Master HID protocol codec.
+ * Cooler Master HID protocol codec for the wired MM710 and MM711.
  *
  * Reverse-engineered from Cooler Master MasterPlus+ v1.9.6 (CMUOT.dll/pdb,
  * MM711PerformanceWid.dll/pdb, CfgFile.dll/pdb) and verified against a physical
@@ -14,6 +14,16 @@
 
 export const COOLERMASTER_VENDOR_ID = 0x2516;
 export const COOLERMASTER_MM711_PRODUCT_ID = 0x0101;
+/**
+ * The MM710 is the MM711 without lighting. Its USB descriptors match the
+ * MM711's byte for byte apart from the product id, name and serial string
+ * (linux-hardware.org probes of usb:2516-012f and usb:2516-0101), including the
+ * 34-byte report descriptor length of the MI_01 control interface. On a real
+ * MM710 the performance and polling commands behave like the MM711's, but
+ * `52 10` does not return the debounce time; see
+ * `COOLERMASTER_DEBOUNCE_PRODUCT_IDS`.
+ */
+export const COOLERMASTER_MM710_PRODUCT_ID = 0x012f;
 
 export const COOLERMASTER_USAGE_PAGE = 0xff00;
 export const COOLERMASTER_USAGE = 0x0001;
@@ -23,11 +33,23 @@ export const COOLERMASTER_REPORT_SIZE = 65;
 
 export const COOLERMASTER_PRODUCT_IDS = [
   COOLERMASTER_MM711_PRODUCT_ID,
+  COOLERMASTER_MM710_PRODUCT_ID,
 ] as const;
 
 export const COOLERMASTER_PRODUCT_NAMES: ReadonlyMap<number, string> = new Map([
   [COOLERMASTER_MM711_PRODUCT_ID, "Cooler Master MM711"],
+  [COOLERMASTER_MM710_PRODUCT_ID, "Cooler Master MM710"],
 ]);
+
+/** Models with LEDs. The MM710 has none, so lighting commands are never sent to it. */
+export const COOLERMASTER_LIGHTING_PRODUCT_IDS: readonly number[] = [COOLERMASTER_MM711_PRODUCT_ID];
+
+/**
+ * Models whose debounce time is known to live in sub-command 0x10. On a real
+ * MM710 byte 12 of that reply read 240 and later 255 while the vendor software
+ * showed 4 ms, so the block holds something else there and is left alone.
+ */
+export const COOLERMASTER_DEBOUNCE_PRODUCT_IDS: readonly number[] = [COOLERMASTER_MM711_PRODUCT_ID];
 
 export const COOLERMASTER_POLLING_RATES: readonly number[] = [125, 250, 500, 1000];
 
@@ -244,6 +266,19 @@ export interface CoolerMasterPerformance {
   pixelThreshold: number;
   minSqRun: number;
   rawPayload: Uint8Array;
+}
+
+/**
+ * Whether a decoded performance block holds values these mice can have. Used
+ * before trusting it on a model whose layout has not been confirmed, since
+ * every later write is built on top of this block.
+ */
+export function coolermasterIsPlausiblePerformance(performance: CoolerMasterPerformance): boolean {
+  return performance.stageCount >= 1
+    && performance.stageCount <= COOLERMASTER_DPI_STAGE_COUNT
+    && performance.activeDpiStage < performance.stageCount
+    && [...performance.dpiStages, ...performance.dpiStagesY].every((dpi) => dpi <= COOLERMASTER_DPI_MAX)
+    && Math.abs(performance.angleTuning) <= 30;
 }
 
 /**
