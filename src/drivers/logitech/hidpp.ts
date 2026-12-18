@@ -142,6 +142,7 @@ import {
   encodeAnalogButtons,
   encodeButtonAssignment,
   encodeMacroButtonAssignment,
+  isBlankSector,
   macroJumpTargets,
   macroSectorOf,
   encodeMacroSector,
@@ -1806,6 +1807,7 @@ export class LogitechHidppClient {
       const active = await this.request(feature.index, PROFILE_FN.getCurrentProfile);
       sector = ((active[3] ?? 0) << 8) | (active[4] ?? 0);
     }
+    if (!sector) throw new Error("The mouse reports no running profile.");
     const sectorSize = info.sectorSize > 0 && info.sectorSize <= 1024 ? info.sectorSize : 255;
 
     const profile = await this.readProfileSector(feature.index, sector, sectorSize);
@@ -1911,7 +1913,7 @@ export class LogitechHidppClient {
             continue;
           }
           const bytes = await this.readProfileSector(featureIndex, candidate, sectorSize);
-          if (bytes.every((byte) => byte === 0x00) || bytes.every((byte, index) => byte === 0xff || (index === bytes.length - 1 && byte === 0x00))) {
+          if (isBlankSector(bytes)) {
             macroSector = candidate;
             break;
           }
@@ -2052,6 +2054,20 @@ export class LogitechHidppClient {
       }
       throw error;
     }
+  }
+
+  async restoreButton(target: { sector: number; layer: "primary" | "g-shift"; button: number; raw: readonly number[] }): Promise<boolean> {
+    const { sector, layer, button, raw } = target;
+    const macro = macroSectorOf(raw);
+    if (macro) {
+      const { featureIndex, sectorSize } = await this.openActiveProfile(sector);
+      const directory = parseDirectory(await this.readProfileSector(featureIndex, 0x0000, Math.min(sectorSize, 64)));
+      if (directory.some((entry) => entry.sector === macro)) return false;
+      const bytes = await this.readProfileSector(featureIndex, macro, sectorSize);
+      if (isBlankSector(bytes) || !macroJumpTargets(bytes)) return false;
+    }
+    await this.writeActiveProfile({ sector, buttonAssignments: [{ layer, button, binding: { kind: "stored", raw } }] });
+    return true;
   }
 
   async setBunnyHoppingMs(milliseconds: number): Promise<void> {

@@ -466,7 +466,8 @@ export interface OnboardButtonAssignment {
 export type LogitechButtonBinding =
   | { kind: "action"; action: LogitechButtonAction }
   | { kind: "keyboard"; key: number; modifiers: number }
-  | { kind: "consumer"; usage: number };
+  | { kind: "consumer"; usage: number }
+  | { kind: "stored"; raw: readonly number[] };
 
 export interface LogitechMacroStep {
   key: number;
@@ -546,6 +547,11 @@ export function macroJumpTargets(bytes: ArrayLike<number>): number[] | null {
     index += size;
   }
   return targets;
+}
+
+export function isBlankSector(bytes: ArrayLike<number>): boolean {
+  const all = Array.from(bytes);
+  return all.every((byte) => byte === 0x00) || all.every((byte, index) => byte === 0xff || (index === all.length - 1 && byte === 0x00));
 }
 
 export function macroSectorOf(raw: ArrayLike<number> | undefined): number | undefined {
@@ -657,11 +663,16 @@ export function encodeButtonAssignment(
   const normalized: LogitechButtonBinding = typeof binding === "string"
     ? { kind: "action", action: binding }
     : binding;
+  if (normalized.kind === "stored" && (normalized.raw.length !== 4 || normalized.raw.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 0xff))) {
+    throw new Error("A stored button record is four bytes.");
+  }
   const record = normalized.kind === "action"
     ? ACTION_RECORDS[normalized.action]
-    : normalized.kind === "keyboard"
-      ? [0x80, 0x02, normalized.modifiers & 0xff, normalized.key & 0xff]
-      : [0x80, 0x03, (normalized.usage >> 8) & 0xff, normalized.usage & 0xff];
+    : normalized.kind === "stored"
+      ? normalized.raw
+      : normalized.kind === "keyboard"
+        ? [0x80, 0x02, normalized.modifiers & 0xff, normalized.key & 0xff]
+        : [0x80, 0x03, (normalized.usage >> 8) & 0xff, normalized.usage & 0xff];
   const result = sector.slice();
   result.set(record, component.offset + button * 4);
   return applyCrc(result);

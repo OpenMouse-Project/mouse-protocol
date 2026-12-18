@@ -754,6 +754,48 @@ test("a replaced macro is written to the sector its button already uses", async 
   assert.equal(state.writes, 1);
 });
 
+test("a button gets its macro back in the profile it came from after another command replaced it", async () => {
+  const { client, memory, state, profile } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  const [stored] = await client.readOnboardProfiles();
+  const { raw } = stored!.buttonAssignments[3]!;
+  await client.writeActiveProfile({ buttonAssignments: [{ layer: "primary", button: 3, binding: "Back" }] });
+  assert.notDeepEqual([...memory.get(1)!], [...profile]);
+  state.current = 2;
+  const other = [...memory.get(2)!];
+  assert.equal(await client.restoreButton({ sector: 1, layer: "primary", button: 3, raw }), true);
+  assert.deepEqual([...memory.get(1)!], [...profile]);
+  assert.deepEqual([...memory.get(2)!], other);
+});
+
+test("a button keeps its command when the macro it had is gone from the mouse", async () => {
+  for (const gone of [new Uint8Array(255).fill(0xff), new Uint8Array(255), new Uint8Array(255).fill(0x90)]) {
+    const { client, memory, state } = mouseWithStoredMacro();
+    await resolveIndex(client);
+    memory.set(6, gone);
+    assert.equal(await client.restoreButton({ sector: 1, layer: "primary", button: 4, raw: [0, 6, 0, 0] }), false);
+    assert.equal(await client.restoreButton({ sector: 1, layer: "primary", button: 4, raw: [0, 2, 0, 0] }), false);
+    assert.equal(state.writes, 0);
+  }
+});
+
+test("a button record of the wrong size is refused", async () => {
+  const { client, state } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  for (const raw of [[], [0x80, 0x01, 0x00], [0x80, 0x01, 0x00, 0x100]]) {
+    await assert.rejects(client.restoreButton({ sector: 1, layer: "primary", button: 4, raw }), /button record/);
+  }
+  assert.equal(state.writes, 0);
+});
+
+test("a mouse that reports no running profile is never written to", async () => {
+  const { client, state } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  state.current = 0;
+  await assert.rejects(client.writeActiveProfile({ buttonAssignments: [{ layer: "primary", button: 3, binding: "Back" }] }), /no running profile/);
+  assert.equal(state.writes, 0);
+});
+
 test("a new macro takes the first erased sector", async () => {
   const { client, memory, state, profile } = mouseWithStoredMacro();
   await resolveIndex(client);
