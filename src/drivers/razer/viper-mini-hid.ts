@@ -315,7 +315,7 @@ export class RazerViperMiniHidClient {
    * refuses every read, so the Buttons card is hidden outright rather than
    * rendered empty.
    *
-   * The bottom button is included: this firmware keeps a keyboard action in it
+   * The button behind the scroll wheel is included: this firmware keeps a keyboard action in it
    * (`02 02 00 73`, F24) rather than the sensitivity toggle the V3 Pro uses, so
    * it behaves like any other cross-assignable control here.
    */
@@ -376,7 +376,7 @@ export class RazerViperMiniHidClient {
         if (key) {
           mappings[control] = razerKeyLabel(key);
         } else {
-          // The bottom button's factory job is a DPI step, not a key — that is
+          // The wheel-side button's factory job is a DPI step, not a key — that is
           // why it reads as an unfamiliar type on a mouse nobody has remapped.
           const dpi = reply ? razerDecodeDpiAction(reply) : null;
           if (dpi) mappings[control] = dpi;
