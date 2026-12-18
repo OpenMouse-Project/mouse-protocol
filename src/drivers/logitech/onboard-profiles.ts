@@ -475,6 +475,8 @@ export interface LogitechMacroStep {
   delayMs: number;
   /** How long the key stays down, in milliseconds. */
   holdMs?: number;
+  /** Pause after the chord is released, in milliseconds. */
+  gapMs?: number;
 }
 
 export type LogitechMacroKind = "once" | "hold" | "sequence";
@@ -496,7 +498,7 @@ export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMa
     throw new Error("The macro sector geometry or sequence is invalid.");
   }
   const records: number[][] = [];
-  macroRecords(steps, records, kind === "hold");
+  macroRecords(steps, records);
   if (kind === "hold") records.push([MACRO_REPEAT_WHILE_PRESSED]);
   if (kind === "sequence") {
     records.push([MACRO_WAIT_FOR_RELEASE]);
@@ -519,7 +521,7 @@ function macroRecords(steps: readonly LogitechMacroStep[], records: number[][], 
     if (!Number.isInteger(step.key) || step.key < 1 || step.key > 0xff
       || !Number.isInteger(step.modifiers) || step.modifiers < 0 || step.modifiers > 0xff
       || !Number.isInteger(step.delayMs) || step.delayMs < 0 || step.delayMs > 0xffff
-      || !Number.isInteger(step.holdMs ?? 0) || (step.holdMs ?? 0) < 0 || (step.holdMs ?? 0) > 0xffff) {
+      || [step.holdMs ?? 0, step.gapMs ?? 0].some((ms) => !Number.isInteger(ms) || ms < 0 || ms > 0xffff)) {
       throw new Error("The macro contains an invalid key, modifier, or delay.");
     }
     if ((index > 0 || leadingDelay) && step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
@@ -530,6 +532,7 @@ function macroRecords(steps: readonly LogitechMacroStep[], records: number[][], 
     if (step.holdMs) records.push([0x40, step.holdMs >> 8, step.holdMs & 0xff]);
     records.push([0x44, 0x00, step.key]);
     for (const modifier of modifiers.reverse()) records.push([0x44, modifier, 0x00]);
+    if (step.gapMs) records.push([0x40, step.gapMs >> 8, step.gapMs & 0xff]);
   }
 }
 
