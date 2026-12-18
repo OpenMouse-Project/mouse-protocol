@@ -48,8 +48,9 @@ interface SimulatedM5V2Options {
 
 function createSimulatedDevice(options: SimulatedM5V2Options = {}) {
   const productId = options.productId ?? 0x0801;
-  const pairedPid = options.pairedProductId ?? 0x0808;
+  let pairedPid = options.pairedProductId ?? 0x0808;
   let sleeping = options.sleeping ?? false;
+  let mouseVersionMinorPatch = 0x06;
 
   const statusState = hex(CAPTURED_AWAKE_STATUS);
   statusState[8] = pairedPid & 0xff;
@@ -113,7 +114,9 @@ function createSimulatedDevice(options: SimulatedM5V2Options = {}) {
 
       if (family === 0x00 && sub === 0x00) {
         const isReceiver = productId === 0x0801 || productId === 0x0805;
-        const ver = hex(!isReceiver || routed ? CAPTURED_MOUSE_VERSION : CAPTURED_RECEIVER_VERSION);
+        const useMouseVer = !isReceiver || routed;
+        const ver = hex(useMouseVer ? CAPTURED_MOUSE_VERSION : CAPTURED_RECEIVER_VERSION);
+        if (useMouseVer) ver[8] = mouseVersionMinorPatch;
         ver[0] = routed ? 0x40 : 0x00;
         emit(darmosharkFinishPacket(ver, routed));
         return;
@@ -200,6 +203,12 @@ function createSimulatedDevice(options: SimulatedM5V2Options = {}) {
     sent,
     setSleeping(value: boolean) {
       sleeping = value;
+    },
+    setPairedMouse(nextPid: number, nextMinorPatch: number) {
+      pairedPid = nextPid;
+      mouseVersionMinorPatch = nextMinorPatch;
+      statusState[8] = nextPid & 0xff;
+      statusState[9] = (nextPid >> 8) & 0xff;
     },
   };
 }
@@ -332,5 +341,45 @@ test("round-trips DPI stages, polling rate, sensor settings, system timers, prof
   assert.equal(status.activeProfile, 3);
   assert.equal(status.buttonMappings?.Back, "DPI Loop");
   assert.deepEqual(status.firmware, ["v1.0.6"]);
+  await client.close();
+});
+
+test("clears cached mouse firmware on re-pair and ignores late sendReport errors from expired transfers", async () => {
+  const sim = createSimulatedDevice({ productId: 0x0801, pairedProductId: 0x0808 });
+  const client = new DarmosharkHidClient(sim.device);
+
+  const first = await client.readStatus();
+  assert.equal(first.name, "Darmoshark M5 V2");
+  assert.deepEqual(first.firmware, ["v1.0.6", "Receiver v1.1.9"]);
+
+  // Re-pairing the same 8KPL Receiver to an M5 V2S (0x0815) with firmware v1.1.5 refreshes firmware.
+  sim.setPairedMouse(0x0815, 0x15);
+  const second = await client.readStatus();
+  assert.equal(second.name, "Darmoshark M5 V2S");
+  assert.deepEqual(second.firmware, ["v1.1.5", "Receiver v1.1.9"]);
+
+  // Simulate a hung first routed sendReport whose rejection arrives after the retry waiter is installed.
+  let rejectExpiredSend: ((err: Error) => void) | null = null;
+  const realSend = sim.device.sendReport.bind(sim.device);
+  let intercepted = false;
+  sim.device.sendReport = ((reportId: number, data: BufferSource) => {
+    const view = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data);
+    if (!intercepted && (view[0]! & 0x40) !== 0) {
+      intercepted = true;
+      return new Promise<void>((_, reject) => {
+        rejectExpiredSend = reject;
+      });
+    }
+    if (rejectExpiredSend) {
+      const staleReject = rejectExpiredSend;
+      rejectExpiredSend = null;
+      queueMicrotask(() => staleReject(new Error("late USB write timeout")));
+    }
+    return realSend(reportId, data);
+  }) as HIDDevice["sendReport"];
+
+  assert.equal(await client.setMotionSync(true), true);
   await client.close();
 });

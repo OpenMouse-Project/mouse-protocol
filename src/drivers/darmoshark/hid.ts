@@ -61,6 +61,7 @@ export class DarmosharkHidClient {
   private name: string | null = null;
   private maxDpi: number;
   private maxPollingRateCount: number = DARMOSHARK_POLLING_RATES.length;
+  private pairedMousePid: number | null = null;
   private mouseFirmware: string | null = null;
   private receiverFirmware: string | null = null;
   private waiter: {
@@ -523,6 +524,10 @@ export class DarmosharkHidClient {
       throw new Error("This Darmoshark device did not report a dms_v2 mouse identity.");
     }
     const mousePid = this.receiver ? status.pairedProductId : this.device.productId;
+    if (this.pairedMousePid !== null && this.pairedMousePid !== mousePid) {
+      this.mouseFirmware = null;
+    }
+    this.pairedMousePid = mousePid;
     const mouseDef = DARMOSHARK_MOUSE_BY_PID.get(mousePid);
     this.name = mouseDef?.name ?? (this.device.productName || "Darmoshark mouse");
     this.maxDpi = mouseDef?.maxDpi ?? DARMOSHARK_DEFAULT_MAX_DPI;
@@ -709,31 +714,35 @@ export class DarmosharkHidClient {
       throw new Error(`Another ${this.label} request is already in progress.`);
     }
     return await new Promise<Uint8Array | null>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.waiter = null;
-        resolve(null);
-      }, QUERY_TIMEOUT_MS);
-      this.waiter = {
+      const waiter = {
         routed,
         match,
-        resolve: (bytes) => {
+        resolve: (bytes: Uint8Array) => {
           clearTimeout(timeout);
           resolve(bytes);
         },
-        reject: (reason) => {
+        reject: (reason: Error) => {
           clearTimeout(timeout);
           reject(reason);
         },
       };
+      const timeout = setTimeout(() => {
+        if (this.waiter === waiter) {
+          this.waiter = null;
+        }
+        resolve(null);
+      }, QUERY_TIMEOUT_MS);
+      this.waiter = waiter;
       this.device.sendReport(DARMOSHARK_REPORT_ID, packet).catch((error: unknown) => {
-        this.waiter?.reject(
+        if (this.waiter !== waiter) return;
+        this.waiter = null;
+        waiter.reject(
           new Error(
             `Chrome could not write the ${this.label} HID report. ${
               error instanceof Error ? error.message : String(error)
             }`,
           ),
         );
-        this.waiter = null;
       });
     });
   }
