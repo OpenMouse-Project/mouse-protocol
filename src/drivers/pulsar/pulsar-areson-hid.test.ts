@@ -188,6 +188,7 @@ test("exposes the Fallen Pantera Pro's RGB zone and writes it", async () => {
   const steady = await client.setLighting({ ...lighting, mode: "Static", color: "#00ff00", brightness: 60 });
   assert.deepEqual([...flash.slice(0xa0, 0xa7)], [0x02, 0x00, 0xff, 0x00, 0xff, 0x96, 0xbf]);
   assert.equal(steady.mode, "Static");
+  assert.equal(steady.lightsOffWhileMoving, undefined);
 
   // Switching mode keeps the slider levels, not the raw bytes.
   const breathing = await client.setLighting({ ...steady, mode: "Breathing single", speed: 6 });
@@ -516,11 +517,14 @@ test("identifies the ARDOR GAMING Ulta by CID/MID with lighting, 6 DPI stages, a
   const steady = await client.setLighting({ ...status.lighting, mode: "Static", color: "#00ff00", brightness: 60 });
   assert.deepEqual([...flash.slice(0xa0, 0xa7)], [0x02, 0x00, 0xff, 0x00, 0xff, 0x96, 0xbf]);
   assert.equal(steady.mode, "Static");
+  assert.equal(steady.lightsOffWhileMoving, false);
 
   assert.equal(status.lighting.lightsOffWhileMoving, false);
   assert.equal(await client.setLightsOffWhileMoving(true), true);
   assert.deepEqual([...flash.slice(0xb3, 0xb5)], [0x01, 0x54]);
   assert.equal((await client.readStatus()).lighting?.lightsOffWhileMoving, true);
+  const afterToggle = await client.setLighting({ ...steady, brightness: 80 });
+  assert.equal(afterToggle.lightsOffWhileMoving, true);
   assert.equal(await client.setLightsOffWhileMoving(false), false);
   assert.deepEqual([...flash.slice(0xb3, 0xb5)], [0x00, 0x55]);
 });

@@ -311,10 +311,11 @@ export class PulsarAresonHidClient extends PulsarHidClient {
 
   /** Fallen models only: writes the main RGB zone and returns what the mouse kept. */
   async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
-    if (!this.model()?.fallenLighting) throw new Error("This mouse does not support changing the lighting yet.");
+    const model = this.model();
+    if (!model?.fallenLighting) throw new Error("This mouse does not support changing the lighting yet.");
     const effect = FALLEN_LIGHTING_MODES.find(([mode]) => mode === lighting.mode)?.[1];
     if (effect === undefined) throw new Error(`Unsupported Fallen lighting mode: ${String(lighting.mode)}.`);
-    return await this.withDeviceControl(async () => {
+    const updated = await this.withDeviceControl(async () => {
       const current = fallenDecodeRgb(await this.readFlash(FALLEN_RGB_ADDRESS, FALLEN_RGB_RECORD_LENGTH));
       // Omitted fields fall back to the stored record, so only trust it when
       // its checksum holds. A request naming every field Steady or the chosen
@@ -338,6 +339,9 @@ export class PulsarAresonHidClient extends PulsarHidClient {
       }
       return fallenLighting(confirmed)!;
     });
+    return model.supportsLightsOffWhileMoving
+      ? { ...updated, lightsOffWhileMoving: await this.readLightsOffWhileMoving() }
+      : updated;
   }
 
   /** Toggle turning off the main RGB zone while moving (0x00B3, 2-byte checksummed bool). */
