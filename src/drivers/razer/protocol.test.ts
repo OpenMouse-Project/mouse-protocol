@@ -973,6 +973,18 @@ test("key labels name what they can and hex what they cannot", () => {
   assert.equal(razerKeyLabel({ mods: 0x00, usage: 0x7f }), "0x7f");
 });
 
+test("a lone modifier is a key: usage e0 sends Control without a chord", () => {
+  // Confirmed on a Viper Mini: writing `02 02 00 e0` and pressing the button
+  // produced a real Control_L press and release in `wev`.
+  const packet = encodeRazerRequest(razerSetKeyboardMappingCommand("mouse4", { mods: 0x00, usage: 0xe0 }));
+
+  assert.deepEqual([...packet.slice(8, 18)], [0x01, 0x04, 0x00, 0x02, 0x02, 0x00, 0xe0, 0x00, 0x00, 0x00]);
+  assert.equal(razerKeyLabel({ mods: 0, usage: 0xe0 }), "Ctrl");
+  assert.equal(razerKeyLabel({ mods: 0, usage: 0xe1 }), "Shift");
+  assert.equal(razerKeyLabel({ mods: 0, usage: 0xe2 }), "Alt");
+  assert.deepEqual(razerDecodeKeyboardMapping(Uint8Array.from([1, 4, 0, 2, 2, 0, 0xe0, 0, 0, 0])), { mods: 0, usage: 0xe0 });
+});
+
 test("Left Click cannot take a keyboard key either", () => {
   assert.throws(() => razerSetKeyboardMappingCommand("leftClick", { mods: 0x00, usage: 0x68 }), RazerProtocolError);
 });
