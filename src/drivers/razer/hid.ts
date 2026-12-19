@@ -290,10 +290,13 @@ export class RazerHidClient {
   private lighting: MouseLighting | null = null;
   /** Same cache, one entry per led, for the extended-matrix family. */
   private lightingZones: MouseLighting[] | null = null;
+  private lightingStorage: number | null = null;
   private perLedLighting: MouseLighting[] | null = null;
   private lightingQueue: Promise<unknown> = Promise.resolve();
-  /** Cached 5-point custom Dynamic Sensitivity editor points written this session. */
-  private customDynamicCurvePoints: RazerDynamicSensitivityPoint[] | null = null;
+  /** Serializes read-modify-write DPI stage table operations end to end. */
+  private dpiQueue: Promise<unknown> = Promise.resolve();
+  /** Cached 5-point custom Dynamic Sensitivity editor points keyed by profile storage byte. */
+  private readonly customDynamicCurvePoints = new Map<number, RazerDynamicSensitivityPoint[]>();
 
   readonly device: HIDDevice;
 
@@ -339,15 +342,47 @@ export class RazerHidClient {
   }
 
   /**
-   * Resolves the persistent storage selector for the current operation.
-   * Models with `activeProfileStorage` (Basilisk V4 Pro) apply persistent
-   * settings against the active onboard profile (`0x05/0x84`, 1..5) rather
-   * than always addressing profile 1 (`RAZER_STORAGE`).
+   * Resolves the persistent profile storage selector (buttons, lighting,
+   * scroll, sensor rotation, dynamic sensitivity).
+   *
+   * Models with `activeProfileStorage` (Basilisk V4 Pro) must address their
+   * active onboard profile (`0x05/0x84`, 1..5); if that lookup fails, this
+   * throws rather than silently redirecting writes to profile 1. All other
+   * models keep `RAZER_STORAGE` (`0x01`), preserving persistent button storage
+   * even on models whose DPI uses `dpiStorageByte: 0x00` (DeathAdder V2).
    */
-  private async resolveStorageByte(): Promise<number> {
-    if (this.profile()?.activeProfileStorage !== true) return this.dpiStorageByte();
-    const reply = await this.request(RAZER_PROFILE_READ.activeProfile).catch(() => null);
-    return (reply ? decodeRazerActiveProfile(reply) : null) ?? RAZER_STORAGE;
+  private async resolveProfileStorageByte(): Promise<number> {
+    if (this.profile()?.activeProfileStorage !== true) return RAZER_STORAGE;
+    const reply = await this.request(RAZER_PROFILE_READ.activeProfile);
+    const active = decodeRazerActiveProfile(reply);
+    if (active === null) {
+      throw new Error("The mouse reported an invalid active onboard profile.");
+    }
+    return active;
+  }
+
+  /**
+   * Resolves the storage selector for DPI and DPI-stage operations: active
+   * onboard profile when `activeProfileStorage` is set, otherwise the model's
+   * DPI store byte (`0x00` on DeathAdder V2, `0x01` elsewhere).
+   */
+  private async resolveDpiStorageByte(): Promise<number> {
+    if (this.profile()?.activeProfileStorage === true) return this.resolveProfileStorageByte();
+    return this.dpiStorageByte();
+  }
+
+  private enqueueDpi<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.dpiQueue.then(work, work);
+    this.dpiQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private syncLightingStorage(storage: number): void {
+    if (this.lightingStorage !== storage) {
+      this.lightingZones = null;
+      this.perLedLighting = null;
+      this.lightingStorage = storage;
+    }
   }
 
   private extendedLightingZoneDefs(): readonly { zone: string; led: number }[] {
@@ -366,6 +401,10 @@ export class RazerHidClient {
     this.buttonMappingsKnown = false;
     this.discoveredPollingRates = null;
     this.discoveredHighRatePolling = null;
+    this.lightingZones = null;
+    this.lightingStorage = null;
+    this.perLedLighting = null;
+    this.customDynamicCurvePoints.clear();
     if (this.device.opened) await this.device.close();
   }
 
@@ -387,6 +426,13 @@ export class RazerHidClient {
     } catch {
       return false;
     }
+  }
+
+  /** Reads the mouse's ASCII serial (`0x00/0x82`), or null when unavailable/idle. */
+  async readSerial(): Promise<string | null> {
+    const reply = await this.once("serial", () => this.request(RAZER_READ.serial).catch(() => null));
+    const serial = reply ? decodeSerial(reply) : "";
+    return serial.length > 0 ? serial : null;
   }
 
   displayName(): string {
@@ -468,10 +514,11 @@ export class RazerHidClient {
     const sleep = hasBattery ? await this.request(RAZER_READ.sleepTimeout).catch(() => null) : null;
     const lowPower = hasBattery ? await this.request(RAZER_READ.lowPowerThreshold).catch(() => null) : null;
     const activeProfile = this.profile()?.activeProfileStorage === true
-      ? await this.resolveStorageByte()
+      ? await this.resolveProfileStorageByte()
       : null;
-    const storage = activeProfile ?? this.dpiStorageByte();
-    const dpi = decodeDpi(await this.request(razerReadDpiCommand(storage)));
+    const dpiStorage = activeProfile ?? this.dpiStorageByte();
+    const profileStorage = activeProfile ?? RAZER_STORAGE;
+    const dpi = decodeDpi(await this.request(razerReadDpiCommand(dpiStorage)));
     const stages = await this.readDpiStages(activeProfile ?? undefined);
     const pollingRateHz = await this.readPollingRateHz();
     const buttonMappings = await this.currentButtonMappings();
@@ -483,22 +530,22 @@ export class RazerHidClient {
     // background refresh for every model that does not have it.
     const liftOff = this.profile()?.liftOff === true ? await this.readLiftOff() : null;
     const angleTuningReply = this.profile()?.angleTuning === true
-      ? await this.request(razerReadAngleTuningCommand(storage)).catch(() => null)
+      ? await this.request(razerReadAngleTuningCommand(profileStorage)).catch(() => null)
       : null;
     const angleTuning = angleTuningReply ? decodeAngleTuning(angleTuningReply) : undefined;
     let dynamicSensitivityEnabled: boolean | undefined;
     let dynamicSensitivityMode: RazerDynamicSensitivityMode | undefined;
     if (this.profile()?.dynamicSensitivity === true) {
       const [stateReply, modeReply] = await Promise.all([
-        this.request(razerReadDynamicSensitivityStateCommand(storage)).catch(() => null),
-        this.request(razerReadDynamicSensitivityModeCommand(storage)).catch(() => null),
+        this.request(razerReadDynamicSensitivityStateCommand(profileStorage)).catch(() => null),
+        this.request(razerReadDynamicSensitivityModeCommand(profileStorage)).catch(() => null),
       ]);
       if (stateReply) dynamicSensitivityEnabled = decodeDynamicSensitivityState(stateReply);
       if (modeReply) dynamicSensitivityMode = decodeDynamicSensitivityMode(modeReply) ?? undefined;
     }
     const lighting = this.profile()?.standardMatrixLighting === true ? await this.readLighting() : null;
     const extendedZones = this.profile()?.extendedMatrixLighting === true
-      ? await this.readExtendedLighting(storage)
+      ? await this.readExtendedLighting(profileStorage)
       : null;
     const lightingZones = extendedZones
       ? (this.profile()?.extendedCustomFrameLedCount
@@ -508,7 +555,7 @@ export class RazerHidClient {
         ? [lighting, ...this.perLedLightingFromCache()]
         : null;
     const scrollWheel = this.profile()?.scrollWheelControl === true
-      ? await this.readScrollWheelConfig(storage)
+      ? await this.readScrollWheelConfig(profileStorage)
       : null;
     const buttonLayout = this.getButtonLayout();
     return {
@@ -708,7 +755,7 @@ export class RazerHidClient {
     buttonId: number,
     options: { profile?: number; layer?: number } = {},
   ): Promise<{ action: RazerButtonAction; label: string }> {
-    const profile = options.profile ?? await this.resolveStorageByte();
+    const profile = options.profile ?? await this.resolveProfileStorageByte();
     const reply = await this.request(razerBuildButtonReadCommand(buttonId, { ...options, profile }));
     const action = razerDecodeAction(reply);
     return { action, label: razerFormatAction(action) };
@@ -724,7 +771,7 @@ export class RazerHidClient {
   ): Promise<Array<{ control: RazerLayoutControl; action: RazerButtonAction; label: string }> | null> {
     const layout = this.getButtonLayout();
     if (!layout) return null;
-    const profile = options.profile ?? await this.resolveStorageByte();
+    const profile = options.profile ?? await this.resolveProfileStorageByte();
     const results: Array<{ control: RazerLayoutControl; action: RazerButtonAction; label: string }> = [];
     for (const control of layout) {
       const read = await this.readButtonAction(control.id, { ...options, profile }).catch(() => null);
@@ -744,7 +791,7 @@ export class RazerHidClient {
     action: RazerButtonAction,
     options: { profile?: number; layer?: number; transactionId?: number } = {},
   ): Promise<{ action: RazerButtonAction; label: string }> {
-    const profile = options.profile ?? await this.resolveStorageByte();
+    const profile = options.profile ?? await this.resolveProfileStorageByte();
     const command = razerBuildButtonWriteCommand(buttonId, action, { ...options, profile });
     await this.request(command);
     const readCommand = razerBuildButtonReadCommand(buttonId, {
@@ -785,7 +832,7 @@ export class RazerHidClient {
     smartReelLevel?: number | null;
   } | null> {
     if (this.profile()?.scrollWheelControl !== true) return null;
-    const storage = storageOverride ?? await this.resolveStorageByte();
+    const storage = storageOverride ?? await this.resolveProfileStorageByte();
     const v2 = this.profile()?.scrollModeV2 === true;
     const modeCmd = v2 ? razerReadScrollModeV2Command() : razerReadScrollModeCommand();
     const [modeReply, accelReply, smartReply, accelLevelReply, smartLevelReply] = await Promise.all([
@@ -830,7 +877,7 @@ export class RazerHidClient {
     if (this.profile()?.scrollWheelControl !== true) {
       throw new Error("This mouse does not support scroll acceleration control.");
     }
-    const storage = await this.resolveStorageByte();
+    const storage = await this.resolveProfileStorageByte();
     await this.request(razerSetScrollAccelerationCommand(enabled, storage));
     const confirmed = decodeRazerScrollAcceleration(await this.request(razerReadScrollAccelerationCommand(storage)));
     if (confirmed !== enabled) {
@@ -843,7 +890,7 @@ export class RazerHidClient {
     if (this.profile()?.scrollWheelControl !== true) {
       throw new Error("This mouse does not support Smart-Reel control.");
     }
-    const storage = await this.resolveStorageByte();
+    const storage = await this.resolveProfileStorageByte();
     await this.request(razerSetScrollSmartReelCommand(enabled, storage));
     const confirmed = decodeRazerScrollSmartReel(await this.request(razerReadScrollSmartReelCommand(storage)));
     if (confirmed !== enabled) {
@@ -856,7 +903,7 @@ export class RazerHidClient {
     if (this.profile()?.scrollModeV2 !== true) {
       throw new Error("This mouse does not support scroll acceleration level control.");
     }
-    const storage = await this.resolveStorageByte();
+    const storage = await this.resolveProfileStorageByte();
     await this.request(razerSetScrollAccelerationLevelCommand(level, storage));
     const confirmed = decodeRazerScrollLevel(
       await this.request(razerReadScrollAccelerationLevelCommand(storage)),
@@ -871,7 +918,7 @@ export class RazerHidClient {
     if (this.profile()?.scrollModeV2 !== true) {
       throw new Error("This mouse does not support Smart-Reel sensitivity control.");
     }
-    const storage = await this.resolveStorageByte();
+    const storage = await this.resolveProfileStorageByte();
     await this.request(razerSetScrollSmartReelLevelCommand(level, storage));
     const confirmed = decodeRazerScrollLevel(
       await this.request(razerReadScrollSmartReelLevelCommand(storage)),
@@ -886,7 +933,7 @@ export class RazerHidClient {
     if (this.profile()?.angleTuning !== true) {
       throw new Error("This mouse does not support sensor rotation.");
     }
-    const storage = await this.resolveStorageByte();
+    const storage = await this.resolveProfileStorageByte();
     await this.request(razerSetAngleTuningCommand(degrees, storage));
     const confirmed = decodeAngleTuning(await this.request(razerReadAngleTuningCommand(storage)));
     if (confirmed !== degrees) {
@@ -899,7 +946,7 @@ export class RazerHidClient {
     if (this.profile()?.dynamicSensitivity !== true) {
       throw new Error("This mouse does not support Dynamic Sensitivity.");
     }
-    const storage = await this.resolveStorageByte();
+    const storage = await this.resolveProfileStorageByte();
     await this.request(razerSetDynamicSensitivityStateCommand(enabled, storage));
     const confirmed = decodeDynamicSensitivityState(
       await this.request(razerReadDynamicSensitivityStateCommand(storage)),
@@ -914,7 +961,7 @@ export class RazerHidClient {
     if (this.profile()?.dynamicSensitivity !== true) {
       throw new Error("This mouse does not support Dynamic Sensitivity.");
     }
-    const storage = await this.resolveStorageByte();
+    const storage = await this.resolveProfileStorageByte();
     await this.request(razerSetDynamicSensitivityModeCommand(mode, storage));
     const confirmed = decodeDynamicSensitivityMode(
       await this.request(razerReadDynamicSensitivityModeCommand(storage)),
@@ -929,32 +976,29 @@ export class RazerHidClient {
     if (this.profile()?.dynamicSensitivity !== true) {
       throw new Error("This mouse does not support Dynamic Sensitivity.");
     }
+    const storage = await this.resolveProfileStorageByte();
+    const cached = this.customDynamicCurvePoints.get(storage);
     let customPoints: RazerDynamicSensitivityPoint[];
-    if (this.customDynamicCurvePoints) {
-      customPoints = this.customDynamicCurvePoints.map((point) => ({ ...point }));
+    if (cached) {
+      customPoints = cached.map((point) => ({ ...point }));
     } else {
-      const storage = await this.resolveStorageByte();
-      const modeReply = await this.request(razerReadDynamicSensitivityModeCommand(storage)).catch(() => null);
-      const activeMode = modeReply ? decodeDynamicSensitivityMode(modeReply) : null;
+      const modeReply = await this.request(razerReadDynamicSensitivityModeCommand(storage));
+      const activeMode = decodeDynamicSensitivityMode(modeReply);
       if (activeMode === "custom") {
         // Sample the 5 anchor offsets covering speeds 1, 20, 40, 70, 100 without
-        // paying 32 round trips on initial card mount.
-        const samples = new Array<number>(RAZER_DYNAMIC_SENSITIVITY_POINTS).fill(0);
-        const anchorChunks: Array<[number, number]> = [
-          [0, 1],
-          [19, 1],
-          [39, 1],
-          [69, 1],
-          [99, 1],
-        ];
-        for (const [offset, count] of anchorChunks) {
+        // paying 32 round trips on initial card mount; propagate any read error
+        // rather than fabricating gains.
+        const samples = new Array<number>(RAZER_DYNAMIC_SENSITIVITY_POINTS).fill(Number.NaN);
+        const anchorOffsets = [0, 19, 39, 69, 99];
+        for (const offset of anchorOffsets) {
           const reply = await this.request(
-            razerReadDynamicSensitivityCurveChunkCommand(offset, count, storage, "custom"),
-          ).catch(() => null);
-          if (reply) {
-            const values = decodeDynamicSensitivityCurveChunk(reply);
-            if (values[0] !== undefined) samples[offset] = values[0];
+            razerReadDynamicSensitivityCurveChunkCommand(offset, 1, storage, "custom"),
+          );
+          const values = decodeDynamicSensitivityCurveChunk(reply);
+          if (values.length === 0) {
+            throw new Error(`The mouse did not report custom curve sample ${offset + 1}.`);
           }
+          samples[offset] = values[0]!;
         }
         customPoints = razerApproximateControlPointsFromCurve(samples);
       } else {
@@ -975,10 +1019,13 @@ export class RazerHidClient {
     }
     validateRazerDynamicSensitivityPoints(points);
     const samples = razerSampleDynamicSensitivityCurve(points);
-    const storage = await this.resolveStorageByte();
+    const storage = await this.resolveProfileStorageByte();
+    // Invalidate any previously cached curve for this profile before mutating
+    // firmware so a partial write failure never leaves stale points cached.
+    this.customDynamicCurvePoints.delete(storage);
     // Firmware rejects 0x0b/0x13 unless the profile is in custom mode (3).
-    const modeReply = await this.request(razerReadDynamicSensitivityModeCommand(storage)).catch(() => null);
-    if (!modeReply || decodeDynamicSensitivityMode(modeReply) !== "custom") {
+    const modeReply = await this.request(razerReadDynamicSensitivityModeCommand(storage));
+    if (decodeDynamicSensitivityMode(modeReply) !== "custom") {
       await this.request(razerSetDynamicSensitivityModeCommand("custom", storage));
     }
     for (let offset = 0; offset < samples.length; offset += RAZER_DYNAMIC_SENSITIVITY_CHUNK) {
@@ -992,8 +1039,9 @@ export class RazerHidClient {
     if (confirmedChunk.length === 0 || Math.abs(confirmedChunk[0]! - samples[0]!) > 0.01) {
       throw new Error("The mouse did not retain the custom Dynamic Sensitivity curve.");
     }
-    this.customDynamicCurvePoints = points.map((point) => ({ ...point }));
-    return this.customDynamicCurvePoints.map((point) => ({ ...point }));
+    const saved = points.map((point) => ({ ...point }));
+    this.customDynamicCurvePoints.set(storage, saved);
+    return saved.map((point) => ({ ...point }));
   }
 
   /**
@@ -1143,7 +1191,8 @@ export class RazerHidClient {
     const { led } = zoneDefs[index];
     const effect = lighting.mode ? EXTENDED_LIGHTING_EFFECTS[lighting.mode as keyof typeof EXTENDED_LIGHTING_EFFECTS] : undefined;
     if (!effect) throw new Error("Pick an effect first.");
-    const storage = await this.resolveStorageByte();
+    const storage = await this.resolveProfileStorageByte();
+    this.syncLightingStorage(storage);
     const zones = this.extendedLightingFromCache();
     const previous = zones[index];
     await this.request(
@@ -1170,7 +1219,8 @@ export class RazerHidClient {
 
   /** Every zone's cached or live effect plus the brightness its led reports. */
   private async readExtendedLighting(storageOverride?: number): Promise<MouseLighting[]> {
-    const storage = storageOverride ?? await this.resolveStorageByte();
+    const storage = storageOverride ?? await this.resolveProfileStorageByte();
+    this.syncLightingStorage(storage);
     const zoneDefs = this.extendedLightingZoneDefs();
     const zones = this.extendedLightingFromCache();
     for (const [index, { led }] of zoneDefs.entries()) {
@@ -1253,23 +1303,25 @@ export class RazerHidClient {
         throw new Error(`DPI must be a whole number between ${DPI_MIN} and ${ceiling.toLocaleString("en-US")}.`);
       }
     }
-    const storage = await this.resolveStorageByte();
-    if (this.profile()?.dpiViaStages === true) {
-      const table = await this.readDpiTable(storage);
-      if (table && table.stages.length > 0 && table.active >= 1 && table.active <= table.stages.length) {
-        const stages = table.stages.map((entry, index) => (index === table.active - 1 ? { x: dpi, y: dpiY } : entry));
-        await this.writeDpiTable(table.active, stages, storage);
+    return this.enqueueDpi(async () => {
+      const storage = await this.resolveDpiStorageByte();
+      if (this.profile()?.dpiViaStages === true) {
+        const table = await this.readDpiTable(storage);
+        if (table && table.stages.length > 0 && table.active >= 1 && table.active <= table.stages.length) {
+          const stages = table.stages.map((entry, index) => (index === table.active - 1 ? { x: dpi, y: dpiY } : entry));
+          await this.writeDpiTable(table.active, stages, storage);
+        } else {
+          await this.request(razerSetDpiCommand(dpi, dpiY, storage));
+        }
       } else {
         await this.request(razerSetDpiCommand(dpi, dpiY, storage));
       }
-    } else {
-      await this.request(razerSetDpiCommand(dpi, dpiY, storage));
-    }
-    const confirmed = decodeDpi(await this.request(razerReadDpiCommand(storage)));
-    if (confirmed.x !== dpi || confirmed.y !== dpiY) {
-      throw new Error(`The mouse kept ${confirmed.x.toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}.`);
-    }
-    return confirmed.x;
+      const confirmed = decodeDpi(await this.request(razerReadDpiCommand(storage)));
+      if (confirmed.x !== dpi || confirmed.y !== dpiY) {
+        throw new Error(`The mouse kept ${confirmed.x.toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}.`);
+      }
+      return confirmed.x;
+    });
   }
 
   async setSleepTimeout(seconds: number): Promise<number> {
@@ -1414,14 +1466,14 @@ export class RazerHidClient {
    * rewrite must echo every stored stage unchanged rather than drop one.
    */
   private async readDpiTable(storageOverride?: number): Promise<{ stages: RazerDpi[]; active: number } | null> {
-    const storage = storageOverride ?? await this.resolveStorageByte();
+    const storage = storageOverride ?? await this.resolveDpiStorageByte();
     const reply = await this.request(razerReadDpiStagesCommand(storage)).catch(() => null);
     if (!reply) return null;
     return decodeDpiStages(reply);
   }
 
   private async writeDpiTable(active: number, stages: RazerDpi[], storageOverride?: number): Promise<void> {
-    const storage = storageOverride ?? await this.resolveStorageByte();
+    const storage = storageOverride ?? await this.resolveDpiStorageByte();
     await this.request(razerSetDpiStagesCommand(active, stages, storage));
   }
 
@@ -1436,43 +1488,47 @@ export class RazerHidClient {
     if (!Number.isInteger(dpi) || dpi < DPI_MIN || dpi > ceiling) {
       throw new Error(`DPI must be a whole number between ${DPI_MIN} and ${ceiling.toLocaleString("en-US")}.`);
     }
-    const storage = await this.resolveStorageByte();
-    const table = await this.readDpiTable(storage);
-    if (!table || table.stages.length === 0) {
-      throw new Error("The mouse did not report its DPI stages.");
-    }
-    if (!Number.isInteger(stage) || stage < 0 || stage >= table.stages.length) {
-      throw new Error(`DPI stage ${stage} is out of range 0-${table.stages.length - 1}.`);
-    }
-    const stages = table.stages.map((entry, index) => index === stage ? { x: dpi, y: dpi } : entry);
-    await this.writeDpiTable(table.active, stages, storage);
-    const confirmed = await this.readDpiTable(storage);
-    if (!confirmed || confirmed.stages[stage]?.x !== dpi) {
-      throw new Error(
-        `The mouse kept ${confirmed?.stages[stage]?.x.toLocaleString("en-US") ?? "no"} DPI on stage ${stage + 1} instead of ${dpi.toLocaleString("en-US")}.`,
-      );
-    }
-    return dpi;
+    return this.enqueueDpi(async () => {
+      const storage = await this.resolveDpiStorageByte();
+      const table = await this.readDpiTable(storage);
+      if (!table || table.stages.length === 0) {
+        throw new Error("The mouse did not report its DPI stages.");
+      }
+      if (!Number.isInteger(stage) || stage < 0 || stage >= table.stages.length) {
+        throw new Error(`DPI stage ${stage} is out of range 0-${table.stages.length - 1}.`);
+      }
+      const stages = table.stages.map((entry, index) => index === stage ? { x: dpi, y: dpi } : entry);
+      await this.writeDpiTable(table.active, stages, storage);
+      const confirmed = await this.readDpiTable(storage);
+      if (!confirmed || confirmed.stages[stage]?.x !== dpi) {
+        throw new Error(
+          `The mouse kept ${confirmed?.stages[stage]?.x.toLocaleString("en-US") ?? "no"} DPI on stage ${stage + 1} instead of ${dpi.toLocaleString("en-US")}.`,
+        );
+      }
+      return dpi;
+    });
   }
 
   /** Moves the mouse onto another DPI stage, confirming with a read-back. */
   async setActiveDpiStage(stage: number): Promise<number> {
-    const storage = await this.resolveStorageByte();
-    const table = await this.readDpiTable(storage);
-    if (!table || table.stages.length === 0) {
-      throw new Error("The mouse did not report its DPI stages.");
-    }
-    if (!Number.isInteger(stage) || stage < 0 || stage >= table.stages.length) {
-      throw new Error(`DPI stage ${stage} is out of range 0-${table.stages.length - 1}.`);
-    }
-    await this.writeDpiTable(stage + 1, table.stages, storage);
-    const confirmed = await this.readDpiTable(storage);
-    if (!confirmed || confirmed.active !== stage + 1) {
-      throw new Error(
-        `The mouse stayed on DPI stage ${confirmed?.active ?? "an unknown one"} instead of ${stage + 1}.`,
-      );
-    }
-    return stage;
+    return this.enqueueDpi(async () => {
+      const storage = await this.resolveDpiStorageByte();
+      const table = await this.readDpiTable(storage);
+      if (!table || table.stages.length === 0) {
+        throw new Error("The mouse did not report its DPI stages.");
+      }
+      if (!Number.isInteger(stage) || stage < 0 || stage >= table.stages.length) {
+        throw new Error(`DPI stage ${stage} is out of range 0-${table.stages.length - 1}.`);
+      }
+      await this.writeDpiTable(stage + 1, table.stages, storage);
+      const confirmed = await this.readDpiTable(storage);
+      if (!confirmed || confirmed.active !== stage + 1) {
+        throw new Error(
+          `The mouse stayed on DPI stage ${confirmed?.active ?? "an unknown one"} instead of ${stage + 1}.`,
+        );
+      }
+      return stage;
+    });
   }
 
   /**
@@ -1774,15 +1830,86 @@ function razerModelKey(model: string): string {
   return model.replace(/\s*\(Wired\)$/i, "").trim().toLowerCase();
 }
 
+function deviceIdentitySerial(
+  device: HIDDevice,
+  serialByDevice?: ReadonlyMap<HIDDevice, string | null>,
+): string | null | undefined {
+  if (serialByDevice?.has(device)) return serialByDevice.get(device) ?? null;
+  const candidate = device as { serialNumber?: unknown; key?: unknown };
+  if (typeof candidate.serialNumber === "string" && candidate.serialNumber.trim().length > 0) {
+    return candidate.serialNumber.trim();
+  }
+  // Native Bridge session keys look like "1532:00e2:IO2634H39003789".
+  if (typeof candidate.key === "string") {
+    const parts = candidate.key.split(":");
+    if (parts.length >= 3 && parts[2]!.trim().length > 0) return parts[2]!.trim();
+  }
+  return undefined;
+}
+
 /**
- * When a dual-mode Razer wireless mouse is plugged in over its USB cable while
- * its HyperSpeed receiver remains plugged in (e.g. Basilisk V4 Pro `0x00e2` +
- * `0x00e3`), WebHID exposes both product IDs even though the mouse has switched
- * onto the cable and the receiver is idle. Drop the idle wireless peer whenever
- * its wired counterpart is present so the app shows one mouse and seamlessly
- * falls back to the receiver when the cable is unplugged.
+ * Collapses a dual-mode Razer wireless receiver when its wired peer is present
+ * and identity evidence confirms it is not a separate mouse:
+ * - the receiver's serial matches a wired peer of the same model, or
+ * - the caller probed serials (`serialByDevice`) and the receiver reported no
+ *   connected mouse (`null`, i.e. idle dongle while the mouse is on cable).
+ *
+ * Receivers with a distinct serial (a second physical mouse of the same model)
+ * or without identity evidence are always preserved.
  */
-export function collapseRazerWiredPeers(devices: readonly HIDDevice[]): HIDDevice[] {
+export function collapseRazerWiredPeers(
+  devices: readonly HIDDevice[],
+  serialByDevice?: ReadonlyMap<HIDDevice, string | null>,
+): HIDDevice[] {
+  const wiredSerialsByModel = new Map<string, Set<string>>();
+  const wiredModels = new Set<string>();
+  for (const device of devices) {
+    if (device.vendorId !== VENDOR_ID.razer) continue;
+    const product = RAZER_PRODUCTS.get(device.productId);
+    if (!product || product.wireless || !product.hasBattery) continue;
+    const key = razerModelKey(product.model);
+    wiredModels.add(key);
+    const serial = deviceIdentitySerial(device, serialByDevice);
+    if (serial) {
+      const bucket = wiredSerialsByModel.get(key) ?? new Set<string>();
+      bucket.add(serial);
+      wiredSerialsByModel.set(key, bucket);
+    }
+  }
+  if (wiredModels.size === 0) return [...devices];
+  return devices.filter((device) => {
+    if (device.vendorId !== VENDOR_ID.razer) return true;
+    const product = RAZER_PRODUCTS.get(device.productId);
+    if (!product || !product.wireless) return true;
+    const key = razerModelKey(product.model);
+    if (!wiredModels.has(key)) return true;
+    const serial = deviceIdentitySerial(device, serialByDevice);
+    if (serial === undefined) return true;
+    if (serial === null) return false;
+    return !(wiredSerialsByModel.get(key)?.has(serial) ?? false);
+  });
+}
+
+async function probeRazerSerial(device: HIDDevice): Promise<string | null> {
+  if (!RazerHidClient.isSupported(device)) return null;
+  const wasOpen = device.opened;
+  const client = new RazerHidClient(device);
+  try {
+    await client.open();
+    return await client.readSerial();
+  } catch {
+    return null;
+  } finally {
+    if (!wasOpen) await client.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Probes serial numbers (`0x00/0x82`) only when both a wired dual-mode Razer
+ * mouse and a wireless receiver of the same model coexist without serial
+ * metadata (WebHID), then collapses only matching-serial or idle receivers.
+ */
+export async function resolveRazerWiredPeers(devices: readonly HIDDevice[]): Promise<HIDDevice[]> {
   const wiredModels = new Set<string>();
   for (const device of devices) {
     if (device.vendorId !== VENDOR_ID.razer) continue;
@@ -1792,12 +1919,27 @@ export function collapseRazerWiredPeers(devices: readonly HIDDevice[]): HIDDevic
     }
   }
   if (wiredModels.size === 0) return [...devices];
-  return devices.filter((device) => {
-    if (device.vendorId !== VENDOR_ID.razer) return true;
+  const needsProbe = devices.some((device) => {
+    if (device.vendorId !== VENDOR_ID.razer) return false;
     const product = RAZER_PRODUCTS.get(device.productId);
-    if (!product || !product.wireless) return true;
-    return !wiredModels.has(razerModelKey(product.model));
+    return Boolean(product?.wireless && wiredModels.has(razerModelKey(product.model))
+      && deviceIdentitySerial(device) === undefined);
   });
+  if (!needsProbe) return collapseRazerWiredPeers(devices);
+
+  const serialByDevice = new Map<HIDDevice, string | null>();
+  for (const device of devices) {
+    if (device.vendorId !== VENDOR_ID.razer) continue;
+    const product = RAZER_PRODUCTS.get(device.productId);
+    if (!product || !wiredModels.has(razerModelKey(product.model))) continue;
+    const known = deviceIdentitySerial(device);
+    if (known !== undefined) {
+      serialByDevice.set(device, known);
+    } else if (RazerHidClient.isSupported(device)) {
+      serialByDevice.set(device, await probeRazerSerial(device));
+    }
+  }
+  return collapseRazerWiredPeers(devices, serialByDevice);
 }
 
 export async function razerProbeControlInterface(

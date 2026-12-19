@@ -2012,47 +2012,38 @@ export function razerSampleDynamicSensitivityCurve(points: readonly RazerDynamic
   };
 
   const lastX = xs[n - 1]!;
-  const samples: Array<[number, number]> = [];
-  for (let i = 0; i < 1000; i += 1) {
-    const x = (i * lastX) / 999;
-    samples.push([x, interpolate(x)]);
-  }
   const out = new Array<number>(RAZER_DYNAMIC_SENSITIVITY_POINTS);
-  let last = ys[0]!;
   for (let i = 0; i < RAZER_DYNAMIC_SENSITIVITY_POINTS; i += 1) {
     const speed = i + 1;
-    let found: number | null = null;
-    for (const [x, y] of samples) {
-      if (Math.round(x) === speed) {
-        found = y;
-        break;
-      }
-      if (x > speed) break;
-    }
-    if (found !== null) last = found;
-    out[i] = Math.fround(Math.max(RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN, last));
+    const raw = speed >= lastX ? ys[n - 1]! : interpolate(speed);
+    const clamped = Math.min(RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN, Math.max(RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN, raw));
+    out[i] = Math.fround(clamped);
   }
   return out;
 }
 
 /**
  * Extracts 5 representative control points from a stored 250-point firmware
- * curve (speeds 1..250). When the mouse reports an uninitialized all-zero
- * table, falls back to the Classic preset template.
+ * curve (speeds 1..250). When every sampled point is zero (an uninitialized
+ * factory table), returns the Classic preset template. Throws if a non-zero
+ * curve contains missing or invalid anchor samples rather than fabricating values.
  */
 export function razerApproximateControlPointsFromCurve(samples: readonly number[]): RazerDynamicSensitivityPoint[] {
-  const hasNonZero = samples.some((value) => Number.isFinite(value) && value >= RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN);
-  if (!hasNonZero) {
+  const anchorSpeeds = [0, 20, 40, 70, 100];
+  const anchorValues = anchorSpeeds.map((speed) => {
+    const index = speed === 0 ? 0 : speed - 1;
+    return samples[index];
+  });
+  const allZero = anchorValues.every((value) => value === 0);
+  if (allZero) {
     return RAZER_DYNAMIC_SENSITIVITY_TEMPLATES.custom.map((point) => ({ ...point }));
   }
-  const anchorSpeeds = [0, 20, 40, 70, 100];
-  return anchorSpeeds.map((speed) => {
-    const index = Math.min(samples.length - 1, Math.max(0, speed === 0 ? 0 : speed - 1));
-    const raw = samples[index] ?? 1.0;
-    const clamped = Math.min(
-      RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN,
-      Math.max(RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN, Number.isFinite(raw) ? raw : 1.0),
-    );
+  return anchorSpeeds.map((speed, idx) => {
+    const raw = anchorValues[idx];
+    if (raw === undefined || !Number.isFinite(raw) || raw < RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN) {
+      throw new RazerProtocolError(`The mouse reported an invalid custom curve sample at speed ${speed}.`);
+    }
+    const clamped = Math.min(RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN, raw);
     return { speed, gain: Math.round(clamped * 100) / 100 };
   });
 }

@@ -36,7 +36,7 @@ import {
   validateRazerDynamicSensitivityPoints,
 } from "@openmouse/protocol/razer";
 import { RAZER_PRODUCTS } from "@openmouse/protocol/razer-devices";
-import { RazerHidClient, collapseRazerWiredPeers } from "./hid.ts";
+import { RazerHidClient, collapseRazerWiredPeers, resolveRazerWiredPeers } from "./hid.ts";
 import { VENDOR_ID } from "../vendors.ts";
 
 function mockBasiliskV4Device(
@@ -536,12 +536,260 @@ test("Basilisk V4 Pro sensor rotation, dynamic sensitivity spline, and extended 
   assert.throws(() => razerSetScrollSmartReelLevelCommand(6));
 });
 
-test("collapseRazerWiredPeers hides the idle wireless dongle when the same model's cable is plugged in", () => {
-  const wired = { vendorId: VENDOR_ID.razer, productId: 0x00e2 } as unknown as HIDDevice;
-  const wireless = { vendorId: VENDOR_ID.razer, productId: 0x00e3 } as unknown as HIDDevice;
-  const otherWireless = { vendorId: VENDOR_ID.razer, productId: 0x00c1 } as unknown as HIDDevice;
+test("collapseRazerWiredPeers and resolveRazerWiredPeers only collapse matching or idle receivers", async () => {
+  const wiredSame = { vendorId: VENDOR_ID.razer, productId: 0x00e2, serialNumber: "SER-A" } as unknown as HIDDevice;
+  const wirelessSame = { vendorId: VENDOR_ID.razer, productId: 0x00e3, serialNumber: "SER-A" } as unknown as HIDDevice;
+  const wirelessOther = { vendorId: VENDOR_ID.razer, productId: 0x00e3, serialNumber: "SER-B" } as unknown as HIDDevice;
+  const wirelessNoSerial = { vendorId: VENDOR_ID.razer, productId: 0x00e3 } as unknown as HIDDevice;
+  const otherModelWireless = { vendorId: VENDOR_ID.razer, productId: 0x00c1, serialNumber: "SER-A" } as unknown as HIDDevice;
 
-  assert.deepEqual(collapseRazerWiredPeers([wireless, wired]), [wired]);
-  assert.deepEqual(collapseRazerWiredPeers([wireless]), [wireless]);
-  assert.deepEqual(collapseRazerWiredPeers([wireless, wired, otherWireless]), [wired, otherWireless]);
+  // Matching serial collapses; distinct serial (separate mouse) is preserved; missing identity is preserved.
+  assert.deepEqual(collapseRazerWiredPeers([wirelessSame, wiredSame]), [wiredSame]);
+  assert.deepEqual(collapseRazerWiredPeers([wirelessOther, wiredSame]), [wirelessOther, wiredSame]);
+  assert.deepEqual(collapseRazerWiredPeers([wirelessNoSerial, wiredSame]), [wirelessNoSerial, wiredSame]);
+  assert.deepEqual(collapseRazerWiredPeers([wirelessSame, wiredSame, otherModelWireless]), [wiredSame, otherModelWireless]);
+
+  // Idle receiver (probed serial === null) collapses; active separate mouse (SER-B) stays.
+  const idleMap = new Map<HIDDevice, string | null>([
+    [wiredSame, "SER-A"],
+    [wirelessNoSerial, null],
+  ]);
+  assert.deepEqual(collapseRazerWiredPeers([wirelessNoSerial, wiredSame], idleMap), [wiredSame]);
+
+  // Async resolveRazerWiredPeers probes 0x00/0x82 on WebHID devices without serial metadata.
+  const { device: webWired } = mockBasiliskV4Device(0x00e2, (req) =>
+    req[6] === 0x00 && req[7] === 0x82
+      ? { args: Array.from(Buffer.from("SER-LIVE-1")) }
+      : { status: RAZER_STATUS.unsupported },
+  );
+  const { device: webIdleDongle } = mockBasiliskV4Device(0x00e3, () => ({ status: RAZER_STATUS.timeout }));
+  const { device: webSecondDongle } = mockBasiliskV4Device(0x00e3, (req) =>
+    req[6] === 0x00 && req[7] === 0x82
+      ? { args: Array.from(Buffer.from("SER-LIVE-2")) }
+      : { status: RAZER_STATUS.unsupported },
+  );
+  assert.deepEqual(await resolveRazerWiredPeers([webIdleDongle, webWired]), [webWired]);
+  assert.deepEqual(await resolveRazerWiredPeers([webSecondDongle, webWired]), [webSecondDongle, webWired]);
+});
+
+test("failed active-profile lookup throws instead of redirecting writes to profile 1", async () => {
+  let angleWrites = 0;
+  const { device } = mockBasiliskV4Device(0x00e3, (req) => {
+    if (req[6] === 0x05 && req[7] === 0x84) return { status: RAZER_STATUS.failure };
+    if (req[6] === 0x0b && req[7] === 0x14) {
+      angleWrites += 1;
+      return { args: Array.from(req.slice(8, 11)) };
+    }
+    return { status: RAZER_STATUS.unsupported };
+  });
+  const client = new RazerHidClient(device);
+  await assert.rejects(() => client.setAngleTuning(10));
+  assert.equal(angleWrites, 0);
+});
+
+test("DeathAdder V2 implicit button operations stay on persistent slot 1 instead of volatile slot 0", async () => {
+  const { device, sent } = mockBasiliskV4Device(
+    0x0084,
+    (req) => {
+      if (req[6] === 0x02 && req[7] === 0x8c) {
+        return { args: [req[8], req[9], req[10], 0x01, 0x01, 0x04, 0, 0, 0, 0] };
+      }
+      if (req[6] === 0x02 && req[7] === 0x0c) {
+        return { args: Array.from(req.slice(8, 18)) };
+      }
+      return { status: RAZER_STATUS.unsupported };
+    },
+    [{ usagePage: 0x01, usage: 0x02, featureReports: [], inputReports: [], outputReports: [] } as unknown as HIDCollectionInfo],
+  );
+  const client = new RazerHidClient(device);
+  await client.readButtonAction(0x04);
+  await client.setButtonAction(0x04, { kind: "mouse", button: 4 });
+  const buttonPackets = sent.filter((p) => p[6] === 0x02 && (p[7] === 0x8c || p[7] === 0x0c));
+  assert.ok(buttonPackets.length >= 2);
+  for (const pkt of buttonPackets) {
+    assert.equal(pkt[8], 0x01, "DeathAdder V2 button ops must use persistent profile slot 1");
+  }
+});
+
+test("short-span Dynamic Sensitivity curves hit exact knot gains without undershoot", () => {
+  const shortCurve = razerSampleDynamicSensitivityCurve([
+    { speed: 0, gain: 1.0 },
+    { speed: 5, gain: 1.5 },
+  ]);
+  assert.equal(shortCurve.length, 250);
+  assert.ok(Math.abs(shortCurve[4] - 1.5) < 1e-6, `speed 5 should be exact 1.5, got ${shortCurve[4]}`);
+  assert.equal(shortCurve[249], shortCurve[4]);
+  assert.ok(Math.abs(shortCurve[0] - 1.1) < 1e-5, `speed 1 on linear 0..5 -> 1.0..1.5 should be 1.1, got ${shortCurve[0]}`);
+});
+
+test("Dynamic Sensitivity curve cache is profile-scoped, invalidated on partial write failure, and rejects failed reads", async () => {
+  let activeProfile = 1;
+  let failChunkOffset: number | null = null;
+  let failAnchorRead = false;
+  const modes = new Map<number, number>([[1, 3], [2, 3]]);
+  const curves = new Map<number, Float32Array>([
+    [1, new Float32Array(RAZER_DYNAMIC_SENSITIVITY_POINTS)],
+    [2, new Float32Array(RAZER_DYNAMIC_SENSITIVITY_POINTS).fill(1.25)],
+  ]);
+  const { device } = mockBasiliskV4Device(0x00e3, (req) => {
+    const cls = req[6];
+    const id = req[7];
+    const args = req.slice(8, 8 + req[5]);
+    if (cls === 0x05 && id === 0x84) return { args: [activeProfile] };
+    if (cls === 0x0b && id === 0x91) return { args: [args[0], modes.get(args[0]) ?? 0] };
+    if (cls === 0x0b && id === 0x11) {
+      modes.set(args[0], args[1]);
+      return { args: Array.from(args) };
+    }
+    if (cls === 0x0b && id === 0x13) {
+      if (failChunkOffset !== null && args[3] === failChunkOffset) return { status: RAZER_STATUS.failure };
+      const table = curves.get(args[0])!;
+      decodeDynamicSensitivityCurveChunk(args).forEach((v, i) => { table[args[3] + i] = v; });
+      return { args: Array.from(args) };
+    }
+    if (cls === 0x0b && id === 0x93) {
+      if (failAnchorRead && args[3] === 39) return { status: RAZER_STATUS.failure };
+      const table = curves.get(args[0])!;
+      const count = args[4];
+      const out = [args[0], 3, RAZER_DYNAMIC_SENSITIVITY_POINTS, args[3], count];
+      const buf = new Uint8Array(4);
+      const view = new DataView(buf.buffer);
+      for (let i = 0; i < count; i += 1) {
+        view.setFloat32(0, table[args[3] + i] ?? 0, true);
+        out.push(buf[0], buf[1], buf[2], buf[3]);
+      }
+      return { args: out };
+    }
+    return { status: RAZER_STATUS.unsupported };
+  });
+
+  const client = new RazerHidClient(device);
+  const p1Points = [
+    { speed: 0, gain: 1.0 },
+    { speed: 20, gain: 1.1 },
+    { speed: 40, gain: 1.2 },
+    { speed: 70, gain: 1.3 },
+    { speed: 100, gain: 1.4 },
+  ];
+  await client.setCustomCurve(p1Points);
+
+  // Switch to profile 2: must read profile 2's 1.25 curve, not profile 1's cached points.
+  activeProfile = 2;
+  const p2Curves = await client.getDynamicSensitivityCurves();
+  assert.ok(p2Curves.custom.every((pt) => pt.gain === 1.25));
+
+  // Partial write failure on profile 1 must invalidate profile 1's cached points.
+  activeProfile = 1;
+  failChunkOffset = 16;
+  await assert.rejects(() => client.setCustomCurve([
+    { speed: 0, gain: 1.0 },
+    { speed: 20, gain: 1.05 },
+    { speed: 40, gain: 1.1 },
+    { speed: 70, gain: 1.15 },
+    { speed: 100, gain: 1.2 },
+  ]));
+  failChunkOffset = null;
+  // Next read must hit the device (and fail if an anchor read fails rather than fabricating gains).
+  failAnchorRead = true;
+  await assert.rejects(() => client.getDynamicSensitivityCurves());
+});
+
+test("concurrent stage-backed DPI edits serialize without overwriting sibling stages", async () => {
+  let stages = [
+    { x: 400, y: 400 },
+    { x: 800, y: 800 },
+    { x: 1600, y: 1600 },
+    { x: 3200, y: 3200 },
+    { x: 6400, y: 6400 },
+  ];
+  let activeStage = 3;
+  const { device } = mockBasiliskV4Device(0x00e3, (req) => {
+    const cls = req[6];
+    const id = req[7];
+    const args = req.slice(8, 8 + req[5]);
+    if (cls === 0x05 && id === 0x84) return { args: [1] };
+    if (cls === 0x04 && id === 0x85) {
+      const cur = stages[activeStage - 1];
+      return { args: [args[0], cur.x >> 8, cur.x & 0xff, cur.y >> 8, cur.y & 0xff, 0, 0] };
+    }
+    if (cls === 0x04 && id === 0x86) {
+      const out = new Array(38).fill(0);
+      out[0] = args[0]; out[1] = activeStage; out[2] = stages.length;
+      stages.forEach((s, i) => {
+        const o = 3 + i * 7;
+        out[o] = i + 1;
+        out[o + 1] = s.x >> 8; out[o + 2] = s.x & 0xff;
+        out[o + 3] = s.y >> 8; out[o + 4] = s.y & 0xff;
+      });
+      return { args: out };
+    }
+    if (cls === 0x04 && id === 0x06) {
+      activeStage = args[1];
+      stages = Array.from({ length: args[2] }, (_, i) => {
+        const o = 3 + i * 7;
+        return { x: (args[o + 1] << 8) | args[o + 2], y: (args[o + 3] << 8) | args[o + 4] };
+      });
+      return { args: Array.from(args) };
+    }
+    return { status: RAZER_STATUS.unsupported };
+  });
+
+  const client = new RazerHidClient(device);
+  await Promise.all([
+    client.setDpiStageValue(0, 500),
+    client.setDpiStageValue(1, 950),
+    client.setDpi(2100, 2100),
+  ]);
+  assert.equal(stages[0].x, 500);
+  assert.equal(stages[1].x, 950);
+  assert.equal(stages[2].x, 2100);
+});
+
+test("extended lighting cache resets when switching onboard profiles", async () => {
+  let activeProfile = 1;
+  const { device } = mockBasiliskV4Device(0x00e3, (req) => {
+    const cls = req[6];
+    const id = req[7];
+    const args = req.slice(8, 8 + req[5]);
+    if (cls === 0x00 && id === 0x81) return { args: [0x01, 0x01] };
+    if (cls === 0x00 && id === 0x82) return { args: Array.from(Buffer.from("IO2634H39003789")) };
+    if (cls === 0x05 && id === 0x84) return { args: [activeProfile] };
+    if (cls === 0x07 && id === 0x80) return { args: [0x00, 0x9c] };
+    if (cls === 0x07 && id === 0x84) return { args: [0x00, 0x00] };
+    if (cls === 0x07 && id === 0x83) return { args: [0x01, 0x2c] };
+    if (cls === 0x07 && id === 0x81) return { args: [0x4d, 0x00] };
+    if (cls === 0x04 && id === 0x85) return { args: [args[0], 0x06, 0x40, 0x06, 0x40, 0, 0] };
+    if (cls === 0x00 && id === 0xc0) return { args: [0x00, 0x08] };
+    if (cls === 0x0b && id === 0x85) return { args: [0x00, 0x00, 0x01, 0x0c, 0x0b] };
+    if (cls === 0x0b && id === 0x05) return { status: RAZER_STATUS.failure };
+    if (cls === 0x0b && id === 0x94) return { args: [activeProfile, 0, 0] };
+    if (cls === 0x0b && id === 0x90) return { args: [activeProfile, 0] };
+    if (cls === 0x0b && id === 0x91) return { args: [activeProfile, 0] };
+    if (cls === 0x02 && id === 0xb0) return { args: [0, 0] };
+    if (cls === 0x02 && id === 0x96) return { args: [activeProfile, 0] };
+    if (cls === 0x02 && id === 0x97) return { args: [activeProfile, 0] };
+    if (cls === 0x02 && id === 0xa2) return { args: [activeProfile, 2] };
+    if (cls === 0x02 && id === 0xa3) return { args: [activeProfile, 2] };
+    if (cls === 0x0f && id === 0x84) {
+      if (args[1] === RAZER_LED.all) return { status: RAZER_STATUS.failure };
+      return { args: [args[0], args[1], args[0] === 1 ? 0xff : 0x55] };
+    }
+    if (cls === 0x0f && id === 0x82) {
+      // Profile 1: Static red (#ff0000); Profile 2: Static blue (#0000ff)
+      return args[0] === 1
+        ? { args: [1, args[1], 0x01, 0, 0, 1, 0xff, 0x00, 0x00, 0, 0, 0] }
+        : { args: [2, args[1], 0x01, 0, 0, 1, 0x00, 0x00, 0xff, 0, 0, 0] };
+    }
+    return { status: RAZER_STATUS.unsupported };
+  });
+
+  const client = new RazerHidClient(device);
+  const s1 = await client.readStatus();
+  assert.equal(s1.lightingZones?.[3].color, "#ff0000");
+  assert.equal(s1.lightingZones?.[3].brightness, 100);
+
+  activeProfile = 2;
+  const s2 = await client.readStatus();
+  assert.equal(s2.lightingZones?.[3].color, "#0000ff");
+  assert.equal(s2.lightingZones?.[3].brightness, 33);
 });
