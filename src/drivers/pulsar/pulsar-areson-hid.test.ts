@@ -188,6 +188,7 @@ test("exposes the Fallen Pantera Pro's RGB zone and writes it", async () => {
   const steady = await client.setLighting({ ...lighting, mode: "Static", color: "#00ff00", brightness: 60 });
   assert.deepEqual([...flash.slice(0xa0, 0xa7)], [0x02, 0x00, 0xff, 0x00, 0xff, 0x96, 0xbf]);
   assert.equal(steady.mode, "Static");
+  assert.equal(steady.lightsOffWhileMoving, undefined);
 
   // Switching mode keeps the slider levels, not the raw bytes.
   const breathing = await client.setLighting({ ...steady, mode: "Breathing single", speed: 6 });
@@ -489,4 +490,46 @@ test("rejects onboard macros on Pulsar X2 and Fallen Pantera Pro without writing
     await assert.rejects(client.clearMacro("Back"), /onboard macros/);
     assert.equal(commands.includes(0x07), false);
   }
+});
+
+test("identifies the ARDOR GAMING Ulta by CID/MID with lighting, 6 DPI stages, and macros", async () => {
+  // CID 0x08 at byte 9, MID 0x07 at byte 10 (from ARDOR GAMING Ulta Cfg.ini [DEV_1]).
+  const ardorId = [0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x08, 0x07, 0x00, 0x00, 0x00, 0x00, 0x34];
+  const { device, flash } = aresonDevice(0xfa7c, ardorId);
+  flash.set([6, (0x55 - 6) & 0xff], 2); // 6 DPI stages
+  [400, 800, 1600, 2400, 3200, 6400].forEach((dpi, i) => flash.set(pulsarVgnEncodeDpi(dpi), 12 + i * 4));
+  Object.defineProperty(device, "productName", { value: "2.4G Wireless Receiver" });
+  const client = new PulsarAresonHidClient(device);
+
+  const status = await client.readStatus();
+  assert.equal(status.brand, "ARDOR GAMING");
+  assert.equal(status.name, "ARDOR GAMING Ulta");
+  assert.equal(status.connectionType, "Wireless");
+  assert.match(status.connectionDetail ?? "", /2\.4 GHz receiver · Areson report 8 · CID 0x08 · MID 0x07/);
+  assert.equal(status.ui?.dpiStageEditor?.maxStages, 6);
+  assert.equal(status.ui?.dpiStageEditor?.minDpi, 50);
+  assert.equal(status.ui?.dpiStageEditor?.maxDpi, 26_000);
+  assert.equal(status.ui?.aresonMacros, true);
+  assert.equal(status.ui?.hideSleepCard, undefined);
+  assert.ok(status.lighting);
+  assert.deepEqual(status.lighting.modes, ["Static", "Breathing single", "Wave", "Neon", "Single color flow", "Breathing random", "Off"]);
+
+  const steady = await client.setLighting({ ...status.lighting, mode: "Static", color: "#00ff00", brightness: 60 });
+  assert.deepEqual([...flash.slice(0xa0, 0xa7)], [0x02, 0x00, 0xff, 0x00, 0xff, 0x96, 0xbf]);
+  assert.equal(steady.mode, "Static");
+  assert.equal(steady.lightsOffWhileMoving, false);
+
+  assert.equal(status.lighting.lightsOffWhileMoving, false);
+  assert.equal(await client.setLightsOffWhileMoving(true), true);
+  assert.deepEqual([...flash.slice(0xb3, 0xb5)], [0x01, 0x54]);
+  assert.equal((await client.readStatus()).lighting?.lightsOffWhileMoving, true);
+  // Even if the device flash changes without a fresh readStatus, setLighting reads the live flag.
+  flash.set([0x00, 0x55], 0xb3);
+  const afterExternalChange = await client.setLighting({ ...steady, brightness: 80 });
+  assert.equal(afterExternalChange.lightsOffWhileMoving, false);
+  flash.set([0x01, 0x54], 0xb3);
+  const afterToggle = await client.setLighting({ ...steady, brightness: 80 });
+  assert.equal(afterToggle.lightsOffWhileMoving, true);
+  assert.equal(await client.setLightsOffWhileMoving(false), false);
+  assert.deepEqual([...flash.slice(0xb3, 0xb5)], [0x00, 0x55]);
 });
