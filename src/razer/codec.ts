@@ -69,6 +69,13 @@ export interface RazerCommand {
   args?: readonly number[];
   /** Overrides the per-product transaction id for this command alone. See `RAZER_BUTTON_TRANSACTION_ID`. */
   transactionId?: number;
+  /**
+   * Treat `RAZER_STATUS.busy` (`0x01`) with a matching class/id and valid
+   * checksum as success, matching OpenRazer's `razer_send_payload`. Used by
+   * extended custom-frame writes (`0x0f/0x03`), which report `0x01` even after
+   * applying the RGB row.
+   */
+  acceptBusy?: boolean;
 }
 
 /**
@@ -88,6 +95,7 @@ export const RAZER_LED = {
   all: 0x00,
   scrollWheel: 0x01,
   logo: 0x04,
+  underglow: 0x0a,
 } as const;
 
 /** The underglow's led id on the single-zone Cobra and Viper Mini. */
@@ -317,9 +325,10 @@ export function razerSetExtendedEffectCommand(
     color2?: string;
     speed?: RazerReactiveSpeed;
     led?: number;
+    storage?: number;
   } = {},
 ): RazerCommand {
-  const args: number[] = [RAZER_STORAGE, options.led ?? RAZER_LED_LOGO, RAZER_EFFECT[effect]];
+  const args: number[] = [options.storage ?? RAZER_STORAGE, options.led ?? RAZER_LED_LOGO, RAZER_EFFECT[effect]];
   switch (effect) {
     case "off":
     case "spectrum":
@@ -517,12 +526,16 @@ export function decodeBacklightBrightness(args: Uint8Array): number {
  * `razer_chroma_extended_matrix_get_brightness`; the level answers in the
  * third byte like the backlight pair above.
  */
-export function razerReadExtendedBrightnessCommand(led: number): RazerCommand {
-  return { commandClass: 0x0f, commandId: 0x84, dataSize: 0x03, args: [RAZER_STORAGE, led] };
+export function razerReadExtendedBrightnessCommand(led: number, storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x0f, commandId: 0x84, dataSize: 0x03, args: [storage, led] };
 }
 
 /** Extended-matrix brightness write (`0x0f`/`0x04`), same layout as the read. */
-export function razerSetExtendedBrightnessCommand(led: number, percent: number): RazerCommand {
+export function razerSetExtendedBrightnessCommand(
+  led: number,
+  percent: number,
+  storage: number = RAZER_STORAGE,
+): RazerCommand {
   if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
     throw new RazerProtocolError("Brightness must be a whole percentage from 0 to 100.");
   }
@@ -530,7 +543,90 @@ export function razerSetExtendedBrightnessCommand(led: number, percent: number):
     commandClass: 0x0f,
     commandId: 0x04,
     dataSize: 0x03,
-    args: [RAZER_STORAGE, led, Math.round((percent * BRIGHTNESS_SCALE) / 100)],
+    args: [storage, led, Math.round((percent * BRIGHTNESS_SCALE) / 100)],
+  };
+}
+
+/**
+ * Extended-matrix effect read (`0x0f`/`0x82`), supported on newer Razer
+ * firmware (confirmed on Basilisk V4 Pro `0x00e3`). Reply args:
+ * `[storage, led, effectId, param0, param1, colorCount, r, g, b, ...]`.
+ */
+export function razerReadExtendedEffectCommand(led: number, storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x0f, commandId: 0x82, dataSize: 0x0c, args: [storage, led] };
+}
+
+function formatHexColor(r: number, g: number, b: number): string {
+  return `#${[r, g, b].map((channel) => (channel & 0xff).toString(16).padStart(2, "0")).join("")}`;
+}
+
+export function decodeExtendedEffect(
+  args: Uint8Array | readonly number[],
+): { effect: RazerExtendedEffect; color: string | null } | null {
+  const effectId = args[2];
+  const colorCount = args[5] ?? 0;
+  const color = colorCount >= 1 && args.length >= 9
+    ? formatHexColor(args[6] ?? 0, args[7] ?? 0, args[8] ?? 0)
+    : null;
+  switch (effectId) {
+    case RAZER_EFFECT.off: return { effect: "off", color: null };
+    case RAZER_EFFECT.static: return { effect: "static", color };
+    case RAZER_EFFECT.spectrum: return { effect: "spectrum", color: null };
+    case RAZER_EFFECT.wave: return { effect: "wave", color: null };
+    case RAZER_EFFECT.reactive: return { effect: "reactive", color };
+    default: return null;
+  }
+}
+
+/**
+ * Extended-matrix custom frame upload (`0x0f`/`0x03`) matching OpenRazer's
+ * `razer_chroma_extended_matrix_set_custom_frame` (`packetLength = 0x47`).
+ * Confirmed on Basilisk V4 Pro (`1×7` LED matrix, `0x00e2`/`0x00e3`), where
+ * the mouse answers with status `0x01` (busy) even when the frame is applied.
+ */
+export function razerSetExtendedCustomFrameCommand(
+  startColumn: number,
+  colors: readonly string[],
+  row = 0,
+): RazerCommand {
+  if (!Number.isInteger(row) || row < 0 || row > 0xff) {
+    throw new RazerProtocolError(`Extended custom-frame row ${row} must be 0..255.`);
+  }
+  if (!Number.isInteger(startColumn) || startColumn < 0 || startColumn > 0xff) {
+    throw new RazerProtocolError(`Extended custom-frame start column ${startColumn} must be 0..255.`);
+  }
+  if (colors.length === 0) {
+    throw new RazerProtocolError("Extended custom frame needs at least one LED colour.");
+  }
+  const stopColumn = startColumn + colors.length - 1;
+  const maxCols = Math.floor((0x47 - 5) / 3);
+  if (stopColumn > 0xff || colors.length > maxCols) {
+    throw new RazerProtocolError(`Extended custom frame supports at most ${maxCols} LEDs per row.`);
+  }
+  const args: number[] = [0x00, 0x00, row, startColumn, stopColumn];
+  for (const hex of colors) {
+    args.push(...parseRazerColor(hex));
+  }
+  return {
+    commandClass: 0x0f,
+    commandId: 0x03,
+    dataSize: 0x47,
+    args,
+    acceptBusy: true,
+  };
+}
+
+/**
+ * Activates the extended-matrix custom frame (`0x0f`/`0x02`, effect `0x08`,
+ * `dataSize = 0x0c`), matching OpenRazer's
+ * `razer_chroma_extended_matrix_effect_custom_frame`.
+ */
+export function razerSetExtendedCustomEffectCommand(): RazerCommand {
+  return {
+    commandClass: 0x0f,
+    commandId: 0x02,
+    dataSize: 0x0c,
+    args: [0x00, 0x00, 0x08],
   };
 }
 
@@ -597,7 +693,7 @@ export function decodeRazerResponse(packet: Uint8Array, command: RazerCommand): 
   if (status === RAZER_STATUS.unsupported) {
     throw new RazerProtocolError(describe(command, "is not supported by this mouse"), status);
   }
-  if (status !== RAZER_STATUS.ok) {
+  if (status !== RAZER_STATUS.ok && !(command.acceptBusy && status === RAZER_STATUS.busy)) {
     throw new RazerProtocolError(describe(command, `returned status ${`0x${status.toString(16).padStart(2, "0")}`}`), status);
   }
   if (packet[6] !== command.commandClass || packet[7] !== command.commandId) {
@@ -1607,4 +1703,356 @@ export function razerSetToggleControlCommand(control: RazerToggleControl, label:
     ...RAZER_WRITE.buttonMapping,
     args: [0x01, info.index, 0x00, type, len, value, 0x00, 0x00, 0x00, 0x00],
   };
+}
+
+// ---------------------------------------------------------------------------
+// Sensor Rotation (Angle Tuning) — class 0x0b (`0x94` GET / `0x14` SET)
+// ---------------------------------------------------------------------------
+
+/** Hardware-verified rotation bounds on Razer Focus Pro Gen-2 (Basilisk V4 Pro). */
+export const RAZER_ANGLE_TUNING_MIN = -44;
+export const RAZER_ANGLE_TUNING_MAX = 44;
+
+export function razerReadAngleTuningCommand(storage: number = RAZER_STORAGE): RazerCommand {
+  return {
+    commandClass: 0x0b,
+    commandId: 0x94,
+    dataSize: 0x03,
+    args: [storage, 0x00, 0x00],
+  };
+}
+
+/**
+ * Sets onboard sensor rotation in whole degrees (`-44°..+44°`). Writing `0`
+ * disables rotation (`args[1] = 0x00`); any non-zero angle enables it and
+ * stores the signed 8-bit degree offset in `args[2]`.
+ */
+export function razerSetAngleTuningCommand(degrees: number, storage: number = RAZER_STORAGE): RazerCommand {
+  if (!Number.isInteger(degrees) || degrees < RAZER_ANGLE_TUNING_MIN || degrees > RAZER_ANGLE_TUNING_MAX) {
+    throw new RazerProtocolError(
+      `Sensor rotation must be a whole angle from ${RAZER_ANGLE_TUNING_MIN}° to +${RAZER_ANGLE_TUNING_MAX}°.`,
+    );
+  }
+  const enabled = degrees === 0 ? 0x00 : 0x01;
+  const signedByte = degrees & 0xff;
+  return {
+    commandClass: 0x0b,
+    commandId: 0x14,
+    dataSize: 0x03,
+    args: [storage, enabled, signedByte],
+  };
+}
+
+export function decodeAngleTuning(args: Uint8Array | readonly number[]): number {
+  if ((args[1] ?? 0) === 0) return 0;
+  const raw = (args[2] ?? 0) & 0xff;
+  return raw > 127 ? raw - 256 : raw;
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic Sensitivity (Onboard Acceleration) — class 0x0b
+//   `0x90`/`0x10` state (off/on)
+//   `0x91`/`0x11` mode (0=classic, 1=natural, 2=jump, 3=custom)
+//   `0x93`/`0x13` 250-point custom curve (8 little-endian f32 values per packet)
+// ---------------------------------------------------------------------------
+
+export type RazerDynamicSensitivityMode = "classic" | "natural" | "jump" | "custom";
+
+export interface RazerDynamicSensitivityPoint {
+  speed: number;
+  gain: number;
+}
+
+export const RAZER_DYNAMIC_SENSITIVITY_POINTS = 250;
+export const RAZER_DYNAMIC_SENSITIVITY_CHUNK = 8;
+export const RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN = 0.1;
+export const RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN = 1.5;
+export const RAZER_DYNAMIC_SENSITIVITY_MAX_SPEED = 105;
+export const RAZER_DYNAMIC_SENSITIVITY_MAX_CONTROL_POINTS = 8;
+
+const RAZER_DYNAMIC_SENSITIVITY_MODE_TO_BYTE: Record<RazerDynamicSensitivityMode, number> = {
+  classic: 0,
+  natural: 1,
+  jump: 2,
+  custom: 3,
+};
+
+const RAZER_DYNAMIC_SENSITIVITY_BYTE_TO_MODE: readonly RazerDynamicSensitivityMode[] = [
+  "classic",
+  "natural",
+  "jump",
+  "custom",
+];
+
+/** Synapse 4 preset curve control points (and default custom template). */
+export const RAZER_DYNAMIC_SENSITIVITY_TEMPLATES: Record<
+  RazerDynamicSensitivityMode,
+  readonly RazerDynamicSensitivityPoint[]
+> = {
+  classic: [
+    { speed: 0, gain: 1.0 },
+    { speed: 20, gain: 1.1 },
+    { speed: 40, gain: 1.2 },
+    { speed: 70, gain: 1.35 },
+    { speed: 100, gain: 1.5 },
+  ],
+  natural: [
+    { speed: 0, gain: 1.0 },
+    { speed: 11, gain: 1.45 },
+    { speed: 20, gain: 1.5 },
+    { speed: 35, gain: 1.5 },
+    { speed: 100, gain: 1.5 },
+  ],
+  jump: [
+    { speed: 0, gain: 1.0 },
+    { speed: 9, gain: 1.0 },
+    { speed: 21, gain: 1.5 },
+    { speed: 24, gain: 1.5 },
+    { speed: 100, gain: 1.5 },
+  ],
+  custom: [
+    { speed: 0, gain: 1.0 },
+    { speed: 20, gain: 1.1 },
+    { speed: 40, gain: 1.2 },
+    { speed: 70, gain: 1.35 },
+    { speed: 100, gain: 1.5 },
+  ],
+};
+
+export function razerReadDynamicSensitivityStateCommand(storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x0b, commandId: 0x90, dataSize: 0x02, args: [storage] };
+}
+
+export function razerSetDynamicSensitivityStateCommand(
+  enabled: boolean,
+  storage: number = RAZER_STORAGE,
+): RazerCommand {
+  return { commandClass: 0x0b, commandId: 0x10, dataSize: 0x02, args: [storage, enabled ? 0x01 : 0x00] };
+}
+
+export function decodeDynamicSensitivityState(args: Uint8Array | readonly number[]): boolean {
+  return (args[1] ?? 0) === 0x01;
+}
+
+export function razerReadDynamicSensitivityModeCommand(storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x0b, commandId: 0x91, dataSize: 0x02, args: [storage] };
+}
+
+export function razerSetDynamicSensitivityModeCommand(
+  mode: RazerDynamicSensitivityMode,
+  storage: number = RAZER_STORAGE,
+): RazerCommand {
+  return {
+    commandClass: 0x0b,
+    commandId: 0x11,
+    dataSize: 0x02,
+    args: [storage, RAZER_DYNAMIC_SENSITIVITY_MODE_TO_BYTE[mode]],
+  };
+}
+
+export function decodeDynamicSensitivityMode(args: Uint8Array | readonly number[]): RazerDynamicSensitivityMode | null {
+  return RAZER_DYNAMIC_SENSITIVITY_BYTE_TO_MODE[args[1] ?? -1] ?? null;
+}
+
+export function razerReadDynamicSensitivityCurveChunkCommand(
+  offset: number,
+  count: number,
+  storage: number = RAZER_STORAGE,
+  mode: RazerDynamicSensitivityMode = "custom",
+): RazerCommand {
+  const clampedCount = Math.max(1, Math.min(RAZER_DYNAMIC_SENSITIVITY_CHUNK, Math.floor(count)));
+  return {
+    commandClass: 0x0b,
+    commandId: 0x93,
+    dataSize: 0x25,
+    args: [storage, RAZER_DYNAMIC_SENSITIVITY_MODE_TO_BYTE[mode], RAZER_DYNAMIC_SENSITIVITY_POINTS, offset, clampedCount],
+  };
+}
+
+export function razerSetDynamicSensitivityCurveChunkCommand(
+  offset: number,
+  values: readonly number[],
+  storage: number = RAZER_STORAGE,
+  mode: RazerDynamicSensitivityMode = "custom",
+): RazerCommand {
+  const count = Math.min(values.length, RAZER_DYNAMIC_SENSITIVITY_CHUNK);
+  if (count === 0) {
+    throw new RazerProtocolError("Dynamic sensitivity curve chunk must contain at least one value.");
+  }
+  const args: number[] = [
+    storage,
+    RAZER_DYNAMIC_SENSITIVITY_MODE_TO_BYTE[mode],
+    RAZER_DYNAMIC_SENSITIVITY_POINTS,
+    offset,
+    count,
+  ];
+  const floatBytes = new Uint8Array(4);
+  const view = new DataView(floatBytes.buffer);
+  for (let i = 0; i < count; i += 1) {
+    view.setFloat32(0, values[i]!, true);
+    args.push(floatBytes[0]!, floatBytes[1]!, floatBytes[2]!, floatBytes[3]!);
+  }
+  return {
+    commandClass: 0x0b,
+    commandId: 0x13,
+    dataSize: 0x25,
+    args,
+  };
+}
+
+export function decodeDynamicSensitivityCurveChunk(args: Uint8Array | readonly number[]): number[] {
+  const count = Math.min(args[4] ?? 0, RAZER_DYNAMIC_SENSITIVITY_CHUNK);
+  const bytes = new Uint8Array(count * 4);
+  for (let i = 0; i < bytes.length; i += 1) {
+    bytes[i] = args[5 + i] ?? 0;
+  }
+  const view = new DataView(bytes.buffer);
+  const out: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    out.push(view.getFloat32(i * 4, true));
+  }
+  return out;
+}
+
+export function validateRazerDynamicSensitivityPoints(points: readonly RazerDynamicSensitivityPoint[]): void {
+  if (points.length < 2) {
+    throw new RazerProtocolError("Dynamic sensitivity curve needs at least 2 control points.");
+  }
+  if (points.length > RAZER_DYNAMIC_SENSITIVITY_MAX_CONTROL_POINTS) {
+    throw new RazerProtocolError(
+      `Dynamic sensitivity curve supports at most ${RAZER_DYNAMIC_SENSITIVITY_MAX_CONTROL_POINTS} control points.`,
+    );
+  }
+  if (points[0]!.speed !== 0) {
+    throw new RazerProtocolError("The first control point must start at speed 0.");
+  }
+  for (let i = 1; i < points.length; i += 1) {
+    if (points[i]!.speed <= points[i - 1]!.speed) {
+      throw new RazerProtocolError("Control point speeds must strictly increase.");
+    }
+  }
+  for (const point of points) {
+    if (!Number.isInteger(point.speed) || point.speed < 0 || point.speed > RAZER_DYNAMIC_SENSITIVITY_MAX_SPEED) {
+      throw new RazerProtocolError(
+        `Control point speed must be a whole number from 0 to ${RAZER_DYNAMIC_SENSITIVITY_MAX_SPEED}.`,
+      );
+    }
+    if (
+      !Number.isFinite(point.gain)
+      || point.gain < RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN
+      || point.gain > RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN
+    ) {
+      throw new RazerProtocolError(
+        `Multiplier must be between ${RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN} and ${RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN}.`,
+      );
+    }
+  }
+}
+
+function fritschCarlsonEndSlope(h0: number, h1: number, d0: number, d1: number): number {
+  const s = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+  if (Math.sign(s) !== Math.sign(d0)) return 0;
+  if (Math.sign(d0) !== Math.sign(d1) && Math.abs(s) > 3 * Math.abs(d0)) return 3 * d0;
+  return s;
+}
+
+/**
+ * Samples a monotone cubic spline (Fritsch-Carlson slopes with Synapse's
+ * one-sided endpoint rule) through the given control points to produce the
+ * 250 `f32` speed multipliers (speeds `1..=250`) expected by Razer firmware.
+ */
+export function razerSampleDynamicSensitivityCurve(points: readonly RazerDynamicSensitivityPoint[]): number[] {
+  validateRazerDynamicSensitivityPoints(points);
+  const xs = points.map((p) => p.speed);
+  const ys = points.map((p) => p.gain);
+  const n = xs.length;
+  const d: number[] = [];
+  for (let i = 0; i < n - 1; i += 1) {
+    d.push((ys[i + 1]! - ys[i]!) / (xs[i + 1]! - xs[i]!));
+  }
+  const t = new Array<number>(n).fill(0);
+  if (n === 2) {
+    t[0] = d[0]!;
+    t[1] = d[0]!;
+  } else {
+    let hPrev = xs[1]! - xs[0]!;
+    let prevZero = Math.abs(d[0]!) < Number.EPSILON;
+    for (let i = 1; i < n - 1; i += 1) {
+      const hNext = xs[i + 1]! - xs[i]!;
+      const zero = Math.abs(d[i]!) < Number.EPSILON;
+      if (zero || prevZero || Math.sign(d[i]!) !== Math.sign(d[i - 1]!)) {
+        t[i] = 0;
+      } else {
+        const w1 = 2 * hNext + hPrev;
+        const w2 = hNext + 2 * hPrev;
+        t[i] = (w1 + w2) / (w1 / d[i - 1]! + w2 / d[i]!);
+      }
+      hPrev = hNext;
+      prevZero = zero;
+    }
+    t[0] = fritschCarlsonEndSlope(xs[1]! - xs[0]!, xs[2]! - xs[1]!, d[0]!, d[1]!);
+    t[n - 1] = fritschCarlsonEndSlope(xs[n - 1]! - xs[n - 2]!, xs[n - 2]! - xs[n - 3]!, d[n - 2]!, d[n - 3]!);
+  }
+  const c0: number[] = [];
+  const c1: number[] = [];
+  const c2: number[] = [];
+  const c3: number[] = [];
+  for (let i = 0; i < n - 1; i += 1) {
+    const h = xs[i + 1]! - xs[i]!;
+    c0.push(ys[i]!);
+    c1.push(t[i]!);
+    c2.push((3 * (ys[i + 1]! - ys[i]!) / h - 2 * t[i]! - t[i + 1]!) / h);
+    c3.push((2 * (ys[i]! - ys[i + 1]!) / h + t[i]! + t[i + 1]!) / (h * h));
+  }
+  const interpolate = (x: number): number => {
+    let seg = 0;
+    while (seg + 1 < c0.length && x >= xs[seg + 1]!) seg += 1;
+    const dx = x - xs[seg]!;
+    return c0[seg]! + dx * (c1[seg]! + dx * (c2[seg]! + dx * c3[seg]!));
+  };
+
+  const lastX = xs[n - 1]!;
+  const samples: Array<[number, number]> = [];
+  for (let i = 0; i < 1000; i += 1) {
+    const x = (i * lastX) / 999;
+    samples.push([x, interpolate(x)]);
+  }
+  const out = new Array<number>(RAZER_DYNAMIC_SENSITIVITY_POINTS);
+  let last = ys[0]!;
+  for (let i = 0; i < RAZER_DYNAMIC_SENSITIVITY_POINTS; i += 1) {
+    const speed = i + 1;
+    let found: number | null = null;
+    for (const [x, y] of samples) {
+      if (Math.round(x) === speed) {
+        found = y;
+        break;
+      }
+      if (x > speed) break;
+    }
+    if (found !== null) last = found;
+    out[i] = Math.fround(Math.max(RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN, last));
+  }
+  return out;
+}
+
+/**
+ * Extracts 5 representative control points from a stored 250-point firmware
+ * curve (speeds 1..250). When the mouse reports an uninitialized all-zero
+ * table, falls back to the Classic preset template.
+ */
+export function razerApproximateControlPointsFromCurve(samples: readonly number[]): RazerDynamicSensitivityPoint[] {
+  const hasNonZero = samples.some((value) => Number.isFinite(value) && value >= RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN);
+  if (!hasNonZero) {
+    return RAZER_DYNAMIC_SENSITIVITY_TEMPLATES.custom.map((point) => ({ ...point }));
+  }
+  const anchorSpeeds = [0, 20, 40, 70, 100];
+  return anchorSpeeds.map((speed) => {
+    const index = Math.min(samples.length - 1, Math.max(0, speed === 0 ? 0 : speed - 1));
+    const raw = samples[index] ?? 1.0;
+    const clamped = Math.min(
+      RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN,
+      Math.max(RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN, Number.isFinite(raw) ? raw : 1.0),
+    );
+    return { speed, gain: Math.round(clamped * 100) / 100 };
+  });
 }

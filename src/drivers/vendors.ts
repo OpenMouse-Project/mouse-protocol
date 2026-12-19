@@ -756,6 +756,13 @@ export const RAZER_VIPER_V4_CONTROL_FILTERS: HIDDeviceFilter[] = [0x00e5, 0x00e6
   (productId) => [0x01, 0x0c].map((usagePage) => ({ vendorId: VENDOR_ID.razer, productId, usagePage })),
 );
 
+// Basilisk V4 Pro (`0x00e2` wired, `0x00e3` wireless) exposes its 90-byte
+// feature-report control channel on MI_03 (Consumer Control `0x0c:0x01`),
+// confirmed on Windows hardware without needing OpenMouse Bridge.
+export const RAZER_BASILISK_V4_CONTROL_FILTERS: HIDDeviceFilter[] = [0x00e2, 0x00e3].map(
+  (productId) => ({ vendorId: VENDOR_ID.razer, productId, usagePage: 0x0c, usage: 0x01 }),
+);
+
 // The DeathAdder Essential family splits its pointer and configuration
 // channels across separate interfaces, and which usage page carries the
 // configuration one varies by hardware revision. Request the whole device so
@@ -787,7 +794,7 @@ const RAZER_NARROWED_PRODUCT_IDS: ReadonlySet<number> = new Set([
   0x0078, 0x008a,
   0x007a, 0x007c, 0x007d, 0x009e, 0x009f, 0x00b8, 0x00c2, 0x00c3, 0x00b6,
   0x00b7, 0x00c4, 0x00c5, 0x00aa, 0x00ab, 0x00cc, 0x00cd, 0x00d6, 0x00d7,
-  0x00be, 0x00bf, 0x00ef, 0x00f0,
+  0x00be, 0x00bf, 0x00ef, 0x00f0, 0x00e2, 0x00e3,
 ]);
 
 /**
@@ -1308,6 +1315,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   { vendorId: VENDOR_ID.attackShark },
   { vendorId: VENDOR_ID.attackSharkX },
   ...RAZER_VIPER_V4_CONTROL_FILTERS,
+  ...RAZER_BASILISK_V4_CONTROL_FILTERS,
   ...RAZER_DEATHADDER_ESSENTIAL_FILTERS,
   ...RAZER_COBRA_FILTERS,
   ...KEYCHRON_NAPE_HID_FILTERS,
