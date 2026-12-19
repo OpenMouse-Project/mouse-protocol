@@ -1299,4 +1299,9 @@ test("a save that removes the running DPI stage moves the mouse to the default s
   kept.state.dpiIndex = 1;
   await kept.client.setProfileDpiStages({ stages: [...plan.stages, ...plan.stages], defaultIndex: 0 });
   assert.equal(kept.state.dpiIndex, 1);
+
+  // Saving the same plan again writes nothing to flash but still moves the mouse.
+  state.dpiIndex = 1;
+  await client.setProfileDpiStages(plan);
+  assert.equal(state.dpiIndex, 0);
 });

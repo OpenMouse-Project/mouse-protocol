@@ -2022,12 +2022,13 @@ export class LogitechHidppClient {
         const stored = await this.readProfileSector(featureIndex, write.sector, sectorSize);
         if (!stored.every((byte, index) => byte === write.bytes[index])) throw new Error("The mouse did not store the macro as written.");
       }
-      if (!profileChanged) return;
-      profileAttempted = true;
-      await this.writeProfileSector(featureIndex, sector, updated);
-      const confirmed = await this.readProfileSector(featureIndex, sector, sectorSize);
-      if (!confirmed.every((byte, index) => byte === updated[index])) {
-        throw new Error("The mouse did not store the profile as written.");
+      if (profileChanged) {
+        profileAttempted = true;
+        await this.writeProfileSector(featureIndex, sector, updated);
+        const confirmed = await this.readProfileSector(featureIndex, sector, sectorSize);
+        if (!confirmed.every((byte, index) => byte === updated[index])) {
+          throw new Error("The mouse did not store the profile as written.");
+        }
       }
     } catch (error) {
       // The profile sector is the pointer to the macro. Restore it first so an
@@ -2052,7 +2053,9 @@ export class LogitechHidppClient {
     const reply = await this.request(featureIndex, PROFILE_FN.getCurrentDpiIndex).catch(() => null);
     const index = reply?.[3];
     if (index === undefined || index < plan.stages.length) return;
-    await this.request(featureIndex, PROFILE_FN.setCurrentDpiIndex, plan.defaultIndex);
+    await this.request(featureIndex, PROFILE_FN.setCurrentDpiIndex, plan.defaultIndex).catch((cause: unknown) => {
+      throw new Error("The profile was saved, but the mouse is still on a DPI stage that no longer exists. Press its DPI button to leave it.", { cause });
+    });
   }
 
   async setBunnyHoppingMs(milliseconds: number): Promise<void> {

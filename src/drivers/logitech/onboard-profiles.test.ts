@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  describeOffset,
   applyCrc,
   decodeOnboardButtonBinding,
   decodeOnboardProfile,
@@ -1716,8 +1717,11 @@ test("decodes a format-10 G502 X PLUS profile on base v1", () => {
   const profile = decodeOnboardProfile(G502_X_PLUS_FORMAT_10_PROFILE, 10, { sector: 1, enabled: true }, true);
   // The mouse ran this stage at 1500 x 1200: the Y table at 0x56 holds 800/1200/1600/2400/3200.
   assert.deepEqual(profile.dpiStages, [{ x: 1500, y: 1200, lod: 0 }]);
+  // Stored as slot 2 of 5; the only stage in use is index 0.
+  assert.equal(profile.defaultDpiIndex, 0);
   assert.equal(profile.reportRateWired, 1000);
-  assert.equal(profile.buttonAssignments.length, decodeOnboardProfile(G502_X_PLUS_PROFILE_1, 5, { sector: 1, enabled: true }, true).buttonAssignments.length);
+  // Three fewer than formats 1-5: the Y table takes their place. The mouse has 11.
+  assert.equal(profile.buttonAssignments.length, 13);
   assert.deepEqual(describeProfileFormat(10), { id: 10, name: "FORMAT 10", base: "v1", supported: true, verified: true, writable: true });
   assert.equal(supportsOnboardMacros(10), false);
 });
@@ -1731,4 +1735,17 @@ test("a format-10 DPI change keeps every byte outside the DPI table and CRC", ()
   assert.deepEqual([...next.slice(0x56, 0x58)], [0x40, 0x06]);
   const split = encodeDpiStages(G502_X_PLUS_FORMAT_10_PROFILE, 10, { stages: [{ x: 1600, y: 800, lod: 0 }], defaultIndex: 0 });
   assert.deepEqual(decodeOnboardProfile(split, 10, { sector: 1, enabled: true }, true).dpiStages, [{ x: 1600, y: 800, lod: 0 }]);
+});
+
+test("a format-10 button write cannot reach the Y DPI table", () => {
+  const sector = G502_X_PLUS_FORMAT_10_PROFILE;
+  const last = encodeButtonAssignment(sector, 10, "primary", 12, "Disabled");
+  assert.deepEqual(last.slice(0x56, 0x60), sector.slice(0x56, 0x60));
+  assert.throws(() => encodeButtonAssignment(sector, 10, "primary", 13, "Disabled"), /outside this profile format/);
+  assert.equal(describeOffset(10, 0x56), "dpi_y +0");
+});
+
+test("reproducing a format-10 profile carries the Y table", () => {
+  const after = encodeDpiStages(G502_X_PLUS_FORMAT_10_PROFILE, 10, { stages: [{ x: 1600, y: 800, lod: 0 }], defaultIndex: 0 });
+  assert.deepEqual(reproduceProfile(G502_X_PLUS_FORMAT_10_PROFILE, after, 10).slice(0x56, 0x60), after.slice(0x56, 0x60));
 });

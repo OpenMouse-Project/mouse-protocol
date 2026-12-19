@@ -98,10 +98,11 @@ const VERIFIED_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8, 10]);
  * Format 10 (a wired G502 X PLUS) is writable on OpenMouse writes read back from
  * the mouse: DPI on both axes and the report rate, each changing only its own
  * bytes and the CRC. Its Y axis has a table of its own at 0x56. Button, name and
- * receiver writes and the guided content probe have not been run on it.
+ * receiver writes have not been run on it, and the guided content probe cannot:
+ * it needs the legacy DPI and report-rate features.
  */
 const WRITABLE_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8, 10]);
-const PROFILE_WRITE_PROBE_FORMATS = new Set([2, 3, 4, 5, 10]);
+const PROFILE_WRITE_PROBE_FORMATS = new Set([2, 3, 4, 5]);
 const FACTORY_RESET_FORMATS = new Set([7, 8]);
 const UNVERIFIED_MACRO_FORMATS = new Set([5, 10]);
 
@@ -852,6 +853,12 @@ export function encodeAnalogButtons(
 export function componentsForFormat(profileFormatId: number): ComponentSpec[] {
   const v6 = isBaseV6(profileFormatId);
   const components = v6 ? [...COMPONENTS_V6] : [...COMPONENTS_V1];
+  if (profileFormatId === 10) {
+    // The Y-DPI table sits inside base v1's button table, which therefore ends at 13 buttons.
+    const index = components.findIndex((component) => component.name === "button_functions");
+    components[index] = { ...components[index]!, size: 0x34 };
+    components.push({ offset: 0x56, size: 0x0a, name: "dpi_y" });
+  }
   if (v6 && profileFormatId >= 7) components.push(BUNNY_HOPPING);
   if (v6 && profileFormatId >= 8) components.push(ANALOG_BUTTON);
   return components.sort((left, right) => left.offset - right.offset);
@@ -1059,16 +1066,16 @@ function decodeDpi(bytes: Uint8Array, offset: number): { stages: DpiStage[]; def
 function decodeLegacyDpi(bytes: Uint8Array, offset: number, yOffset: number | null = null): { stages: DpiStage[]; defaultIndex: number | null } {
   const rawDefaultIndex = bytes[offset];
   const stages: DpiStage[] = [];
+  // Empty slots are dropped, so the stored default is translated to its place among the rest.
+  let defaultIndex: number | null = null;
   for (let stage = 0; stage < DPI_STAGE_SLOTS; stage += 1) {
     const dpi = readUint16LE(bytes, offset + 2 + stage * 2);
     if (dpi === null || dpi === 0) continue;
     const y = yOffset === null ? null : readUint16LE(bytes, yOffset + stage * 2);
+    if (stage === rawDefaultIndex) defaultIndex = stages.length;
     stages.push({ x: dpi, y: y || dpi, lod: 0 });
   }
-  return {
-    stages,
-    defaultIndex: rawDefaultIndex === undefined || rawDefaultIndex === 0xff ? null : rawDefaultIndex,
-  };
+  return { stages, defaultIndex };
 }
 
 function decodeReportRate(bytes: Uint8Array, offset: number | null): number | null {
@@ -1444,6 +1451,7 @@ export function reproduceProfile(before: Uint8Array, after: Uint8Array, profileF
     for (const { x, y, lod } of dpi.stages) {
       const base = layout.dpi + 2 + stage * (legacyLayout ? 2 : 5);
       writeUint16LE(result, base, x);
+      if (layout.dpiY !== null) writeUint16LE(result, layout.dpiY + stage * 2, y);
       if (!legacyLayout) {
         writeUint16LE(result, base + 2, y);
         result[base + 4] = lod;
