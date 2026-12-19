@@ -164,6 +164,7 @@ import {
   setDirectoryEnabled,
   storedCrc,
   supportsOnboardMacros,
+  isBaseV6,
   supportsProfileWriteProbe,
   validateBunnyHoppingMs,
   type OnboardProfile,
@@ -1942,7 +1943,8 @@ export class LogitechHidppClient {
       const invalid = validateDpiStagePlan(
         values.dpiStages,
         dpiCapabilities,
-        formatId < 6,
+        !isBaseV6(formatId),
+        layoutForFormat(formatId).dpiY !== null,
       );
       if (invalid) throw new Error(invalid);
       for (const [index, stage] of values.dpiStages.stages.entries()) {
@@ -1962,7 +1964,7 @@ export class LogitechHidppClient {
         "wireless",
         liveRates,
         this.wiredConnection ? "wired" : "wireless",
-        formatId < 6,
+        !isBaseV6(formatId),
       );
       if (!allowed.includes(values.reportRateWirelessHz)) {
         throw new Error("The connected mouse did not advertise that profile report rate.");
@@ -1982,7 +1984,7 @@ export class LogitechHidppClient {
         "wired",
         liveRates,
         this.wiredConnection ? "wired" : "wireless",
-        formatId < 6,
+        !isBaseV6(formatId),
       );
       if (!allowed.includes(values.reportRateWiredHz)) {
         throw new Error("The connected mouse did not advertise that profile report rate.");
@@ -2020,12 +2022,13 @@ export class LogitechHidppClient {
         const stored = await this.readProfileSector(featureIndex, write.sector, sectorSize);
         if (!stored.every((byte, index) => byte === write.bytes[index])) throw new Error("The mouse did not store the macro as written.");
       }
-      if (!profileChanged) return;
-      profileAttempted = true;
-      await this.writeProfileSector(featureIndex, sector, updated);
-      const confirmed = await this.readProfileSector(featureIndex, sector, sectorSize);
-      if (!confirmed.every((byte, index) => byte === updated[index])) {
-        throw new Error("The mouse did not store the profile as written.");
+      if (profileChanged) {
+        profileAttempted = true;
+        await this.writeProfileSector(featureIndex, sector, updated);
+        const confirmed = await this.readProfileSector(featureIndex, sector, sectorSize);
+        if (!confirmed.every((byte, index) => byte === updated[index])) {
+          throw new Error("The mouse did not store the profile as written.");
+        }
       }
     } catch (error) {
       // The profile sector is the pointer to the macro. Restore it first so an
@@ -2036,6 +2039,23 @@ export class LogitechHidppClient {
       }
       throw error;
     }
+    if (values.dpiStages) await this.leaveRemovedDpiStage(featureIndex, sector, values.dpiStages);
+  }
+
+  /**
+   * The mouse keeps its stage index when a save removes that stage, then runs at a
+   * default DPI that is in no slot (800 on a G502 X PLUS). Moves it to the plan's
+   * default stage in that case. The profile is already saved at this point.
+   */
+  private async leaveRemovedDpiStage(featureIndex: number, sector: number, plan: DpiStagePlan): Promise<void> {
+    const current = await this.request(featureIndex, PROFILE_FN.getCurrentProfile).catch(() => null);
+    if (!current || (((current[3] ?? 0) << 8) | (current[4] ?? 0)) !== sector) return;
+    const reply = await this.request(featureIndex, PROFILE_FN.getCurrentDpiIndex).catch(() => null);
+    const index = reply?.[3];
+    if (index === undefined || index < plan.stages.length) return;
+    await this.request(featureIndex, PROFILE_FN.setCurrentDpiIndex, plan.defaultIndex).catch((cause: unknown) => {
+      throw new Error("The profile was saved, but the mouse is still on a DPI stage that no longer exists. Press its DPI button to leave it.", { cause });
+    });
   }
 
   async setBunnyHoppingMs(milliseconds: number): Promise<void> {

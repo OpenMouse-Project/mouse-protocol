@@ -301,6 +301,7 @@ A dispatcher (`FUN_1800e7810`) switches on a format byte and composes builders:
 | 6 | base v6 | |
 | 7 | base v6 + bunny hopping | |
 | 8 | base v6 + bunny hopping + analog buttons | HITS / Superstrike |
+| 10 | base v1 + x8071 lighting + Y DPI table at `0x56` | G502 X PLUS; DPI and report-rate writes read back over the cable |
 
 *Inferred:* the switch byte is the `profileFormatId` from
 `getOnboardProfilesInfo`. Note there are **8 cases but only 6 names** in the
@@ -775,3 +776,22 @@ whose directory lists no profiles (a mouse G HUB has never linked): the five
 sectors first, the directory last, then profile 1 selected, each read back. The
 write sequence is the one captured from a reset; it has not been run against a
 never-linked mouse, and G HUB's own first-link sequence was not captured.
+
+## Format 10 DPI (G502 X PLUS)
+
+Format 10 is not newer base v6: it keeps the base v1 fields and adds a second
+table of five little-endian DPI values at `0x56`-`0x5f` for the Y axis. The
+table at `0x03` is X only. Evidence, from a wired `046d:c095`:
+
+- With `1500` in the second X slot and `1200` in the second Y slot, the mouse
+  reported 1500 x 1200; on the first slot it reported X from `0x03` and Y from
+  `0x56` (`0x2202` `getSensorDpiParameters`).
+- After OpenMouse wrote both tables, X and Y both read back at the new value and
+  survived a replug.
+
+The mouse keeps its stage index when a save removes that stage, and then runs at
+800 DPI. A DPI save therefore moves it to the default stage in that case.
+
+Unexplained: once during testing the report-rate byte read `0xff` after a
+session of saves. Four further saves (rate, DPI, both together) changed only the
+intended bytes and the CRC.
