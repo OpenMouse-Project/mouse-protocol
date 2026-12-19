@@ -675,7 +675,7 @@ test("HITS press stream start replays G HUB's captured arm sequence, stop clears
 function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: number; macroFormatId?: number; preload?: Record<number, Uint8Array>; info?: number[]; unwritten?: Uint8Array; rejectUnwritten?: number | "timeout" } = {}) {
   const FEATURE_INDEX = 0x21;
   const memory = new Map<number, Uint8Array>(Object.entries(options.preload ?? {}).map(([sector, bytes]) => [Number(sector), bytes.slice()]));
-  const state = { mode: 0x01, current: 0x0001, writes: 0, sectors: [] as number[] };
+  const state = { mode: 0x01, current: 0x0001, dpiIndex: 0, writes: 0, sectors: [] as number[] };
   let pending: { sector: number; length: number; bytes: number[] } | null = null;
   const { client, device } = harness(0xc54d, { 1: "mouse" });
   const base = hidppResponder({ 1: "mouse" });
@@ -692,6 +692,8 @@ function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: nu
     if (fn === 2) return successReply(deviceIndex, FEATURE_INDEX, 0x20, [state.mode]);
     if (fn === 3) { state.current = (params[0] << 8) | params[1]; return successReply(deviceIndex, FEATURE_INDEX, 0x30); }
     if (fn === 4) return successReply(deviceIndex, FEATURE_INDEX, 0x40, [state.current >> 8, state.current & 0xff]);
+    if (fn === 11) return successReply(deviceIndex, FEATURE_INDEX, 0xb0, [state.dpiIndex]);
+    if (fn === 12) { state.dpiIndex = params[0]; return successReply(deviceIndex, FEATURE_INDEX, 0xc0); }
     if (fn === 5) {
       const sector = (params[0] << 8) | params[1];
       const offset = (params[2] << 8) | params[3];
@@ -1284,4 +1286,17 @@ test("a lighting write leaves Color LED Effects alone on a mouse that also has R
 
   assert.ok(used.includes(0x0a));
   assert.ok(!used.includes(0x09));
+});
+
+test("a save that removes the running DPI stage moves the mouse to the default stage", async () => {
+  const plan = { stages: [{ x: 1500, y: 1500, lod: 0 }], defaultIndex: 0 };
+  const { client, state } = await g502XPlusMouse();
+  state.dpiIndex = 1;
+  await client.setProfileDpiStages(plan);
+  assert.equal(state.dpiIndex, 0);
+
+  const kept = await g502XPlusMouse();
+  kept.state.dpiIndex = 1;
+  await kept.client.setProfileDpiStages({ stages: [...plan.stages, ...plan.stages], defaultIndex: 0 });
+  assert.equal(kept.state.dpiIndex, 1);
 });
