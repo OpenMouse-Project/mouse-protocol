@@ -1262,9 +1262,12 @@ function a9UltimateReplies(
 
 /** The 0x0e/0x0f replies a successful A9 Ultimate commit_settings bounce consumes. */
 function a9CommitReplies(profileBank = 0): number[][] {
+  const otherBank = profileBank === 0 ? 1 : 0;
   return [
     reply(0x0e, 0x0000, [profileBank]),
     reply(0x0f, 0x0000, []),
+    // The away switch is confirmed with 0x0e before returning.
+    reply(0x0e, 0x0000, [otherBank]),
     reply(0x0f, 0x0000, []),
     reply(0x0e, 0x0000, [profileBank]),
   ];
@@ -1331,6 +1334,7 @@ test("the A9 Ultimate identity names the mouse on its wired and 8K receiver path
       minDpi: 10,
       maxDpi: 42000,
       stepDpi: 50,
+      dpiValues: atkDpiOptionsForSensor("PAW3950Ultra"),
     });
     assert.deepEqual(status.ui?.dpiLighting, {
       modes: [0, 1, 2],
@@ -1595,18 +1599,54 @@ test("A9 Ultimate rotation rejects bad input, other models, and unconfirmed read
   assert.equal(mismatchRaw.sent.some(({ data }) => data[0] === 0x0f), false, "a failed readback does not commit");
 
   const unsaved = device(0x11b6, "ATK A9 Ultimate");
-  (unsaved as unknown as FakeAtkDevice).replies = [
+  const unsavedRaw = unsaved as unknown as FakeAtkDevice;
+  unsavedRaw.replies = [
     reply(0x10, 0x0000, [0x01, 0x03]),
     reply(0x08, 0x00bd, [0x05, 0x50, 0x01, 0x54]),
     reply(0x0e, 0x0000, [0x00]),
     reply(0x0f, 0x0000, []),
+    reply(0x0e, 0x0000, [0x01]),
     reply(0x0f, 0x0000, []),
     // Final read says bank 1 (profile 2) did not return to bank 0.
     reply(0x0e, 0x0000, [0x01]),
+    // Restoration is attempted and verified with a readback.
+    reply(0x0f, 0x0000, []),
+    reply(0x0e, 0x0000, [0x00]),
+  ];
+  const unsavedClient = new AtkHidClient(unsaved);
+  await assert.rejects(
+    unsavedClient.setAngleTuning(5),
+    /saving it to onboard storage failed: The mouse returned to profile 2 instead of 1/,
+  );
+  assert.deepEqual(
+    unsavedRaw.sent.filter(({ data }) => data[0] === 0x0f).map(({ data }) => data[5]),
+    [1, 0, 0],
+    "a failed return still restores profile 1",
+  );
+  assert.equal((unsavedClient as unknown as { lastStatus: unknown }).lastStatus, null);
+});
+
+test("A9 Ultimate save rejects a no-op away switch and restores the original bank", async () => {
+  const fake = device(0x11b6, "ATK A9 Ultimate");
+  const raw = fake as unknown as FakeAtkDevice;
+  raw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00bd, [0x05, 0x50, 0x01, 0x54]),
+    reply(0x0e, 0x0000, [0x00]),
+    reply(0x0f, 0x0000, []),
+    // The away command was acknowledged, but 0x0e still reports bank 0.
+    reply(0x0e, 0x0000, [0x00]),
+    // Restoration switch and readback.
+    reply(0x0f, 0x0000, []),
+    reply(0x0e, 0x0000, [0x00]),
   ];
   await assert.rejects(
-    new AtkHidClient(unsaved).setAngleTuning(5),
-    /saving it to onboard storage failed: The mouse returned to profile 2 instead of 1/,
+    new AtkHidClient(fake).setAngleTuning(5),
+    /The mouse selected profile 1 instead of 2 while saving/,
+  );
+  assert.deepEqual(
+    raw.sent.filter(({ data }) => data[0] === 0x0f).map(({ data }) => data[5]),
+    [1, 0],
   );
 });
 

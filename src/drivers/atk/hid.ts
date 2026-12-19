@@ -452,6 +452,10 @@ export class AtkHidClient {
           minDpi: sensorProfile?.minDpi ?? DPI_MIN,
           maxDpi: sensorProfile?.maxDpi ?? DPI_MAX,
           stepDpi: 50,
+          // The PAW3950Ultra ladder changes step above 10,000 DPI, so a
+          // consumer generating choices from min/max/step would offer values
+          // the setter rejects. Supply the exact selectable values.
+          ...(this.isA9Ultimate() ? { dpiValues: this.getDpiOptions() } : {}),
         } : undefined,
         // The catalog's noDpiRGB flag marks models without a body RGB zone;
         // the A9 Ultimate still reports a readable/writable 0x004c DPI-light
@@ -983,7 +987,7 @@ export class AtkHidClient {
    */
   private async sendA9SetProfile(profile: number): Promise<void> {
     const frame = atkBuildSetCurrentProfile(profile - 1);
-    await this.exchange(
+    await this.exchangeUnqueued(
       frame,
       (reply) => reply[0] === ATK_COMPX_COMMAND.setCurrentConfig
         && reply[1] === 0
@@ -1002,31 +1006,50 @@ export class AtkHidClient {
   private async commitA9Settings(): Promise<void> {
     if (!this.isA9Ultimate()) return;
     try {
-      const current = (await this.readR1CurrentProfile()) + 1;
-      const other = current === 1 ? 2 : 1;
-      let switched = false;
-      try {
-        await this.sendA9SetProfile(other);
-        switched = true;
-        await delay(180);
-        await this.sendA9SetProfile(current);
-        switched = false;
-        await delay(220);
-        const confirmed = (await this.readR1CurrentProfile()) + 1;
-        if (confirmed !== current) {
-          throw new Error(`The mouse returned to profile ${confirmed} instead of ${current}.`);
-        }
-      } catch (error) {
-        if (switched) {
+      // Hold the device queue across the whole away/back cycle so no other
+      // setting write or profile selection can land in the temporary bank.
+      await this.run(async () => {
+        const current = (await this.readR1CurrentProfileUnqueued()) + 1;
+        const other = current === 1 ? 2 : 1;
+        try {
+          await this.sendA9SetProfile(other);
+          await delay(180);
+          // Confirm the away switch actually happened: an acknowledged no-op
+          // would make the return command a no-op too, leaving the settings
+          // unflushed while the final profile read still passed.
+          const selected = (await this.readR1CurrentProfileUnqueued()) + 1;
+          if (selected !== other) {
+            throw new Error(`The mouse selected profile ${selected} instead of ${other} while saving.`);
+          }
+          await this.sendA9SetProfile(current);
+          await delay(220);
+          const confirmed = (await this.readR1CurrentProfileUnqueued()) + 1;
+          if (confirmed !== current) {
+            throw new Error(`The mouse returned to profile ${confirmed} instead of ${current}.`);
+          }
+          return;
+        } catch (error) {
+          // The active bank is no longer known to match the status cache, and
+          // restoration stays armed until readback confirms the original bank.
+          this.lastStatus = null;
+          const message = error instanceof Error ? error.message : String(error);
+          let restoreNote = "";
           try {
             await this.sendA9SetProfile(current);
-          } catch {
-            // The original error below already describes the failed save.
+            await delay(R1_PROFILE_SWITCH_SETTLE_MS);
+            const restored = (await this.readR1CurrentProfileUnqueued()) + 1;
+            if (restored !== current) {
+              restoreNote = ` Restoration to profile ${current} was not confirmed; the mouse reports profile ${restored}.`;
+            }
+          } catch (restoreError) {
+            const detail = restoreError instanceof Error ? restoreError.message : String(restoreError);
+            restoreNote = ` Restoration to profile ${current} could not be confirmed: ${detail}`;
           }
+          throw new Error(`${message}${restoreNote}`);
         }
-        throw error;
-      }
+      });
     } catch (error) {
+      this.lastStatus = null;
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`The setting was applied, but saving it to onboard storage failed: ${message}`);
     }
@@ -1047,9 +1070,11 @@ export class AtkHidClient {
     }
 
     if (this.isA9Ultimate()) {
-      await this.sendA9SetProfile(profile);
-      await delay(R1_PROFILE_SWITCH_SETTLE_MS);
-      const confirmed = (await this.readR1CurrentProfile()) + 1;
+      const confirmed = await this.run(async () => {
+        await this.sendA9SetProfile(profile);
+        await delay(R1_PROFILE_SWITCH_SETTLE_MS);
+        return (await this.readR1CurrentProfileUnqueued()) + 1;
+      });
       if (confirmed !== profile) {
         throw new Error(`The mouse kept profile ${confirmed} instead of ${profile}.`);
       }
@@ -2376,7 +2401,11 @@ export class AtkHidClient {
   }
 
   private async readR1CurrentProfile(): Promise<number> {
-    const reply = await this.exchange(
+    return await this.run(() => this.readR1CurrentProfileUnqueued());
+  }
+
+  private async readR1CurrentProfileUnqueued(): Promise<number> {
+    const reply = await this.exchangeUnqueued(
       weBuildCmdPayload(ATK_COMPX_COMMAND.getCurrentConfig),
       (frame) => frame[0] === ATK_COMPX_COMMAND.getCurrentConfig
         && frame[1] === 0 && frame[4] >= 1 && this.hasValidChecksum(frame),
