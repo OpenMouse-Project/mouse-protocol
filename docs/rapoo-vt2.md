@@ -16,8 +16,8 @@ The VT2 V2 and VT9 Pro also have separate product IDs.
 
 Offsets above exclude the report ID. WebHID takes the output ID separately,
 but a feature reply can include a leading `0x08`. The VT2 decoder accepts both
-`08 01 …` and `01 …` for a successful reply. The VT9 Pro uses a GET_REPORT(Input) response through
-OpenMouse Bridge for its settings.
+`08 01 …` and `01 …` for a successful reply. The VT9 Pro uses a
+GET_REPORT(Input) response through OpenMouse Bridge for its settings.
 
 ## Settings
 
@@ -47,8 +47,12 @@ driver's initial scope.
   supplies the model manifest, report framing, register map and allowed values.
   REA static analysis evidence ID
   `ev_5d348e54fc620a4fba09e02841c59e60adeeb20c8ad9d48800bd9876643c969b`.
-- Windows Plug and Play enumeration confirmed both product IDs and their
-  configuration collections. Live report exchanges on both paths are pending.
+- Tested a physical VT2 in Microsoft Edge on Windows over USB and the 2.4 GHz
+  receiver. On each connection, the driver changed X/Y DPI, polling rate,
+  press debounce, sleep timeout, Motion Sync and sensor angle. Register reads
+  confirmed all six changes before and after reconnecting the cable or
+  receiver. The wireless test also included powering the mouse off and on.
+  The original settings were restored and verified after each test.
 - The driver tests simulate the documented reports, including busy replies,
   a nonzero profile index, truncated replies, byte-preserving writes and
   read-back failure. The test fixtures are synthetic.
