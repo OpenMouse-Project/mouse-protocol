@@ -131,6 +131,7 @@ export interface X11DpiConfig {
   activeStage: number;
   angleSnap: boolean;
   rippleControl: boolean;
+  motionSync?: boolean;
   /** Wired units take only the first 52 bytes. */
   wired?: boolean;
   /** Stage-enabled bits (bit i = stage i + 1). All six when omitted. */
@@ -146,6 +147,7 @@ export interface X11DpiConfig {
 
 /** A decoded read-back, with the full report kept for the next write. */
 export interface X11DpiReadBack extends X11DpiConfig {
+  motionSync: boolean;
   enabledMask: number;
   base: Uint8Array;
 }
@@ -190,6 +192,7 @@ export function buildX11DpiReport(config: X11DpiConfig): Uint8Array<ArrayBuffer>
   buffer[2] = 0x01;
   buffer[3] = (buffer[3] & 0xf0) | (config.angleSnap ? 0x01 : 0x00);
   buffer[4] = (buffer[4] & 0xf0) | (config.rippleControl ? 0x01 : 0x00);
+  if (config.motionSync !== undefined) buffer[4] = (buffer[4] & ~0x10) | (config.motionSync ? 0x10 : 0x00);
   buffer[5] = config.enabledMask ?? (base ? base[5] : 0x3f);
 
   // Bits 6 and 7 belong to the unused stage slots; keep whatever is there.
@@ -267,6 +270,7 @@ export function decodeX11DpiReport(data: Uint8Array): X11DpiReadBack | null {
     activeStage,
     angleSnap: (buffer[3] & 0x0f) === 0x01,
     rippleControl: (buffer[4] & 0x0f) === 0x01,
+    motionSync: (buffer[4] & 0x10) !== 0,
     enabledMask: buffer[5],
     base: buffer.slice(0, Math.min(buffer.length, 56)),
   };

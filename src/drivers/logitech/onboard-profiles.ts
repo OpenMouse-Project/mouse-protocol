@@ -1,3 +1,8 @@
+import {
+  formatLogitechKeyChord,
+  logitechConsumerUsageName,
+} from "@openmouse/protocol/logitech";
+
 /**
  * HID++ 0x8100 onboard profile decoding.
  *
@@ -58,8 +63,11 @@ const PROFILE_FORMAT_NAMES: Record<number, string> = {
  * full dump: profile sector 1 from a PRO X 3 diagnostic, all 255 bytes, checks
  * out against its own stored CRC (0x2a38, identical on the PRO X 2). That
  * confirms the layout, so profiles can be opened, switched and enabled.
+ *
+ * Format 5 joins on a G502 X PLUS dump: the directory and all five profile
+ * sectors match their CRCs and decode on base v1.
  */
-const VERIFIED_FORMATS = new Set([2, 3, 4, 7, 8]);
+const VERIFIED_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8]);
 /**
  * Format 8 is a testing-phase addition: the same base-v6 stage table and write
  * sequence format 7 already proved on hardware, and its layout is verified, but
@@ -68,10 +76,17 @@ const VERIFIED_FORMATS = new Set([2, 3, 4, 7, 8]);
  * written; openActiveProfile() still re-reads the live sector and refuses on a
  * bad CRC. Pull it back out if a write-then-reconnect check does not come back
  * clean.
+ *
+ * Format 5 (G502 X PLUS) is writable on Solaar and libratbag evidence, not on
+ * an OpenMouse write: its DPI, rate, name and button fields sit where formats
+ * 2-4 keep them, both tools write the same layout, and no encoder touches its
+ * lighting bytes at 0xd0-0xfc. Pull it back out if the guided content probe
+ * does not pass on a G502 X PLUS.
  */
-const WRITABLE_FORMATS = new Set([2, 3, 4, 7, 8]);
-const PROFILE_WRITE_PROBE_FORMATS = new Set([2, 3, 4]);
+const WRITABLE_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8]);
+const PROFILE_WRITE_PROBE_FORMATS = new Set([2, 3, 4, 5]);
 const FACTORY_RESET_FORMATS = new Set([7, 8]);
+const UNVERIFIED_MACRO_FORMATS = new Set([5]);
 
 /** Whether profile-content writes for `profileFormatId` are trusted at all. */
 export function isProfileWritable(profileFormatId: number | null | undefined): boolean {
@@ -125,6 +140,10 @@ export function supportsFactoryReset(profileFormatId: number | null | undefined)
     && FACTORY_RESET_FORMATS.has(profileFormatId);
 }
 
+export function supportsOnboardMacros(profileFormatId: number | null | undefined): boolean {
+  return isProfileWritable(profileFormatId) && !UNVERIFIED_MACRO_FORMATS.has(profileFormatId ?? -1);
+}
+
 export interface ProfileFormat {
   id: number;
   name: string;
@@ -134,7 +153,7 @@ export interface ProfileFormat {
   supported: boolean;
   /** The layout has been confirmed against real hardware. */
   verified: boolean;
-  /** Profile-content writes have been applied and restored on hardware. */
+  /** Profile-content writes are trusted; WRITABLE_FORMATS records the evidence per format. */
   writable: boolean;
 }
 
@@ -282,6 +301,14 @@ const FORMAT_CAPABILITIES: Record<number, ProfileFormatCapabilities> = {
     maxNameLength: PROFILE_NAME_MAX_CHARS,
     bunnyHop: false,
   },
+  5: {
+    supportedLods: [],
+    lodEncoding: LOD_ENCODING,
+    dpiStages: { maxStages: 5, minDpi: 100, maxDpi: 25600, stepDpi: 50 },
+    reportRates: { wirelessMaxHz: 1000, wiredMaxHz: 1000 },
+    maxNameLength: PROFILE_NAME_MAX_CHARS,
+    bunnyHop: false,
+  },
   // Pro X Superlight 2. Three levels, counted from one. Five slots, from the
   // 5x5 stage table in the registration and confirmed against a real profile.
   7: {
@@ -416,11 +443,23 @@ export type LogitechButtonAction =
   | "Disabled" | "Left click" | "Right click" | "Middle click" | "Back" | "Forward"
   | "Tilt left" | "Tilt right" | "Next DPI" | "Previous DPI" | "Cycle DPI"
   | "Default DPI" | "DPI Shift" | "Next profile" | "Previous profile"
-  | "Cycle profiles" | "G-Shift" | "Battery indicator";
+  | "Cycle profiles" | "G-Shift" | "Battery indicator"
+  | "Toggle performance mode" | "Host button" | "Scroll down" | "Scroll up";
+
+export type DecodedOnboardButtonBinding =
+  | { kind: "action"; action: LogitechButtonAction }
+  | { kind: "keyboard"; key: number; modifiers: number; label: string }
+  | { kind: "consumer"; usage: number; label: string }
+  | { kind: "macro"; sector: number; offset: number; label: string }
+  | { kind: "custom"; raw: readonly number[]; label: string };
 
 export interface OnboardButtonAssignment {
   button: number;
   action: LogitechButtonAction | "Custom";
+  /** Structured decode of keyboard chords, consumer/media usages, macros, and known actions. */
+  binding?: DecodedOnboardButtonBinding;
+  /** Human-readable description even for keyboard shortcuts, media keys, and macros. */
+  label?: string;
   raw: readonly number[];
 }
 
@@ -436,30 +475,62 @@ export interface LogitechMacroStep {
   delayMs: number;
 }
 
+export type LogitechMacroKind = "once" | "hold" | "sequence";
+
+export interface LogitechMacroShape {
+  kind?: LogitechMacroKind;
+  release?: readonly LogitechMacroStep[];
+}
+
+const MACRO_WAIT_FOR_RELEASE = 0x01;
+const MACRO_REPEAT_WHILE_PRESSED = 0x02;
+
 /** Encodes the HID++ macro format used by G502 onboard-memory sectors. */
-export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMacroStep[]): Uint8Array {
-  if (!Number.isInteger(sectorSize) || sectorSize < 6 || !steps.length) {
+export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMacroStep[], shape: LogitechMacroShape = {}): Uint8Array {
+  const kind = shape.kind ?? "once";
+  if (!["once", "hold", "sequence"].includes(kind)) throw new Error("Toggle macros can't be stored on the mouse.");
+  const release = kind === "sequence" ? shape.release ?? [] : [];
+  if (!Number.isInteger(sectorSize) || sectorSize < 6 || (!steps.length && !release.length)) {
     throw new Error("The macro sector geometry or sequence is invalid.");
   }
   const records: number[][] = [];
+  macroRecords(steps, records);
+  if (kind === "hold") records.push([MACRO_REPEAT_WHILE_PRESSED]);
+  if (kind === "sequence") {
+    records.push([MACRO_WAIT_FOR_RELEASE]);
+    macroRecords(release, records, true);
+  }
+  records.push([0xff]);
+  const length = records.reduce((sum, record) => sum + record.length, 0);
+  if (length > sectorSize - 2) throw new Error("That sequence is too long for one onboard macro sector.");
+  const result = new Uint8Array(sectorSize).fill(0xff);
+  let offset = 0;
+  for (const record of records) {
+    result.set(record, offset);
+    offset += record.length;
+  }
+  return applyCrc(result);
+}
+
+function macroRecords(steps: readonly LogitechMacroStep[], records: number[][], leadingDelay = false): void {
   for (const [index, step] of steps.entries()) {
     if (!Number.isInteger(step.key) || step.key < 1 || step.key > 0xff
       || !Number.isInteger(step.modifiers) || step.modifiers < 0 || step.modifiers > 0xff
       || !Number.isInteger(step.delayMs) || step.delayMs < 0 || step.delayMs > 0xffff) {
       throw new Error("The macro contains an invalid key, modifier, or delay.");
     }
-    if (index > 0 && step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
+    if ((index > 0 || leadingDelay) && step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
     const modifiers = Array.from({ length: 8 }, (_, bit) => 1 << bit)
       .filter((bit) => (step.modifiers & bit) !== 0);
     for (const modifier of modifiers) records.push([0x43, modifier, 0x00]);
     records.push([0x43, 0x00, step.key], [0x44, 0x00, step.key]);
     for (const modifier of modifiers.reverse()) records.push([0x44, modifier, 0x00]);
   }
-  records.push([0xff, 0xff, 0xff]);
-  if (records.length * 3 > sectorSize) throw new Error("That sequence is too long for one onboard macro sector.");
-  const result = new Uint8Array(sectorSize).fill(0xff);
-  records.forEach((record, index) => result.set(record, index * 3));
-  return result;
+}
+
+export function macroSectorOf(raw: ArrayLike<number> | undefined): number | undefined {
+  if (!raw || raw[0] !== 0x00 || raw[2] !== 0x00 || !raw[1]) return undefined;
+  return raw[1];
 }
 
 export function encodeMacroButtonAssignment(
@@ -478,7 +549,7 @@ export function encodeMacroButtonAssignment(
     throw new Error("That button is outside this profile format's assignment table.");
   }
   const result = profile.slice();
-  result.set([0x00, button & 0xff, macroSector, 0x00], component.offset + button * 4);
+  result.set([0x00, macroSector, 0x00, 0x00], component.offset + button * 4);
   return applyCrc(result);
 }
 
@@ -486,6 +557,7 @@ export const LOGITECH_BUTTON_ACTIONS: readonly LogitechButtonAction[] = [
   "Disabled", "Left click", "Right click", "Middle click", "Back", "Forward",
   "Tilt left", "Tilt right", "Next DPI", "Previous DPI", "Cycle DPI", "Default DPI",
   "DPI Shift", "Next profile", "Previous profile", "Cycle profiles", "G-Shift", "Battery indicator",
+  "Toggle performance mode", "Host button", "Scroll down", "Scroll up",
 ];
 
 const ACTION_RECORDS: Readonly<Record<LogitechButtonAction, readonly number[]>> = {
@@ -507,16 +579,45 @@ const ACTION_RECORDS: Readonly<Record<LogitechButtonAction, readonly number[]>> 
   "Cycle profiles": [0x90, 0x0a, 0x00, 0x00],
   "G-Shift": [0x90, 0x0b, 0x00, 0x00],
   "Battery indicator": [0x90, 0x0c, 0x00, 0x00],
+  "Toggle performance mode": [0x90, 0x0e, 0x00, 0x00],
+  "Host button": [0x90, 0x0f, 0x00, 0x00],
+  "Scroll down": [0x90, 0x10, 0x00, 0x00],
+  "Scroll up": [0x90, 0x11, 0x00, 0x00],
 };
+
+/**
+ * Decodes a 4-byte onboard-profile button record into its structured action,
+ * keyboard chord, HID consumer usage, macro sector pointer, or custom bytes.
+ */
+export function decodeOnboardButtonBinding(raw: readonly number[]): DecodedOnboardButtonBinding {
+  const knownAction = (Object.entries(ACTION_RECORDS) as Array<[LogitechButtonAction, readonly number[]]>)
+    .find(([, record]) => record.every((value, index) => value === raw[index]))?.[0];
+  if (knownAction) return { kind: "action", action: knownAction };
+
+  if (raw[0] === 0x80 && raw[1] === 0x02) {
+    const modifiers = raw[2] ?? 0;
+    const key = raw[3] ?? 0;
+    return { kind: "keyboard", key, modifiers, label: formatLogitechKeyChord(modifiers, key) };
+  }
+  if (raw[0] === 0x80 && raw[1] === 0x03) {
+    const usage = ((raw[2] ?? 0) << 8) | (raw[3] ?? 0);
+    return { kind: "consumer", usage, label: logitechConsumerUsageName(usage) };
+  }
+  const sector = macroSectorOf(raw);
+  if (sector) return { kind: "macro", sector, offset: raw[3] ?? 0, label: `Macro (sector ${sector})` };
+  const hex = raw.map((byte) => byte.toString(16).padStart(2, "0")).join(" ");
+  return { kind: "custom", raw: [...raw], label: `Custom (${hex})` };
+}
 
 function decodeButtonAssignments(bytes: Uint8Array, component: ComponentSpec): OnboardButtonAssignment[] {
   const result: OnboardButtonAssignment[] = [];
   for (let button = 0; button < component.size / 4; button += 1) {
     const raw = [...bytes.slice(component.offset + button * 4, component.offset + button * 4 + 4)];
     if (raw.length < 4) break;
-    const action = (Object.entries(ACTION_RECORDS) as Array<[LogitechButtonAction, readonly number[]]>)
-      .find(([, record]) => record.every((value, index) => value === raw[index]))?.[0] ?? "Custom";
-    result.push({ button, action, raw });
+    const binding = decodeOnboardButtonBinding(raw);
+    const action = binding.kind === "action" ? binding.action : "Custom";
+    const label = binding.kind === "action" ? binding.action : binding.label;
+    result.push({ button, action, binding, label, raw });
   }
   return result;
 }

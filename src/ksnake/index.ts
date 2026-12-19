@@ -34,6 +34,19 @@ export function isNoirM2NexDevice(device: { productName?: string | null }): bool
   return compactName === "m2nex";
 }
 
+/**
+ * The AJAZZ AJ139 V2 MC is another rebrand on the same wired VID/PID. Its USB
+ * product string is "AJAZZ AJ139 V2 MC". The 2.4 GHz receiver has not been
+ * checked, so it only matches if it reports the same model name.
+ */
+export const AJAZZ_AJ139_V2_MC_BRAND = "AJAZZ" as const;
+export const AJAZZ_AJ139_V2_MC_MODEL = "AJ139 V2 MC" as const;
+
+export function isAjazzAj139V2McDevice(device: { productName?: string | null }): boolean {
+  const compactName = (device.productName ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+  return compactName === "ajazzaj139v2mc" || compactName === "aj139v2mc";
+}
+
 export const KSNAKE_REPORT_ID = 0x00;
 export const KSNAKE_MAGIC = 0x55;
 export const KSNAKE_REPORT_SIZE = 64;
@@ -267,12 +280,11 @@ export function ksnakeDecodeConfig(reply: Uint8Array): KsnakeConfig | null {
     keyRespond: reply[51],
     sleepLight: reply[52],
     highspeedMode: reply[53],
-    // NOTE: the vendor panel itself is asymmetric here — its decode reads
-    // wakeup from the LOW nibble (`15 & t[55]`) but its encode writes
-    // `wakeup << 4 | move`. This codec mirrors the vendor byte-for-byte, so
-    // states round-trip exactly like the vendor panel does.
-    wakeupFlag: reply[55] & 15,
-    moveLightFlag: (reply[55] >> 4) & 15,
+    // Body byte 54 of SET_CONFIG reads back here as `wakeup << 4 | move`
+    // (checked on an AJAZZ AJ139 V2 MC, FW 2.2.0). The vendor panel decodes
+    // the two nibbles the other way round, which swaps them on every write.
+    wakeupFlag: (reply[55] >> 4) & 15,
+    moveLightFlag: reply[55] & 15,
   };
 }
 

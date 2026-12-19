@@ -7,8 +7,12 @@ import type { AtkDeviceFeatures } from "./atk/device-catalog.generated.js";
 import type { LeobogGm3Macro } from "../leobog/index.js";
 import type { Rival650ButtonMappings } from "../steelseries/rival650.js";
 import type { AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
+import type { LogitechForceButton } from "../logitech/options.js";
+import type { RazerLayoutControl, RazerScrollMode } from "../razer/buttons.js";
 
 export type { AsusButtonAction, AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
+export type { LogitechForceButton } from "../logitech/options.js";
+export type { RazerLayoutControl, RazerScrollMode } from "../razer/buttons.js";
 
 export interface MouseUiHints {
   /** This connection is carried by a receiver with its own configurable controls. */
@@ -17,10 +21,22 @@ export interface MouseUiHints {
   receiverOnly?: boolean;
   /** Stable driver id, e.g. "egg-we". */
   family?: string;
+  /**
+   * The battery is not in any HID report, only in the mouse's Bluetooth LE
+   * Battery Service; a host with Bluetooth access can read it there.
+   */
+  bluetoothBattery?: boolean;
+  /**
+   * While this (Bluetooth) connection exists the mouse is in use over it, so
+   * the same mouse's receiver has no mouse behind it: show one device, not two.
+   */
+  supersedesReceiver?: boolean;
   /** When false, core settings grid stays hidden. Default true. */
   settingsReady?: boolean;
   /** The confirmed X11 firmware returned an editable button table. */
   x11MacroBindings?: boolean;
+  /** The device exposes per-button Areson JM03 onboard macros (0x0300 + slot * 0x0180). */
+  aresonMacros?: boolean;
   /** This X11 can load its configuration on request. */
   x11ConfigurationAvailable?: boolean;
   /** This connection has seen a live X11 receiver message and can load once on connect. */
@@ -217,7 +233,8 @@ export interface AtkStoredButton {
 export interface AtkReceiverInfo {
   online: boolean;
   status: number;
-  rfId: string;
+  /** The receiver's radio identifier; null when the receiver reports none (the BITMOUSE receivers). */
+  rfId: string | null;
   pairingStatus: number | null;
   pairingSecondsRemaining: number | null;
 }
@@ -295,7 +312,7 @@ export interface MouseStatus {
     dynamicDpi: KeychronDynamicDpi | null;
     factoryReset: boolean;
   };
-  brand: "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "Angry Miao" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "AJAZZ" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech" | "INPHIC" | "HECATE" | "Bloody";
+  brand: "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "XINMENG" | "Angry Miao" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "AJAZZ" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "HUAWEI" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech" | "INPHIC" | "HECATE" | "Bloody" | "AQIRYS" | "Royal Kludge" | "VortexSeries";
   name: string;
   /** Optional LunaFury controls, populated only after successful device reads. */
   lunafury?: import("../lamzu/lunafury.js").LunaFurySettings;
@@ -451,20 +468,28 @@ export interface MouseStatus {
   finalmouseDongleLedMode?: number | null;
   finalmouseTournamentScrollMode?: number | null;
   finalmouseTournamentScrollTimeoutMs?: number | null;
-  /** True on Starlight X dongles; false/undefined on Ultralight X. */
+  /** True on Starlight X dongles or wired mice; false/undefined on Ultralight X. */
   finalmouseIsSlx?: boolean | null;
+  /** True when Starlight X is connected directly over USB (wired). */
+  finalmouseIsSlxMouse?: boolean | null;
   /** Starlight X click mode per switch: 0 mechanical, 1 TMR analog. */
   finalmouseClickModeL?: number | null;
   finalmouseClickModeR?: number | null;
   /** Starlight X release point per switch: 0 normal, 1 early, 2 late. */
   finalmouseClickReleaseL?: number | null;
   finalmouseClickReleaseR?: number | null;
+  /** Starlight X Intent Trigger per switch: 0 on, 1 off. */
+  finalmouseClickIntentL?: number | null;
+  finalmouseClickIntentR?: number | null;
   /** Starlight X TMR actuation steps in 0.01 mm units (1-40). */
   finalmouseTmrThrL?: number | null;
   finalmouseTmrThrR?: number | null;
   /** Starlight X rapid-trigger sensitivity in µm (150-250). */
   finalmouseTmrHystL?: number | null;
   finalmouseTmrHystR?: number | null;
+  /** Starlight X separate rapid-trigger release point in µm (12-byte reply). */
+  finalmouseTmrRelL?: number | null;
+  finalmouseTmrRelR?: number | null;
   /** Starlight X calibrated most-sensitive-point reference in µm. */
   finalmouseTmrMspL?: number | null;
   finalmouseTmrMspR?: number | null;
@@ -480,6 +505,14 @@ export interface MouseStatus {
   finalmouseProfileEnabledMask?: number | null;
   /** Starlight X profile names by 0-based index. */
   finalmouseProfileNames?: Record<number, string> | null;
+  /** Starlight X indicator custom RGB colour (command 54). */
+  finalmouseIndicatorColor?: { r: number; g: number; b: number } | null;
+  /** Starlight X LED brightness byte 0-255 (command 26). */
+  finalmouseLedBrightness?: number | null;
+  /** Starlight X per-profile dongle LED entries by 0-based index (command 61). */
+  finalmouseProfileLeds?: Record<number, import("../finalmouse/index.js").FinalmouseProfileLed> | null;
+  /** Starlight X dongle pairing status (command 40). */
+  finalmousePairing?: import("../finalmouse/index.js").FinalmousePairingState | null;
   /**
    * Incott's 2.4 GHz receiver LED: 0 connect & polling rate, 1 battery
    * status, 2 battery warning. A property of the dongle, so it is omitted
@@ -543,7 +576,10 @@ export interface MouseStatus {
    * names. Undefined on a model that has not been confirmed to support the
    * class `0x02` write at all. A control whose reply the driver cannot decode
    * (a keyboard shortcut, Hypershift data, an index nothing here knows) is
-   * omitted rather than guessed at.
+   * omitted rather than guessed at. The Naga V2 HyperSpeed's client keys this
+   * by its own controls (`razerButtonControls`), reports keys by
+   * `razerKeyLabel`, and shows a record it cannot name as
+   * "Unrecognised action (…)" rather than omitting the control.
    */
   razerButtonMappings?: Record<string, string>;
   /**
@@ -553,15 +589,39 @@ export interface MouseStatus {
    */
   razerButtonOptions?: string[];
   /**
-   * What this session has written to the Hypershift layer, keyed like
-   * `razerButtonMappings`. It is deliberately not a read: this firmware answers
-   * a class `0x02` read with whichever layer was written last, ignoring the
-   * layer argument, so a "read" of Hypershift returns the Standard value. Only
-   * a value written here is known.
+   * The Hypershift layer, keyed like `razerButtonMappings`. On the Viper Mini it
+   * is deliberately not a read: that firmware answers a class `0x02` read with
+   * whichever layer was written last, ignoring the layer argument, so only a
+   * value written this session is known. The Naga V2 HyperSpeed honours the
+   * layer, so its client reports a real read.
    */
   razerHypershiftMappings?: Record<string, string>;
   /** True when the driver accepts writes to the Hypershift layer. */
   razerHypershiftWritable?: boolean;
+  /**
+   * The controls this model's Buttons card lists, in order, as
+   * `RazerButtonControl` names. Absent on models whose card uses the shared
+   * Viper order.
+   */
+  razerButtonControls?: string[];
+  /**
+   * Physical button layout catalog for class `0x02` (`0x8c`/`0x0c`) structured
+   * button remapping on this Razer model family (left, right, middle, side
+   * buttons, wheel tilt, clutch, DPI, Naga 12-button grid). Populated from the
+   * product registry without extra HID traffic; read/write mappings on demand
+   * with `readLayoutButtonActions()` / `setButtonAction()`.
+   */
+  razerButtonLayout?: RazerLayoutControl[];
+  /**
+   * Razer HyperScroll wheel controls (class `0x02`: `0x14`/`0x94`, `0x16`/`0x96`,
+   * `0x17`/`0x97`) on models that advertise `scrollWheelControl` (Basilisk V3
+   * family). Undefined on models without HyperScroll control.
+   */
+  razerScrollMode?: RazerScrollMode | null;
+  razerScrollAcceleration?: boolean | null;
+  razerScrollSmartReel?: boolean | null;
+  /** Onboard profile slots reported by Razer class `0x05` when queried. */
+  razerOnboardProfiles?: { totalSlots: number; enabledProfiles: number[] } | null;
   /** Keychron Nape Pro user layer currently running on the device (1–8).
    * Matches firmware get/set. Undefined when the layer commands were not answered.
    */
@@ -717,6 +777,22 @@ export interface MouseStatus {
   hapticEnabled?: boolean | null;
   /** Logitech 0x19B0 byte 0 bit 1 — the device's own haptic battery saver. */
   hapticBatterySaving?: boolean | null;
+  /**
+   * True when the Logitech device exposes HID++ `0x1C00` PERSISTENT REMAPPABLE
+   * ACTION (onboard NVM button/key/media remapping). Mappings are read on
+   * demand via `readPersistentButtons()` rather than on every status poll.
+   */
+  logitechPersistentButtonsSupported?: boolean;
+  /**
+   * Logitech `0x19C0` Force Sensing Buttons (e.g. MX Master 4 thumb panel
+   * press threshold). Undefined on devices without `0x19C0`.
+   */
+  logitechForceButtons?: LogitechForceButton[] | null;
+  /**
+   * Logitech `0x2205` Pointer Speed (`0x002E`–`0x01FF`, `256 = 1.0x`) on
+   * Options mice that expose speed scaling instead of `0x2201` Adjustable DPI.
+   */
+  logitechPointerSpeed?: number | null;
   gamingSurfaceMode?: "On" | "Off" | "Auto" | null;
   lightforceSwitchMode?: "Hybrid" | "Optical" | null;
   /** Razer lighting zones. */

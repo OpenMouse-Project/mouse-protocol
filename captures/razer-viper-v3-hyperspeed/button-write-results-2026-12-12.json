@@ -1,0 +1,73 @@
+[
+  {
+    "phase": "set",
+    "at": "2026-12-12T15:25:49.036Z",
+    "control": "mouse4",
+    "wrote": "Right Click",
+    "readBack": "Right Click",
+    "ok": true
+  },
+  {
+    "phase": "set",
+    "at": "2026-12-12T15:25:49.361Z",
+    "control": "mouse5",
+    "wrote": "Disabled",
+    "readBack": "Disabled",
+    "ok": true
+  },
+  {
+    "phase": "set",
+    "at": "2026-12-12T15:25:50.119Z",
+    "fullRead": {
+      "leftClick": "Left Click [01 01 01 01 01 01]",
+      "rightClick": "Right Click [01 02 01 01 01 02]",
+      "mouse4": "Right Click [01 04 00 01 01 02]",
+      "mouse5": "Disabled [01 05 00 00 00 00]",
+      "scrollUp": "Scroll Up [01 09 01 01 01 09]",
+      "scrollDown": "Scroll Down [01 0a 01 01 01 0a]",
+      "sensitivityButton": "Cycle Up Sensitivity Stages [01 60 01 06 01 06]"
+    }
+  },
+  {
+    "phase": "read",
+    "at": "2026-12-12T15:27:38.110Z",
+    "fullRead": {
+      "leftClick": "Left Click [01 01 01 01 01 01]",
+      "rightClick": "Right Click [01 02 01 01 01 02]",
+      "mouse4": "Right Click [01 04 00 01 01 02]",
+      "mouse5": "Disabled [01 05 00 00 00 00]",
+      "scrollUp": "Scroll Up [01 09 01 01 01 09]",
+      "scrollDown": "Scroll Down [01 0a 01 01 01 0a]",
+      "sensitivityButton": "Cycle Up Sensitivity Stages [01 60 01 06 01 06]"
+    }
+  },
+  {
+    "phase": "restore",
+    "at": "2026-12-12T15:27:41.718Z",
+    "control": "mouse4",
+    "wrote": "Mouse Button 4",
+    "readBack": "Mouse Button 4",
+    "ok": true
+  },
+  {
+    "phase": "restore",
+    "at": "2026-12-12T15:27:41.933Z",
+    "control": "mouse5",
+    "wrote": "Mouse Button 5",
+    "readBack": "Mouse Button 5",
+    "ok": true
+  },
+  {
+    "phase": "restore",
+    "at": "2026-12-12T15:27:42.695Z",
+    "fullRead": {
+      "leftClick": "Left Click [01 01 01 01 01 01]",
+      "rightClick": "Right Click [01 02 01 01 01 02]",
+      "mouse4": "Mouse Button 4 [01 04 00 01 01 04]",
+      "mouse5": "Mouse Button 5 [01 05 00 01 01 05]",
+      "scrollUp": "Scroll Up [01 09 01 01 01 09]",
+      "scrollDown": "Scroll Down [01 0a 01 01 01 0a]",
+      "sensitivityButton": "Cycle Up Sensitivity Stages [01 60 01 06 01 06]"
+    }
+  }
+]

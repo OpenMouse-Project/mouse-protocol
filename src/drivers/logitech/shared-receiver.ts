@@ -3,6 +3,8 @@ import {
   HIDPP_USAGE_PAGE,
   hidpp10ErrorMessage,
   hidppErrorMessage,
+  SECONDARY_SOFTWARE_ID,
+  secondarySoftwareIdClaimed,
   withSoftwareId,
 } from "../../logitech/index.ts";
 
@@ -187,13 +189,36 @@ export class LogitechSharedReceiver {
     if (this.endpoints.get(endpoint.slot) === endpoint) this.endpoints.delete(endpoint.slot);
   }
 
+  private async waitForClaimedAddress(slot: number, feature: number, fn: number, signal: AbortSignal): Promise<void> {
+    if (!secondarySoftwareIdClaimed()) return;
+    const until = this.staleReplies.get((slot << 16) | (feature << 8) | fn | SECONDARY_SOFTWARE_ID) ?? 0;
+    const wait = until - Date.now() + 1;
+    if (wait <= 0) return;
+    await new Promise<void>((resolve, reject) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", stop);
+      };
+      const stop = (): void => {
+        done();
+        reject(signal.reason);
+      };
+      const timer = setTimeout(() => {
+        done();
+        resolve();
+      }, wait);
+      signal.addEventListener("abort", stop, { once: true });
+    });
+    signal.throwIfAborted();
+  }
+
   private requestAddress(slot: number, feature: number, fn: number): { address: number; key: number } {
     const now = Date.now();
     for (const [key, until] of this.staleReplies) {
       if (until <= now) this.staleReplies.delete(key);
     }
     for (let attempt = 0; attempt < 15; attempt += 1) {
-      this.softwareId = (this.softwareId % 15) + 1;
+      this.softwareId = secondarySoftwareIdClaimed() ? SECONDARY_SOFTWARE_ID : (this.softwareId % 14) + 1;
       const address = fn | this.softwareId;
       if (feature === DEVICE_CONNECTION && (address === 0x11 || address === 0x0c)) continue;
       const key = (slot << 16) | (feature << 8) | address;
@@ -231,6 +256,7 @@ export class LogitechSharedReceiver {
       if (pairingSubregister !== undefined && Date.now() < this.pairingRetryAfter) {
         throw new LogitechReceiverTimeoutError("The Logitech receiver pairing register did not answer.");
       }
+      if (pairingSubregister === undefined) await this.waitForClaimedAddress(data[0], data[1], body[2] & 0xf0, signal);
       const transaction = pairingSubregister === undefined ? this.requestAddress(data[0], data[1], body[2] & 0xf0) : null;
       if (transaction) data[2] = transaction.address;
       return new Promise<Uint8Array>((resolve, reject) => {

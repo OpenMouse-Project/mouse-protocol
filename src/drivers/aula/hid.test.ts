@@ -55,12 +55,13 @@ function mockReceiver({ linked = true, identity = signature, keepWrites = true, 
 
 test("the registry hands the SC380 Pro receiver to the shared SinoWealth client", async () => {
   const { device } = mockReceiver();
-  assert.deepEqual(DEVICE_DRIVERS.filter((driver) => driver.supports(device)).map((driver) => driver.brand), ["AULA / LEOBOG"]);
+  assert.deepEqual(DEVICE_DRIVERS.filter((driver) => driver.supports(device)).map((driver) => driver.brand), ["SinoWealth"]);
   const client = createSupportedClient(device);
   assert.ok(client instanceof Sinowealth520HidClient);
   assert.equal(createSupportedClient({ ...device, collections: [] }), null);
   const status = await client.readStatus();
   assert.equal(status.name, "AULA SC380 Pro");
+  assert.equal(client.deviceBrand(), "AULA");
   assert.equal(status.batteryPercent, 100);
   assert.equal(status.pollingRateHz, 1000);
   assert.equal(status.activeDpiStage, 1);

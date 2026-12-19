@@ -19,9 +19,12 @@ import {
   HECATE_G3M_PRO_WIRED_ID,
   HECATE_VENDOR_ID
 } from "@openmouse/protocol/hecate";
-import { ATK_COMPX_PRODUCT_IDS } from "./atk/products.ts";
+import { ATK_COMPX_PRODUCT_IDS, ATK_VENDOR_PAGE_PRODUCT_IDS } from "./atk/products.ts";
 import { MICROSOFT_PRODUCT_CLASSIC, MICROSOFT_PRODUCT_PRO, MICROSOFT_VENDOR_ID, MICROSOFT_CLASSIC_USAGE_PAGE, MICROSOFT_CLASSIC_USAGE, MICROSOFT_PRO_USAGE_PAGE, MICROSOFT_PRO_USAGE } from "../microsoft/index.ts";
-import { FINALMOUSE_SLX_DONGLE_PRODUCT_IDS } from "../finalmouse/index.ts";
+import {
+  FINALMOUSE_SLX_DONGLE_PRODUCT_IDS,
+  FINALMOUSE_SLX_MOUSE_PRODUCT_IDS,
+} from "../finalmouse/index.ts";
 import { INCOTT_PRODUCT_IDS, INCOTT_USAGE_PAGE, INCOTT_VENDOR_ID } from "../incott/index.ts";
 import {
   ROCCAT_CONFIG_USAGE,
@@ -32,6 +35,7 @@ import {
   ROCCAT_KONE_XP_USAGE,
   ROCCAT_KONE_XP_USAGE_PAGE,
   ROCCAT_VENDOR_ID,
+  ROCCAT_WIRED_CONFIG_USAGE_PAGE,
 } from "../roccat/index.ts";
 import { GLORIOUS_CORE2_PRODUCTS, GLORIOUS_CORE2_USAGE_PAGE, GLORIOUS_CORE2_VENDOR_ID } from "../glorious-core2/index.ts";
 import { SC380_PRO_RECEIVER_ID, SC380_PRO_USAGE, SC380_PRO_USAGE_PAGE, SC380_PRO_VENDOR_ID } from "../aula/index.ts";
@@ -52,6 +56,7 @@ import {
   GEARHUB_BLUETOOTH_USAGE,
   GEARHUB_BLUETOOTH_USAGE_PAGE,
   GEARHUB_PRODUCTS,
+  GEARHUB_RY6601_PRODUCTS,
   GEARHUB_VENDOR_ID,
 } from "@openmouse/protocol/gearhub";
 import {
@@ -149,6 +154,7 @@ import {
 import {
   HYPERX_PULSEFIRE_HASTE_KINGSTON_PIDS,
   HYPERX_PULSEFIRE_HASTE_HP_PIDS,
+  HYPERX_UNIVERSAL_PRODUCTS,
   HYPERX_USAGE_PAGE,
   HYPERX_VENDOR_ID_HP,
   HYPERX_VENDOR_ID_KINGSTON,
@@ -161,6 +167,13 @@ import {
   RYUNIX_VENDOR_ID,
 } from "@openmouse/protocol/ryunix";
 import { AMKETTE_XS_PRODUCT_IDS, AMKETTE_XS_USAGE } from "@openmouse/protocol/amkette";
+import {
+  AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID,
+  AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
+  AMKETTE_XS_FLOW_USAGE,
+  AMKETTE_XS_FLOW_USAGE_PAGE,
+  AMKETTE_XS_FLOW_VENDOR_ID,
+} from "../amkette/index.ts";
 import {
   RAPOO_CONFIG_USAGE,
   RAPOO_CONFIG_USAGE_PAGE,
@@ -183,6 +196,7 @@ import {
   REDRAGON_M719_PRO_PRODUCT_IDS,
   REDRAGON_M719_PRO_VENDOR_ID,
   REDRAGON_M991_PRODUCT_IDS,
+  AQIRYS_POLARIS_PRODUCT_IDS,
   REDRAGON_PRODUCT_IDS,
   REDRAGON_VENDOR_ID,
 } from "@openmouse/protocol/redragon";
@@ -219,6 +233,7 @@ import {
 } from "@openmouse/protocol/coolermaster";
 import { AJAZZ_AK820_WIRED_PID } from "../ajazz/ak820.ts";
 import { BLOODY_PRODUCT_IDS, BLOODY_VENDOR_ID } from "../bloody/index.ts";
+import { HUAWEI_DEVICES, HUAWEI_VENDOR_ID } from "../huawei/index.ts";
 import {
   INSTANT_PRODUCT_IDS,
   INSTANT_USAGE,
@@ -242,6 +257,8 @@ export const VENDOR_ID = {
   // Amkette's XS series shares the 0x04F3 OEM firmware and IDs with Ryunix; the
   // two drivers are kept apart by the configuration collection's usage.
   amkette: RYUNIX_VENDOR_ID,
+  // The first-generation XS Flow is a different chip with its own vendor id.
+  amketteXsFlow: AMKETTE_XS_FLOW_VENDOR_ID,
   rapoo: RAPOO_VENDOR_ID,
   motospeed: MOTOSPEED_VENDOR_ID,
   pulsar: 0x3710,
@@ -313,6 +330,7 @@ export const VENDOR_ID = {
   roccat: ROCCAT_VENDOR_ID,
   thermaltake: THERMALTAKE_VENDOR_ID,
   xiaomi: 0x2717,
+  huawei: HUAWEI_VENDOR_ID,
   // A4Tech Bloody; the configuration collection is report 7 on page 0xFF32.
   a4tech: 0x09da,
   hecate: HECATE_VENDOR_ID,
@@ -392,9 +410,10 @@ export const REDRAGON_M690_PRO_HID_FILTERS: HIDDeviceFilter[] = REDRAGON_M690_PR
  * Redragon M719RGB-PRO (INVADER PRO, Compx/Areson 0x25a7): cable (0xfab0) and
  * 2.4 GHz receiver (0xfa7e), offering both the 0xff02:0x0002 command feature
  * report collection and the 0xff01:0x0001 response/notify collection. The
- * Redragon M991 (cable 0xfa08, receiver 0xfa07) uses the same collections.
+ * Redragon M991 (cable 0xfa08, receiver 0xfa07) and AQIRYS Polaris (cable
+ * 0xfa0c, receiver 0xfa0f) use the same collections.
  */
-export const REDRAGON_M719_PRO_HID_FILTERS: HIDDeviceFilter[] = [...REDRAGON_M719_PRO_PRODUCT_IDS, ...REDRAGON_M991_PRODUCT_IDS].flatMap((productId) => [
+export const REDRAGON_M719_PRO_HID_FILTERS: HIDDeviceFilter[] = [...REDRAGON_M719_PRO_PRODUCT_IDS, ...REDRAGON_M991_PRODUCT_IDS, ...AQIRYS_POLARIS_PRODUCT_IDS].flatMap((productId) => [
   {
     vendorId: REDRAGON_M719_PRO_VENDOR_ID,
     productId,
@@ -797,6 +816,10 @@ export const RAZER_DEATHADDER_V2_FILTERS: HIDDeviceFilter[] = [0x0084].map(
 
 export const TEEVOLUTION_PRODUCT_IDS = [0xf520, 0xf523, 0xf5bb, 0xf522] as const;
 
+export function isFantechCompxReceiver(device: HIDDevice): boolean {
+  return device.vendorId === VENDOR_ID.teevolution && device.productId === 0xf523 && /^fantech\b/i.test(device.productName ?? "");
+}
+
 // Logitech HID++ control interfaces addressed through a receiver slot.
 // 0xc54d is the GPX2/DEX receiver, 0xc543 the G PRO 2 receiver, 0xc547 the
 // Superlight 1 / old-Generic receiver, 0xc539 is HERO-era Lightspeed, 0xc0a8
@@ -970,6 +993,19 @@ export const GEARHUB_HID_FILTERS: HIDDeviceFilter[] = [...GEARHUB_PRODUCTS.entri
   }),
 );
 
+/**
+ * RY6601 / CH585 (`0x50xx`) individual-command mice and 1K receivers (e.g.
+ * Xinmeng M3) on VID 0x3151, scoped by verified transport product id.
+ */
+export const GEARHUB_RY6601_HID_FILTERS: HIDDeviceFilter[] = [
+  ...GEARHUB_RY6601_PRODUCTS.entries(),
+].map(([productId, profile]) => ({
+  vendorId: GEARHUB_VENDOR_ID,
+  productId,
+  usagePage: profile.transport === "bluetooth" ? GEARHUB_BLUETOOTH_USAGE_PAGE : 0xffff,
+  usage: profile.transport === "bluetooth" ? GEARHUB_BLUETOOTH_USAGE : 0x02,
+}));
+
 /** Angry Miao mice and receivers, on Yichip's shared vendor id. */
 export const ANGRY_MIAO_HID_FILTERS: HIDDeviceFilter[] = [...ANGRY_MIAO_PRODUCTS].map(
   ([productId, { usagePage, usage }]) => ({ vendorId: ANGRY_MIAO_VENDOR_ID, productId, usagePage, usage }),
@@ -1040,17 +1076,27 @@ export const HYPERX_HP_HID_FILTERS: HIDDeviceFilter[] = [...HYPERX_PULSEFIRE_HAS
   (productId) => ({ vendorId: VENDOR_ID.hyperxHp, productId, usagePage: HYPERX_USAGE_PAGE }),
 );
 
+export const HYPERX_UNIVERSAL_HID_FILTERS: HIDDeviceFilter[] = [...HYPERX_UNIVERSAL_PRODUCTS.values()].map(
+  (product) => ({
+    vendorId: VENDOR_ID.hyperxHp,
+    productId: product.productId,
+    usagePage: product.usagePage,
+    usage: product.usage,
+  }),
+);
+
 export const HYPERX_HID_FILTERS: HIDDeviceFilter[] = [
   ...HYPERX_KINGSTON_HID_FILTERS,
   ...HYPERX_HP_HID_FILTERS,
+  ...HYPERX_UNIVERSAL_HID_FILTERS,
 ];
 
-// The Kone Pro family exposes one 0xFF00:0x0001 vendor interface across the
-// whole composite (interface 2 of the dongle, interface 1 wired). There is no
-// feature report on it, so the filter cannot pin a report id.
+// The Kone Pro Air's vendor collection: usage page 0xFF00 on interface 2 of the
+// dongle, 0xFF13 on interface 1 over the cable. There is no feature report on
+// it, so the filter cannot pin a report id.
 export const ROCCAT_HID_FILTERS: HIDDeviceFilter[] = [
   { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRELESS_PID, usagePage: ROCCAT_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
-  { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRED_PID, usagePage: ROCCAT_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
+  { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_PRO_AIR_WIRED_PID, usagePage: ROCCAT_WIRED_CONFIG_USAGE_PAGE, usage: ROCCAT_CONFIG_USAGE },
   // Kone XP: feature reports on its own 0xFF01:0x0001 configuration interface.
   { vendorId: ROCCAT_VENDOR_ID, productId: ROCCAT_KONE_XP_PID, usagePage: ROCCAT_KONE_XP_USAGE_PAGE, usage: ROCCAT_KONE_XP_USAGE },
 ];
@@ -1068,6 +1114,13 @@ export const AMKETTE_XS_HID_FILTERS: HIDDeviceFilter[] = [...AMKETTE_XS_PRODUCT_
   usagePage: RYUNIX_USAGE_PAGE,
   usage: AMKETTE_XS_USAGE,
 }));
+/** Amkette XS Flow (first generation): the receiver's 0xFFB5 vendor collection, and the mouse over Bluetooth. */
+export const AMKETTE_XS_FLOW_HID_FILTERS: HIDDeviceFilter[] = [{
+  vendorId: AMKETTE_XS_FLOW_VENDOR_ID,
+  productId: AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
+  usagePage: AMKETTE_XS_FLOW_USAGE_PAGE,
+  usage: AMKETTE_XS_FLOW_USAGE,
+}, { vendorId: AMKETTE_XS_FLOW_VENDOR_ID, productId: AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID }];
 
 export const RAPOO_HID_FILTERS: HIDDeviceFilter[] = [
   ...[...RAPOO_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_CONFIG_USAGE })),
@@ -1097,6 +1150,9 @@ export const EIGHTBITDO_HID_FILTERS: HIDDeviceFilter[] = EIGHTBITDO_PRODUCT_IDS.
   vendorId: EIGHTBITDO_VENDOR_ID, productId, usagePage: EIGHTBITDO_USAGE_PAGE, usage: EIGHTBITDO_USAGE,
 }));
 
+/** AJAZZ AJ139 V2 MC over Bluetooth LE; it reports Xiaomi's vendor id. */
+export const AJAZZ_AJ139_BLUETOOTH_PRODUCT_ID = 0x32b0;
+
 /**
  * Xiaomi Mi Gaming Mouse, wired (0x5009) and wireless (0x500b). No HID
  * descriptor has been captured, so the usage page is unknown; the driver
@@ -1107,6 +1163,17 @@ export const XIAOMI_HID_FILTERS: HIDDeviceFilter[] = [0x5009, 0x500b].map((produ
   vendorId: VENDOR_ID.xiaomi,
   productId,
 }));
+
+// The last filter is the Bluetooth mouse on Linux, which shows IDs 0:0; the driver checks its name.
+export const HUAWEI_HID_FILTERS: HIDDeviceFilter[] = [
+  ...[...HUAWEI_DEVICES].map(([productId, device]) => ({
+    vendorId: VENDOR_ID.huawei,
+    productId,
+    usagePage: device.usagePage,
+    usage: device.usage,
+  })),
+  { vendorId: 0, productId: 0, usagePage: 0xff05, usage: 0x0001 },
+];
 
 const A4TECH_CONFIG_USAGE_PAGE = 0xff32;
 
@@ -1158,9 +1225,9 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...CORSAIR_HID_FILTERS,
   ...CORSAIR_BRAGI_HID_FILTERS,
   { vendorId: VENDOR_ID.finalmouse, productId: 0x0100, usagePage: 0xff00, usage: 0x0001 },
-  // Starlight X dongles share 0xff00 but the exact usage is not pinned down, so
-  // the picker matches on the page alone (the driver accepts either).
-  ...FINALMOUSE_SLX_DONGLE_PRODUCT_IDS.map((productId) => ({
+  // Starlight X dongles and direct-USB mice share 0xff00; the exact usage is
+  // not pinned down, so the picker matches on the page alone.
+  ...[...FINALMOUSE_SLX_DONGLE_PRODUCT_IDS, ...FINALMOUSE_SLX_MOUSE_PRODUCT_IDS].map((productId) => ({
     vendorId: VENDOR_ID.finalmouse,
     productId,
     usagePage: 0xff00,
@@ -1227,6 +1294,10 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   // verified transport. Re-evaluate with a per-interface collection dump if an
   // ATK mouse ever fails to appear in the picker.
   { vendorId: VENDOR_ID.atk, usagePage: 0xff02, usage: 2 },
+  ...ATK_VENDOR_PAGE_PRODUCT_IDS.flatMap((productId) => [
+    { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff04, usage: 2 },
+    { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff05, usage: 1 },
+  ]),
   ...BITMOUSE_PRODUCT_IDS.map((productId) => (
     { vendorId: VENDOR_ID.atk, productId, usagePage: BITMOUSE_USAGE_PAGE, usage: BITMOUSE_USAGE })),
   ...ATK_COMPX_PRODUCT_IDS.map((productId) => (
@@ -1252,6 +1323,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...LOGITECH_RECEIVER_FILTERS,
   ...LOGITECH_BLUETOOTH_FILTERS,
   ...GEARHUB_HID_FILTERS,
+  ...GEARHUB_RY6601_HID_FILTERS,
   ...ANGRY_MIAO_HID_FILTERS,
   ...ANGRY_MIAO_AM35_HID_FILTERS,
   // Fantech mice use vendor usage page 0xFFFF, usage 0x02 for configuration.
@@ -1273,12 +1345,14 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   { vendorId: VENDOR_ID.ksnakeUsb, productId: 0x2255, usagePage: 0xff01, usage: 0x10 },
   { vendorId: VENDOR_ID.ksnakeDongle, productId: 0x2255, usagePage: 0xff01, usage: 0x10 },
   ...AJAZZ_HID_FILTERS,
+  { vendorId: VENDOR_ID.xiaomi, productId: AJAZZ_AJ139_BLUETOOTH_PRODUCT_ID },
   ...MICROSOFT_HID_FILTERS,
   ...INCOTT_HID_FILTERS,
   ...HYPERX_HID_FILTERS,
   ...ROCCAT_HID_FILTERS,
   ...RYUNIX_HID_FILTERS,
   ...AMKETTE_XS_HID_FILTERS,
+  ...AMKETTE_XS_FLOW_HID_FILTERS,
   ...RAPOO_HID_FILTERS,
   { vendorId: VENDOR_ID.coolermaster, usagePage: COOLERMASTER_USAGE_PAGE, usage: COOLERMASTER_USAGE },
   { vendorId: VENDOR_ID.ajazz, productId: AJAZZ_AK820_WIRED_PID, usagePage: 0xff00 },
@@ -1290,6 +1364,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
     .map((productId) => ({ vendorId: VENDOR_ID.hitscan, productId })),
   ...BLOODY_HID_FILTERS,
   ...XIAOMI_HID_FILTERS,
+  ...HUAWEI_HID_FILTERS,
   // A4Tech ships mice, keyboards and audio under 0x09da, so this pins the
   // product id and the ff32 collection rather than the vendor id alone.
   ...A4TECH_HID_FILTERS,

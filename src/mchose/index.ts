@@ -30,6 +30,16 @@ export const MCHOSE_REALTEK_VENDOR_ID = 0x5253;
 export const MCHOSE_A7_ULTRA_WIRED_PRODUCT_ID = 0x0011;
 const MCHOSE_A7_ULTRA_LEGACY_PRODUCT_ID = 0x1011;
 export const MCHOSE_L7_ULTRA_PRODUCT_ID = 0x00b1;
+/**
+ * Mouse id reported in the L7 Ultra+'s battery reply. Over 2.4 GHz the host PID
+ * is the shared 0x1020 receiver; over USB it is 0x4016 as well. The mouse takes
+ * the same wire paths as the L7 Ultra but is a distinct model.
+ */
+export const MCHOSE_L7_ULTRA_PLUS_PRODUCT_ID = 0x4016;
+/** True for the L7 Ultra and L7 Ultra+ mouse ids, on either link. */
+export function mchoseL7UltraFamilyIsProductId(id: number | null | undefined): boolean {
+  return id === MCHOSE_L7_ULTRA_PRODUCT_ID || id === MCHOSE_L7_ULTRA_PLUS_PRODUCT_ID;
+}
 export const MCHOSE_REALTEK_PRODUCT_IDS: readonly number[] = [
   0x1020, MCHOSE_A7_ULTRA_WIRED_PRODUCT_ID, MCHOSE_A7_ULTRA_LEGACY_PRODUCT_ID, MCHOSE_L7_ULTRA_PRODUCT_ID,
 ];
@@ -355,9 +365,9 @@ export interface MchoseBattery {
 
 export function mchoseDecodeBattery(payload: Uint8Array): MchoseBattery | null {
   if (payload.length < 11) return null;
-  // The L7 Ultra uses the low nibble; older receivers use the high nibble.
+  // L7 Ultra-family mice use the low nibble; older receivers use the high nibble.
   const flags = payload[8] ?? 0;
-  const l7Ultra = u16(payload, 2) === MCHOSE_L7_ULTRA_PRODUCT_ID;
+  const l7Ultra = mchoseL7UltraFamilyIsProductId(u16(payload, 2));
   return {
     vendorId: u16(payload, 0),
     productId: u16(payload, 2),
@@ -582,6 +592,14 @@ export const MCHOSE_PRODUCTS: readonly MchoseProduct[] = [
   // Firmware 5.32.5.0 reports 1 mm and 2 mm as lift-off indices 1 and 2.
   { name: "L7 Pro+", productId: 0x4015, dpiMax: 26000, liftOffDistances: [1, 2], liftOffIndexBase: 1, maxPollingRate: 8000 },
   { name: "L7 Ultra", productId: MCHOSE_L7_ULTRA_PRODUCT_ID, dpiMax: 42000, liftOffDistances: [0.7, 1, 2], maxPollingRate: 8000 },
+  // Values confirmed in M HUB (see docs/mchose-protocol.md).
+  {
+    name: "L7 Ultra+",
+    productId: MCHOSE_L7_ULTRA_PLUS_PRODUCT_ID,
+    dpiMax: 42000,
+    liftOffDistances: [0.7, 1, 2],
+    maxPollingRate: 8000,
+  },
 ];
 
 /** Rate lists the firmware exposes, keyed by the model's maximum rate. */

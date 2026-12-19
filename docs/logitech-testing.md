@@ -20,11 +20,18 @@ Supported identifiers:
 - `046d:c095` — G502 X PLUS (USB cable; wireless identity `4099` uses its Lightspeed receiver)
 - `046d:c099` — G502 X (wired)
 
-G502 X-family firmware advertises lift-off support through extended DPI
-feature `0x2202`; gaming-surface and Lightforce modes use `0x8090`. The G502 X
-PLUS additionally advertises RGB zones and effects through `0x8071`. OpenMouse
+G502 X-family firmware exposes legacy Adjustable DPI `0x2201` and Report Rate
+`0x8060`, with no extended DPI `0x2202` and no Mode Status `0x8090` (Solaar's
+dumps of the G502 X PLUS `4099` and the wired G502 X `C099`), so there is no
+lift-off, gaming-surface or Lightforce control to offer. The G502 X PLUS
+additionally advertises RGB zones and effects through `0x8071`. OpenMouse
 enumerates those capabilities at runtime rather than enabling them by product
 name, and releases software RGB control when the device is closed.
+
+**G502 X PLUS onboard profiles (format 5).** Format 5 is in
+`WRITABLE_FORMATS` on Solaar and libratbag evidence, not on an OpenMouse write.
+Before a release, run the guided content probe on a G502 X PLUS and pull 5 out
+of `WRITABLE_FORMATS` if it does not pass.
 
 For Logi Bolt, authorize **both** HID++ collections when the picker offers them
 (`usagePage 0xff00`, `usage 0x0001` and `usage 0x0002`). Device feature traffic

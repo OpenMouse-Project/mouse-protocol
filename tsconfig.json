@@ -29,6 +29,7 @@
       "@openmouse/protocol/endgame-gear-op1": ["./src/endgame-gear/op1.ts"],
       "@openmouse/protocol/finalmouse": ["./src/finalmouse/index.ts"],
       "@openmouse/protocol/gearhub": ["./src/gearhub/index.ts"],
+      "@openmouse/protocol/gearhub/ry6601": ["./src/gearhub/ry6601.ts"],
       "@openmouse/protocol/angry-miao": ["./src/angry-miao/index.ts"],
       "@openmouse/protocol/incott": ["./src/incott/index.ts"],
       "@openmouse/protocol/keychron": ["./src/keychron/index.ts"],
@@ -56,6 +57,7 @@
       "@openmouse/protocol/zaunkoenig": ["./src/zaunkoenig/index.ts"],
       "@openmouse/protocol/corsair": ["./src/corsair/index.ts"],
       "@openmouse/protocol/delux": ["./src/delux/index.ts"],
+      "@openmouse/protocol/vortexseries": ["./src/vortexseries/index.ts"],
       "@openmouse/protocol/bytech": ["./src/bytech/index.ts"],
       "@openmouse/protocol/rapoo": ["./src/rapoo/index.ts"],
       "@openmouse/protocol/fater": ["./src/fater/index.ts"],
@@ -63,7 +65,10 @@
       "@openmouse/protocol/coolermaster": ["./src/coolermaster/index.ts"],
       "@openmouse/protocol/ajazz": ["./src/ajazz/index.ts"],
       "@openmouse/protocol/hitscan": ["./src/hitscan/index.ts"],
-      "@openmouse/protocol/xiaomi": ["./src/xiaomi/index.ts"]
+      "@openmouse/protocol/hyperx": ["./src/hyperx/index.ts"],
+      "@openmouse/protocol/hyperx/universal": ["./src/hyperx/universal.ts"],
+      "@openmouse/protocol/xiaomi": ["./src/xiaomi/index.ts"],
+      "@openmouse/protocol/huawei": ["./src/huawei/index.ts"]
     }
   },
   "include": ["src/**/*"],

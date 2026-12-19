@@ -14,8 +14,9 @@ The VT2 V2 and VT9 Pro also have separate product IDs.
 | Reply | Feature `0x08` | Status `0x01` for success or `0x02` for busy, followed by register data at offset 4 for reads |
 | Telemetry | Input `0x07` | Battery percentage at offset 7 |
 
-The report ID is separate from the report data in WebHID. The VT2 uses feature
-reads in the browser. The VT9 Pro uses a GET_REPORT(Input) response through
+Offsets above exclude the report ID. WebHID takes the output ID separately,
+but a feature reply can include a leading `0x08`. The VT2 decoder accepts both
+`08 01 …` and `01 …` for a successful reply. The VT9 Pro uses a GET_REPORT(Input) response through
 OpenMouse Bridge for its settings.
 
 ## Settings

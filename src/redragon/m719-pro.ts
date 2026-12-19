@@ -355,10 +355,13 @@ const HANDSHAKE_SECRET_KEY = [0x05, 0x00, 0x00, 0x00] as const;
  */
 export function redragonM719ProComputeHandshakeResponse(
   challenge: readonly [number, number, number, number],
+  // Other CompX OEMs ship the same tool with a different first key byte
+  // (AQIRYS Polaris answers with 0x07).
+  keyByte: number = HANDSHAKE_SECRET_KEY[0],
 ): [number, number, number, number] {
   const [r0, r1, r2, r3] = challenge;
   return [
-    (HANDSHAKE_SECRET_KEY[0] + r1 + r0) & 0xff,
+    (keyByte + r1 + r0) & 0xff,
     (HANDSHAKE_SECRET_KEY[1] + r2 + ((r1 << 1) & 0xff)) & 0xff,
     (HANDSHAKE_SECRET_KEY[2] + r3 + ((r2 * 3) & 0xff)) & 0xff,
     (HANDSHAKE_SECRET_KEY[3] + r0 + ((r3 << 2) & 0xff)) & 0xff,
@@ -383,12 +386,13 @@ export function redragonM719ProEncodeHandshake(
 export function redragonM719ProVerifyHandshakeReply(
   challenge: readonly [number, number, number, number],
   rawReply: Uint8Array,
+  keyByte?: number,
 ): boolean {
   const reply = redragonM719ProNormalizeReply(rawReply);
   if (reply.length < 9 || reply[0] !== REDRAGON_M719_PRO_COMMAND.handshake || reply[1] !== 0x00) {
     return false;
   }
-  const expected = redragonM719ProComputeHandshakeResponse(challenge);
+  const expected = redragonM719ProComputeHandshakeResponse(challenge, keyByte);
   return reply[5] === expected[0]
     && reply[6] === expected[1]
     && reply[7] === expected[2]

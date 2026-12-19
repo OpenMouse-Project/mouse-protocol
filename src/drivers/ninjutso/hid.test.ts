@@ -242,3 +242,64 @@ test("reads the legacy Sora V2 settings block and verifies its checksum", async 
   assert.deepEqual(status.supportedLiftOffDistances, ["Medium", "High"]);
   assert.deepEqual(status.firmware, ["Mouse AE010F03"]);
 });
+
+for (const stripsReportId of [false, true]) {
+  test(`reads the Sora V2 8K receiver when the host ${stripsReportId ? "strips" : "keeps"} the report id`, async () => {
+    // Replies as the 8K receiver (1915:ae8c) sends them: report id, echoed command, then the payload.
+    // Browsers keep the id at the front of receiveFeatureReport replies; node-hid hosts (Bridge) strip it.
+    let lastReport = 0;
+    let lastCommand = 0;
+    const settings = new Uint8Array(74);
+    settings.set([4, 38, 0, 0, 1, 0, 1]);
+    const data = settings.subarray(9);
+    data[7] = 64;
+    data[11] = 1;
+    data[12] = 31;
+    data[24] = 3;
+    const checksum = settings.slice(0, 71).reduce((sum, byte) => sum + byte, 0);
+    settings[72] = checksum & 0xff;
+    settings[73] = checksum >> 8;
+    const host = (reply: Uint8Array) => new DataView((stripsReportId ? reply.slice(1) : reply).buffer);
+    const device = {
+      vendorId: 0x1915,
+      productId: 0xae8c,
+      productName: "Ninjutso Sora V2 8K",
+      opened: true,
+      collections: [{
+        usagePage: 0xffa0,
+        usage: 1,
+        type: 1,
+        children: [],
+        inputReports: [],
+        outputReports: [],
+        featureReports: [4, 5, 6].map((reportId) => ({ reportId, items: [{ reportSize: 8, reportCount: reportId === 4 ? 73 : 31 }] })),
+      }],
+      open: async () => {},
+      close: async () => {},
+      sendFeatureReport: async (reportId: number, source: BufferSource) => {
+        const bytes = ArrayBuffer.isView(source)
+          ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+          : new Uint8Array(source);
+        lastReport = reportId;
+        lastCommand = bytes[0]!;
+      },
+      receiveFeatureReport: async () => {
+        if (lastReport === 4) return host(settings);
+        const reply = new Uint8Array(32);
+        reply.set([5, lastCommand, 0, 0, 1]);
+        if (lastCommand === 13) reply[9] = 1;
+        if (lastCommand === 40) reply.set([0x11, 0xae], 9);
+        if (lastCommand === 9) reply.set([4, 1, 17, 174], 9);
+        return host(reply);
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as HIDDevice;
+    const status = await new NinjutsoHidClient(device).readStatus();
+    assert.equal(status.dpi, 1600);
+    assert.equal(status.batteryPercent, 64);
+    assert.equal(status.pollingRateHz, 8000);
+    assert.equal(status.activeProfile, 1);
+    assert.deepEqual(status.firmware, ["Mouse AE110104", "Receiver AE110104"]);
+  });
+}

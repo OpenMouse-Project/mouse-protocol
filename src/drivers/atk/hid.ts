@@ -58,7 +58,7 @@ import {
   type AtkButtonAssignment,
   type AtkButtonAction,
 } from "@openmouse/protocol/atk";
-import { type AtkProduct, ATK_COMPX_PRODUCT_IDS, ATK_COMPX_PRODUCTS, ATK_PRODUCTS, atkCatalogDevice, atkCatalogSensorForCidMid, atkCatalogSensorToSensor, atkProductFor } from "./products.ts";
+import { type AtkProduct, ATK_COMPX_PRODUCT_IDS, ATK_COMPX_PRODUCTS, ATK_VENDOR_PAGE_PRODUCT_IDS, ATK_PRODUCTS, atkCatalogDevice, atkCatalogSensorForCidMid, atkCatalogSensorToSensor, atkProductFor } from "./products.ts";
 import type { AtkDeviceDescriptor, AtkDeviceFeatures } from "./device-catalog.generated.ts";
 import type { AtkSensor } from "@openmouse/protocol/atk";
 
@@ -200,6 +200,9 @@ export class AtkHidClient {
   static isSupported(device: HIDDevice): boolean {
     const search = (collection: HIDCollectionInfo): boolean =>
       (collection.usagePage === 0xff02 && collection.usage === 0x0002)
+      || (device.vendorId === VENDOR_ID.atk && ATK_VENDOR_PAGE_PRODUCT_IDS.includes(device.productId)
+        && ((collection.usagePage === 0xff04 && collection.usage === 0x0002)
+          || (collection.usagePage === 0xff05 && collection.usage === 0x0001)))
       || collection.children.some(search);
     if (!device.collections.some(search)) return false;
     if (device.vendorId === VENDOR_ID.atk) return true;
@@ -321,7 +324,9 @@ export class AtkHidClient {
   }
 
   private transportPollingRates(): number[] {
-    if (this.usesAtk1kReceiver()) return POLLING_RATES.map(([, hertz]) => hertz).filter((hertz) => hertz <= 1000);
+    if (this.usesAtk1kReceiver() || this.usesNearlinkLink()) {
+      return POLLING_RATES.map(([, hertz]) => hertz).filter((hertz) => hertz <= 1000);
+    }
     return this.usesR1LiveSettings()
       ? [...ATK_VXE_R1_POLLING_RATES]
       : this.isR1()
@@ -389,16 +394,20 @@ export class AtkHidClient {
     const angleSnapping = angle ? weUnpackScalarPair(angle[2], angle[3]) : null;
     const sensor = this.sensorKey();
     const sensorProfile = sensor ? ATK_SENSORS[sensor] : null;
+    const readOnly = this.refusesR1EepromWrites() && !this.usesVerifiedR1ProMaxReceiverTransport();
     return this.lastStatus = {
       brand: this.deviceBrand(),
       name: this.displayName(),
       ui: {
         family: "atk",
+        ...(readOnly ? { settingsReady: false, valuesVerified: true, pollingReadOnly: true } : {}),
         hideUnsupportedPollingRates: true,
         forceShowBattery: battery !== null && this.features().noShowPower !== true,
         // A catalog-only model (no hand-verified identity) is read/written with
         // the generic protocol, so be explicit that it is unverified.
-        statusNote: this.product === null && this.catalogEntry() !== null
+        statusNote: readOnly
+          ? `This R1 (CID/MID ${this.cidMid ?? "unknown"}) has not been verified over this connection yet, so its settings are shown read-only.`
+          : this.product === null && this.catalogEntry() !== null
           ? "Model identified from the ATK catalog; settings use the generic protocol and are not yet verified on this exact model."
           : undefined,
         // Vendor catalog: models flagged noSensorAngle have no angle control.
@@ -1023,6 +1032,9 @@ export class AtkHidClient {
     if (!this.usesR1LiveSettings()) await this.identify();
     if (pollingRateHz > (this.product?.maxPollingHz ?? Infinity)) {
       throw new Error(`This mouse does not support ${pollingRateHz} Hz.`);
+    }
+    if (this.usesNearlinkLink() && pollingRateHz > 1000) {
+      throw new Error(`This NearLink connection does not support ${pollingRateHz} Hz.`);
     }
     if (this.usesR1SystemRowPolling()) {
       // The 0xf58e receiver answers the same EEPROM write the F58A transport
@@ -2041,13 +2053,23 @@ export class AtkHidClient {
       return decoded ?? 1000;
     }
     const rate = this.decodePollingRate((system ?? await this.read(REGISTER.system, SYSTEM_LENGTH))[0]!);
-    // The mouse can retain its 8K setting when moved to the 1K receiver.
+    // The mouse can retain its 8K setting when moved to a 1K receiver or NearLink.
     // Report the transport ceiling, not an impossible rate from stored settings.
-    return this.usesAtk1kReceiver() ? Math.min(rate, 1000) : rate;
+    return this.usesAtk1kReceiver() || this.usesNearlinkLink() ? Math.min(rate, 1000) : rate;
   }
 
   private usesAtk1kReceiver(): boolean {
     return this.device.vendorId === VENDOR_ID.atk && this.device.productId === 0x101a;
+  }
+
+  /**
+   * ATK HUB tops out at 1 kHz over NearLink: HUB's generic NK receiver or a catalog-flagged NearLink interface.
+   * R1 transports keep their own polling lists; R1 CID/MIDs also match NearLink A9 entries in the catalog.
+   */
+  private usesNearlinkLink(): boolean {
+    if (this.isR1()) return false;
+    return this.features().isNearlink === true
+      || (this.device.vendorId === VENDOR_ID.atk && this.device.productId === NEARLINK_RECEIVER_PID);
   }
 
   /**
@@ -2259,6 +2281,10 @@ export class AtkHidClient {
       || (this.device.productId === VXE_R1_PRO_MAX_MOUSE_PID && this.isR1ProMax());
   }
 
+  private refusesR1EepromWrites(): boolean {
+    return this.isR1() && !this.usesR1LiveSettings() && !this.usesVerifiedR1WiredTransport();
+  }
+
   /**
    * Command 0x12 (GetMouseVersion) reports the version as BCD, matching the
    * Endgame Gear siblings: an A9 Nearlink dongle answering 0x01 0x23 is 1.23.
@@ -2315,8 +2341,8 @@ export class AtkHidClient {
 
   /** Writes a run of EEPROM bytes, taking the queue for the whole exchange. */
   private async write(address: number, data: readonly number[]): Promise<void> {
-    if (this.isR1() && !this.usesR1LiveSettings() && !this.usesVerifiedR1WiredTransport()) {
-      throw new Error("Persistent R1 EEPROM writes are available only over a verified wired transport.");
+    if (this.refusesR1EepromWrites()) {
+      throw new Error(`Persistent R1 EEPROM writes are available only over a verified wired transport (CID/MID ${this.cidMid ?? "unknown"}).`);
     }
     await this.run(() => this.writeUnqueued(address, data));
   }

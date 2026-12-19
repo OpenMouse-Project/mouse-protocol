@@ -112,6 +112,11 @@ const HARPE_ACE_MINI_MODES = {
   Off: 0xf0,
 } as const;
 
+const GLADIUS_III_AIMPOINT_MODES = {
+  ...MODERN_MODES,
+  Battery: 0x06,
+} as const;
+
 const HARPE_ACE_AIM_LAB = {
   name: "ROG Harpe Ace Aim Lab Edition",
   dpiStages: 4,
@@ -221,6 +226,24 @@ export const ASUS_MICE: ReadonlyMap<number, AsusMouseModel> = new Map<number, As
   }],
   [0x1a92, { ...HARPE_ACE_AIM_LAB, wireless: false }],
   [0x1a94, { ...HARPE_ACE_AIM_LAB, wireless: true }],
+  // ROG Gladius III Wireless AimPoint (P711)
+  // Wired: 0x1a70. Wireless (2.4 GHz): 0x1a72.
+  [0x1a70, {
+    ...HARPE_ACE_AIM_LAB,
+    name: "ROG Gladius III Wireless AimPoint",
+    wireless: false,
+    zones: ["Logo"],
+    lightingModes: GLADIUS_III_AIMPOINT_MODES,
+    verified: false,
+  }],
+  [0x1a72, {
+    ...HARPE_ACE_AIM_LAB,
+    name: "ROG Gladius III Wireless AimPoint",
+    wireless: true,
+    zones: ["Logo"],
+    lightingModes: GLADIUS_III_AIMPOINT_MODES,
+    verified: false,
+  }],
   // ROG Harpe Ace Mini (P716)
   // Wired: 0x1b63. Omni pair-list id: 0x1b65; the receiver itself is 0x1ace (see omni.ts).
   // Both PIDs verified on hardware. Wired 0x1b63: every read and setter round trip

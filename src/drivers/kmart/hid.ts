@@ -41,6 +41,14 @@ function hasControlCollection(collections: readonly HIDCollectionInfo[]): boolea
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+function kmartBattery(status: KmartStatus, asleep: boolean): Pick<MouseStatus, "batteryPercent" | "batteryState"> {
+  if (asleep) return { batteryPercent: null, batteryState: "Unknown" };
+  return {
+    batteryPercent: status.batteryPercent,
+    batteryState: status.chargeState === 1 ? "Charging" : status.chargeState === 2 ? "Full" : "Discharging",
+  };
+}
+
 /**
  * Feature-report client for XCTECH 0x248a:0x5b2e/0x5b2f gaming mice:
  * - Kmart 43499755 (model tag "M361*", sensor 0x25 PMW3325)
@@ -165,8 +173,7 @@ export class KmartHidClient {
       return {
         brand: "Kmart",
         name: "Kmart Wireless Gaming Mouse",
-        batteryPercent: status.batteryPercent,
-        batteryState: status.chargeState === 1 ? "Charging" : status.chargeState === 2 ? "Full" : "Discharging",
+        ...kmartBattery(status, asleep),
         dpi: this.stagesWritten ? this.stages[stage]! : 0,
         pollingRateHz: status.pollingRateHz,
         supportedPollingRates: this.getSupportedPollingRates(),
@@ -249,8 +256,7 @@ export class KmartHidClient {
     return {
       brand: "Delux",
       name: "Delux M800 Pro",
-      batteryPercent: status.batteryPercent,
-      batteryState: status.chargeState === 1 ? "Charging" : status.chargeState === 2 ? "Full" : "Discharging",
+      ...kmartBattery(status, asleep),
       dpi: this.stagesUncertain ? 0 : this.stages[stage]!,
       ...(this.stagesUncertain ? {} : { dpiStages: this.stages.slice(0, enabled) }),
       activeDpiStage: stage,
@@ -314,8 +320,7 @@ export class KmartHidClient {
     return {
       brand: "INPHIC",
       name: "INPHIC IN9",
-      batteryPercent: status.batteryPercent,
-      batteryState: status.chargeState === 1 ? "Charging" : status.chargeState === 2 ? "Full" : "Discharging",
+      ...kmartBattery(status, asleep),
       dpi: this.stagesUncertain ? 0 : this.stages[stage]!,
       ...(this.stagesUncertain ? {} : { dpiStages: this.stages.slice(0, enabled) }),
       activeDpiStage: stage,
@@ -764,7 +769,13 @@ export class KmartHidClient {
       await sleep(READ_PAUSE_MS);
       const payload = kmartPayload(await this.device.receiveFeatureReport(KMART_REPORT_ID));
       // A reply that does not echo our sequence byte belongs to an earlier request.
-      if (payload[3] === sequence) return kmartDecodeStatus(payload);
+      // An all-zero response tail (payload[4] === 0 && payload[5] === 0) is an
+      // unprocessed request echo — observed on 248a:5b2f when `sequence` collides
+      // with the receiver's last-seen sequence across reconnects — so advance to
+      // the next sequence byte and retry.
+      if (payload[3] === sequence && (payload[4] !== 0 || payload[5] !== 0)) {
+        return kmartDecodeStatus(payload);
+      }
     }
     throw new Error("Kmart status reply did not match the request.");
   }

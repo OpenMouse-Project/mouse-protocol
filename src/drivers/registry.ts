@@ -5,10 +5,12 @@ import { AtkHidClient } from "./atk/hid.ts";
 import { AttackSharkHidClient } from "./attackshark/hid.ts";
 import { AttackSharkCompxHidClient } from "./attackshark/compx-hid.ts";
 import { DeluxHidClient } from "./delux/hid.ts";
+import { VortexSeriesHidClient } from "./vortexseries/hid.ts";
 import { EggOp1HidClient } from "./endgame/egg-op1-hid.ts";
 import { EggOtHidClient } from "./endgame/egg-ot-hid.ts";
 import { FantechHidClient } from "./fantech/hid.ts";
 import { GearHubHidClient } from "./gearhub/hid.ts";
+import { GearHubRy6601HidClient } from "./gearhub/ry6601-hid.ts";
 import { AngryMiaoAm30HidClient } from "./angry-miao/am30-hid.ts";
 import { AngryMiaoAm30R2HidClient, AngryMiaoAm35HidClient } from "./angry-miao/am35-hid.ts";
 import { eggWeCreate, eggWeIsSupported, eggWeSupportScore, isEggWeClient, type EggWeHidClient } from "./endgame/egg-we-control.ts";
@@ -37,6 +39,7 @@ import { RazerCobraHidClient } from "./razer/cobra-hid.ts";
 import { RazerHidClient } from "./razer/hid.ts";
 import { RazerViperHidClient } from "./razer/viper-hid.ts";
 import { RazerViperMiniHidClient } from "./razer/viper-mini-hid.ts";
+import { RazerNagaHidClient } from "./razer/naga-hid.ts";
 import { RazerViperV4ProHidClient } from "./razer/viper-v4-pro-hid.ts";
 import { TeevolutionHidClient } from "./teevolution/hid.ts";
 import { VgnF2HidClient } from "./vgn/hid.ts";
@@ -87,7 +90,7 @@ import { MchoseHidClient } from "./mchose/hid.ts";
 import { MchoseDockHidClient } from "./mchose/dock-hid.ts";
 import { MchoseA5ProMaxHidClient } from "./mchose/a5-gen1-hid.ts";
 import { KsnakeHidClient } from "./ksnake/hid.ts";
-import { isNoirM2NexDevice } from "../ksnake/index.ts";
+import { isAjazzAj139V2McDevice, isNoirM2NexDevice } from "../ksnake/index.ts";
 import { MicrosoftHidClient } from "./microsoft/hid.ts";
 import { MotospeedHidClient } from "./motospeed/hid.ts";
 import { DareuHidClient } from "./dareu/hid.ts";
@@ -101,15 +104,18 @@ import { FaterHidClient } from "./fater/hid.ts";
 import { ThermaltakeHidClient, thermaltakeChannel } from "./thermaltake/hid.ts";
 import { IncottHidClient } from "./incott/hid.ts";
 import { HyperXHidClient } from "./hyperx/hid.ts";
+import { HyperXUniversalHidClient } from "./hyperx/universal-hid.js";
 import { MchoseV3HidClient } from "./mchose/v3-hid.ts";
 import { KyuProMx1Client } from "./ryunix/kyu-pro-mx1-hid.ts";
 import { AmketteXsHidClient } from "./amkette/xs-hid.ts";
+import { AmketteXsFlowHidClient } from "./amkette/xs-flow-hid.ts";
 import { BytechHidClient } from "./bytech/hid.ts";
 import { RapooHidClient } from "./rapoo/hid.ts";
 import { RapooVt2HidClient } from "./rapoo/vt2-hid.ts";
 import { CoolerMasterHidClient } from "./coolermaster/hid.ts";
 import { AjazzHidClient } from "./ajazz/hid.ts";
 import { AjazzAj200pHidClient } from "./ajazz/aj200p-hid.ts";
+import { AjazzAj139BluetoothHidClient } from "./ajazz/aj139-bluetooth-hid.ts";
 import { AjazzAk820HidClient } from "./ajazz/ak820-hid.ts";
 import { RoccatHidClient } from "./roccat/hid.ts";
 import { RoccatKoneXpHidClient } from "./roccat/kone-xp-hid.ts";
@@ -120,11 +126,12 @@ import { HitscanXviHidClient } from "./hitscan/xvi-hid.ts";
 import { BloodyHidClient } from "./bloody/hid.ts";
 import { InstantA825HidClient } from "./instant/a825-hid.ts";
 import { XiaomiHidClient } from "./xiaomi/hid.ts";
+import { HuaweiHidClient } from "./huawei/hid.ts";
 import { A4techHidClient } from "./a4tech/a4tech-hid.ts";
 import { HecateG3mProHidClient } from "./hecate/g3m-pro-hid.js";
 
 export type PulsarClient = PulsarHidClient | PulsarProHidClient | PulsarXs1HidClient;
-export type SupportedClient = RawmHidClient | MotospeedHidClient | LogitechHidppClient | PulsarClient | EggOp1HidClient | EggOtHidClient | EggWeHidClient | FinalmouseHidClient | WLMouseHidClient | WLMouseBeastX4kHidClient | LamzuHidClient | LamzuAtlantisHidClient | OrbitalHidClient | RazerHidClient | RazerViperHidClient | RazerViperMiniHidClient | RazerViperV4ProHidClient | RazerCobraHidClient | TeevolutionHidClient | AtkHidClient | AtkBitmouseHidClient | VgnF2HidClient | VaxeeHidClient | Keychron8kHidClient | Keychron1kHidClient | Keychron4kHidClient | Keychron8kNordicHidClient | KeychronNapeHidClient | ModdoHidClient | NinjutsoHidClient | ZaunkoenigHidClient | CorsairHidClient | CorsairBragiHidClient | AttackSharkHidClient | AttackSharkCompxHidClient | FantechHidClient | GearHubHidClient | WootingHidClient | WallhackMouseHidClient | WallhackKeyboardHidClient | GWolvesHidClient | GWolvesXviHidClient | GWolvesXviNewHidClient | SteelSeriesRival3HidClient | SteelSeriesAerox3HidClient | SteelSeriesAerox3WirelessHidClient | SteelSeriesRival3WirelessHidClient | SteelSeriesAerox5HidClient | SteelSeriesAerox5WirelessHidClient | SteelSeriesRival650HidClient | SteelSeriesAerox9WirelessHidClient | SteelSeriesRival310HidClient | SteelSeriesPrimePlusHidClient | SteelSeriesPrimeMiniWirelessHidClient | SteelSeriesSenseiTenHidClient | SteelSeriesSenseiRivalProHidClient | SteelSeriesSensei310HidClient | SteelSeriesPrimeMiniHidClient | SteelSeriesRival5HidClient | SteelSeriesRival3Gen2HidClient | SteelSeriesRival3WirelessV2HidClient | SteelSeriesAerox3WirelessGen2HidClient | SteelSeriesRival600HidClient | SteelSeriesRival100HidClient | SteelSeriesRival110HidClient | SteelSeriesRival300HidClient | SteelSeriesSenseiRawHidClient | GloriousHidClient | GloriousClassicHidClient | GloriousCore2HidClient | GloriousSinowealthHidClient | GloriousModelIHidClient | MchoseHidClient | MchoseDockHidClient | MchoseA5ProMaxHidClient | KsnakeHidClient | MicrosoftHidClient | DareuHidClient | RedragonHidClient | UtechsmartVenusHidClient | RedragonM690ProHidClient | RedragonM719ProHidClient | IncottHidClient | HyperXHidClient | MchoseV3HidClient | AsusHidClient | KyuProMx1Client | AmketteXsHidClient | DeluxHidClient | BytechHidClient | RapooHidClient | RapooVt2HidClient | FaterHidClient | CoolerMasterHidClient | AjazzHidClient | AjazzAj200pHidClient | AjazzAk820HidClient | ScyroxHidClient | ZaopinHidClient | HitscanHidClient | RoccatHidClient | RoccatKoneXpHidClient | ThermaltakeHidClient | RedgearX13HidClient | AulaSc380ProHidClient | AulaSc590ProHidClient | InstantA825HidClient | XiaomiHidClient | LeobogGm3HidClient | Sinowealth520HidClient | KmartHidClient | EightBitDoHidClient | A4techHidClient | HecateG3mProHidClient | AngryMiaoAm30HidClient | AngryMiaoAm35HidClient | AngryMiaoAm30R2HidClient | BloodyHidClient;
+export type SupportedClient = RawmHidClient | MotospeedHidClient | LogitechHidppClient | PulsarClient | EggOp1HidClient | EggOtHidClient | EggWeHidClient | FinalmouseHidClient | WLMouseHidClient | WLMouseBeastX4kHidClient | LamzuHidClient | LamzuAtlantisHidClient | OrbitalHidClient | RazerHidClient | RazerViperHidClient | RazerViperMiniHidClient | RazerViperV4ProHidClient | RazerCobraHidClient | TeevolutionHidClient | AtkHidClient | AtkBitmouseHidClient | VgnF2HidClient | VaxeeHidClient | Keychron8kHidClient | Keychron1kHidClient | Keychron4kHidClient | Keychron8kNordicHidClient | KeychronNapeHidClient | ModdoHidClient | NinjutsoHidClient | ZaunkoenigHidClient | CorsairHidClient | CorsairBragiHidClient | AttackSharkHidClient | AttackSharkCompxHidClient | FantechHidClient | GearHubHidClient | GearHubRy6601HidClient | WootingHidClient | WallhackMouseHidClient | WallhackKeyboardHidClient | GWolvesHidClient | GWolvesXviHidClient | GWolvesXviNewHidClient | SteelSeriesRival3HidClient | SteelSeriesAerox3HidClient | SteelSeriesAerox3WirelessHidClient | SteelSeriesRival3WirelessHidClient | SteelSeriesAerox5HidClient | SteelSeriesAerox5WirelessHidClient | SteelSeriesRival650HidClient | SteelSeriesAerox9WirelessHidClient | SteelSeriesRival310HidClient | SteelSeriesPrimePlusHidClient | SteelSeriesPrimeMiniWirelessHidClient | SteelSeriesSenseiTenHidClient | SteelSeriesSenseiRivalProHidClient | SteelSeriesSensei310HidClient | SteelSeriesPrimeMiniHidClient | SteelSeriesRival5HidClient | SteelSeriesRival3Gen2HidClient | SteelSeriesRival3WirelessV2HidClient | SteelSeriesAerox3WirelessGen2HidClient | SteelSeriesRival600HidClient | SteelSeriesRival100HidClient | SteelSeriesRival110HidClient | SteelSeriesRival300HidClient | SteelSeriesSenseiRawHidClient | GloriousHidClient | GloriousClassicHidClient | GloriousCore2HidClient | GloriousSinowealthHidClient | GloriousModelIHidClient | MchoseHidClient | MchoseDockHidClient | MchoseA5ProMaxHidClient | KsnakeHidClient | MicrosoftHidClient | DareuHidClient | RedragonHidClient | UtechsmartVenusHidClient | RedragonM690ProHidClient | RedragonM719ProHidClient | IncottHidClient | HyperXHidClient | HyperXUniversalHidClient | MchoseV3HidClient | AsusHidClient | KyuProMx1Client | AmketteXsHidClient | AmketteXsFlowHidClient | DeluxHidClient | VortexSeriesHidClient | BytechHidClient | RapooHidClient | RapooVt2HidClient | FaterHidClient | CoolerMasterHidClient | AjazzHidClient | AjazzAj200pHidClient | AjazzAj139BluetoothHidClient | AjazzAk820HidClient | ScyroxHidClient | ZaopinHidClient | HitscanHidClient | RoccatHidClient | RoccatKoneXpHidClient | ThermaltakeHidClient | RedgearX13HidClient | AulaSc380ProHidClient | AulaSc590ProHidClient | InstantA825HidClient | XiaomiHidClient | HuaweiHidClient | LeobogGm3HidClient | Sinowealth520HidClient | KmartHidClient | EightBitDoHidClient | A4techHidClient | HecateG3mProHidClient | AngryMiaoAm30HidClient | AngryMiaoAm35HidClient | AngryMiaoAm30R2HidClient | BloodyHidClient;
 export interface DeviceDriver {
   brand: string;
   supports(device: HIDDevice): boolean;
@@ -134,17 +141,17 @@ export interface DeviceDriver {
 
 export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   { brand: "AULA", supports: (device) => AulaSc590ProHidClient.isSupported(device), create: (device) => new AulaSc590ProHidClient(device), score: () => 9 },
-  // The AULA SC380 Pro and the LEOBOG GM3 share 258a:0136/0138 and their
-  // report-9 collection; only the model signature tells them apart, so one
-  // client reads it and hands off to the right model (sinowealth-520/hid.ts).
-  { brand: "AULA / LEOBOG", supports: (device) => Sinowealth520HidClient.isSupported(device), create: (device) => new Sinowealth520HidClient(device), score: () => 9 },
+  // The AULA SC380 Pro, LEOBOG GM3 and Royal Kludge M30 share 258a:0136/0138
+  // and their report-9 collection; only the model signature tells them apart,
+  // so one client reads it and hands off to the right model (sinowealth-520/hid.ts).
+  { brand: "SinoWealth", supports: (device) => Sinowealth520HidClient.isSupported(device), create: (device) => new Sinowealth520HidClient(device), score: () => 9 },
   { brand: "Redgear", supports: (device) => RedgearX13HidClient.isSupported(device), create: (device) => new RedgearX13HidClient(device), score: () => 7 },
   { brand: "IPI", supports: (device) => BytechHidClient.isSupported(device), create: (device) => new BytechHidClient(device), score: () => 9 },
   {brand: "ASUS",supports: (device) => AsusHidClient.isSupported(device), create: (device) => new AsusHidClient(device), score: () => 10,},
   { brand: "Dareu", supports: (device) => DareuHidClient.isSupported(device), create: (device) => new DareuHidClient(device), score: () => 9 },
-  // Also serves the Redragon M901 Perdition (04d9:fc5e), a Holtek sibling in
-  // the same catalog: same collection and transport, a different read-answer
-  // header, and no verified button/lighting layout yet.
+  // Also serves the Redragon M901 Perdition (04d9:fc5e) and M908 Impact
+  // (04d9:fc4d) and M808 Storm (04d9:fc5f), Holtek siblings in the same catalog: same collection and
+  // transport, with the 0x60 read-answer header.
   { brand: "Redragon", supports: (device) => RedragonHidClient.isSupported(device), create: (device) => new RedragonHidClient(device), score: () => 9 },
   // Same Holtek VID/config collection as Redragon; disjoint by PID 0xfc55.
   { brand: "UtechSmart", supports: (device) => UtechsmartVenusHidClient.isSupported(device), create: (device) => new UtechsmartVenusHidClient(device), score: () => 9 },
@@ -201,13 +208,17 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   { brand: "Ninjutso", supports: (device) => NinjutsoHidClient.isSupported(device), create: (device) => new NinjutsoHidClient(device), score: () => 7 },
   { brand: "Orbital", supports: (device) => OrbitalHidClient.isSupported(device), create: (device) => new OrbitalHidClient(device), score: () => 6 },
   { brand: "RAWM", supports: (device) => RawmHidClient.isSupported(device), create: (device) => new RawmHidClient(device), score: () => 7 },
-  { brand: "Razer", supports: (device) => RazerHidClient.isSupported(device), create: (device) => new RazerHidClient(device), score: () => 6 },
+  // The Naga V2 HyperSpeed is one of the shared client's products, with its
+  // buttons on top, so it is handed its own client here rather than claimed by
+  // a second entry the overlap check would reject.
+  { brand: "Razer", supports: (device) => RazerHidClient.isSupported(device), create: (device) => RazerNagaHidClient.isSupported(device) ? new RazerNagaHidClient(device) : new RazerHidClient(device), score: () => 6 },
   { brand: "Razer", supports: (device) => RazerCobraHidClient.isSupported(device), create: (device) => new RazerCobraHidClient(device), score: () => 6 },
   { brand: "Razer", supports: (device) => RazerViperMiniHidClient.isSupported(device), create: (device) => new RazerViperMiniHidClient(device), score: () => 6 },
   { brand: "Razer", supports: (device) => RazerViperHidClient.isSupported(device), create: (device) => new RazerViperHidClient(device), score: () => 6 },
   { brand: "ATK", supports: (device) => AtkBitmouseHidClient.isSupported(device), create: (device) => new AtkBitmouseHidClient(device), score: () => 7 },
   { brand: "ATK", supports: (device) => AtkHidClient.isSupported(device), create: (device) => new AtkHidClient(device), score: () => 5 },
   { brand: "Delux", supports: (device) => DeluxHidClient.isSupported(device), create: (device) => new DeluxHidClient(device), score: () => 6 },
+  { brand: "VortexSeries", supports: (device) => VortexSeriesHidClient.isSupported(device), create: (device) => new VortexSeriesHidClient(device), score: () => 6 },
   { brand: "Razer", supports: (device) => RazerViperV4ProHidClient.isSupported(device), create: (device) => new RazerViperV4ProHidClient(device), score: () => 7 },
   // Launcher's order: the 0xffc1 collection, then 0x8c, then the 4K family's 0xff0a.
   { brand: "Keychron", supports: (device) => Keychron8kHidClient.isSupported(device), create: (device) => new Keychron8kHidClient(device), score: () => 7 },
@@ -225,6 +236,9 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   // Angry Miao reuses Yichip product ids (cable, receiver and the AJ179 PRO's
   // Bluetooth id); its own driver claims them by name, so these two step aside.
   { brand: "Lingbao", supports: (device) => GearHubHidClient.isSupported(device) && !AngryMiaoAm30HidClient.isSupported(device), create: (device) => new GearHubHidClient(device), score: () => 7 },
+  // RY6601 / CH585 (0x5043 USB, 0x5045 2.4 GHz) individual-command mice on the
+  // same shared VID 0x3151; resolves the verified model (Xinmeng M3) from 0x8F.
+  { brand: "XINMENG", supports: (device) => GearHubRy6601HidClient.isSupported(device), create: (device) => new GearHubRy6601HidClient(device), score: () => 7 },
   { brand: "Angry Miao", supports: (device) => AngryMiaoAm30HidClient.isSupported(device), create: (device) => new AngryMiaoAm30HidClient(device), score: () => 7 },
   { brand: "Angry Miao", supports: (device) => AngryMiaoAm35HidClient.isSupported(device), create: (device) => new AngryMiaoAm35HidClient(device), score: () => 7 },
   { brand: "Angry Miao", supports: (device) => AngryMiaoAm30R2HidClient.isSupported(device), create: (device) => new AngryMiaoAm30R2HidClient(device), score: () => 7 },
@@ -280,18 +294,26 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   // two stay disjoint by product id (K-snake owns 0x2255).
   { brand: "AJAZZ", supports: (device) => AjazzHidClient.isSupported(device), create: (device) => new AjazzHidClient(device), score: () => 7 },
   { brand: "AJAZZ", supports: (device) => AjazzAj200pHidClient.isSupported(device), create: (device) => new AjazzAj200pHidClient(device), score: () => 7 },
+  // The AJ139 V2 MC over Bluetooth reports Xiaomi's vendor id; matched by product id and name.
+  { brand: "AJAZZ", supports: (device) => AjazzAj139BluetoothHidClient.isSupported(device), create: (device) => new AjazzAj139BluetoothHidClient(device), score: () => 7 },
   { brand: "Microsoft", supports: (device) => MicrosoftHidClient.isSupported(device), create: (device) => new MicrosoftHidClient(device), score: () => 5 },
   // Shares vendor id 0x093a with Glorious (see vendors.ts), but claims only
   // its own two product ids, so the two drivers never contend for a device.
   { brand: "Incott", supports: (device) => IncottHidClient.isSupported(device), create: (device) => new IncottHidClient(device), score: () => 8 },
   { brand: "HyperX", supports: (device) => HyperXHidClient.isSupported(device), create: (device) => new HyperXHidClient(device), score: () => 5 },
+  // HyperX NGENUITY 3.x ("universal") protocol (e.g. Pulsefire Haste 2 S,
+  // 03F0:0BB8 on usage page 0xFF90 / usage 0xFF00 with numbered 63-byte reports).
+  // Disjoint from legacy HyperXHidClient (usage page 0xFF00 / usage 0x01).
+  { brand: "HyperX", supports: (device) => HyperXUniversalHidClient.isSupported(device), create: (device) => new HyperXUniversalHidClient(device), score: () => 7 },
   { brand: "Ryunix", supports: (device) => KyuProMx1Client.isSupported(device), create: (device) => new KyuProMx1Client(device), score: () => 7 },
   // Shares VID 0x04F3 and both Ryunix product IDs; disjoint by the configuration
   // collection's usage (0x00 here, 0xC7 for the Kyu Pro MX1).
   { brand: "Amkette", supports: (device) => AmketteXsHidClient.isSupported(device), create: (device) => new AmketteXsHidClient(device), score: () => 7 },
+  // First-generation XS Flow receiver: own vendor id 0x32C2, which no other driver claims; listen-only.
+  { brand: "Amkette", supports: (device) => AmketteXsFlowHidClient.isSupported(device), create: (device) => new AmketteXsFlowHidClient(device), score: () => 7 },
   // Rapoo's VT9 Pro and VT2 use separate configuration collections.
-  { brand: "Rapoo", supports: (device) => RapooHidClient.isSupported(device), create: (device) => new RapooHidClient(device), score: () => 7 },
   { brand: "Rapoo", supports: (device) => RapooVt2HidClient.isSupported(device), create: (device) => new RapooVt2HidClient(device), score: () => 7 },
+  { brand: "Rapoo", supports: (device) => RapooHidClient.isSupported(device), create: (device) => new RapooHidClient(device), score: () => 7 },
   { brand: "Cooler Master", supports: (device) => CoolerMasterHidClient.isSupported(device), create: (device) => new CoolerMasterHidClient(device), score: () => 7 },
   { brand: "AJAZZ", supports: (device) => AjazzAk820HidClient.isSupported(device), create: (device) => new AjazzAk820HidClient(device), score: () => 7 },
   // Hitscan owns vendor id 0x3770, which no other driver claims. Two protocol
@@ -300,9 +322,9 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   // shapes are disjoint, so each interface reaches its own client.
   { brand: "Hitscan", supports: (device) => HitscanXviHidClient.isSupported(device), create: (device) => new HitscanXviHidClient(device), score: () => 10 },
   { brand: "Hitscan", supports: (device) => HitscanHidClient.isSupported(device), create: (device) => new HitscanHidClient(device), score: () => 7 },
-  // ROCCAT shares no vendor id entry with any driver above, and its 0xFF00:1
-  // output channel is claimed by product id so the wired generation can add
-  // its own entry without contending.
+  // ROCCAT shares no vendor id entry with any driver above. The Kone Pro Air's
+  // output channel (0xFF00:1 on the dongle, 0xFF13:1 over the cable) is
+  // claimed by product id.
   { brand: "ROCCAT", supports: (device) => RoccatHidClient.isSupported(device), create: (device) => new RoccatHidClient(device), score: () => 6 },
   // The Kone XP (0x2c8b) speaks numbered feature reports on its 0xFF01:1
   // interface instead; it is claimed by product id plus reports 4, 5, 6 and 7,
@@ -315,10 +337,13 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   // Instant A825 controls: VID 0x30FA with a report-7 feature collection on
   // usage page 0xFF01. Sades sells several A825 mice under one driver.
   { brand: "Sades", supports: (device) => InstantA825HidClient.isSupported(device), create: (device) => new InstantA825HidClient(device), score: () => 7 },
-  // Xiaomi owns vendor id 0x2717, which no other driver claims. No HID
+  // Xiaomi owns vendor id 0x2717, shared only with the AJAZZ AJ139 V2 MC
+  // on Bluetooth (its own product id). No HID
   // descriptor has been captured, so the driver selects its collection by
   // shape (any collection with both input and output reports).
   { brand: "Xiaomi", supports: (device) => XiaomiHidClient.isSupported(device), create: (device) => new XiaomiHidClient(device), score: () => 7 },
+  // Pins product ID and vendor collection, so Huawei phones and modems never match.
+  { brand: "HUAWEI", supports: (device) => HuaweiHidClient.isSupported(device), create: (device) => new HuaweiHidClient(device), score: () => 7 },
   // A4Tech Bloody: pid 09da with a report-7 feature collection on the ff32
   // page. Only the R36 Ultra configuration family (0x0438) answers with the
   // encodings this client sends, so readStatus() verifies the family byte and
@@ -347,10 +372,15 @@ export function deviceBrand(client: SupportedClient): string {
   if (client instanceof EggOp1HidClient || client instanceof EggOtHidClient || isEggWeClient(client)) return "Endgame Gear";
   if (client instanceof LamzuHidClient) return client.deviceBrand();
   if (client instanceof AtkHidClient) return client.deviceBrand();
+  if (client instanceof AtkBitmouseHidClient) return client.deviceBrand();
   if (client instanceof DeluxHidClient) return client.deviceBrand();
+  if (client instanceof VortexSeriesHidClient) return client.deviceBrand();
   if (client instanceof KmartHidClient) return client.deviceBrand();
   if (client instanceof AttackSharkHidClient) return client.deviceBrand();
   if (client instanceof AmketteXsHidClient) return client.deviceBrand();
+  if (client instanceof Sinowealth520HidClient) return client.deviceBrand();
+  if (client instanceof RedragonM719ProHidClient) return client.deviceBrand();
   if (client instanceof KsnakeHidClient && isNoirM2NexDevice(client.device)) return "Noir Gear";
+  if (client instanceof KsnakeHidClient && isAjazzAj139V2McDevice(client.device)) return "AJAZZ";
   return driverFor(client.device)?.brand ?? "Unknown";
 }

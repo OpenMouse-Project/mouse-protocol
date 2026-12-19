@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 
+import { claimSecondarySoftwareId } from "../../logitech/index.ts";
 import { LogitechReceiverEndpoint, LogitechReceiverTimeoutError, LogitechSharedReceiver } from "./shared-receiver.ts";
 
 class FakeReceiver extends EventTarget implements HIDDevice {
@@ -143,4 +144,27 @@ test("timeouts and cancellation leave the other slot and physical lease usable",
   await receiver.close();
   assert.equal(hardware.closes, 1);
   assert.equal(hardware.listeners, 0);
+});
+
+test("a claimed software ID waits for its timed-out address instead of failing", async (t) => {
+  claimSecondarySoftwareId();
+  const hardware = new FakeReceiver();
+  const receiver = new LogitechSharedReceiver(hardware, [], () => undefined);
+  t.after(() => receiver.close());
+  const mouse = new LogitechReceiverEndpoint(receiver, 1, "Mouse");
+  await mouse.open();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const first = assert.rejects(mouse.request(0x10, short(1), 5), LogitechReceiverTimeoutError);
+  for (let step = 0; step < 5; step += 1) await setImmediate();
+  t.mock.timers.tick(5);
+  await first;
+  const retry = mouse.request(0x10, short(1), 1000);
+  await setImmediate();
+  assert.equal(hardware.sent.length, 1);
+  t.mock.timers.tick(6001);
+  for (let step = 0; step < 5; step += 1) await setImmediate();
+  assert.equal(hardware.sent.length, 2);
+  assert.equal(hardware.sent[1].body[2], 0x1f);
+  hardware.input(0x10, [1, 3, 0x1f, 0x42]);
+  assert.equal((await retry)[3], 0x42);
 });

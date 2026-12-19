@@ -102,8 +102,9 @@ other control is withheld because no command for it has been confirmed.
 
 ## Viper V3 HyperSpeed (`1532:00b8`) — verified on the stock receiver
 
-Battery, DPI read/write, lift-off distance and sleep timeout all behaved. One
-entry in the registry was wrong and is now corrected:
+Battery, DPI read/write, lift-off distance and sleep timeout all behaved, and a
+later session confirmed button mapping (below). One entry in the registry was
+wrong and is now corrected:
 
 **The stock HyperSpeed receiver rejects the extended polling command**
 (`0x00`/`0x40`, a divisor of 8000) as unsupported, and answers only the legacy
@@ -126,6 +127,48 @@ Still untested on this model: the asymmetric lift-off pair. `asymmetricLiftOff`
 stays `false`, so the mode probe — which is a *write* — is never sent and the
 mouse keeps the plain three-stop tracking control. The reported lift-off
 behaviour is that control, not the pair.
+
+### Viper V3 HyperSpeed buttons (`1532:00b8`, firmware 2.0)
+
+Tested on Windows 11 over the stock receiver, from Node over hidapi with the
+unmodified `RazerHidClient`; Synapse uninstalled. Reports and results are in
+`captures/razer-viper-v3-hyperspeed/`.
+
+**Class `0x02` answers with real records, not zeros.** That is the failure
+mode `buttonMapping` guards against — an unimplemented class reads back as
+"Disabled" everywhere — so the factory state was read before anything was
+written. Every control answered status `0x02` with its own index and its
+factory action:
+
+| Control | Reply args `0..5` | Decoded |
+| --- | --- | --- |
+| Left Click `0x01` | `01 01 01 01 01 01` | Left Click |
+| Right Click `0x02` | `01 02 01 01 01 02` | Right Click |
+| Mouse Button 4 `0x04` | `01 04 01 01 01 04` | Mouse Button 4 |
+| Mouse Button 5 `0x05` | `01 05 01 01 01 05` | Mouse Button 5 |
+| Scroll Up `0x09` | `01 09 01 01 01 09` | Scroll Up |
+| Scroll Down `0x0a` | `01 0a 01 01 01 0a` | Scroll Down |
+| Sensitivity `0x60` | `01 60 01 06 01 06` | Cycle Up Sensitivity Stages |
+
+The bottom button's `06 01 06` is the same opaque enabled payload the Viper V3
+Pro carries, so `RAZER_TOGGLE_CONTROLS` fits this mouse unchanged.
+
+**Writes play, and persist.** `setButtonMapping` wrote Mouse Button 4 →
+Right Click and Mouse Button 5 → Disabled; each read back as written. On the
+mouse, the back side button then opened a context menu and the forward side
+button sent nothing. Both held after the mouse was switched off and on at its
+power switch, and a fresh connection read them back unchanged. Both were then
+written back to Mouse Button 4 / 5 and read back as such.
+
+**The layer byte reads back as written.** A control this driver has written
+reads `01 <control> 00 …` (Standard layer, `0x00`), where the factory records
+carry `01`. Restored side buttons therefore read `01 04 00 01 01 04` rather
+than the factory `01 04 01 01 01 04`. The action bytes are identical and the
+buttons behave identically; `razerDecodeButtonMapping` reads neither byte, so
+nothing depends on it. What `01` means in a factory record is not known.
+
+Not exercised: the cable (this model has none), Hypershift, keyboard keys and
+Middle Click, which this driver does not offer on the shared list.
 
 ## Basilisk X HyperSpeed (`1532:0083`) — a command that answers without existing
 
@@ -249,8 +292,8 @@ Two things this does **not** settle:
 
 - `0x00c3` is the same model on a second product id and inherits
   `MODERN_RECEIVER` unchanged. Likely the same, unmeasured.
-- Six other products still pair `highRatePolling: true` with a 1000 Hz ceiling
-  (`0x007b`, `0x007d`, `0x00a8`, `0x00ab`, `0x00b0`, `0x00c3`), and so does
+- Five other products still pair `highRatePolling: true` with a 1000 Hz ceiling
+  (`0x007b`, `0x00a8`, `0x00ab`, `0x00b0`, `0x00c3`), and so does
   `0x00a6`, which is marked verified. The 499 Hz `pointerrawupdate` measurement
   below belongs to the Viper V3 Pro (`0x00c1`) on a genuinely 8K-capable
   dongle — no measurement covers `0x00a6`, so it should not be read as proof
@@ -331,8 +374,67 @@ choices. No lift-off card is shown.
 
 Not exercised: lift-off. The class `0x0b` read answers `00 00 01 01` with
 status OK, but an OK reply is not proof of the feature (see the Basilisk X
-HyperSpeed above), so `liftOff` stays `false`. Side-button mapping is tracked
-separately in issue #263.
+HyperSpeed above), so `liftOff` stays `false`. Button mapping is covered in
+the next section.
+
+### Naga V2 HyperSpeed buttons (`1532:00b4`, firmware 1.1)
+
+Tested on macOS over the stock receiver, from Node over hidapi and then through
+the panel in Chrome. Ids and action layouts follow issue #263's notes (after
+Sidearm's MIT-licensed Naga catalog); every claim below was checked on this
+mouse.
+
+Twenty-one controls answer class `0x02`/`0x8c` on both layers: left, right and
+middle click (`0x01`–`0x03`), wheel up/down (`0x09`/`0x0a`), top buttons
+(`0x0b`/`0x0c`), wheel tilt (`0x34`/`0x35`) and the side grid (`0x40`–`0x4b`).
+
+**Layer reads are honoured.** Unlike the Viper Mini, a Hypershift read returns
+that layer's own record (the side grid read `1`…`=` on Hypershift and the
+Synapse assignments on Standard). **The echoed layer byte is not:** it reports
+whichever layer was written last, so replies are matched on profile and
+control only, and a write is confirmed by its action bytes.
+
+**Both transaction ids work for the write.** F13 written under `0x10` and F16
+under `0x1f` each played from side button 12, so the shared write command,
+pinned to `0x10`, is used unchanged.
+
+| Action | Bytes from the type on | Checked by |
+| --- | --- | --- |
+| Keyboard key | `02 02 <mods> <usage>` | F13/F16/F17/F18/F19/F20 pressed; Ctrl+Shift+Alt+Meta all arrived |
+| Mouse button | `01 01 <index>` | Middle click pressed from a side button |
+| Media key | `0a 02 00 <usage>` | Mute muted the host |
+| DPI step | `06 01 <op>` | DPI Up moved the active stage 3 → 4 |
+| Hypershift | `0c 01 01` | Held: another button played its Hypershift key; released: back |
+| Disabled | `00 00` | Side button sent nothing |
+| Wheel tilt | `0e 01 <68\|69> 00 14` | Factory record written back verbatim; Tilt Left on a side button scrolled sideways while held |
+| Scroll | `01 01 <09\|0a>` | Scroll Down on a side button scrolled down |
+
+Top button 1, wheel tilt left and wheel down were remapped to keys and played
+them, so they are ordinary controls. Every write survived a power cycle. A
+write from the panel (Ctrl+Alt+P on side 12's Hypershift layer) read back as
+`02 02 05 13` with the Standard record untouched.
+
+Synapse stores Hypershift keys as `02 01 00 <usage>`: a declared length of 1
+over two value bytes. They play, and the decoder accepts that form.
+
+A record the driver cannot name (a macro, say) is shown as "Unrecognised
+action" with its bytes and never written by the driver. Keyboard records with
+right-hand modifier bits (`0x10`–`0x80`) are treated the same way, since the
+label has no name for them.
+
+**Connect time.** Each record read costs about 110 ms on the receiver, so
+reading both layers at connect took 5.4 s. The client reads Standard at
+connect (3.2 s measured, against 0.75 s for a status read without buttons) and
+the Hypershift layer ten controls per refresh over the next two (about 1.8 s
+each), after which a refresh is back to 0.75 s. A control whose read fails is
+retried a few per refresh rather than hidden for the session.
+
+The whole-layer keymap read (`0x02`/`0x8e`) that the Viper Mini uses does
+answer here, but with a different layout: eight-byte records
+`[control, type, len, value…]`, only nine controls per reply, and Hypershift
+contents that disagree with the per-control reads. It is not used.
+
+Not exercised: the Bridge path (Windows/Linux).
 
 ## Transaction ids, audited against OpenRazer
 

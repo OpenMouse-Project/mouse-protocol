@@ -36,11 +36,11 @@ function mockDevice(productId: number, usage = 2) {
       assert.equal(reportId, 8);
       if (busy) {
         busy = false;
-        return new DataView(Uint8Array.of(2).buffer);
+        return new DataView(Uint8Array.from(prefixed ? [8, 2] : [2]).buffer);
       }
       if (short) {
         pending = undefined;
-        return new DataView(Uint8Array.of(1, 0, 0).buffer);
+        return new DataView(Uint8Array.from(prefixed ? [8, 1, 0, 0, 0] : [1, 0, 0]).buffer);
       }
       const [, cmd, length, a, b, c, d, ...data] = pending!;
       pending = undefined;
@@ -115,6 +115,32 @@ for (const [productId, link, connectionType] of [[0x4622, 0xff, "Wired"], [0x142
     mock.notify(75);
     assert.equal((await client.readStatus()).batteryPercent, null);
   });
+
+  test(`reads and verifies writes with report IDs on the ${connectionType} path`, async () => {
+    const mock = mockDevice(productId);
+    mock.prefixReplies(true);
+    const client = new RapooVt2HidClient(mock.device);
+    const before = await client.readStatus();
+    assert.equal(before.ui?.settingsReady, true);
+    assert.deepEqual(before.dpiStages, [400, 800, 1600]);
+
+    await client.setDpi(1200, 1250);
+    await client.setPollingRate(1000);
+    await client.setDebounceTime(6);
+    await client.setSleepTimeout(600);
+    await client.setMotionSync(false);
+    await client.setAngleTuning(-5);
+    await client.close();
+
+    const after = await new RapooVt2HidClient(mock.device).readStatus();
+    assert.equal(after.dpi, 1200);
+    assert.deepEqual(after.dpiStagesY, [400, 1250, 1700]);
+    assert.equal(after.pollingRateHz, 1000);
+    assert.equal(after.debounceMs, 6);
+    assert.equal(after.sleepTimeout, 600);
+    assert.equal(after.motionSync, false);
+    assert.equal(after.angleTuning, -5);
+  });
 }
 
 test("serializes verified writes and preserves neighboring state", async () => {
@@ -157,18 +183,11 @@ test("rejects unverified writes, restores the other DPI axis, and can keep readi
 test("a truncated reply leaves controls pending until the device answers", async () => {
   const mock = mockDevice(0x1422);
   const client = new RapooVt2HidClient(mock.device);
+  mock.prefixReplies(true);
   mock.shortReplies(true);
   const status = await client.readStatus();
   assert.equal(status.ui?.settingsReady, false);
   assert.equal(status.dpiStages, undefined);
   mock.shortReplies(false);
   assert.equal((await client.readStatus()).ui?.settingsReady, true);
-});
-
-test("reads feature replies that keep the report ID byte", async () => {
-  const mock = mockDevice(0x4622);
-  mock.prefixReplies(true);
-  const status = await new RapooVt2HidClient(mock.device).readStatus();
-  assert.equal(status.ui?.settingsReady, true);
-  assert.deepEqual(status.dpiStages, [400, 800, 1600]);
 });

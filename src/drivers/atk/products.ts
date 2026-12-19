@@ -56,8 +56,8 @@ export function atkCatalogDevice(
   // CID/MID numbering restarts per USB vendor: Compx (0x3554) "2,8" is the
   // VXE R1 Pro while ATK (0x373b) "2,8" is the VXE R1 NK, a different sensor.
   // A CID/MID-only match is trusted only within the connected vendor.
-  const byCidMid = atkDevicesForCidMid(cidMid);
-  return byCidMid.length === 1 && byCidMid[0]!.vendorId === vendorId ? byCidMid[0] : undefined;
+  const byCidMid = atkDevicesForCidMid(cidMid).filter((device) => device.vendorId === vendorId);
+  return byCidMid.length === 1 ? byCidMid[0] : undefined;
 }
 
 /**
@@ -69,8 +69,8 @@ export function atkCatalogDevice(
  */
 export function atkCatalogSensorForCidMid(cidMid: string | null, vendorId: number): AtkSensor | null {
   if (!cidMid) return null;
-  const devices = atkDevicesForCidMid(cidMid);
-  if (!devices.some((device) => device.vendorId === vendorId)) return null;
+  const devices = atkDevicesForCidMid(cidMid).filter((device) => device.vendorId === vendorId);
+  if (devices.length === 0) return null;
   const sensors = new Set(devices.map((device) => atkCatalogSensorToSensor(device.sensor)));
   const [only] = sensors;
   return sensors.size === 1 && only ? only : null;
@@ -102,6 +102,7 @@ export const ATK_PRODUCTS: Record<string, AtkProduct> = {
  */
 export const ATK_COMPX_PRODUCTS: Record<string, AtkProduct> = {
   "2,8": { brand: "VXE", model: "R1 Pro", sensor: "PAW3395", family: "r1", verified: true },
+  "2,28": ATK_PRODUCTS["2,27"],
 };
 
 const COMPX_VENDOR_ID = 0x3554;
@@ -115,3 +116,5 @@ export function atkProductFor(vendorId: number, cidMid: string): AtkProduct | nu
 
 /** Known VXE R1-family transports under COMPX's shared vendor id. */
 export const ATK_COMPX_PRODUCT_IDS: readonly number[] = [0xf58a, 0xf58c, 0xf58e, 0xf58f];
+
+export const ATK_VENDOR_PAGE_PRODUCT_IDS: readonly number[] = [0x12f5];

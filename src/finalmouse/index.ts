@@ -14,6 +14,8 @@ export const FINALMOUSE_REPORT = {
 } as const;
 
 export const FINALMOUSE_COMMAND = {
+  nrfReset: 1,
+  lpcReboot: 8,
   dpi: 16,
   pollingRate: 17,
   motionSync: 18,
@@ -28,10 +30,13 @@ export const FINALMOUSE_COMMAND = {
   tmrCal: 28,
   tmrLiveRequest: 29,
   tmrLiveReport: 30,
-  /** Starlight X click mode: [modeR, modeL] plus optional [relR, relL]. */
+  /** Starlight X click mode: [modeR, modeL] + optional [relR, relL] + optional [intR, intL]. */
   clickMode: 31,
   uptime: 32,
-  /** Starlight X TMR actuation: [thrR, thrL] u16le plus optional [hystR, hystL]. */
+  pairingGet: 40,
+  pairingSet: 41,
+  pairingClear: 42,
+  /** Starlight X TMR actuation: [thrR, thrL] + optional [hystR, hystL] + optional [relR, relL] u16le. */
   tmrActuation: 53,
   indicatorColor: 54,
   /** Starlight X TMR most-sensitive-point reference: [mspR, mspL] u16le µm. */
@@ -40,6 +45,8 @@ export const FINALMOUSE_COMMAND = {
   /** Starlight X profiles: active index + count; data/name/enable below. */
   profile: 57,
   profileData: 58,
+  clickStats: 59,
+  tmrCalFactory: 60,
   dongleLedData: 61,
   profileName: 62,
   profileEnable: 63,
@@ -87,15 +94,25 @@ export interface FinalmouseTelemetry {
   /** 0 = normal, 1 = early, 2 = late. Null until a 4-byte reply arrives. */
   clickReleaseL?: number | null;
   clickReleaseR?: number | null;
+  /** Intent Trigger per switch: 0 = on, 1 = off. Null until a 6-byte reply arrives. */
+  clickIntentL?: number | null;
+  clickIntentR?: number | null;
   /** Actuation steps in 0.01 mm units (1-40); 0 = not reported / uncalibrated. */
   tmrThrL?: number;
   tmrThrR?: number;
   /** Rapid-trigger sensitivity in µm (150-250). */
   tmrHystL?: number;
   tmrHystR?: number;
+  /** Separate rapid-trigger release point in µm (12-byte cmd 53 reply). */
+  tmrRelL?: number | null;
+  tmrRelR?: number | null;
   /** Calibrated most-sensitive-point reference in µm; 0 = uncalibrated. */
   tmrMspL?: number;
   tmrMspR?: number;
+  /** SLX dongle pairing status from command 40. */
+  pairingState?: FinalmousePairingState;
+  /** SLX dongle pairing write/clear result from commands 41/42. */
+  pairingResult?: FinalmousePairingResult;
   profileActive?: number;
   profileCount?: number;
   profileEnabledMask?: number;
@@ -117,10 +134,51 @@ export interface FinalmouseProfileLed {
   b: number;
 }
 
+export interface FinalmousePairingState {
+  paired: boolean;
+  pairingKey: number;
+  systemAddress: number;
+}
+
+export interface FinalmousePairingResult {
+  status: number;
+  rebootRequired: boolean;
+}
+
+export interface FinalmouseTmrLiveSample {
+  rUm: number;
+  lUm: number;
+  rValid: boolean;
+  lValid: boolean;
+  rState?: boolean;
+  lState?: boolean;
+  rRelDynUm?: number;
+  lRelDynUm?: number;
+}
+
+export interface FinalmouseTmrCalSide {
+  released: number;
+  pressed: number;
+  valid: boolean;
+  mspRaw: number;
+  mrpRaw: number;
+}
+
+export interface FinalmouseTmrCal {
+  right: FinalmouseTmrCalSide;
+  left: FinalmouseTmrCalSide;
+}
+
+/** Dongle indicator LED modes (xpanel: 4 = TMR-DS is Starlight X only). */
+export const FINALMOUSE_INDICATOR_MODE = { off: 0, battery: 1, custom: 2, tmrDs: 4 } as const;
 /** Click-mode values shared by both switches (xpanel: 0 = mechanical, 1 = analog). */
 export const FINALMOUSE_CLICK_MODE = { mechanical: 0, analog: 1 } as const;
 /** Release-point values (xpanel readback log: 0 = normal, 1 = early, 2 = late). */
 export const FINALMOUSE_RELEASE_POINT = { normal: 0, early: 1, late: 2 } as const;
+/** Intent Trigger values (xpanel: 0 = on, 1 = off). */
+export const FINALMOUSE_CLICK_INTENT = { on: 0, off: 1 } as const;
+/** Ultraclick preset actuation point in mm (analog + Intent Trigger on). */
+export const FINALMOUSE_ULTRACLICK_ACTUATION_MM = 0.1;
 
 /**
  * TMR-DS actuation limits from xpanel (Bebg4M4T: min 0.01, max 0.40,
@@ -218,33 +276,44 @@ export interface FinalmouseProfileData {
   enabled: number;
 }
 
-/** Encode command 31. Wire order is [modeR, modeL] with optional [relR, relL]. */
+/** Encode command 31. Wire order is [modeR, modeL] + optional [relR, relL] + optional [intR, intL]. */
 export function encodeFinalmouseClickMode(
   modeR: number,
   modeL: number,
   relR?: number,
   relL?: number,
+  intR?: number,
+  intL?: number,
 ): Uint8Array {
   for (const mode of [modeR, modeL]) {
     if (mode !== 0 && mode !== 1) throw new Error("Finalmouse click mode must be 0 (mechanical) or 1 (analog).");
   }
   const bytes = [modeR & 1, modeL & 1];
-  if (relR !== undefined || relL !== undefined) {
+  if (relR !== undefined || relL !== undefined || intR !== undefined || intL !== undefined) {
     if (relR === undefined || relL === undefined) throw new Error("Finalmouse release points must be set for both switches together.");
     for (const rel of [relR, relL]) {
       if (rel !== 0 && rel !== 1 && rel !== 2) throw new Error("Finalmouse release point must be 0 (normal), 1 (early) or 2 (late).");
     }
     bytes.push(relR, relL);
   }
+  if (intR !== undefined || intL !== undefined) {
+    if (intR === undefined || intL === undefined) throw new Error("Finalmouse intent trigger must be set for both switches together.");
+    for (const intent of [intR, intL]) {
+      if (intent !== 0 && intent !== 1) throw new Error("Finalmouse intent trigger must be 0 (on) or 1 (off).");
+    }
+    bytes.push(intR, intL);
+  }
   return new Uint8Array(bytes);
 }
 
-/** Encode command 53. Wire order is [thrR, thrL] u16le plus [hystR, hystL]. */
+/** Encode command 53. Wire order is [thrR, thrL] + optional [hystR, hystL] + optional [relR, relL] u16le. */
 export function encodeFinalmouseTmrActuation(
   thrR: number,
   thrL: number,
   hystR?: number,
   hystL?: number,
+  relR?: number,
+  relL?: number,
 ): Uint8Array {
   for (const thr of [thrR, thrL]) {
     if (!Number.isInteger(thr) || thr < 1 || thr > 40) {
@@ -252,7 +321,7 @@ export function encodeFinalmouseTmrActuation(
     }
   }
   const bytes = [...u16Bytes(thrR), ...u16Bytes(thrL)];
-  if (hystR !== undefined || hystL !== undefined) {
+  if (hystR !== undefined || hystL !== undefined || relR !== undefined || relL !== undefined) {
     if (hystR === undefined || hystL === undefined) {
       throw new Error("Finalmouse rapid-trigger sensitivity must be set for both switches together.");
     }
@@ -262,6 +331,17 @@ export function encodeFinalmouseTmrActuation(
       }
     }
     bytes.push(...u16Bytes(hystR), ...u16Bytes(hystL));
+  }
+  if (relR !== undefined || relL !== undefined) {
+    if (relR === undefined || relL === undefined) {
+      throw new Error("Finalmouse rapid-trigger release must be set for both switches together.");
+    }
+    for (const rel of [relR, relL]) {
+      if (!Number.isInteger(rel) || rel < 0 || rel > 0xffff) {
+        throw new Error("Finalmouse rapid-trigger release must be 0-65535 µm.");
+      }
+    }
+    bytes.push(...u16Bytes(relR), ...u16Bytes(relL));
   }
   return new Uint8Array(bytes);
 }
@@ -318,6 +398,95 @@ export function encodeFinalmouseIndicatorColor(r: number, g: number, b: number):
     if (!Number.isInteger(byte) || byte < 0 || byte > 0xff) throw new Error("Finalmouse indicator colour bytes must be 0-255.");
   }
   return new Uint8Array([r, g, b]);
+}
+
+/** Encode command 41: SLX dongle pairing ("pair" + u32le pairingKey). */
+export function encodeFinalmousePairingSet(pairingKey: number): Uint8Array {
+  if (!Number.isInteger(pairingKey) || pairingKey < 0 || pairingKey > 0xffffffff) {
+    throw new Error("Finalmouse pairing key must be a 32-bit unsigned integer.");
+  }
+  return new Uint8Array([
+    0x70, 0x61, 0x69, 0x72, // "pair"
+    pairingKey & 0xff,
+    (pairingKey >>> 8) & 0xff,
+    (pairingKey >>> 16) & 0xff,
+    (pairingKey >>> 24) & 0xff,
+  ]);
+}
+
+/** Encode command 42: SLX dongle unpair ("gone"). */
+export function encodeFinalmousePairingClear(): Uint8Array {
+  return new Uint8Array([0x67, 0x6f, 0x6e, 0x65]); // "gone"
+}
+
+/** Decode command 40 reply: SLX dongle pairing state. */
+export function decodeFinalmousePairingState(payload: Uint8Array): FinalmousePairingState | null {
+  if (payload.length < 9) return null;
+  const pairingKey = u32le(payload.subarray(1));
+  const systemAddress = u32le(payload.subarray(5));
+  if (pairingKey === null || systemAddress === null) return null;
+  return { paired: payload[0] === 0, pairingKey, systemAddress };
+}
+
+/** Decode command 41/42 reply: SLX pairing mutation result. */
+export function decodeFinalmousePairingResult(payload: Uint8Array): FinalmousePairingResult | null {
+  if (payload.length < 2) return null;
+  return { status: payload[0]!, rebootRequired: payload[1] !== 0 };
+}
+
+/** Decode command 30 live TMR travel report (xpanel `Sn`). */
+export function decodeFinalmouseTmrLiveReport(payload: Uint8Array): FinalmouseTmrLiveSample | null {
+  if (payload.length < 6) return null;
+  const rUm = u16le(payload.subarray(0));
+  const lUm = u16le(payload.subarray(2));
+  if (rUm === null || lUm === null) return null;
+  const sample: FinalmouseTmrLiveSample = {
+    rUm,
+    lUm,
+    rValid: payload[4] !== 0,
+    lValid: payload[5] !== 0,
+  };
+  if (payload.length >= 12) {
+    sample.rState = payload[6] !== 0;
+    sample.lState = payload[7] !== 0;
+    sample.rRelDynUm = u16le(payload.subarray(8)) ?? undefined;
+    sample.lRelDynUm = u16le(payload.subarray(10)) ?? undefined;
+  }
+  return sample;
+}
+
+/** Decode command 28 user TMR calibration readback (xpanel `Es`). */
+export function decodeFinalmouseTmrCal(payload: Uint8Array): FinalmouseTmrCal | null {
+  if (payload.length < 18) return null;
+  return {
+    right: {
+      released: i16le(payload, 0),
+      pressed: i16le(payload, 2),
+      valid: payload[4] !== 0,
+      mspRaw: i16le(payload, 10),
+      mrpRaw: i16le(payload, 12),
+    },
+    left: {
+      released: i16le(payload, 5),
+      pressed: i16le(payload, 7),
+      valid: payload[9] !== 0,
+      mspRaw: i16le(payload, 14),
+      mrpRaw: i16le(payload, 16),
+    },
+  };
+}
+
+/** Decode command 60 factory TMR calibration readback (xpanel `gs`). */
+export function decodeFinalmouseTmrCalFactory(payload: Uint8Array): FinalmouseTmrCal | null {
+  if (payload.length < 18) return null;
+  const side = (offset: number): FinalmouseTmrCalSide => ({
+    valid: payload[offset] !== 0,
+    released: i16le(payload, offset + 1),
+    pressed: i16le(payload, offset + 3),
+    mspRaw: i16le(payload, offset + 5),
+    mrpRaw: i16le(payload, offset + 7),
+  });
+  return { right: side(0), left: side(9) };
 }
 
 function assertProfileId(id: number): void {
@@ -402,6 +571,10 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
         update.clickReleaseR = payload[2]!;
         update.clickReleaseL = payload[3]!;
       }
+      if (payload.length >= 6) {
+        update.clickIntentR = payload[4]!;
+        update.clickIntentL = payload[5]!;
+      }
       return update;
     }
     case 32: {
@@ -417,15 +590,28 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
       if (millivolts !== null) update.batteryVoltageMv = millivolts;
       return update;
     }
+    case 40: {
+      const pairingState = decodeFinalmousePairingState(payload);
+      return pairingState ? { pairingState } : null;
+    }
+    case 41:
+    case 42: {
+      const pairingResult = decodeFinalmousePairingResult(payload);
+      return pairingResult ? { pairingResult } : null;
+    }
     case 53: {
       if (payload.length < 8) return null;
       const thrR = u16le(payload.subarray(0));
       const thrL = u16le(payload.subarray(2));
       const hystR = u16le(payload.subarray(4));
       const hystL = u16le(payload.subarray(6));
-      return thrR === null || thrL === null || hystR === null || hystL === null
-        ? null
-        : { tmrThrR: thrR, tmrThrL: thrL, tmrHystR: hystR, tmrHystL: hystL };
+      if (thrR === null || thrL === null || hystR === null || hystL === null) return null;
+      const update: Partial<FinalmouseTelemetry> = { tmrThrR: thrR, tmrThrL: thrL, tmrHystR: hystR, tmrHystL: hystL };
+      if (payload.length >= 12) {
+        update.tmrRelR = u16le(payload.subarray(8));
+        update.tmrRelL = u16le(payload.subarray(10));
+      }
+      return update;
     }
     case 54: {
       if (payload.length < 3) return null;
@@ -488,6 +674,11 @@ export function finalmouseBatteryPercent(millivolts: number): number {
 
 function u16le(payload: Uint8Array): number | null {
   return payload.length < 2 ? null : payload[0]! | (payload[1]! << 8);
+}
+
+function i16le(payload: Uint8Array, offset: number): number {
+  const n = payload[offset]! | (payload[offset + 1]! << 8);
+  return n < 32768 ? n : n - 65536;
 }
 
 function u32le(payload: Uint8Array): number | null {

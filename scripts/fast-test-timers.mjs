@@ -34,6 +34,7 @@ const TIMING_ASSERTING = [
   "leobog/hid.test.ts",
   // Exercise late replies and timeouts while another receiver slot is queued.
   "logitech/shared-receiver.test.ts",
+  "finalmouse/protocol.test.ts",
 ];
 
 /** Longest delay a mocked timer is allowed to take. */

@@ -5,6 +5,18 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { DEVICE_DRIVERS, createSupportedClient, deviceBrand } from "./registry.ts";
+import { HyperXUniversalHidClient } from "./hyperx/universal-hid.js";
+import { HyperXHidClient } from "./hyperx/hid.ts";
+import {
+  HYPERX_HASTE_2_S_PID,
+  HYPERX_HASTE_2_WIRELESS_PID,
+  HYPERX_HASTE_2_WIRELESS_USAGE,
+  HYPERX_HASTE_2_WIRELESS_USAGE_PAGE,
+  HYPERX_UNIVERSAL_PIDS,
+  HYPERX_UNIVERSAL_USAGE,
+  HYPERX_UNIVERSAL_USAGE_PAGE,
+  HYPERX_UNIVERSAL_VENDOR_ID,
+} from "@openmouse/protocol/hyperx/universal";
 import { UtechsmartVenusHidClient } from "./utechsmart/hid.ts";
 import { RedragonHidClient } from "./redragon/hid.ts";
 import { LamzuAtlantisHidClient } from "./lamzu-atlantis/hid.ts";
@@ -22,6 +34,10 @@ import {
   DELUX_M800_MINI_WIRELESS_PID,
   DELUX_OEM_VENDOR_ID,
 } from "@openmouse/protocol/delux";
+import {
+  VORTEXSERIES_IGNIX_F3_PRO_WIRED_PID,
+  VORTEXSERIES_OEM_VENDOR_ID,
+} from "@openmouse/protocol/vortexseries";
 import { COOLERMASTER_PRODUCT_IDS } from "@openmouse/protocol/coolermaster";
 import { BLOODY_PRODUCT_IDS } from "../bloody/index.ts";
 import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
@@ -32,6 +48,48 @@ import {
   REDGEAR_X13_USAGE_PAGE,
   REDGEAR_X13_USAGE,
 } from "../redgear/index.ts";
+
+test("HyperX Pulsefire Haste 2 S routes to HyperXUniversalHidClient without overlapping legacy HyperX", () => {
+  assert.equal(VENDOR_ID.hyperxHp, HYPERX_UNIVERSAL_VENDOR_ID);
+  assert.deepEqual(
+    SUPPORTED_HID_FILTERS.filter((filter) => filter.productId === HYPERX_HASTE_2_S_PID),
+    [{
+      vendorId: HYPERX_UNIVERSAL_VENDOR_ID,
+      productId: HYPERX_HASTE_2_S_PID,
+      usagePage: HYPERX_UNIVERSAL_USAGE_PAGE,
+      usage: HYPERX_UNIVERSAL_USAGE,
+    }],
+  );
+  const haste2s = {
+    vendorId: HYPERX_UNIVERSAL_VENDOR_ID,
+    productId: HYPERX_HASTE_2_S_PID,
+    collections: [{
+      ...collection(HYPERX_UNIVERSAL_USAGE_PAGE, HYPERX_UNIVERSAL_USAGE),
+      inputReports: [report(0x11, 63)],
+      outputReports: [report(0x10, 63)],
+    }],
+  } as unknown as HIDDevice;
+  const client = createSupportedClient(haste2s)!;
+  assert.ok(client instanceof HyperXUniversalHidClient);
+  assert.equal(deviceBrand(client), "HyperX");
+  assert.equal(HyperXHidClient.isSupported(haste2s), false);
+  assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(haste2s)).length, 1);
+
+  const haste2w = {
+    vendorId: HYPERX_UNIVERSAL_VENDOR_ID,
+    productId: HYPERX_HASTE_2_WIRELESS_PID,
+    collections: [{
+      ...collection(HYPERX_HASTE_2_WIRELESS_USAGE_PAGE, HYPERX_HASTE_2_WIRELESS_USAGE),
+      inputReports: [report(0x11, 63)],
+      outputReports: [report(0x10, 63)],
+    }],
+  } as unknown as HIDDevice;
+  const wClient = createSupportedClient(haste2w)!;
+  assert.ok(wClient instanceof HyperXUniversalHidClient);
+  assert.equal(deviceBrand(wClient), "HyperX");
+  assert.equal(HyperXHidClient.isSupported(haste2w), false);
+  assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(haste2w)).length, 1);
+});
 
 test("Redgear picker filter uses the protocol identity constants", () => {
   assert.equal(VENDOR_ID.redgear, REDGEAR_X13_VENDOR_ID);
@@ -101,7 +159,7 @@ test("8BitDo picker filters ask for the receiver's vendor collection only", () =
 const DEVICES_DIR = dirname(fileURLToPath(import.meta.url));
 
 const REPORT_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0x09, 0x0e, 0x0f, 0x10, 0x11, 0x20, 0x51, 0xa0, 0xa1, 0xb3, 0xb4, 0xb5];
-const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff1c, 0xff32, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffc0, 0xffc1, 0xffc2, 0xffff];
+const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff13, 0xff1c, 0xff32, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffb5, 0xffc0, 0xffc1, 0xffc2, 0xffff];
 // Usage 4 is the Corsair config collection; 0x61 is VIA raw HID; 0xc7 is
 // Ryunix telemetry; 0x0e is Rapoo's 0xBA configuration channel; 0x4b on the
 // LED page is the Thermaltake Iris config collection.
@@ -176,6 +234,8 @@ function collectionShapes(): HIDCollectionInfo[][] {
   shapes.push([collection(0xffa1, 0x00a5, { feature: [0] })]);
   // The G3M Pro uses 63 payload bytes on report 4 on the FF1C:0092 collection.
   shapes.push([{ ...collection(0xff1c, 0x92), inputReports: [report(4, 63)], outputReports: [report(4, 63)] }]);
+  // HyperX Pulsefire Haste 2 S uses 63-byte numbered reports on FF90:FF00.
+  shapes.push([{ ...collection(0xff90, 0xff00), inputReports: [report(0x11, 63)], outputReports: [report(0x10, 63)] }]);
   return shapes;
 }
 
@@ -211,6 +271,7 @@ function candidateProductIds(): number[] {
     ...KEYCHRON_8K_NORDIC_PRODUCT_IDS,
     // Pro ids live in the codec package, outside the driver source scan.
     ...PULSAR_PRO_PRODUCT_IDS,
+    ...HYPERX_UNIVERSAL_PIDS,
     // The Cooler Master driver matches on an id allowlist, but its only
     // product id (0x0101) is defined in src/coolermaster/ and appears as no
     // literal under src/drivers/, so the source scan below would not find it.
@@ -218,6 +279,7 @@ function candidateProductIds(): number[] {
     // Claimed by id alone and defined outside src/drivers, so the source
     // scan below would not find it.
     DELUX_M600_PRO_WIRED_PID,
+    VORTEXSERIES_IGNIX_F3_PRO_WIRED_PID,
     ...BLOODY_PRODUCT_IDS,
   ]);
   for (const filter of SUPPORTED_HID_FILTERS) {
@@ -283,10 +345,25 @@ const NAMED_PROBES = [
     productName: "USB Gaming Mouse",
     collections: [collection(0x0b, 0, { feature: [4, 6] })],
   },
+  {
+    vendorId: VORTEXSERIES_OEM_VENDOR_ID,
+    productId: VORTEXSERIES_IGNIX_F3_PRO_WIRED_PID,
+    productName: "USB Gaming Mouse",
+    collections: [collection(0x0b, 0, { feature: [4, 6] })],
+  },
   // Angry Miao is claimed by name: other brands reuse both product ids.
   { vendorId: 0x3151, productId: 0x402a, productName: "Angry Miao Infinity", collections: [collection(0xffff, 0x02)] },
   { vendorId: 0x3151, productId: 0x5007, productName: "AM INFINITY 8K MOUSE", collections: [collection(0xffff, 0x02)] },
   { vendorId: 0x3151, productId: 0x402c, productName: "AM INFINITY BT MOUSE", collections: [collection(0xff55, 0x0202)] },
+  // AJAZZ AJ139 V2 MC over Bluetooth, on Xiaomi's vendor id.
+  { vendorId: 0x2717, productId: 0x32b0, productName: "AJ139 V2 MC", collections: [collection(0x01, 0x02, { input: [1] })] },
+  // HUAWEI Wireless Mouse GT over Bluetooth on Linux.
+  {
+    vendorId: 0,
+    productId: 0,
+    productName: "HUAWEI Wireless Mouse GT",
+    collections: [collection(0x01, 0x02, { input: [1] }), collection(0xff05, 0x01, { input: [4], output: [4] })],
+  },
 ] as const;
 
 function claimsFor(

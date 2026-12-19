@@ -8,37 +8,93 @@ import {
 } from "@openmouse/protocol/scyrox";
 
 const COMPX_VENDOR_ID = 0x3554;
-const ATTACK_SHARK_RS3_ULTRA_WIRED = 0xf515;
-const ATTACK_SHARK_RS3_ULTRA_RECEIVER = 0xf517;
-const RS3_ULTRA_NAME = /\bRS3\s*ULTRA\b/i;
+const ATTACK_SHARK_COMPX_WIRED_PID = 0xf515;
+const ATTACK_SHARK_COMPX_RECEIVER_PID = 0xf517;
 const ATTACK_SHARK_RECEIVER_NAME = /\bATTACK\s+SHARK\s+MOUSE\b/i;
 const IDENTITY_COMMAND = 0x01;
 const ATTACK_SHARK_CID = 0x7c;
-const RS3_ULTRA_MID = 0x0e;
-const IDENTIFY_RETRY_MS = 30_000;
+const IDENTIFY_RETRY_MS = 3_000;
+const V2_AIR_20K_ADDRESS = 225;
+
+interface AttackSharkCompxModelSpec {
+  readonly model: string;
+  readonly mid: number;
+  readonly wiredName: RegExp;
+  readonly maxDpi: number;
+  readonly dpiStep: number;
+  readonly turboModeAddress?: number;
+  readonly supportsLongDistanceCommand?: boolean;
+  readonly independentTurboMode?: boolean;
+  readonly supportsSensorPerformanceMode?: boolean;
+  readonly supportsSeparateDpiAxes?: boolean;
+}
 
 /**
- * The RS3 Ultra shares CompX product ids and settings behavior with the
- * Scyrox V8S. Keep the product identity Attack Shark while reusing the
- * existing V8S control implementation. The receiver's descriptor is generic,
- * so identify the paired mouse through CompX's 0x01 handshake instead.
+ * Known Attack Shark models on CompX's report-8 stack (VID 0x3554).
+ *
+ * All of them share the 3955 sensor record layout, which halves values from
+ * 42,002 up, so only even DPI values round-trip cleanly; a 2-DPI editor step
+ * prevents failed writes across the upper range.
+ */
+const COMPX_MODELS: readonly AttackSharkCompxModelSpec[] = [
+  {
+    model: "RS3 Ultra",
+    mid: 0x0e,
+    wiredName: /\bRS3\s*ULTRA\b/i,
+    maxDpi: 52000,
+    dpiStep: 2,
+  },
+  {
+    model: "V2 Air",
+    mid: 0x13,
+    wiredName: /\bV2\s*AIR\b/i,
+    maxDpi: 60000,
+    dpiStep: 2,
+    // Hardware-verified on V2 Air firmware v5.22: toggling 20K FPS Scan Rate
+    // flips flash 225 (not Scyrox V8S's flash 8), independent of flash 181;
+    // Long Distance Mode uses command 0x16 instead of a flash byte.
+    turboModeAddress: V2_AIR_20K_ADDRESS,
+    supportsLongDistanceCommand: true,
+    independentTurboMode: true,
+    // Hardware-verified on V2 Air firmware v5.22: flash 185 holds LP (0) / HP (1);
+    // >= 2,000 Hz or wired runs in automatic Corded mode.
+    supportsSensorPerformanceMode: true,
+    supportsSeparateDpiAxes: true,
+  },
+];
+
+function matchWiredModel(productName: string | undefined): AttackSharkCompxModelSpec | undefined {
+  const name = productName ?? "";
+  return COMPX_MODELS.find((spec) => spec.wiredName.test(name));
+}
+
+function matchMidModel(mid: number): AttackSharkCompxModelSpec | undefined {
+  return COMPX_MODELS.find((spec) => spec.mid === mid);
+}
+
+/**
+ * Attack Shark CompX models (RS3 Ultra, V2 Air) share CompX product ids and
+ * settings behavior with the Scyrox V8S. Keep the product identity Attack
+ * Shark while reusing the existing V8S control implementation. The receiver's
+ * descriptor is generic, so identify the paired mouse through CompX's 0x01
+ * handshake instead.
  */
 export class AttackSharkCompxHidClient extends ScyroxHidClient {
   private attackSharkIdentitySettled = false;
   private nextAttackSharkIdentifyAt = 0;
-  private rs3UltraIdentified = false;
+  private identifiedSpec: AttackSharkCompxModelSpec | null = null;
 
   /** The receiver can be paired with another mouse before the next open, so confirm it again. */
   override async close(): Promise<void> {
     await super.close();
     this.attackSharkIdentitySettled = false;
     this.nextAttackSharkIdentifyAt = 0;
-    this.rs3UltraIdentified = false;
+    this.identifiedSpec = null;
   }
 
   protected override async identify(): Promise<void> {
     if (this.attackSharkIdentitySettled || Date.now() < this.nextAttackSharkIdentifyAt) return;
-    if (this.device.productId !== ATTACK_SHARK_RS3_ULTRA_RECEIVER) {
+    if (this.device.productId !== ATTACK_SHARK_COMPX_RECEIVER_PID) {
       this.attackSharkIdentitySettled = true;
       return;
     }
@@ -49,12 +105,15 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
         0,
         scyroxEncodeHandshake(SCYROX_HANDSHAKE_KEY),
       );
-      // The vendor app's 2.4 GHz capture returned CID/MID/type 0x7c/0x0e/0x05
-      // for this RS3 Ultra. Unknown identities stay under the generic name.
+      // Capture-verified CID/MID/type pairs:
+      // - RS3 Ultra: 0x7c / 0x0e / 0x05 (2.4 GHz)
+      // - V2 Air:    0x7c / 0x13 / 0x05 (2.4 GHz), 0x03 (wired 8K)
+      // Unknown identities stay under the generic name.
       const identity = scyroxDecodeHandshake(reply);
       this.attackSharkIdentitySettled = true;
-      this.rs3UltraIdentified = identity?.cid === ATTACK_SHARK_CID
-        && identity.mid === RS3_ULTRA_MID;
+      this.identifiedSpec = identity?.cid === ATTACK_SHARK_CID
+        ? (matchMidModel(identity.mid) ?? null)
+        : null;
     } catch {
       // The mouse can be asleep or out of range. Keep its generic name and
       // try the handshake again on a later full status read.
@@ -62,37 +121,94 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     }
   }
 
+  private resolvedSpec(): AttackSharkCompxModelSpec | undefined {
+    return matchWiredModel(this.device.productName) ?? this.identifiedSpec ?? undefined;
+  }
+
   protected override product(): LamzuAtlantisProduct | undefined {
     const product = super.product();
     if (!product) return undefined;
 
-    const modelConfirmed = RS3_ULTRA_NAME.test(this.device.productName ?? "")
-      || this.rs3UltraIdentified;
+    const spec = this.resolvedSpec();
     return {
       ...product,
       brand: "Attack Shark",
-      model: modelConfirmed ? "RS3 Ultra" : "Mouse",
-      // Keep the wired RS3 Ultra's advertised 52K ceiling. The shared 3955
-      // record halves values from 42,002 up, so only even values round-trip;
-      // use a 2-DPI editor step across the range to avoid failed writes.
-      // Apply the RS3 Ultra's confirmed limits on both wired and receiver links.
-      ...(modelConfirmed ? { maxDpi: 52000, dpiStep: 2 } : {}),
+      model: spec ? spec.model : "Mouse",
+      ...(spec ? { maxDpi: spec.maxDpi, dpiStep: spec.dpiStep } : {}),
     };
   }
 
   override displayName(): string {
-    return RS3_ULTRA_NAME.test(this.device.productName ?? "") || this.rs3UltraIdentified
-      ? "Attack Shark RS3 Ultra"
-      : "Attack Shark Mouse";
+    const spec = this.resolvedSpec();
+    return spec ? `Attack Shark ${spec.model}` : "Attack Shark Mouse";
+  }
+
+  private async ensureReceiverIdentified(): Promise<void> {
+    if (!this.resolvedSpec() && this.device.productId === ATTACK_SHARK_COMPX_RECEIVER_PID) {
+      await this.transaction(async () => {
+        await this.identify();
+      });
+    }
+  }
+
+  protected override turboModeAddress(): number | null {
+    const spec = this.resolvedSpec();
+    if (!spec && this.device.productId === ATTACK_SHARK_COMPX_RECEIVER_PID) {
+      return null;
+    }
+    return spec?.turboModeAddress ?? super.turboModeAddress();
+  }
+
+  protected override supportsLongDistanceCommand(): boolean {
+    return this.resolvedSpec()?.supportsLongDistanceCommand === true;
+  }
+
+  protected override linksTurboToPerformanceMode(): boolean {
+    return this.resolvedSpec()?.independentTurboMode ? false : super.linksTurboToPerformanceMode();
+  }
+
+  protected override requiresPerformanceModeForTurbo(): boolean {
+    return this.resolvedSpec()?.independentTurboMode ? false : super.requiresPerformanceModeForTurbo();
+  }
+
+  protected override supportsSensorPerformanceMode(): boolean {
+    return this.resolvedSpec()?.supportsSensorPerformanceMode === true;
+  }
+
+  protected override supportsSeparateDpiAxes(): boolean {
+    return this.resolvedSpec()?.supportsSeparateDpiAxes === true;
+  }
+
+  override async setSensorMode(mode: "Eco" | "High" | "Ultra"): Promise<"Eco" | "High" | "Ultra"> {
+    await this.ensureReceiverIdentified();
+    return await super.setSensorMode(mode);
+  }
+
+  override async setTurboMode(enabled: boolean): Promise<boolean> {
+    await this.ensureReceiverIdentified();
+    return await super.setTurboMode(enabled);
+  }
+
+  override async setLongRangeMode(enabled: boolean): Promise<boolean> {
+    await this.ensureReceiverIdentified();
+    return await super.setLongRangeMode(enabled);
+  }
+
+  async setDpiStageAxes(stage: number, x: number, y: number): Promise<{ x: number; y: number }> {
+    await this.ensureReceiverIdentified();
+    if (!this.supportsSeparateDpiAxes()) {
+      throw new Error("This mouse does not support separate X/Y DPI axes.");
+    }
+    return await this.writeStageAxes(stage, x, y);
   }
 
   static override isSupported(device: HIDDevice): boolean {
     if (device.vendorId !== COMPX_VENDOR_ID) return false;
-    const isWiredRs3 = device.productId === ATTACK_SHARK_RS3_ULTRA_WIRED
-      && RS3_ULTRA_NAME.test(device.productName ?? "");
-    const isGenericAttackSharkReceiver = device.productId === ATTACK_SHARK_RS3_ULTRA_RECEIVER
+    const isWiredModel = device.productId === ATTACK_SHARK_COMPX_WIRED_PID
+      && matchWiredModel(device.productName) !== undefined;
+    const isGenericAttackSharkReceiver = device.productId === ATTACK_SHARK_COMPX_RECEIVER_PID
       && ATTACK_SHARK_RECEIVER_NAME.test(device.productName ?? "");
-    return (isWiredRs3 || isGenericAttackSharkReceiver)
+    return (isWiredModel || isGenericAttackSharkReceiver)
       && LamzuAtlantisHidClient.hasConfigCollection(device);
   }
 }

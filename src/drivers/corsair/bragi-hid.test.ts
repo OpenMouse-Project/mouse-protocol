@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { corsairBragiDecode, corsairBragiEncode } from "../../corsair/bragi.js";
 import { CORSAIR_BRAGI_HID_FILTERS } from "../vendors.ts";
 import { CorsairBragiHidClient } from "./bragi-hid.ts";
 
@@ -22,6 +23,8 @@ function collection(usagePage: number, output: boolean): HIDCollectionInfo {
  */
 const MOUSE: Record<number, number> = {
   0x01: 4,
+  0x02: 1000,
+  0x4f: 1,
   0x03: 1,
   0x0f: 880,
   0x10: 2,
@@ -46,10 +49,20 @@ interface FakeOptions {
   setStatus?: Record<number, number>;
   /** Properties where SET acks ok without updating the stored value (simulates a read-back mismatch). */
   ignoreWrites?: number[];
+  /** Answers the first SET of this property and value with status 5 and leaves the state alone. */
+  failNextSet?: { property: number; value: number };
+  /** Number of resource closes (0x05) answered with status 5 before closes work again; the handle stays open. */
+  failCloseCount?: number;
   /** Optional onboard filesystem resources answered over handles (0x0d/0x09/0x08/0x05). */
   resources?: Record<number, Uint8Array>;
   /** Apply SET mode=2 to state, then drop its ack so reloadHardwareMode times out. */
   dropSoftwareModeAck?: boolean;
+  /** Refuse every SET but the mode itself with status 3 while in hardware mode, as the wired IRONCLAW does. */
+  hardwareModeRefusesSets?: boolean;
+  /** Answers a resource's first write packet with status 5; `attempt` counts that resource's writes from 1. */
+  refuseWrite?: (resourceId: number, attempt: number) => boolean;
+  /** Leave the live DPI alone on the return to hardware mode. */
+  keepsLiveDpi?: boolean;
 }
 
 /**
@@ -65,6 +78,7 @@ function fakeDevice(options: FakeOptions = {}) {
   for (const [k, v] of Object.entries(options.resources ?? {})) resources[Number(k)] = new Uint8Array(v);
   const openHandles = new Map<number, { resId: number; data: Uint8Array; offset: number; writeBuf?: Uint8Array; writeTotal?: number; writeOff?: number }>();
   const listeners = new Set<(event: HIDInputReportEvent) => void>();
+  const writeAttempts: Record<number, number> = {};
   const device = {
     vendorId: 0x1b1c,
     productId,
@@ -83,7 +97,9 @@ function fakeDevice(options: FakeOptions = {}) {
       const property = request[2]!;
       const reportSize = options.reportSize ?? 64;
       const reply = new Uint8Array(reportSize);
-      if (command === 0x0d) {
+      if (command === 0x0d && options.hardwareModeRefusesSets && state[0x03] === 1) {
+        reply.set([slot, command, 0x03]);
+      } else if (command === 0x0d) {
         const resId = request[3]! | (request[4]! << 8);
         const res = resources[resId];
         if (res) {
@@ -102,7 +118,8 @@ function fakeDevice(options: FakeOptions = {}) {
         }
       } else if (command === 0x06) {
         const entry = openHandles.get(request[2]!);
-        if (entry) {
+        const attempt = entry ? (writeAttempts[entry.resId] = (writeAttempts[entry.resId] ?? 0) + 1) : 0;
+        if (entry && !options.refuseWrite?.(entry.resId, attempt)) {
           const total = (request[3]! | (request[4]! << 8) | (request[5]! << 16) | (request[6]! << 24)) >>> 0;
           const buf = new Uint8Array(total);
           const chunk = request.subarray(7, Math.min(reportSize, 7 + total));
@@ -138,14 +155,28 @@ function fakeDevice(options: FakeOptions = {}) {
           reply.set([slot, command, 0x05]);
         }
       } else if (command === 0x05) {
-        openHandles.delete(request[3]!);
-        reply.set([slot, command, 0x00]);
+        if ((options.failCloseCount ?? 0) > 0) {
+          options.failCloseCount = (options.failCloseCount ?? 0) - 1;
+          reply.set([slot, command, 0x05]);
+        } else {
+          openHandles.delete(request[3]!);
+          reply.set([slot, command, 0x00]);
+        }
       } else if (command === 0x01) {
         if (options.silent?.includes(property)) return;
-        const status = options.setStatus?.[property] ?? 0x00;
         const val = request[4]! | (request[5]! << 8);
+        const failOnce = options.failNextSet?.property === property && options.failNextSet.value === val;
+        if (failOnce) options.failNextSet = undefined;
+        const refused = options.hardwareModeRefusesSets && property !== 0x03 && state[0x03] === 1;
+        const status = failOnce ? 0x05 : refused ? 0x03 : options.setStatus?.[property] ?? 0x00;
         if (status === 0x00 && !options.ignoreWrites?.includes(property)) {
           state[property] = val;
+        }
+        // The IRONCLAW reloads its active stage's DPI when it returns to hardware mode.
+        const table = resources[0x6d6b];
+        if (status === 0x00 && property === 0x03 && val === 1 && table && !options.keepsLiveDpi) {
+          const active = corsairBragiDecode.profileSettings(table)?.stages.find((entry) => entry.slot === state[0x4f]);
+          if (active) Object.assign(state, { 0x21: active.x, 0x22: active.y });
         }
         if (options.dropSoftwareModeAck && property === 0x03 && val === 2) return;
         reply.set([slot, command, status]);
@@ -173,10 +204,10 @@ test("claims the 0xFF42 command interface of the IRONCLAW and its receivers only
   assert.equal(CorsairBragiHidClient.isSupported(fakeDevice({ collections: [collection(0xffc2, true)] }).device), false);
 });
 
-test("reads the wired mouse on slot 0 and never writes", async () => {
+test("reads the wired mouse on slot 0 and writes only the mode toggle", async () => {
   const { device, sent } = fakeDevice();
   const status = await new CorsairBragiHidClient(device).readStatus();
-  assert.deepEqual(sent.map(hex), ["08 02 12 00", "08 02 13 00", "08 02 03 00", "08 02 01 00", "08 02 0f 00", "08 02 10 00", "08 02 21 00", "08 02 22 00"]);
+  assert.deepEqual(sent.filter((request) => request[1] === 0x01).map(hex), ["08 01 03 00", "08 01 03 00"], "only the mode toggle");
   assert.equal(status.name, "IRONCLAW RGB WIRELESS");
   assert.equal(status.dpi, 1391);
   assert.equal(status.dpiY, 1391);
@@ -185,8 +216,9 @@ test("reads the wired mouse on slot 0 and never writes", async () => {
   assert.equal(status.batteryState, "Discharging");
   assert.equal(status.deviceMode, "Onboard");
   assert.equal(status.connectionType, "Wired");
-  assert.deepEqual(status.firmware, ["Firmware 3.11.42", "Mode: hardware (onboard settings)", "Product id 0x1b4c"]);
-  assert.equal(status.ui?.settingsReady, false);
+  assert.deepEqual(status.firmware, ["Firmware 3.11.42", "Mode: hardware (onboard settings)", "Product id 0x1b4c", "Lighting brightness 100 %", "Active DPI stage 2"]);
+  assert.equal(status.ui?.settingsReady, true);
+  assert.equal(status.lighting?.brightness, 100);
   assert.equal(status.ui?.valuesVerified, true);
   assert.deepEqual(new CorsairBragiHidClient(device).getDpiOptions(), []);
 });
@@ -200,7 +232,7 @@ test("through the receiver, reads the mouse in slot 1 like iCUE addresses it", a
   assert.equal(status.connectionType, "Wireless");
   assert.equal(status.connectionDetail, "SLIPSTREAM WIRELESS USB Receiver");
   assert.equal(status.dpi, 1391);
-  assert.equal(status.firmware.at(-1), "Product id 0x1b4c in receiver slot 1");
+  assert.ok(status.firmware.includes("Product id 0x1b4c in receiver slot 1"));
 });
 
 test("a receiver that refuses the slot read falls back to slot 1", async () => {
@@ -665,18 +697,59 @@ test("SCIMITAR stays read-only when iCUE has it in software mode", async () => {
   assert.equal(sent.length, count, "blocked writes send no packets");
 });
 
-test("unverified Bragi mice (IRONCLAW) refuse all writes without sending packets", async () => {
+const BRIGHTNESS_OFF: Parameters<CorsairBragiHidClient["setLighting"]>[0] = {
+  zone: "Mouse", modes: ["Off", "Static"], mode: "Off", color: null, color2: null,
+  colorModes: [], dualColorModes: [], reactiveModes: [], speeds: [], speed: null, brightness: 0,
+};
+
+test("the wired IRONCLAW refuses the writes that did not hold on hardware", async () => {
   const { device, sent } = fakeDevice();
   const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  const count = sent.length;
   await assert.rejects(client.setDpi(1600), /does not support changing DPI/);
   await assert.rejects(client.setAngleSnapping(true), /does not support changing angle snapping/);
   await assert.rejects(client.setLiftOffDistance("High"), /does not support changing lift-off distance/);
-  await assert.rejects(client.setActiveDpiStage(1), /does not support changing DPI stage/);
-  await assert.rejects(client.setLighting({
-    zone: "Mouse", modes: ["Off", "Static"], mode: "Off", color: null, color2: null,
-    colorModes: [], dualColorModes: [], reactiveModes: [], speeds: [], speed: null, brightness: 0,
-  }), /does not support changing lighting brightness/);
-  assert.equal(sent.length, 0);
+  assert.equal(sent.length, count);
+});
+
+test("the wired IRONCLAW writes brightness and DPI stage in software mode and returns to hardware mode", async () => {
+  const { device, sent, state } = fakeDevice({ hardwareModeRefusesSets: true });
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+
+  let from = sent.length;
+  await client.setLighting(BRIGHTNESS_OFF);
+  assert.deepEqual(sent.slice(from).map(hex).filter((line) => line.startsWith("08 01")), ["08 01 03 00", "08 01 02 00", "08 01 03 00"]);
+  assert.equal(state[0x02], 0);
+  assert.equal(state[0x03], 1);
+
+  from = sent.length;
+  assert.equal(await client.setActiveDpiStage(2), 2);
+  assert.deepEqual(sent.slice(from).map(hex).filter((line) => line.startsWith("08 01")), ["08 01 03 00", "08 01 4f 00", "08 01 03 00"]);
+  assert.equal(state[0x4f], 2);
+  assert.equal(state[0x03], 1);
+});
+
+test("a refused IRONCLAW write still returns the mouse to hardware mode", async () => {
+  const { device, state } = fakeDevice({ hardwareModeRefusesSets: true, setStatus: { 0x4f: 1 } });
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  await assert.rejects(client.setActiveDpiStage(2), /invalid value/i);
+  assert.equal(state[0x03], 1);
+  assert.equal(state[0x4f], 1);
+});
+
+test("the IRONCLAW stays read-only through a receiver", async () => {
+  const { device, sent } = fakeDevice({ productId: RECEIVER, slots: 0b10 });
+  const client = new CorsairBragiHidClient(device);
+  const status = await client.readStatus();
+  assert.equal(status.ui?.settingsReady, false);
+  assert.equal(status.lighting, undefined);
+  const count = sent.length;
+  await assert.rejects(client.setActiveDpiStage(2), /does not support changing DPI stage/);
+  await assert.rejects(client.setLighting(BRIGHTNESS_OFF), /does not support changing lighting brightness/);
+  assert.equal(sent.length, count);
 });
 
 test("the SCIMITAR reports angle snapping on and a later DPI stage", async () => {
@@ -705,11 +778,163 @@ test("a SCIMITAR that answers outside the values it has been seen to send does n
   assert.equal(status.dpi, 800);
 });
 
-test("the IRONCLAW is never asked for the SCIMITAR-only properties", async () => {
-  const { device, sent } = fakeDevice();
-  await new CorsairBragiHidClient(device).readStatus();
-  assert.ok(sent.every((request) => request.length === 64));
-  assert.equal(sent.some((request) => [0x02, 0x06, 0x07, 0x4f].includes(request[2]!) || request[1] === 0x0d), false);
+/** The wired IRONCLAW's profile header and DPI settings table, as captured from iCUE on firmware 5.1.135. */
+const bytes = (text: string) => Uint8Array.from(text.trim().split(/\s+/), (part) => Number.parseInt(part, 16));
+const IRONCLAW_HEADER = bytes("1e f1 69 00 00 00 67 6d 6b 6d 61 6d 6a 6d 68 6d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0f 00 44 65 66 61 75 6c 74 20 50 72 6f 66 69 6c 65 00 00 00 00 00 00 00 00 00");
+const IRONCLAW_TABLE = bytes("3d d4 10 00 07 00 00 00 00 00 08 00 00 00 00 00 49 00 00 00 ff 00 23 00 20 03 00 00 24 00 20 03 00 00 2f 00 ff ff ff 00 25 00 dc 05 00 00 26 00 dc 05 00 00 30 00 ff ff ff 00 27 00 b8 0b 00 00 28 00 b8 0b 00 00 31 00 ff ff ff 00 2d 00 90 01 00 00 2e 00 90 01 00 00 34 00 00 ff ff 00 1f 00 07 00 00 80");
+const profile = () => ({ resources: { 0x0007: IRONCLAW_HEADER, 0x6d6b: IRONCLAW_TABLE }, hardwareModeRefusesSets: true });
+
+test("the wired IRONCLAW reads its stages from header 0x0007 once, not on every poll", async () => {
+  const { device, sent, state } = fakeDevice(profile());
+  const client = new CorsairBragiHidClient(device);
+  const status = await client.readStatus();
+  assert.deepEqual(status.dpiStages, [800, 1500, 3000]);
+  assert.equal(status.activeDpiStage, 1);
+  assert.equal(status.ui?.dpiStageEditor?.maxStages, 3);
+  assert.ok(client.getDpiOptions().length > 0);
+  assert.equal(state[0x03], 1);
+  assert.equal(sent.some((request) => request[1] === 0x0d && request[3] === 0x0f && request[4] === 0), false, "no profile list");
+  const from = sent.length;
+  await client.readStatus();
+  assert.ok(sent.slice(from).every((request) => request[1] === 0x02), "second poll only reads properties");
+});
+
+test("saving an IRONCLAW stage writes the table and raised header revision like iCUE", async () => {
+  const { device, sent, state, resources } = fakeDevice(profile());
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  const from = sent.length;
+  assert.equal(await client.setDpiStageValue!(0, 1200), 1200);
+  const writes = sent.slice(from).filter((request) => request[1] === 0x06);
+  assert.deepEqual(writes.map((request) => [request[2], request[3]]), [[1, 100], [1, 56]]);
+  assert.deepEqual(resources[0x6d6b], corsairBragiEncode.profileSettingValues(IRONCLAW_TABLE, [0x23, 0x24], 1200));
+  assert.equal(resources[0x0007]![2], 0x6a);
+  assert.equal(state[0x03], 1);
+  assert.deepEqual((await client.readStatus()).dpiStages, [1200, 1500, 3000]);
+});
+
+test("setDpi on the IRONCLAW stores the value in the active stage", async () => {
+  const { device, resources } = fakeDevice(profile());
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  await client.setDpi(1600);
+  assert.deepEqual(resources[0x6d6b], corsairBragiEncode.profileSettingValues(IRONCLAW_TABLE, [0x25, 0x26], 1600));
+});
+
+test("an IRONCLAW stage outside the table or range writes nothing", async () => {
+  const { device, sent } = fakeDevice(profile());
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  const count = sent.length;
+  await assert.rejects(client.setDpiStageValue!(3, 800), /has not been read/);
+  await assert.rejects(client.setDpiStageValue!(0, 50));
+  assert.equal(sent.length, count);
+  await assert.rejects(client.setActiveDpiStage(3), /does not have a DPI stage 4/);
+});
+
+test("an IRONCLAW stage save advertises one DPI axis and confirms the live DPI of the active stage", async () => {
+  const { device, state } = fakeDevice(profile());
+  const client = new CorsairBragiHidClient(device);
+  assert.equal((await client.readStatus()).supportsSeparateDpiAxes, false);
+  await client.setDpiStageValue!(1, 1600);
+  assert.equal(state[0x21], 1600);
+
+  const stale = new CorsairBragiHidClient(fakeDevice({ ...profile(), keepsLiveDpi: true }).device);
+  await stale.readStatus();
+  await assert.rejects(stale.setDpiStageValue!(1, 1600), /not using it yet/);
+});
+
+test("an IRONCLAW write fails while the mouse is stuck in software mode, and the next one recovers", async () => {
+  for (const write of [
+    (client: CorsairBragiHidClient) => client.setDpiStageValue!(0, 1200),
+    (client: CorsairBragiHidClient) => client.setActiveDpiStage(2),
+  ]) {
+    const options: FakeOptions = profile();
+    const { device, state } = fakeDevice(options);
+    const client = new CorsairBragiHidClient(device);
+    await client.readStatus();
+    options.failNextSet = { property: 0x03, value: 1 };
+    await assert.rejects(write(client), /could not return the mouse to hardware mode/);
+    assert.equal(state[0x03], 2);
+    await write(client);
+    assert.equal(state[0x03], 1);
+  }
+});
+
+test("closing the IRONCLAW client drops the cached profile", async () => {
+  const { device, resources } = fakeDevice(profile());
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  resources[0x6d6b] = corsairBragiEncode.profileSettingValues(IRONCLAW_TABLE, [0x23, 0x24], 1234);
+  await client.close();
+  assert.deepEqual((await client.readStatus()).dpiStages, [1234, 1500, 3000]);
+});
+
+test("an IRONCLAW profile that cannot be read stops switching the mouse's mode after one retry", async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  const { device, sent } = fakeDevice({ resources: { 0x6d6b: IRONCLAW_TABLE } });
+  const client = new CorsairBragiHidClient(device);
+  for (let poll = 0; poll < 6; poll += 1) {
+    await client.readStatus();
+    now += 60_000;
+  }
+  const softwareModeSets = () => sent.filter((request) => request[1] === 0x01 && request[2] === 0x03 && request[4] === 2).length;
+  assert.equal(softwareModeSets(), 2);
+  await client.close();
+  await client.readStatus();
+  assert.equal(softwareModeSets(), 3, "a reconnect tries again");
+});
+
+test("a failed IRONCLAW stage save puts back only what it wrote", async () => {
+  for (const [failing, writes] of [[0x6d6b, [0x6d6b, 0x6d6b]], [0x0007, [0x6d6b, 0x0007, 0x6d6b, 0x0007]]] as const) {
+    const attempted: number[] = [];
+    const { device, resources } = fakeDevice({
+      ...profile(),
+      refuseWrite: (id, attempt) => { attempted.push(id); return id === failing && attempt === 1; },
+    });
+    const client = new CorsairBragiHidClient(device);
+    await client.readStatus();
+    await assert.rejects(client.setDpiStageValue!(0, 1200), (error: Error) => !/half-saved/.test(error.message));
+    assert.deepEqual(attempted, writes);
+    assert.deepEqual(resources[0x6d6b], IRONCLAW_TABLE);
+    assert.deepEqual(resources[0x0007], IRONCLAW_HEADER);
+  }
+});
+
+test("an IRONCLAW stage save says when the previous profile could not be put back", async () => {
+  const { device, state } = fakeDevice({
+    ...profile(),
+    refuseWrite: (id, attempt) => id === 0x0007 || attempt > 1,
+  });
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  await assert.rejects(client.setDpiStageValue!(0, 1200), /half-saved profile/);
+  assert.equal(state[0x03], 1);
+});
+
+test("the first IRONCLAW status reports what the profile read left on the mouse", async () => {
+  const { device } = fakeDevice(profile());
+  assert.equal((await new CorsairBragiHidClient(device).readStatus()).dpi, 1500);
+
+  const options: FakeOptions = { ...profile(), failNextSet: { property: 0x03, value: 1 } };
+  const stuck = fakeDevice(options);
+  const client = new CorsairBragiHidClient(stuck.device);
+  const status = await client.readStatus();
+  assert.notEqual(status.deviceMode, "Onboard");
+  assert.equal(status.ui?.settingsReady, false);
+  assert.equal((await client.readStatus()).deviceMode, "Onboard");
+  assert.equal(stuck.state[0x03], 1);
+});
+
+test("stage values are not editable through a receiver or on the SCIMITAR", async () => {
+  const receiver = fakeDevice({ productId: RECEIVER, slots: 0b10 });
+  const client = new CorsairBragiHidClient(receiver.device);
+  await client.readStatus();
+  assert.equal(client.setDpiStageValue, undefined);
+  assert.deepEqual(client.getDpiOptions(), []);
+  assert.equal(receiver.sent.some((request) => request[1] === 0x0d || request[1] === 0x01), false);
+  assert.equal(new CorsairBragiHidClient(scimitar().device).setDpiStageValue, undefined);
 });
 
 test("the picker filter pins the SCIMITAR's command usage and leaves the IRONCLAW's alone", () => {
@@ -756,42 +981,156 @@ test("the SCIMITAR ELITE WIRELESS SE and its receiver are in the picker filters"
 });
 
 /**
- * What OpenMouse's own status read and hardware test saw on one unit, firmware 7.8.11
- * (captures/corsair-scimitar-elite-wireless-se/README.md): hardware mode, product id 0x2b22, 1000 Hz and 100 %
- * on the cable. It never answered GET 0x21/0x22, so DPI stays unread. The fake leaves those out and answers 5.
+ * What the guarded sweep (captures/corsair-scimitar-elite-wireless-se/sweeps.txt) and OpenMouse's status read saw
+ * on one unit, firmware 7.8.11: hardware mode, product id 0x2b22, 1000 Hz, 100 %, brightness 300, lift-off 2, angle
+ * snapping 0 and stage 0 on the cable. It never answered GET 0x1f, 0x21 or 0x22, so DPI stays unread. The fake leaves
+ * those out and answers 5.
  */
-const SE_WIRED: Record<number, number> = { 0x01: 4, 0x03: 1, 0x0f: 1000, 0x10: 3, 0x12: SE, 0x13: 0x000b0807 };
+const SE_WIRED: Record<number, number> = { 0x01: 4, 0x02: 300, 0x03: 1, 0x06: 2, 0x07: 0, 0x0f: 1000, 0x10: 3, 0x12: SE, 0x13: 0x000b0807, 0x4f: 0 };
 
-test("reads the wired SCIMITAR ELITE WIRELESS SE the way it answered on hardware, with no DPI", async () => {
-  const { device, sent } = fakeDevice({ productId: SE, properties: SE_WIRED });
+/** Onboard profile resources read from the same unit over the cable: profile list, header and settings table. */
+const SE_RESOURCES: Record<number, Uint8Array> = {
+  0x000f: hexBytes("13 00 05 00 60 6d 00 00 00 00 00 00 00 00"),
+  0x6d60: hexBytes(
+    "1e f1 40 d1 18 6b 71 6d 76 6d 62 6d 75 6d 72 6d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 26 00 "
+    + "53 43 49 4d 49 54 41 52 20 45 4c 49 54 45 20 57 4c 20 53 45 20 44 65 66 61 75 6c 74 20 50 72 6f "
+    + "66 69 6c 65 20 31 00 00 00 00 00 00 00 00 00",
+  ),
+  0x6d76: hexBytes(
+    "3d d4 11 00 07 00 00 00 00 00 08 00 00 00 00 00 06 00 02 00 00 00 49 00 00 00 ff 00 18 00 d0 07 "
+    + "00 00 2f 00 00 00 ff 00 19 00 20 03 00 00 30 00 ff ff ff 00 1a 00 b0 04 00 00 31 00 00 ff 00 00 "
+    + "1b 00 40 06 00 00 32 00 80 00 80 00 1c 00 80 0c 00 00 33 00 ff bf 00 00 1d 00 90 01 00 00 34 00 "
+    + "00 ff ff 00 1f 00 01 00 00 80",
+  ),
+};
+
+/** Requests that are not GETs: with only mode sets and resource opens, probes, reads and closes there is no profile write. */
+const isSeReadOnlyTraffic = (request: Uint8Array): boolean =>
+  request[1] === 0x02
+  || (request[1] === 0x01 && request[2] === 0x03)
+  || [0x0d, 0x09, 0x08, 0x05].includes(request[1]!);
+
+test("reads the wired SCIMITAR ELITE WIRELESS SE the way it answered on hardware, DPI from the onboard profile", async () => {
+  const { device, sent, state } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES });
   const status = await new CorsairBragiHidClient(device).readStatus();
-  assert.ok(sent.every((request) => request[1] === 0x02), "GETs only");
+  assert.ok(sent.every(isSeReadOnlyTraffic), "GETs, mode sets and resource reads only");
+  assert.ok(sent.every((request) => request[1] !== 0x06 && request[1] !== 0x07), "never writes a resource");
+  // The profile is read between mode 2 and mode 1, on handle 0.
+  const modeSets = sent.filter((request) => request[1] === 0x01);
+  assert.deepEqual(modeSets.map((request) => request[4]), [2, 1]);
+  const firstOpen = sent.findIndex((request) => request[1] === 0x0d);
+  assert.ok(sent.indexOf(modeSets[0]!) < firstOpen && firstOpen < sent.indexOf(modeSets[1]!));
+  assert.ok(sent.filter((request) => request[1] === 0x0d || request[1] === 0x09 || request[1] === 0x08).every((request) => request[2] === 0x00), "handle 0");
+  assert.equal(state[0x03], 1, "back in hardware mode");
   assert.equal(status.name, "SCIMITAR ELITE WIRELESS SE");
   assert.equal(status.batteryPercent, 100);
   assert.equal(status.batteryState, "Full");
   assert.equal(status.pollingRateHz, 1000);
-  assert.equal(status.dpi, 0);
+  assert.equal(status.dpi, 2000);
+  assert.deepEqual(status.dpiStages, [2000]);
+  assert.deepEqual(status.dpiStageColors, ["#ff0000"]);
+  assert.equal(status.activeDpiStage, 0);
   assert.equal(status.deviceMode, "Onboard");
   assert.equal(status.connectionType, "Wired");
-  assert.deepEqual(status.firmware, ["Firmware 7.8.11", "Mode: hardware (onboard settings)", "Product id 0x2b22"]);
+  assert.ok(status.firmware.includes("Firmware 7.8.11"));
+  assert.ok(status.firmware.includes("Mode: hardware (onboard settings)"));
+  assert.ok(status.firmware.includes("Product id 0x2b22"));
+  assert.ok(status.firmware.includes("Lighting brightness 30 %"));
+  assert.ok(status.firmware.includes("Active DPI stage 1"));
+  assert.ok(status.firmware.includes("Onboard profile: SCIMITAR ELITE WL SE Default Profile 1"));
+  assert.ok(status.firmware.includes("Sniper 400 #ffff00"));
+  assert.equal(status.liftOffDistance, "Low");
+  assert.equal(status.angleSnapping, false);
   assert.equal(status.ui?.settingsReady, false);
 });
 
+test("the SE's onboard profile is read once a minute at most, not on every status read", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES });
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  const first = sent.filter((request) => request[1] === 0x01).length;
+  const status = await client.readStatus();
+  assert.equal(sent.filter((request) => request[1] === 0x01).length, first, "no second mode toggle");
+  assert.equal(status.dpi, 2000);
+});
+
+test("an SE already in software mode (iCUE running) is left alone: no mode sets, no resource opens", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: { ...SE_WIRED, 0x03: 2 }, resources: SE_RESOURCES });
+  const status = await new CorsairBragiHidClient(device).readStatus();
+  assert.ok(sent.every((request) => request[1] === 0x02), "GETs only");
+  assert.equal(status.dpi, 0);
+});
+
+test("a failed profile read is not cached for a minute: it is retried after a few seconds, not on every poll", async () => {
+  const { device, sent, resources } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: {} });
+  const client = new CorsairBragiHidClient(device);
+  const modeSets = () => sent.filter((request) => request[1] === 0x01).length;
+  assert.equal((await client.readStatus()).dpi, 0, "profile not served yet");
+  assert.equal(modeSets(), 2);
+  for (const [id, bytes] of Object.entries(SE_RESOURCES)) resources[Number(id)] = new Uint8Array(bytes);
+  assert.equal((await client.readStatus()).dpi, 0, "still inside the retry window");
+  assert.equal(modeSets(), 2, "no new mode toggle");
+  const realNow = Date.now;
+  Date.now = () => realNow() + 6_000;
+  try {
+    assert.equal((await client.readStatus()).dpi, 2000, "retried after the retry window");
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(modeSets(), 4);
+});
+
+test("a lost resource close is retried once, and the profile read still succeeds", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES, failCloseCount: 1 });
+  const status = await new CorsairBragiHidClient(device).readStatus();
+  assert.equal(status.dpi, 2000);
+  // List, header and settings are three reads; the first close is sent twice.
+  assert.equal(sent.filter((request) => request[1] === 0x05).length, 4);
+});
+
+test("a resource close that is never acknowledged is not reported as a successful read", async () => {
+  const { device, sent } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES, failCloseCount: 99 });
+  const status = await new CorsairBragiHidClient(device).readStatus();
+  assert.equal(status.dpi, 0, "the bytes read before the failed close are not used");
+  assert.equal(sent.filter((request) => request[1] === 0x05).length, 2, "one try and one retry, then the read stops");
+  assert.equal(sent.filter((request) => request[1] === 0x01 && request[2] === 0x03 && request[4] === 1).length, 1, "mode is still restored");
+});
+
+test("an SE this client left in software mode is put back on the next status read, not reported as iCUE's", async () => {
+  const { device, sent, state } = fakeDevice({ productId: SE, properties: SE_WIRED, resources: SE_RESOURCES, failNextSet: { property: 0x03, value: 1 } });
+  const client = new CorsairBragiHidClient(device);
+  const hardwareSets = () => sent.filter((request) => request[1] === 0x01 && request[2] === 0x03 && request[4] === 1).length;
+  const first = await client.readStatus();
+  assert.equal(first.dpi, 2000, "the profile read itself succeeded");
+  assert.equal(state[0x03], 2, "the restoring SET failed once, so the mouse is still in software mode");
+  assert.equal(hardwareSets(), 1);
+  const second = await client.readStatus();
+  assert.equal(hardwareSets(), 2, "the next status read retries the restore");
+  assert.equal(state[0x03], 1, "back in hardware mode");
+  assert.ok(second.firmware.includes("Mode: hardware (onboard settings)"));
+  assert.equal(second.dpi, 2000);
+});
+
 /**
- * Through the 0x2b00 receiver, observed on hardware: slot 1, 100 % and discharging, firmware 7.8.11, and neither
- * polling rate nor DPI answered. The receiver's 0x36 mask (slot 1 set) is assumed; the driver falls back to slot 1
- * when that read fails, so the observed result does not tell the two apart.
+ * Through the 0x2b00 receiver, observed on hardware with the sweep script: slot 1 answered the same values as the
+ * cable except the battery state (2, discharging). The receiver's 0x36 mask (slot 1 set) is assumed; the driver
+ * falls back to slot 1 when that read fails, so the observed result does not tell the two apart.
  */
-test("through the 0x2b00 receiver the mouse in slot 1 reports battery and firmware but no polling rate or DPI", async () => {
-  const { device, sent } = fakeDevice({ productId: SE_RECEIVER, properties: { 0x36: 0b10, 0x03: 1, 0x0f: 1000, 0x10: 2, 0x12: SE, 0x13: 0x000b0807 } });
+test("through the 0x2b00 receiver the mouse in slot 1 answers like the cable, with no DPI (profile not served)", async () => {
+  const { device, sent, state } = fakeDevice({ productId: SE_RECEIVER, properties: { ...SE_WIRED, 0x10: 2, 0x36: 0b10 } });
   const status = await new CorsairBragiHidClient(device).readStatus();
   assert.equal(hex(sent[0]!), "08 02 36 00");
-  assert.ok(sent.slice(1).every((request) => request[0] === 0x09 && request[1] === 0x02));
+  // Everything after the slot read is addressed to slot 1 and read-only. The profile read toggles software mode and
+  // finds no resources on this fake, so the mouse ends in hardware mode with no DPI.
+  assert.ok(sent.slice(1).every((request) => request[0] === 0x09 && isSeReadOnlyTraffic(request)));
+  assert.equal(state[0x03], 1, "back in hardware mode");
   assert.equal(status.name, "SCIMITAR ELITE WIRELESS SE");
   assert.equal(status.connectionType, "Wireless");
   assert.equal(status.batteryPercent, 100);
   assert.equal(status.batteryState, "Discharging");
-  assert.equal(status.pollingRateHz, 0);
+  assert.equal(status.pollingRateHz, 1000);
   assert.equal(status.dpi, 0);
-  assert.deepEqual(status.firmware, ["Firmware 7.8.11", "Mode: hardware (onboard settings)", "Product id 0x2b22 in receiver slot 1"]);
+  assert.equal(status.liftOffDistance, "Low");
+  assert.equal(status.angleSnapping, false);
+  assert.deepEqual(status.firmware, ["Firmware 7.8.11", "Mode: hardware (onboard settings)", "Product id 0x2b22 in receiver slot 1", "Lighting brightness 30 %", "Active DPI stage 1"]);
 });

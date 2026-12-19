@@ -25,6 +25,8 @@ export interface LamzuProduct {
   sleepOptions?: readonly number[];
   /** The receiver answers the dongle LED on/off command (page 0x02, 0x04/0x84). */
   dongleLed?: boolean;
+  /** Lift-off stops the firmware accepts, when not all three. */
+  liftOffDistances?: readonly ("Low" | "Medium" | "High")[];
 }
 export const LAMZU_VENDOR_ID = 0x373e;
 const RATES_1K = [125, 250, 500, 1000] as const;
@@ -45,7 +47,9 @@ export const ATTACKSHARK_PRODUCT_IDS = [0x0046, 0x0047, 0x0021, 0x0022, 0x003a, 
 // table (webapp.arbiterstudio.com/Config/env-models.json, inspected
 // 2026-10-11). The rest of the Akitsu line is left out until someone can test
 // it. See docs/vancer-akitsu.md.
-export const VANCER_PRODUCT_IDS = [0x0066, 0x0067] as const;
+// Arbiter Studio's original Akitsu 3395 (cable 0x0009, 8K receiver 0x000a) comes
+// from the same Web HUB table: DPIMax 26000, LOD 1/2 mm, same CompX flags.
+export const VANCER_PRODUCT_IDS = [0x0066, 0x0067, 0x0009, 0x000a] as const;
 const RATES_VANCER_WIRED = [500, 1000] as const;
 const RATES_VANCER_8K = [500, 1000, 2000, 4000, 8000] as const;
 // Whole minutes from 1 to 30, the range of the Web HUB's sleep slider.
@@ -54,6 +58,8 @@ const SLEEP_VANCER: readonly number[] = Array.from({ length: 30 }, (_, index) =>
 const VANCER: Partial<LamzuProduct> = {
   brand: "Vancer", maxDpiStages: 5, sleepOptions: SLEEP_VANCER, separateDpiAxes: false, hyperMode: false,
 };
+// Web HUB LOD "1;2"; on hardware only Medium (1 mm) and High (2 mm) are accepted.
+const AKITSU_3395 = { ...VANCER, model: "Akitsu 3395", maxDpi: 26000, liftOffDistances: ["Medium", "High"] } as const;
 export const LAMZU_PRODUCTS: ReadonlyMap<number, LamzuProduct> = new Map([
   // RAWM's Leviathan V4 GT answers the same page-command framing. Product ids
   // come from the V4 GT's web hub; not yet tried on hardware.
@@ -65,6 +71,7 @@ export const LAMZU_PRODUCTS: ReadonlyMap<number, LamzuProduct> = new Map([
     brand: "RAWM", model: "Leviathan V4 GT", wireless: true,
     pollingRates: RATES_8K_FULL, maxDpi: 45000, magnetic: true,
   }],
+  [0x0016, { model: "Maya X V2", wireless: true, pollingRates: RATES_8K }],
   [0x001c, { model: "Maya X", wireless: false, pollingRates: RATES_1K }],
   [0x001d, { model: "Maya X", wireless: true, pollingRates: RATES_1K }],
   [0x001e, { model: "Maya X", wireless: true, pollingRates: RATES_8K }],
@@ -123,6 +130,8 @@ export const LAMZU_PRODUCTS: ReadonlyMap<number, LamzuProduct> = new Map([
   }],
   [0x0066, { ...VANCER, model: "Akitsu Medium 3950", wireless: false, pollingRates: RATES_VANCER_WIRED }],
   [0x0067, { ...VANCER, model: "Akitsu Medium 3950", wireless: true, pollingRates: RATES_VANCER_8K }],
+  [0x0009, { ...AKITSU_3395, wireless: false, pollingRates: RATES_VANCER_WIRED }],
+  [0x000a, { ...AKITSU_3395, wireless: true, pollingRates: RATES_VANCER_8K }],
 ]);
 /**
  * Lamzu's own vendor id, introduced with the Inca 8K. Every earlier Lamzu
@@ -176,12 +185,54 @@ export const LAMZU_VENDOR_IDS: readonly number[] = [LAMZU_VENDOR_ID, LAMZU_INCA_
 export const LAMZU_INCA_PRODUCTS: ReadonlyMap<number, LamzuProduct> = new Map([
   [0x0001, { model: "Aurora 8K Receiver", wireless: true, pollingRates: RATES_8K }],
   [0x0003, { model: "Aurora 1K Receiver", wireless: true, pollingRates: RATES_1K }],
-  [0x0009, { model: "Inca 8K", wireless: false, pollingRates: RATES_1K }],
-  [0x000f, { model: "Inca 8K", wireless: true, pollingRates: RATES_1K }],
-  [0x0010, { model: "Inca 8K", wireless: true, pollingRates: RATES_8K }],
+  [0x0005, { model: "Tachi", wireless: false, pollingRates: RATES_1K }],
+  [0x000b, { model: "Tachi", wireless: true, pollingRates: RATES_1K }],
+  [0x000c, { model: "Tachi", wireless: true, pollingRates: RATES_8K }],
   [0x0007, { model: "Paro Aurora", wireless: false, pollingRates: RATES_1K }],
   [0x000d, { model: "Paro Aurora", wireless: true, pollingRates: RATES_1K }],
   [0x000e, { model: "Paro Aurora", wireless: true, pollingRates: RATES_8K }],
+  [0x0009, { model: "Inca 8K", wireless: false, pollingRates: RATES_1K }],
+  [0x000f, { model: "Inca 8K", wireless: true, pollingRates: RATES_1K }],
+  [0x0010, { model: "Inca 8K", wireless: true, pollingRates: RATES_8K }],
+  [0x0011, { model: "Maya", wireless: false, pollingRates: RATES_1K }],
+  [0x0013, { model: "Maya", wireless: true, pollingRates: RATES_1K }],
+  [0x0015, { model: "Maya", wireless: true, pollingRates: RATES_8K }],
+  [0x0017, { model: "Thorn", wireless: false, pollingRates: RATES_1K }],
+  [0x0019, { model: "Thorn", wireless: true, pollingRates: RATES_1K }],
+  [0x001b, { model: "Thorn", wireless: true, pollingRates: RATES_8K }],
+  [0x001c, { model: "Tachi Lite", wireless: false, pollingRates: RATES_1K }],
+  [0x001e, { model: "Tachi Lite", wireless: true, pollingRates: RATES_8K }],
+  [0x001f, { model: "Maya X V2", wireless: false, pollingRates: RATES_1K }],
+  [0x0021, { model: "Thorn V2", wireless: false, pollingRates: RATES_1K }],
+  [0x0023, { model: "Thorn V2", wireless: true, pollingRates: RATES_8K }],
+  [0x0025, { model: "Atlantis OG Champion", wireless: false, pollingRates: RATES_1K }],
+  [0x0027, { model: "Atlantis OG Champion", wireless: true, pollingRates: RATES_8K }],
+  [0x0028, { model: "Atlantis Mini", wireless: false, pollingRates: RATES_1K }],
+  [0x002a, { model: "Atlantis Mini", wireless: true, pollingRates: RATES_8K }],
+  [0x002b, { model: "Atlantis Mini", wireless: true, pollingRates: RATES_1K }],
+  [0x002c, { model: "Maya M (54H20)", wireless: false, pollingRates: RATES_8K }],
+  [0x002e, { model: "Maya M / Thorn V2 8K Receiver", wireless: true, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0030, { model: "Thorn V2 (54H20)", wireless: false, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0032, { model: "Thorn V2 (54H20)", wireless: true, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0034, { model: "DM198 (54H20)", wireless: false, pollingRates: RATES_8K }],
+  [0x0036, { model: "Aurora 54H20 8K Receiver", wireless: true, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0038, { model: "DM198_OP (54H20)", wireless: false, pollingRates: RATES_8K }],
+  [0x003a, { model: "Maya X (54H20)", wireless: false, pollingRates: RATES_8K }],
+  [0x003b, { model: "Maya X (54H20)", wireless: true, pollingRates: RATES_8K }],
+  [0x003c, { model: "Maya (54H20)", wireless: false, pollingRates: RATES_8K }],
+  [0x003e, { model: "Atlantis Mini (54H20)", wireless: false, pollingRates: RATES_8K }],
+  [0x003f, { model: "Atlantis Mini (54H20)", wireless: true, pollingRates: [125, 500, 1000, 2000, 4000, 8000] }],
+  [0x0040, { model: "Thorn V2 (54H20 3955)", wireless: false, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0042, { model: "Orcus", wireless: false, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0044, { model: "Maya X (LM20)", wireless: false, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0046, { model: "Mini (LM20)", wireless: false, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0048, { model: "Aurora LM20 8K Receiver", wireless: true, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0050, { model: "Maya (LM20)", wireless: false, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0052, { model: "Maya M (LM20)", wireless: false, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0054, { model: "Mini (LM20)", wireless: true, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0056, { model: "Orcus V2 (LM20)", wireless: false, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x0058, { model: "LX11 (LM20)", wireless: false, pollingRates: RATES_8K, maxDpi: 50000 }],
+  [0x005a, { model: "Inca V2 (LM20)", wireless: false, pollingRates: RATES_8K, maxDpi: 50000 }],
 ]);
 
 /**

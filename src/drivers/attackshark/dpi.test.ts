@@ -69,7 +69,7 @@ test("decodeX11DpiReport round-trips a table across every stage category", () =>
   };
   const report = buildX11DpiReport(config);
   const decoded = decodeX11DpiReport(report);
-  assert.deepEqual(decoded, { ...config, enabledMask: 0x3f, base: report });
+  assert.deepEqual(decoded, { ...config, motionSync: false, enabledMask: 0x3f, base: report });
 });
 
 // Report 0x04 read through the 0xa0 handshake from a genuine X11 receiver
@@ -105,6 +105,33 @@ test("buildX11DpiReport on a read-back changes only the edited fields", () => {
   const sum = report.subarray(3, 50).reduce((acc, byte) => (acc + byte) & 0xffff, 0);
   assert.equal((report[50] << 8) | report[51], sum);
   assert.deepEqual(decodeX11DpiReport(report)?.stages, stages);
+});
+
+test("X11 motion sync is bit 0x10 of byte 4 and round-trips beside ripple control", () => {
+  for (const rippleControl of [true, false]) {
+    for (const motionSync of [true, false]) {
+      const decoded = decodeX11DpiReport(X11_READ_BACK)!;
+      assert.equal(decoded.motionSync, false);
+      const report = buildX11DpiReport({ ...decoded, rippleControl, motionSync });
+      assert.equal(report[4], (motionSync ? 0x10 : 0) | (rippleControl ? 0x01 : 0));
+      const changed = [...report.subarray(0, 50)].flatMap((byte, i) => (byte === X11_READ_BACK[i] ? [] : [i]));
+      assert.deepEqual(changed, report[4] === X11_READ_BACK[4] ? [] : [4]);
+      const sum = report.subarray(3, 50).reduce((acc, byte) => (acc + byte) & 0xffff, 0);
+      assert.equal((report[50] << 8) | report[51], sum);
+      const again = decodeX11DpiReport(report)!;
+      assert.equal(again.motionSync, motionSync);
+      assert.equal(again.rippleControl, rippleControl);
+      assert.deepEqual(buildX11DpiReport({ ...again, motionSync: undefined }), report);
+    }
+  }
+});
+
+test("buildX11DpiReport keeps the other high bits of byte 4 when motion sync changes", () => {
+  const base = new Uint8Array(X11_READ_BACK);
+  base[4] = 0xe1;
+  const report = buildX11DpiReport({ ...decodeX11DpiReport(X11_READ_BACK)!, base, motionSync: true });
+  assert.equal(report[4], 0xf1);
+  assert.equal(buildX11DpiReport({ ...decodeX11DpiReport(X11_READ_BACK)!, base: report, motionSync: false })[4], 0xe1);
 });
 
 test("buildX11DpiReport keeps a disabled stage's stored bytes when its value is 0", () => {

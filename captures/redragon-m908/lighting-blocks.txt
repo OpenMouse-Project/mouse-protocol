@@ -1,0 +1,14 @@
+# Redragon M908 Impact (04d9:fc4d) lighting blocks at 0x448 + 8p, read with F2 after applying
+# each effect in the Redragon vendor app on Windows, 2026-12-14. Layout [flag, R, G, B, mode, speed, kind, 02].
+# Colour was set to blue in the app where it offers one; blocks the app left red did not take a colour.
+# Byte 0x446 read 00 00 in every case.
+#
+# effect            block
+full-lighted       80 00 00 ff 01 00 02 02
+breathing          80 00 00 ff 01 04 04 02
+rainbow            80 ff 00 00 01 04 08 02
+flash              80 ff 00 00 01 04 10 02
+wave (factory)     80 ff 00 00 02 04 00 02
+go-without-trace   80 ff 00 00 06 04 00 02
+reactive           80 ff 00 00 07 04 00 02
+off                80 ff 00 00 00 00 00 02

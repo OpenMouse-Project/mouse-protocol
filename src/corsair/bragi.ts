@@ -145,7 +145,7 @@ export const CORSAIR_BRAGI_LIFT_OFF_LEVELS = {
 export type CorsairBragiLiftOffName = keyof typeof CORSAIR_BRAGI_LIFT_OFF_LEVELS;
 
 export type CorsairBragiExtraProperty = "brightness" | "angleSnapping" | "dpiStage" | "liftOffDistance";
-export type CorsairBragiWritableProperty = "dpi" | "brightness" | "angleSnapping" | "liftOffDistance" | "dpiStage" | "lighting";
+export type CorsairBragiWritableProperty = "dpi" | "dpiStageValue" | "brightness" | "angleSnapping" | "liftOffDistance" | "dpiStage" | "lighting";
 
 export interface CorsairBragiProfileHeader {
   activeFlag: number;
@@ -164,6 +164,38 @@ export type CorsairBragiLightingLayer =
   | { kind: "static"; color: string; opacity: number; zones: number[] }
   | { kind: "spectrum"; speed: number; direction: number; zones: number[] };
 
+/**
+ * Where a mouse keeps its DPI stages inside the `0xd43d` profile settings table.
+ * Stage `n` has X at `stageXBase + n * stageStride` and, when `stageYBase` is not
+ * null, Y at `stageYBase + n * stageStride`. Stage colours are `0x2f + n` and the
+ * sniper colour `0x34` on every layout seen so far.
+ */
+export interface CorsairBragiProfileLayout {
+  stageXBase: number;
+  stageYBase: number | null;
+  stageStride: number;
+  sniperX: number;
+  sniperY: number | null;
+}
+
+/** SCIMITAR RGB ELITE: X/Y pairs from `0x23`, sniper at `0x2d`/`0x2e`. */
+export const CORSAIR_BRAGI_DEFAULT_PROFILE_LAYOUT: CorsairBragiProfileLayout = {
+  stageXBase: 0x23,
+  stageYBase: 0x24,
+  stageStride: 2,
+  sniperX: 0x2d,
+  sniperY: 0x2e,
+};
+
+/** SCIMITAR ELITE WIRELESS SE: one value per stage at `0x18`..`0x1c`, sniper at `0x1d`, no separate Y. */
+export const CORSAIR_BRAGI_SCIMITAR_SE_PROFILE_LAYOUT: CorsairBragiProfileLayout = {
+  stageXBase: 0x18,
+  stageYBase: null,
+  stageStride: 1,
+  sniperX: 0x1d,
+  sniperY: null,
+};
+
 export interface CorsairBragiDpiStage {
   slot: number;
   x: number;
@@ -180,6 +212,12 @@ export interface CorsairBragiProfileSettings {
 }
 
 export interface CorsairBragiMouse {
+  /** Profile header resource to read directly, for a mouse that refuses the 0x000f profile list. */
+  profileHeaderId?: number;
+  /** Hardware mode refuses SETs, so each write runs between `mode 2` and `mode 1`. */
+  writesNeedSoftwareMode?: boolean;
+  /** `verifiedWrites` were checked over the cable only; through a receiver the mouse is read-only. */
+  writesCableOnly?: boolean;
   name: string;
   dpiMin: number;
   dpiMax: number;
@@ -212,6 +250,14 @@ export interface CorsairBragiMouse {
    * (`0x000f` → profile header → `0xd43d` settings / `0x6c69` lighting).
    */
   onboardProfileFs?: boolean;
+  /** Where the onboard profile settings keep the DPI stages. Defaults to the SCIMITAR RGB ELITE layout. */
+  profileLayout?: CorsairBragiProfileLayout;
+  /**
+   * How onboard resources must be opened. The SCIMITAR ELITE WIRELESS SE refuses every
+   * resource open in hardware mode (status 3), so reads run between `mode 2` and `mode 1`
+   * on handle 0, like iCUE does. Absent: handle 1, hardware mode.
+   */
+  resourceAccess?: { handle: number; softwareMode: boolean };
   /** Physical lighting zones exposed by the mouse's hardware lighting layers. */
   lightingZones?: readonly CorsairBragiLightingZoneDef[];
 }
@@ -225,7 +271,27 @@ export interface CorsairBragiMouse {
  * status 1 (invalid value) and leave the old value in place.
  */
 export const CORSAIR_BRAGI_MICE: ReadonlyMap<number, CorsairBragiMouse> = new Map([
-  [0x1b4c, { name: "IRONCLAW RGB WIRELESS", dpiMin: 100, dpiMax: 18_000 }],
+  /**
+   * Checked on the cable, iCUE not running: brightness and the active DPI stage are refused
+   * (status 3) in hardware mode, accepted in software mode, and still read back after the
+   * return to hardware mode. Live DPI and angle snapping revert on that return, so they stay
+   * read-only. The profile list (0x000f) refuses to open (status 3); iCUE reads the profile
+   * header at 0x0007 directly, on handle 0 in software mode, and saves a DPI stage by writing
+   * the settings table and then the header with its revision raised, on handle 1. That save
+   * was replayed without iCUE and survived a replug. No write has been tried through a receiver.
+   */
+  [0x1b4c, {
+    name: "IRONCLAW RGB WIRELESS",
+    dpiMin: 100,
+    dpiMax: 18_000,
+    extraProperties: ["brightness", "dpiStage"],
+    verifiedWrites: ["brightness", "dpiStage", "dpiStageValue"],
+    onboardProfileFs: true,
+    profileHeaderId: 0x0007,
+    resourceAccess: { handle: 0, softwareMode: true },
+    writesNeedSoftwareMode: true,
+    writesCableOnly: true,
+  }],
   [0x1be3, {
     name: "SCIMITAR RGB ELITE",
     dpiMin: 100,
@@ -238,18 +304,25 @@ export const CORSAIR_BRAGI_MICE: ReadonlyMap<number, CorsairBragiMouse> = new Ma
     lightingZones: CORSAIR_BRAGI_SCIMITAR_ZONES,
   }],
   /**
-   * Read-only. On the cable and through the receiver it answers the product id,
-   * firmware, mode and battery GETs (see `captures/corsair-scimitar-elite-wireless-se/`);
-   * the polling rate answers on the cable only, and it has not answered GET 0x21/0x22
-   * on either path, so its DPI is not read. No SET has been sent. The report size (64)
-   * and command usage (0x01) are from the vendor interface's descriptor. The DPI range is
-   * the spec sheet's and is unused while the entry has no `verifiedWrites`.
+   * Read-only. On the cable and through the receiver it answers the same GETs with the
+   * same values: product id, firmware, mode, polling rate, battery, lighting brightness,
+   * lift-off, angle snapping and the active DPI stage (see
+   * `captures/corsair-scimitar-elite-wireless-se/`). It does not answer 0x1f, 0x21 or 0x22,
+   * so live DPI is not read; the stage values are probably in the onboard profile. The
+   * meanings of brightness, lift-off, angle snapping and the stage index are taken from the
+   * SCIMITAR RGB ELITE and were not compared with iCUE. No SET has been sent. The report
+   * size (64) and command usage (0x01) are from the vendor interface's descriptor. The DPI
+   * range is the spec sheet's and is unused while the entry has no `verifiedWrites`.
    */
   [0x2b22, {
     name: "SCIMITAR ELITE WIRELESS SE",
     dpiMin: 100,
     dpiMax: 33_000,
     commandUsage: 0x01,
+    extraProperties: ["brightness", "angleSnapping", "dpiStage", "liftOffDistance"],
+    onboardProfileFs: true,
+    profileLayout: CORSAIR_BRAGI_SCIMITAR_SE_PROFILE_LAYOUT,
+    resourceAccess: { handle: 0, softwareMode: true },
   }],
 ]);
 
@@ -393,6 +466,33 @@ export const corsairBragiEncode = {
       packets.push(next);
     }
     return packets;
+  },
+  /** A copy of a `0xd43d` settings table with the given setting ids set to `value`. Throws if one is absent. */
+  profileSettingValues: (data: Uint8Array, ids: readonly number[], value: number): Uint8Array => {
+    const next = new Uint8Array(data);
+    const view = new DataView(next.buffer);
+    if (data.length < 4 || view.getUint16(0, true) !== CORSAIR_BRAGI_SETTINGS_MAGIC) {
+      throw new Error("Not a Corsair Bragi settings table.");
+    }
+    const count = view.getUint16(2, true);
+    for (const id of ids) {
+      let found = false;
+      for (let i = 0; i < count && 4 + (i + 1) * 6 <= data.length; i += 1) {
+        if (view.getUint16(4 + i * 6, true) !== id) continue;
+        view.setUint32(4 + i * 6 + 2, value, true);
+        found = true;
+      }
+      if (!found) throw new Error(`Corsair Bragi settings table has no setting 0x${id.toString(16)}.`);
+    }
+    return next;
+  },
+  /** A copy of a profile header with its revision (u16 at offset 2) raised by one, skipping 0. */
+  nextProfileRevision: (header: Uint8Array): Uint8Array => {
+    if (header.length < 4) throw new Error("Corsair Bragi profile header is too short.");
+    const next = new Uint8Array(header);
+    const view = new DataView(next.buffer);
+    view.setUint16(2, (view.getUint16(2, true) % 0xffff) + 1, true);
+    return next;
   },
   /** Close an open handle (`[0x08 | slot, 0x05, 0x01, handle]`). */
   closeHandle: (slot: number, handle: number, size = CORSAIR_BRAGI_PACKET_SIZE): Uint8Array =>
@@ -646,7 +746,7 @@ export const corsairBragiDecode = {
     return null;
   },
   /** Profile settings resource (magic 0xd43d, count u16, then 6-byte `(u16 propId, u32 val)` entries). */
-  profileSettings: (data: Uint8Array): CorsairBragiProfileSettings | null => {
+  profileSettings: (data: Uint8Array, layout: CorsairBragiProfileLayout = CORSAIR_BRAGI_DEFAULT_PROFILE_LAYOUT): CorsairBragiProfileSettings | null => {
     if (data.length < 4) return null;
     const magic = data[0]! | (data[1]! << 8);
     if (magic !== CORSAIR_BRAGI_SETTINGS_MAGIC) return null;
@@ -662,14 +762,14 @@ export const corsairBragiDecode = {
     const stages: CorsairBragiDpiStage[] = [];
     for (let slot = 0; slot < 5; slot += 1) {
       if (!(dpiMask & (1 << slot))) continue;
-      const x = props.get(0x23 + slot * 2);
-      const y = props.get(0x24 + slot * 2);
+      const x = props.get(layout.stageXBase + slot * layout.stageStride);
+      const y = layout.stageYBase === null ? undefined : props.get(layout.stageYBase + slot * layout.stageStride);
       if (x === undefined || x === 0) continue;
       const colorVal = props.get(0x2f + slot) ?? 0xffffff;
       stages.push({ slot, x, y: y && y > 0 ? y : x, color: rgb24Hex(colorVal) });
     }
-    const sniperX = props.get(0x2d);
-    const sniperY = props.get(0x2e);
+    const sniperX = props.get(layout.sniperX);
+    const sniperY = layout.sniperY === null ? undefined : props.get(layout.sniperY);
     const sniper = sniperX && sniperX > 0
       ? { slot: 5, x: sniperX, y: sniperY && sniperY > 0 ? sniperY : sniperX, color: rgb24Hex(props.get(0x34) ?? 0xffff00) }
       : null;

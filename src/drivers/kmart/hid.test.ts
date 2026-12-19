@@ -184,6 +184,17 @@ test("Kmart readStatus reports an asleep receiver without throwing", async () =>
   assert.equal(status.ui?.settingsReady, false);
 });
 
+test("Kmart, Delux M800 Pro and INPHIC IN9 report no battery while the receiver says the mouse is asleep", async () => {
+  for (const fake of [device({ asleep: true, battery: 0x64, chargeState: 0x02 }), m800ProDevice({ asleep: true }), inphicIn9Device({ asleep: true })]) {
+    const status = await new KmartHidClient(fake.hid).readStatus();
+    assert.equal(status.batteryPercent, null);
+    assert.equal(status.batteryState, "Unknown");
+  }
+  const awake = await new KmartHidClient(device({ battery: 0x58 }).hid).readStatus();
+  assert.equal(awake.batteryPercent, 0x58);
+  assert.equal(awake.batteryState, "Discharging");
+});
+
 test("Kmart readStatus does not present an unknown polling interval as 125 Hz", async () => {
   await assert.rejects(() => new KmartHidClient(device({ interval: 3 }).hid).readStatus(), /polling interval/);
 });
@@ -675,4 +686,38 @@ test("INPHIC IN9 requires exact M9094 signature and keeps wired PID read-only", 
   assert.equal(wiredStatus.connectionType, "Wired");
   assert.equal(wiredStatus.ui?.settingsReady, false);
   await assert.rejects(() => wiredClient.setPollingRate(1000), /not verified yet/);
+});
+
+test("KmartHidClient retries when a duplicate sequence returns an unprocessed status echo", async () => {
+  const base = inphicIn9Device();
+  const seenSeqs: number[] = [];
+  const origSend = base.hid.sendFeatureReport.bind(base.hid);
+  const origRecv = base.hid.receiveFeatureReport.bind(base.hid);
+  let lastEcho: Uint8Array | null = null;
+  base.hid.sendFeatureReport = async (reportId: number, data: BufferSource) => {
+    const bytes = new Uint8Array(data as ArrayBuffer);
+    seenSeqs.push(bytes[3]!);
+    if (bytes[1] === KMART_COMMAND.status && bytes[3] === 1) {
+      // Simulate the receiver ignoring a duplicate seq=1 and echoing the request.
+      lastEcho = new Uint8Array(bytes);
+      return;
+    }
+    lastEcho = null;
+    await origSend(reportId, data);
+  };
+  base.hid.receiveFeatureReport = async (reportId: number) => {
+    if (lastEcho) {
+      const reply = new Uint8Array(33);
+      reply[0] = reportId;
+      reply.set(lastEcho, 1);
+      return new DataView(reply.buffer);
+    }
+    return origRecv(reportId);
+  };
+
+  const client = new KmartHidClient(base.hid);
+  const status = await client.readStatus();
+  assert.deepEqual(seenSeqs, [1, 2]);
+  assert.equal(status.brand, "INPHIC");
+  assert.equal(status.name, "INPHIC IN9");
 });

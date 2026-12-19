@@ -59,8 +59,10 @@ function fakeAkitsu(productId = 0x0066, capture = wired) {
   return { device, sent };
 }
 
-test("the Vancer catalog holds the Akitsu Medium cable and 8K receiver", () => {
-  assert.deepEqual([...VANCER_PRODUCT_IDS], [0x0066, 0x0067]);
+test("the Vancer catalog holds the Akitsu Medium and Akitsu 3395 cable and 8K receiver", () => {
+  assert.deepEqual([...VANCER_PRODUCT_IDS], [0x0066, 0x0067, 0x0009, 0x000a]);
+  assert.equal(LAMZU_PRODUCTS.get(0x000a)?.model, "Akitsu 3395");
+  assert.equal(LAMZU_PRODUCTS.get(0x000a)?.maxDpi, 26000);
   for (const productId of VANCER_PRODUCT_IDS) assert.equal(LAMZU_PRODUCTS.get(productId)?.brand, "Vancer");
 });
 
@@ -100,6 +102,20 @@ test("the Akitsu Medium cable capture replays into the settings the mouse held",
   assert.equal(client.getDpiOptions().at(-1), 30000);
   assert.equal(client.maxDpiStages(), 5);
   assert.deepEqual(client.getSleepOptions(), Array.from({ length: 30 }, (_, index) => (index + 1) * 60));
+});
+
+test("the Akitsu 3395 offers only the Medium and High lift-off it accepts", async () => {
+  const { device, sent } = fakeAkitsu(0x000a, receiver);
+  const client = new LamzuHidClient(device);
+  const status = await client.readStatus();
+
+  assert.equal(status.name, "Vancer Akitsu 3395");
+  assert.deepEqual(status.supportedLiftOffDistances, ["Medium", "High"]);
+  assert.equal(client.getDpiOptions().at(-1), 26000);
+  const count = sent.length;
+  await assert.rejects(client.setLiftOffDistance("Low"), /does not support a low lift-off/);
+  assert.equal(sent.length, count);
+  assert.equal(await client.setLiftOffDistance("High"), "High");
 });
 
 test("controls Arbiter's app does not offer are neither read nor offered", async () => {

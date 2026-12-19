@@ -73,6 +73,15 @@ test("uses the minimum delay and rejects out-of-range macro fields", () => {
   assert.equal(region[0x23], 0x00);
   assert.equal(region[0x24], REDRAGON_M913_MACRO_MIN_DELAY_MS);
 
+  const zeroDelay = redragonM913EncodeMacro({
+    name: "A",
+    repeat: 1,
+    events: [{ kind: "key", code: 0x04, press: true, delayMs: 0 }],
+  }, { minDelayMs: 0 });
+  assert.equal(zeroDelay[0x24], 0);
+  assert.throws(() => redragonM913EncodeMacro({ name: "A", repeat: 1, events: [] }, { minDelayMs: -1 }), RangeError);
+  assert.throws(() => redragonM913EncodeMacro({ name: "A", repeat: 1, events: [] }, { minDelayMs: 0x10000 }), RangeError);
+
   assert.throws(
     () => redragonM913EncodeMacro({ name: "x".repeat(16), repeat: 1, events: [] }),
     /at most 15 characters/,

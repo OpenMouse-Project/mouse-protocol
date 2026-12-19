@@ -53,6 +53,7 @@ checklist.
 | Finalmouse | `@openmouse/protocol/finalmouse` |
 | G-Wolves | `@openmouse/protocol/gwolves` |
 | GearHub (AJAZZ / Attack Shark / Lingbao) | `@openmouse/protocol/gearhub` |
+| GearHub RY6601 (XINMENG M3) | `@openmouse/protocol/gearhub/ry6601` |
 | Glorious | `@openmouse/protocol/glorious` |
 | Glorious classic (Model O/D, Series One Pro) | `@openmouse/protocol/glorious-classic` |
 | Glorious Model I (original, wired) | `@openmouse/protocol/glorious-model-i` |
@@ -118,6 +119,13 @@ have been exercised on hardware. See [docs/ajazz-aj179-pro.md](docs/ajazz-aj179-
 for transport framing, verified writes and remaining limitations. This does
 not claim support for other AJAZZ models or measured high-rate Bluetooth input.
 
+Xinmeng M3 (`3151:5043` wired, `3151:5045` 2.4 GHz 1K receiver, `3151:503C`
+Bluetooth) uses the newer RY6601 (`0x50xx`) individual-command protocol under
+`@openmouse/protocol/gearhub/ry6601`, identified by `0x8F` device id `3854`
+(unknown device ids on these shared ODM PIDs remain read-only). USB, 2.4 GHz,
+and Bluetooth settings were written, read back and restored bit-for-bit on
+hardware. See [docs/xinmeng-m3.md](docs/xinmeng-m3.md).
+
 A4Tech Bloody R36 Ultra (`09da:fa38`, 2.4 GHz receiver) is the only A4Tech
 model with a driver. Its configuration channel is report 7 on usage page
 `0xFF32`; identification, DPI and polling rate were written and read back on
@@ -161,3 +169,11 @@ usage page `0xFF01`. DPI stages, polling rate and button remaps on the active
 onboard profile were written, read back and checked on hardware (firmware
 1.09). Profile switching, lighting and macros are not built. See
 [docs/roccat-kone-xp-testing.md](docs/roccat-kone-xp-testing.md).
+
+ROCCAT Kone Pro Air (`1e7d:2c8e` dongle, `1e7d:2c92` cable) is configured
+through 64-byte output reports on its vendor interface. DPI stages, polling
+rate, lift-off distance, angle snapping, debounce, the saved lighting of both
+zones and the active onboard profile are read and written; every write is read
+back, and a block that reads back different is written back as it was.
+Buttons and macros are not built. See
+[docs/roccat-kone-pro-air-testing.md](docs/roccat-kone-pro-air-testing.md).
