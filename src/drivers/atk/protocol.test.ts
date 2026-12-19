@@ -139,6 +139,21 @@ test("the verified R1 SE+ identity selects PAW3395SE", () => {
   assert.equal(ATK_SENSORS.PAW3395SE.maxDpi, 18000);
 });
 
+test("the A9 Ultimate identity selects PAW3950Ultra and no R1 family", () => {
+  // ATK HUB maps CID/MID 1,3 to the A9 Ultimate (0x373b:0x11b6, or the
+  // shared 0x373b:0x11d9 8K receiver by identity). Its sensor is not unique:
+  // the BITMOUSE Ghost Ultimate (0x373b:0x123a) shares 1,3 and PAW3950Ultra.
+  // Verified on OpenMouse over both links.
+  assert.deepEqual(ATK_PRODUCTS["1,3"], {
+    brand: "ATK",
+    model: "A9 Ultimate",
+    sensor: "PAW3950Ultra",
+    verified: true,
+  });
+  assert.equal(ATK_PRODUCTS["1,3"]!.family, undefined);
+  assert.equal(ATK_SENSORS.PAW3950Ultra.maxDpi, 42000);
+});
+
 test("the F1 Ultimate 2.0 identity selects PAW3950Ultra and no R1 family", () => {
   assert.deepEqual(ATK_PRODUCTS["1,8"], {
     brand: "ATK",
