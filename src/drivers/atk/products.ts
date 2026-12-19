@@ -79,6 +79,15 @@ export function atkCatalogSensorForCidMid(cidMid: string | null, vendorId: numbe
 
 /** Mouse identity returned by GetMouseCIDMID (command 0x10). */
 export const ATK_PRODUCTS: Record<string, AtkProduct> = {
+  /**
+   * ATK A9 Ultimate: CID/MID `1,3` over both the wired 0x373b:0x11b6 mouse
+   * and the shared 0x373b:0x11d9 8K receiver, whose USB product string names
+   * the dongle instead of the mouse. ATK HUB's catalog also lists `1,3` as
+   * "ATK Ghost Ultimate" on the same PAW3950Ultra sensor; that is a separate
+   * BITMOUSE product (0x373b:0x123a), not this 0xff02 one.
+   * Exercised through OpenMouse on hardware over both links (2026-12-19).
+   */
+  "1,3": { brand: "ATK", model: "A9 Ultimate", sensor: "PAW3950Ultra", verified: true },
   "1,8": { brand: "ATK", model: "F1 Ultimate 2.0", sensor: "PAW3950Ultra", verified: true },
   "1,31": { brand: "ATK", model: "A9 Mini +", sensor: "PAW3955Master", verified: false },
   "1,52": { brand: "ATK", model: "A9 Mini +", sensor: "PAW3955Master", verified: true },

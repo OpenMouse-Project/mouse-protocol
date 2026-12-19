@@ -77,6 +77,13 @@ export interface MouseUiHints {
   /** Hide the advanced angle tuning row when it moved to performance. */
   hideAdvancedAngleTuning?: boolean;
   /**
+   * Whether angle tuning can be written on this connection. Overrides the
+   * UI's default of checking whether the client exposes `setAngleTuning`, so a
+   * shared client can keep the row read-only for models without a verified
+   * rotation write.
+   */
+  angleTuningWritable?: boolean;
+  /**
    * Render the advanced settings section for a driver outside the brands that
    * open it by default. The section is the only place the signal, debounce,
    * sleep and processing cards live, so a driver that fills one of them stays

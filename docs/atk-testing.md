@@ -212,6 +212,88 @@ mode was verified on 1.30 and 1.23 only. Sensor Rotation, button remapping,
 profile selection, stage-count editing, and the full DPI range are not
 claimed as tested.
 
+## Verified ATK A9 Ultimate
+
+ATK HUB's catalog lists `373b:11b6` as "ATK A9 Ultimate" with a PAW3950Ultra
+and CID/MID `1,3` on the `ff02:0002` collection. The 8K receiver
+`373b:11d9` ("Wireless mouse 8k dongle-L") is not in the catalog; it shares
+the identity `1,3` with the wired mouse, so CID/MID is what names it. The
+catalog also has an "ATK Ghost Ultimate" on `1,3`, but that is the separate
+BITMOUSE product `373b:123a`, not this 0xff02 transport. The hand-built
+`ATK_PRODUCTS` entry covers both the wired and receiver paths.
+
+The vendor protocol and one owner's hardware observations come from the
+independent [atk-control](https://github.com/NasirA1991/atk-control) project,
+which reported the A9 Ultimate on firmware 3.03 over both `373b:11b6` and
+`373b:11d9`: polling 8000 -> 4000 -> 8000 Hz was written, read back and
+restored, and settings survived a reconnect on both links. That owner's factory
+stages (`27 27 00 xx`, `4f 4f 00 xx`, `9f 9f 00 xx`, `3f 3f 44 xx`) decode as
+400 / 800 / 1,600 / 3,200 DPI under the PAW3950Ultra encoding, confirming the
+sensor choice. That project reports lift-off code `6` as an unmapped discrete
+level; OpenMouse's continuous PAW3950Ultra scale reads it as 1.2 mm.
+
+A second unit was exercised through the OpenMouse web UI and hardware test on
+2026-12-19 over both links:
+
+- **Wired `373b:11b6`**: the UI showed "ATK A9 Ultimate" with connection type
+  Wired, and settings persisted after disconnecting and reconnecting.
+- **8K receiver `373b:11d9`**: the UI showed "ATK A9 Ultimate" with connection
+  type Wireless, CID/MID `1,3`, firmware `Mouse 3.00`, 75% battery
+  discharging, polling 8000 Hz, four stages 400 / 800 / 1,600 / 3,200 DPI and
+  lift-off 1.0 mm (Medium). Receiver telemetry read `online · RF BB9635` over
+  command `0x03`, without issuing the R1 pairing command `0x06`.
+- The hardware test finished **15 OK / 0 failed / 1 skipped** (browser
+  polling-rate sampling, which averaged 2,304-2,431 Hz against the reported
+  8,000 Hz and is explicitly excluded as a failure). It passed the reversible
+  flash round-trip: 800 DPI -> 1,600 DPI, 4,000 Hz -> 8,000 Hz and lift-off
+  Low -> Medium. Settings also persisted across a reconnect.
+- Toggling straight-line correction in OpenMouse matched the official ATK HUB
+  straight-line setting, and ripple control matched independently as well.
+
+A follow-up pass on 2026-12-20 exercised the remaining settings exposed by
+`AtkHidClient` for this transport, over both links and with the browser
+Hardware test passing again:
+
+- **Profiles**: switching banks (including profile 2 -> 1) applied and
+  read back; the UI showed the 1/4 configuration bank selector.
+- **Buttons**: remapping a non-Left button wrote and verified the four-byte
+  record, preserved its paired neighbour, and the Left-click protection
+  refused a write that would remove the last Left click.
+- **DPI stages**: adding/removing stages up to the 8-stage ceiling preserved the
+  polling pair and unknown system-row tail; stage colours changed in place
+  without disturbing the neighbouring stage.
+- **DPI lighting**: Off, Steady and Breathing rows (brightness/speed) wrote and
+  read back. The generated catalog's `noDpiRGB` flag had hidden this control;
+  the A9 Ultimate's `0x004c` row is exposed and writable like Atk-control's
+  model, matching the hardware check.
+- **Sensor rotation**: signed angles (-30..30) and the rotation switch wrote
+  and read back. OpenMouse sets the switch on for a non-zero angle and off for
+  0; the value shown in ATK HUB matched OpenMouse.
+- **Power-off persistence**: with the mouse switched off and the cable
+  unplugged (the battery is not removable), changed settings were retained.
+  Except for profile switches themselves, each A9 write now performs Atk-control's
+  profile bounce (`0x0f` to another bank and back, confirming with `0x0e`) so
+  the working copy is flushed to onboard storage; this adds roughly 0.4 s per
+  write.
+- **Polling ceiling**: ATK HUB shows the full up-to-8 kHz ladder on both the
+  cable and the 8K dongle. Atk-control narrows its wired choice list to the currently
+  reported rate (at least 1 kHz), and an early implementation followed that;
+  lowering polling over wireless then left the wired list capped at the stored
+  rate. The hardware test caught this and OpenMouse now keeps the model's
+  static 125-8,000 Hz ladder on both links, still confirming each written rate
+  by readback. Retested OK after the fix.
+
+Straight-line correction is the pair at offset 6 of the `00a9` advanced row,
+while `00bd` is the newer rotation row (`[angle, check, switch, check]`).
+OpenMouse reads `angleSnapping` from the advanced pair for this identity and
+writes it there, leaving the rotation row alone. `setAngleTuning` writes the
+rotation row only for the A9 Ultimate (other 0xff02 models stay read-only via
+the `ui.angleTuningWritable` hint). Rotation-switch semantics follow ATK
+Control: non-zero degrees enable it and 0 disables it.
+
+Button macros, performance/long-range modes, firmware updates and resets remain
+outside this transport's exposed surface pending separate verification.
+
 ## Verified VXE R1 SE+
 
 The raw EEPROM and identity values below were captured directly from one VXE R1

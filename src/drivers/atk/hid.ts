@@ -293,6 +293,29 @@ export class AtkHidClient {
     return this.isR1() || this.isA9PlusNearlink();
   }
 
+  /**
+   * Straight-line correction is the pair at offset 6 of the 0x00a9 advanced
+   * row on these 0xff02 mice. Older A9-family entries store its switch in the
+   * 0x00bd angle row, which newer firmware uses for rotation instead.
+   */
+  private usesAdvancedStraightLine(): boolean {
+    return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate();
+  }
+
+  /** ATK A9 Ultimate (CID 1, MID 3): PAW3950Ultra with the newer 0xff02 row layout. */
+  private isA9Ultimate(): boolean {
+    return this.product === ATK_PRODUCTS["1,3"];
+  }
+
+  /**
+   * The A9 Ultimate answers the receiver online command 0x03 through its
+   * shared 8K dongle. Command 0x06 pairing status is only queried on the R1
+   * receiver transport, where it has been captured.
+   */
+  private usesA9UltimateReceiverTelemetry(): boolean {
+    return this.isA9Ultimate() && this.isWireless();
+  }
+
   /** ATK HUB's wired-R1 debounce and sleep lists, and straight-line correction at advanced offset 6. */
   private sharesR1Settings(): boolean {
     return this.isX1ProMax() || this.isA9PlusNearlink();
@@ -381,13 +404,16 @@ export class AtkHidClient {
     const r1Extras = this.usesR1ProMaxUiTransport()
       ? await this.readR1Extras(stageCount)
       : null;
-    const stored = this.usesR1ProMaxUiTransport() || this.usesR1CompxReceiver()
+    const a9Extras = this.isA9Ultimate()
+      ? await this.readA9Extras(stageCount)
+      : null;
+    const stored = this.usesR1ProMaxUiTransport() || this.usesR1CompxReceiver() || this.isA9Ultimate()
       ? await this.readR1StoredConfiguration().catch(() => null)
       : null;
     const a9PerformanceMode = this.isA9PlusNearlink()
       ? await this.readPerformanceMode()
       : undefined;
-    const receiver = this.usesR1LiveSettings()
+    const receiver = this.usesR1LiveSettings() || this.usesA9UltimateReceiverTelemetry()
       ? await this.readR1ReceiverInfo().catch(() => null)
       : null;
     const angleTuning = angle ? weUnpackScalarPair(angle[0], angle[1]) : null;
@@ -395,6 +421,9 @@ export class AtkHidClient {
     const sensor = this.sensorKey();
     const sensorProfile = sensor ? ATK_SENSORS[sensor] : null;
     const readOnly = this.refusesR1EepromWrites() && !this.usesVerifiedR1ProMaxReceiverTransport();
+    const extras = r1Extras ?? a9Extras;
+    const lightingReadable = r1Extras !== null || (a9Extras?.dpiLedMode !== undefined);
+    const pollingRateHz = await this.readPollingRate(system);
     return this.lastStatus = {
       brand: this.deviceBrand(),
       name: this.displayName(),
@@ -415,7 +444,7 @@ export class AtkHidClient {
         // Only the transports whose stage writes are accepted get an editor:
         // the others reject `setDpiStageValue` outright, so offering a stage
         // list there would promise an edit the connection refuses.
-        dpiStageEditor: this.usesR1ProMaxUiTransport() || this.usesR1CompxReceiver() ? {
+        dpiStageEditor: this.usesR1ProMaxUiTransport() || this.usesR1CompxReceiver() || this.isA9Ultimate() ? {
           maxStages: R1_MAX_DPI_STAGES,
           // The gate above is the same set of transports `setDpiStageCount`
           // accepts, so a listed editor is always editable.
@@ -424,8 +453,10 @@ export class AtkHidClient {
           maxDpi: sensorProfile?.maxDpi ?? DPI_MAX,
           stepDpi: 50,
         } : undefined,
-        // Vendor catalog: noDpiRGB models have no DPI-indicator LED control.
-        dpiLighting: r1Extras && this.features().noDpiRGB !== true ? {
+        // The catalog's noDpiRGB flag marks models without a body RGB zone;
+        // the A9 Ultimate still reports a readable/writable 0x004c DPI-light
+        // row (confirmed against ATK Control). Other models keep the flag.
+        dpiLighting: lightingReadable && (this.isA9Ultimate() || this.features().noDpiRGB !== true) ? {
           modes: [0, 1, 2],
           brightness: [0, 1, 2],
           // ATK HUB offers no brightness while breathing on these two, and
@@ -433,6 +464,10 @@ export class AtkHidClient {
           brightnessModes: this.isR1ProMax() || this.isR1Pro() ? [1] : undefined,
           speed: [0, 1, 2],
         } : undefined,
+        // ATK HUB's 0x00bd rotation row is only writable on the verified A9
+        // Ultimate; other 0xff02 models stay read-only even though the client
+        // carries the shared setter.
+        angleTuningWritable: this.isA9Ultimate(),
       },
       batteryPercent: battery?.percent ?? null,
       batteryState: batteryState(battery),
@@ -440,10 +475,10 @@ export class AtkHidClient {
       dpi: stage.x,
       dpiY: stage.y,
       dpiStages: dpiStages.map(({ x }) => x),
-      dpiStageColors: r1Extras?.dpiStageColors,
+      dpiStageColors: extras?.dpiStageColors,
       activeDpiStage,
       supportsSeparateDpiAxes: this.isR1ProMax() && this.features().noXyDpi !== true,
-      pollingRateHz: await this.readPollingRate(system),
+      pollingRateHz,
       supportedPollingRates: this.getSupportedPollingRates(),
       activeProfile: stored?.activeProfile ?? null,
       atkProfileCount: stored ? ATK_R1_PROFILE_COUNT : undefined,
@@ -462,10 +497,10 @@ export class AtkHidClient {
       atkSensorMode: f1Extras?.sensorMode ?? null,
       atkAntiMistouchMs: f1Extras?.antiMistouchMs ?? null,
       atkDongleLight: this.dongleLightCache,
-      dpiLedMode: r1Extras?.dpiLedMode,
-      dpiLedBrightness: r1Extras?.dpiLedBrightness,
-      dpiLedSpeed: r1Extras?.dpiLedSpeed,
-      angleSnapping: this.isR1() || this.sharesR1Settings() || this.isF1Ultimate()
+      dpiLedMode: extras?.dpiLedMode,
+      dpiLedBrightness: extras?.dpiLedBrightness,
+      dpiLedSpeed: extras?.dpiLedSpeed,
+      angleSnapping: this.usesAdvancedStraightLine()
         ? advanced[6] === 1
         : angleSnapping === null ? null : angleSnapping === 1,
       angleTuning: angleTuning === null ? null : this.decodeAngle(angleTuning),
@@ -476,13 +511,13 @@ export class AtkHidClient {
     };
   }
 
-  /** Read the active R1 profile and its six button records without changing either. */
+  /** Read the active profile and its six button records without changing either. */
   async readR1StoredConfiguration(): Promise<{
     activeProfile: number;
     buttons: NonNullable<MouseStatus["atkButtonMappings"]>;
   }> {
     await this.identify();
-    if (!this.usesR1ProMaxUiTransport() && !this.usesR1CompxReceiver()) {
+    if (!this.usesR1ProMaxUiTransport() && !this.usesR1CompxReceiver() && !this.isA9Ultimate()) {
       throw new Error("Stored R1 configuration inspection is not available on this connection.");
     }
     const activeProfile = await this.readR1CurrentProfile();
@@ -519,7 +554,7 @@ export class AtkHidClient {
    */
   async setR1ButtonAssignment(index: number, actionId: string): Promise<AtkButtonAssignment> {
     await this.identify();
-    if (!this.usesR1CompxReceiver() && !this.usesVerifiedR1WiredTransport()) {
+    if (!this.usesR1CompxReceiver() && !this.usesVerifiedR1WiredTransport() && !this.isA9Ultimate()) {
       throw new Error("R1 button assignment writes are not available on this connection.");
     }
     const button = ATK_R1_BUTTONS[index];
@@ -527,7 +562,9 @@ export class AtkHidClient {
     const action = atkButtonAction(actionId);
     if (!action) throw new Error("The selected button action is not supported yet.");
     const record = atkPackButtonAssignment(action as AtkButtonAction);
-    return await this.writeR1ButtonRecord(index, record);
+    const assignment = await this.writeR1ButtonRecord(index, record);
+    await this.commitA9Settings();
+    return assignment;
   }
 
   /**
@@ -938,18 +975,86 @@ export class AtkHidClient {
     this.lastStatus = null;
   }
 
-  /** Select one of the four verified R1 banks and require readback. */
+  /**
+   * Ask an A9 Ultimate to switch firmware-managed banks. Unlike the R1
+   * receivers this command answers with its own status frame (0x0f, status 0)
+   * rather than an echo or silence; the caller confirms the active bank with
+   * command 0x0e.
+   */
+  private async sendA9SetProfile(profile: number): Promise<void> {
+    const frame = atkBuildSetCurrentProfile(profile - 1);
+    await this.exchange(
+      frame,
+      (reply) => reply[0] === ATK_COMPX_COMMAND.setCurrentConfig
+        && reply[1] === 0
+        && this.hasValidChecksum(reply),
+    );
+  }
+
+  /**
+   * The A9 Ultimate keeps writes in the active profile's working copy and
+   * only flushes it to onboard storage when the active profile changes.
+   * Switching away and back saves the current settings while leaving the
+   * selected bank where the user had it, matching ATK Control's
+   * commit_settings(). Without this the changes survive a reconnect but revert
+   * after a power cycle.
+   */
+  private async commitA9Settings(): Promise<void> {
+    if (!this.isA9Ultimate()) return;
+    try {
+      const current = (await this.readR1CurrentProfile()) + 1;
+      const other = current === 1 ? 2 : 1;
+      let switched = false;
+      try {
+        await this.sendA9SetProfile(other);
+        switched = true;
+        await delay(180);
+        await this.sendA9SetProfile(current);
+        switched = false;
+        await delay(220);
+        const confirmed = (await this.readR1CurrentProfile()) + 1;
+        if (confirmed !== current) {
+          throw new Error(`The mouse returned to profile ${confirmed} instead of ${current}.`);
+        }
+      } catch (error) {
+        if (switched) {
+          try {
+            await this.sendA9SetProfile(current);
+          } catch {
+            // The original error below already describes the failed save.
+          }
+        }
+        throw error;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`The setting was applied, but saving it to onboard storage failed: ${message}`);
+    }
+  }
+
+  /** Select one of the four verified R1/A9 banks and require readback. */
   async setR1ActiveProfile(profile: number): Promise<number> {
     await this.identify();
 
     const receiver = this.usesVerifiedR1ProMaxReceiverTransport();
     const receiverEcho = this.usesR1CompxReceiver() || receiver;
-    if (!this.usesVerifiedR1WiredTransport() && !receiverEcho) {
+    if (!this.usesVerifiedR1WiredTransport() && !receiverEcho && !this.isA9Ultimate()) {
       throw new Error("R1 profile switching is not available on this connection.");
     }
 
     if (!Number.isInteger(profile) || profile < 1 || profile > ATK_R1_PROFILE_COUNT) {
       throw new Error(`R1 profile must be between 1 and ${ATK_R1_PROFILE_COUNT}.`);
+    }
+
+    if (this.isA9Ultimate()) {
+      await this.sendA9SetProfile(profile);
+      await delay(R1_PROFILE_SWITCH_SETTLE_MS);
+      const confirmed = (await this.readR1CurrentProfile()) + 1;
+      if (confirmed !== profile) {
+        throw new Error(`The mouse kept profile ${confirmed} instead of ${profile}.`);
+      }
+      this.lastStatus = null;
+      return confirmed;
     }
 
     const frame = atkBuildSetCurrentProfile(profile - 1);
@@ -984,8 +1089,9 @@ export class AtkHidClient {
   /** Read receiver online/RF identity and pairing countdown; this never starts pairing. */
   async readR1ReceiverInfo(): Promise<NonNullable<MouseStatus["atkReceiver"]>> {
     await this.identify();
-    if (!this.isR1() || !this.usesR1LiveSettings()) {
-      throw new Error("R1 receiver telemetry is available only through the receiver transport.");
+    const r1 = this.isR1() && this.usesR1LiveSettings();
+    if (!r1 && !this.usesA9UltimateReceiverTelemetry()) {
+      throw new Error("Receiver telemetry is available only through a supported wireless receiver.");
     }
     const onlineReply = await this.exchange(
       weBuildCmdPayload(ATK_COMPX_COMMAND.getWirelessMouseOnline),
@@ -994,11 +1100,13 @@ export class AtkHidClient {
     );
     const online = atkDecodeReceiverStatus(onlineReply.subarray(DATA_OFFSET));
     if (!online) throw new Error("The receiver returned a truncated online-status reply.");
-    const pairingReply = await this.exchange(
+    // The A9 Ultimate receiver path has only been read for online status;
+    // command 0x06 may not be implemented by the shared 8K dongle.
+    const pairingReply = r1 ? await this.exchange(
       weBuildCmdPayload(ATK_COMPX_COMMAND.getWirelessDonglePairResult),
       (frame) => frame[0] === ATK_COMPX_COMMAND.getWirelessDonglePairResult
         && frame[1] === 0 && frame[4] >= 2 && this.hasValidChecksum(frame),
-    ).catch(() => null);
+    ).catch(() => null) : null;
     const pairing = pairingReply ? atkDecodePairingStatus(pairingReply.subarray(DATA_OFFSET)) : null;
     return {
       ...online,
@@ -1092,6 +1200,7 @@ export class AtkHidClient {
       throw new Error(`The mouse kept ${confirmed} Hz instead of ${pollingRateHz} Hz.`);
     }
     this.patch({ pollingRateHz: confirmed });
+    await this.commitA9Settings();
     return confirmed;
   }
 
@@ -1120,6 +1229,7 @@ export class AtkHidClient {
       throw new Error(`The mouse kept ${confirmed.x.toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}.`);
     }
     this.patch({ dpi: confirmed.x, dpiY: confirmed.y });
+    await this.commitA9Settings();
     return confirmed.x;
   }
 
@@ -1129,6 +1239,7 @@ export class AtkHidClient {
       !this.usesVerifiedR1WiredTransport()
       && !this.usesVerifiedR1ProMaxReceiverTransport()
       && !this.usesR1CompxReceiver()
+      && !this.isA9Ultimate()
     ) {
       throw new Error("R1 DPI stage count editing is not available on this connection.");
     }
@@ -1195,6 +1306,7 @@ export class AtkHidClient {
       dpi: activeStage.x,
       dpiY: activeStage.y,
     });
+    await this.commitA9Settings();
     return confirmedCount;
   }
 
@@ -1255,6 +1367,7 @@ export class AtkHidClient {
       dpi: stage.x,
       dpiY: stage.y,
     });
+    await this.commitA9Settings();
     return confirmed;
   }
 
@@ -1300,6 +1413,7 @@ export class AtkHidClient {
       dpiStages,
       ...(active === index ? { dpi: confirmed.x, dpiY: confirmed.y } : {}),
     });
+    await this.commitA9Settings();
     return confirmed.x;
   }
 
@@ -1308,6 +1422,7 @@ export class AtkHidClient {
     if (
       !this.usesVerifiedR1WiredTransport()
       && !this.usesVerifiedR1ProMaxReceiverTransport()
+      && !this.isA9Ultimate()
     ) {
       throw new Error("DPI stage colors are not available on this connection.");
     }
@@ -1333,12 +1448,15 @@ export class AtkHidClient {
     while (dpiStageColors.length < count) dpiStageColors.push("#000000");
     dpiStageColors[index] = confirmed;
     this.patch({ dpiStageColors });
+    await this.commitA9Settings();
     return confirmed;
   }
 
   async setPerformanceMode(enabled: boolean): Promise<boolean> {
     await this.identify();
-    if (this.isR1Pro()) throw new Error("Performance mode is not available on this connection.");
+    if (this.isR1Pro() || this.isA9Ultimate()) {
+      throw new Error("Performance mode is not available on this connection.");
+    }
 
     const change = (block: number[]): void => {
       block.splice(4, 2, ...wePackScalarPair(enabled ? 1 : 0));
@@ -1489,11 +1607,41 @@ export class AtkHidClient {
     if (
       !this.usesVerifiedR1WiredTransport()
       && !this.usesVerifiedR1ProMaxReceiverTransport()
+      && !this.isA9Ultimate()
     ) {
       throw new Error("DPI lighting is not available on this connection.");
     }
     if (![0, 1, 2].includes(mode) || ![0, 1, 2].includes(brightness) || ![0, 1, 2].includes(speed)) {
       throw new Error("The DPI lighting setting is invalid.");
+    }
+
+    if (this.isA9Ultimate()) {
+      // ATK Control's A9 Ultimate row: Off stores effect 0, brightness 0 and
+      // enabled 0; Steady/Breathing store effect 1/2, a brightness code and
+      // enabled 1. Speed is always one of 1/3/5. Off is accepted on the
+      // effect alone, since firmware may normalise the unused pairs.
+      const block = Array.from(await this.read(REGISTER.dpiLighting, R1_DPI_LIGHTING_LENGTH));
+      block.splice(0, 2, ...wePackScalarPair(mode === 0 ? 0 : mode === 2 ? 2 : 1));
+      block.splice(2, 2, ...wePackScalarPair(mode === 0 ? 0 : R1_DPI_BRIGHTNESS[brightness]!));
+      block.splice(4, 2, ...wePackScalarPair(R1_DPI_SPEED[speed]!));
+      block.splice(6, 2, ...wePackScalarPair(mode === 0 ? 0 : 1));
+      await this.write(REGISTER.dpiLighting, block);
+      await delay(20);
+      const confirmed = this.decodeR1DpiLighting(
+        await this.read(REGISTER.dpiLighting, R1_DPI_LIGHTING_LENGTH),
+      );
+      if (
+        !confirmed
+        || confirmed.dpiLedMode !== mode
+        || (mode !== 0 && (
+          confirmed.dpiLedBrightness !== brightness || confirmed.dpiLedSpeed !== speed
+        ))
+      ) {
+        throw new Error("The mouse did not retain its DPI lighting settings.");
+      }
+      this.patch(confirmed);
+      await this.commitA9Settings();
+      return;
     }
 
     // R1 Pro Max uses its own DPI-lighting row encoding:
@@ -1564,6 +1712,7 @@ export class AtkHidClient {
       throw new Error(`The mouse kept a ${String(confirmed).toLowerCase()} lift-off distance instead of ${value.toLowerCase()}.`);
     }
     this.patch({ liftOffDistance: confirmed });
+    await this.commitA9Settings();
     return confirmed;
   }
 
@@ -1581,6 +1730,7 @@ export class AtkHidClient {
       throw new Error(`The mouse kept lift-off code ${confirmed} instead of ${code}.`);
     }
     this.patch({ liftOffDistance: this.decodeLiftOffDistance(confirmed), liftOffScale: this.liftOffScale(confirmed) });
+    await this.commitA9Settings();
     return confirmed;
   }
 
@@ -1648,7 +1798,7 @@ export class AtkHidClient {
       return confirmed;
     }
 
-    if (this.isR1() || this.sharesR1Settings() || this.isF1Ultimate()) {
+    if (this.usesAdvancedStraightLine()) {
       return await this.setAdvancedFlag(
         6,
         enabled,
@@ -1662,6 +1812,48 @@ export class AtkHidClient {
     if (confirmed !== enabled) throw new Error(`The mouse left angle snapping ${confirmed ? "on" : "off"}.`);
     this.patch({ angleSnapping: confirmed });
     return confirmed;
+  }
+
+  /**
+   * Write the A9 Ultimate sensor rotation row (0x00bd): signed degrees in the
+   * first checksummed pair and the rotation switch in the second. OpenMouse's
+   * slider has no separate enable control, so a non-zero angle enables
+   * rotation and 0 disables it, matching ATK Control's set_angle semantics.
+   */
+  async setAngleTuning(degrees: number): Promise<number> {
+    await this.identify();
+    if (!this.isA9Ultimate()) {
+      throw new Error("Sensor rotation is not available on this connection.");
+    }
+    if (!Number.isInteger(degrees) || degrees < -30 || degrees > 30) {
+      throw new Error("Sensor angle must be a whole number of degrees between -30 and 30.");
+    }
+    const enabled = degrees !== 0;
+    await this.write(REGISTER.angle, [
+      ...wePackScalarPair(degrees & 0xff),
+      ...wePackScalarPair(enabled ? 1 : 0),
+    ]);
+    await delay(20);
+    const confirmed = this.decodeA9Angle(await this.read(REGISTER.angle, ANGLE_LENGTH));
+    if (!confirmed) throw new Error("The mouse returned an invalid sensor rotation state.");
+    if (confirmed.degrees !== degrees || confirmed.enabled !== enabled) {
+      throw new Error(
+        `The mouse kept a ${confirmed.degrees}° sensor angle (${confirmed.enabled ? "on" : "off"}) instead of ${degrees}°.`,
+      );
+    }
+    this.patch({ angleTuning: confirmed.degrees });
+    await this.commitA9Settings();
+    return confirmed.degrees;
+  }
+
+  private decodeA9Angle(raw: Uint8Array): { degrees: number; enabled: boolean } | null {
+    if (raw.length < ANGLE_LENGTH) return null;
+    const angle = weUnpackScalarPair(raw[0]!, raw[1]!);
+    const enabled = weUnpackScalarPair(raw[2]!, raw[3]!);
+    if (angle === null || enabled === null || (enabled !== 0 && enabled !== 1)) return null;
+    const degrees = angle > 0x7f ? angle - 0x100 : angle;
+    if (degrees < -30 || degrees > 30) return null;
+    return { degrees, enabled: enabled === 1 };
   }
 
   async setDebounceTime(milliseconds: number): Promise<number> {
@@ -1679,6 +1871,7 @@ export class AtkHidClient {
       throw new Error(`The mouse kept ${confirmed} ms of debounce instead of ${milliseconds} ms.`);
     }
     this.patch({ debounceMs: confirmed });
+    await this.commitA9Settings();
     return confirmed;
   }
 
@@ -1701,6 +1894,7 @@ export class AtkHidClient {
       throw new Error(`The mouse kept a ${confirmed} second sleep timeout instead of ${seconds} seconds.`);
     }
     this.patch({ sleepTimeout: confirmed });
+    await this.commitA9Settings();
     return confirmed;
   }
 
@@ -1713,6 +1907,7 @@ export class AtkHidClient {
     const confirmed = await this.writeAdvanced(offset, enabled ? 1 : 0) === 1;
     if (confirmed !== enabled) throw new Error(`The mouse left ${label} ${confirmed ? "on" : "off"}.`);
     this.patch({ [field]: confirmed });
+    await this.commitA9Settings();
     return confirmed;
   }
 
@@ -1803,6 +1998,22 @@ export class AtkHidClient {
     );
   }
 
+  private async readR1DpiColors(stageCount: number): Promise<string[]> {
+    const dpiStageColors: string[] = [];
+    for (let groupIndex = 0; groupIndex < Math.ceil(stageCount / 2); groupIndex += 1) {
+      const group = await this.read(
+        REGISTER.dpiColorBase + groupIndex * R1_DPI_COLOR_GROUP_LENGTH,
+        R1_DPI_COLOR_GROUP_LENGTH,
+      );
+      for (let slot = 0; slot < 2 && dpiStageColors.length < stageCount; slot += 1) {
+        const color = unpackRgb(group.subarray(slot * 4, slot * 4 + 4));
+        if (!color) throw new Error("The mouse reported a DPI stage color that failed its checksum.");
+        dpiStageColors.push(color);
+      }
+    }
+    return dpiStageColors;
+  }
+
   private async readR1Extras(stageCount: number): Promise<{
     dpiStageColors: string[];
     performanceMode: boolean;
@@ -1814,18 +2025,7 @@ export class AtkHidClient {
     try {
       const performance = await this.read(REGISTER.sensorPerformance, R1_SENSOR_PERFORMANCE_LENGTH);
       const lighting = this.decodeR1DpiLighting(await this.read(REGISTER.dpiLighting, R1_DPI_LIGHTING_LENGTH));
-      const dpiStageColors: string[] = [];
-      for (let groupIndex = 0; groupIndex < Math.ceil(stageCount / 2); groupIndex += 1) {
-        const group = await this.read(
-          REGISTER.dpiColorBase + groupIndex * R1_DPI_COLOR_GROUP_LENGTH,
-          R1_DPI_COLOR_GROUP_LENGTH,
-        );
-        for (let slot = 0; slot < 2 && dpiStageColors.length < stageCount; slot += 1) {
-          const color = unpackRgb(group.subarray(slot * 4, slot * 4 + 4));
-          if (!color) throw new Error("The mouse reported a DPI stage color that failed its checksum.");
-          dpiStageColors.push(color);
-        }
-      }
+      const dpiStageColors = await this.readR1DpiColors(stageCount);
       const performanceMode = weUnpackScalarPair(performance[4]!, performance[5]!);
       if ((performanceMode !== 0 && performanceMode !== 1) || !lighting) {
         throw new Error("The mouse reported invalid R1 extended settings.");
@@ -1839,6 +2039,40 @@ export class AtkHidClient {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * A9 Ultimate extras: modelled abilities are rotation, DPI lighting, stage
+   * colours and button remapping; performance and long-range modes stay off
+   * (unverified on this model). Each row is read independently so one absent
+   * register does not hide the other.
+   */
+  private async readA9Extras(stageCount: number): Promise<{
+    dpiStageColors?: string[];
+    dpiLedMode?: number;
+    dpiLedBrightness?: number;
+    dpiLedSpeed?: number;
+  }> {
+    const extras: {
+      dpiStageColors?: string[];
+      dpiLedMode?: number;
+      dpiLedBrightness?: number;
+      dpiLedSpeed?: number;
+    } = {};
+    try {
+      const lighting = this.decodeR1DpiLighting(
+        await this.read(REGISTER.dpiLighting, R1_DPI_LIGHTING_LENGTH),
+      );
+      if (lighting) Object.assign(extras, lighting);
+    } catch {
+      // Keep the stage colours available when the lighting row is absent.
+    }
+    try {
+      extras.dpiStageColors = await this.readR1DpiColors(stageCount);
+    } catch {
+      // Lighting stays available when a colour group fails its checksum.
+    }
+    return extras;
   }
 
   /**
@@ -1860,13 +2094,25 @@ export class AtkHidClient {
 
     const effectIsZero = block[0] === 0 && block[1] === 0;
     const brightnessIsZero = block[2] === 0 && block[3] === 0;
+    const enabledIsZero = block[6] === 0 && block[7] === 0;
     const effect = effectIsZero ? 0 : weUnpackScalarPair(block[0]!, block[1]!);
     const brightness = brightnessIsZero ? null : weUnpackScalarPair(block[2]!, block[3]!);
     const speed = weUnpackScalarPair(block[4]!, block[5]!);
-    const enabled = weUnpackScalarPair(block[6]!, block[7]!);
-    const brightnessIndex = brightness === null
-      ? 1 // inactive brightness is not persisted; vendor UI defaults it to Medium
-      : R1_DPI_BRIGHTNESS.indexOf(brightness as typeof R1_DPI_BRIGHTNESS[number]);
+    const enabled = this.isA9Ultimate() && enabledIsZero
+      ? 0
+      : weUnpackScalarPair(block[6]!, block[7]!);
+    const brightnessIndex = this.isA9Ultimate()
+      // ATK Control maps the A9 Ultimate's brightness code by threshold: 0 is
+      // the lowest level, then 0x10 / 0x80 / 0xFF. An explicit zero pair is
+      // also a valid inactive brightness there.
+      ? brightnessIsZero
+        ? 0
+        : brightness === null
+          ? 1
+          : brightness <= 0x10 ? 0 : brightness <= 0x80 ? 1 : 2
+      : brightness === null
+        ? 1 // inactive brightness is not persisted; vendor UI defaults it to Medium
+        : R1_DPI_BRIGHTNESS.indexOf(brightness as typeof R1_DPI_BRIGHTNESS[number]);
     const speedIndex = R1_DPI_SPEED.indexOf(speed as typeof R1_DPI_SPEED[number]);
 
     if (brightnessIndex < 0 || speedIndex < 0 || (enabled !== 0 && enabled !== 1)) return null;
@@ -1991,7 +2237,7 @@ export class AtkHidClient {
   }
 
   private stageCount(system: Uint8Array): number {
-    const max = this.isR1() ? R1_MAX_DPI_STAGES : MAX_DPI_STAGES;
+    const max = this.isR1() || this.isA9Ultimate() ? R1_MAX_DPI_STAGES : MAX_DPI_STAGES;
     return Math.min(Math.max(system[2], 1), max);
   }
 
