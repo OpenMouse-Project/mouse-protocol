@@ -337,11 +337,18 @@ export class PulsarAresonHidClient extends PulsarHidClient {
       if (!encoded.every((byte, index) => confirmed[index] === byte)) {
         throw new Error("The mouse did not keep the requested lighting.");
       }
-      return fallenLighting(confirmed)!;
+      const lightingState = fallenLighting(confirmed)!;
+      if (!model.supportsLightsOffWhileMoving) return lightingState;
+      const flagBytes = await this.readFlash(FLASH.lightsOffWhileMoving, 2);
+      if (this.lastFlash && this.lastFlash.length > FLASH.lightsOffWhileMoving + 1) {
+        this.lastFlash.set(flagBytes, FLASH.lightsOffWhileMoving);
+      }
+      return {
+        ...lightingState,
+        lightsOffWhileMoving: decodeLightsOffWhileMoving(flagBytes),
+      };
     });
-    return model.supportsLightsOffWhileMoving
-      ? { ...updated, lightsOffWhileMoving: await this.readLightsOffWhileMoving() }
-      : updated;
+    return updated;
   }
 
   /** Toggle turning off the main RGB zone while moving (0x00B3, 2-byte checksummed bool). */
@@ -369,9 +376,7 @@ export class PulsarAresonHidClient extends PulsarHidClient {
     const bytes = this.lastFlash && this.lastFlash.length > addr + 1
       ? this.lastFlash.subarray(addr, addr + 2)
       : await this.withDeviceControl(() => this.readFlash(addr, 2));
-    const value = bytes[0] ?? 0;
-    const checksum = bytes[1] ?? 0;
-    return ((value + checksum) & 0xff) === 0x55 ? value !== 0 : false;
+    return decodeLightsOffWhileMoving(bytes);
   }
 
   /**
@@ -606,6 +611,12 @@ export class PulsarAresonHidClient extends PulsarHidClient {
   protected override async sendPacket(packet: Uint8Array<ArrayBuffer>): Promise<void> {
     await this.device.sendFeatureReport(COMMAND_REPORT_ID, packet);
   }
+}
+
+function decodeLightsOffWhileMoving(bytes: Uint8Array): boolean {
+  const value = bytes[0] ?? 0;
+  const checksum = bytes[1] ?? 0;
+  return ((value + checksum) & 0xff) === 0x55 ? value !== 0 : false;
 }
 
 function decodeStageColor(record: Uint8Array): string | null {

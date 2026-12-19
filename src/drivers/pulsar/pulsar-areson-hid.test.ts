@@ -523,6 +523,11 @@ test("identifies the ARDOR GAMING Ulta by CID/MID with lighting, 6 DPI stages, a
   assert.equal(await client.setLightsOffWhileMoving(true), true);
   assert.deepEqual([...flash.slice(0xb3, 0xb5)], [0x01, 0x54]);
   assert.equal((await client.readStatus()).lighting?.lightsOffWhileMoving, true);
+  // Even if the device flash changes without a fresh readStatus, setLighting reads the live flag.
+  flash.set([0x00, 0x55], 0xb3);
+  const afterExternalChange = await client.setLighting({ ...steady, brightness: 80 });
+  assert.equal(afterExternalChange.lightsOffWhileMoving, false);
+  flash.set([0x01, 0x54], 0xb3);
   const afterToggle = await client.setLighting({ ...steady, brightness: 80 });
   assert.equal(afterToggle.lightsOffWhileMoving, true);
   assert.equal(await client.setLightsOffWhileMoving(false), false);
