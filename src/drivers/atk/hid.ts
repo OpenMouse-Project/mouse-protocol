@@ -1595,14 +1595,18 @@ export class AtkHidClient {
     if (!row) throw new Error("Sensor mode must be 0, 1, or 2.");
     if (this.isA9Ultimate()) {
       // A9 preserves the unknown bytes 0-3 (the live row can carry [1,0x54]
-      // instead of HUB's [0,0x55]) and only replaces the mode pair.
-      const current = Array.from(await this.read(ATK_SENSOR_PERFORMANCE_REGISTER, 6));
-      current.splice(4, 2, ...row.slice(4, 6));
-      await this.write(ATK_SENSOR_PERFORMANCE_REGISTER, current);
-      await delay(30);
-      const confirmed = atkDecodeSensorMode(
-        await this.read(ATK_SENSOR_PERFORMANCE_REGISTER, 6),
-      );
+      // instead of HUB's [0,0x55]) and only replaces the mode pair. Hold the
+      // queue across the whole read-modify-write so a profile switch cannot
+      // slip between reading the row and writing the new bank.
+      const confirmed = await this.run(async () => {
+        const current = Array.from(await this.readUnqueued(ATK_SENSOR_PERFORMANCE_REGISTER, 6));
+        current.splice(4, 2, ...row.slice(4, 6));
+        await this.writeUnqueued(ATK_SENSOR_PERFORMANCE_REGISTER, current);
+        await delay(30);
+        return atkDecodeSensorMode(
+          await this.readUnqueued(ATK_SENSOR_PERFORMANCE_REGISTER, 6),
+        );
+      });
       if (confirmed !== mode) {
         throw new Error(`The mouse kept sensor mode ${confirmed} instead of ${mode}.`);
       }
@@ -1635,10 +1639,12 @@ export class AtkHidClient {
     if (!pair) {
       throw new Error(`Anti-mistouch must be 0 or a multiple of 10 ms up to ${maxMs} ms.`);
     }
-    const system = Array.from(await this.read(REGISTER.system, 10));
-    system.splice(ATK_ANTI_MISTOUCH_OFFSET, 2, ...pair);
-    await this.write(REGISTER.system, system);
-    const reread = await this.read(REGISTER.system, 10);
+    const reread = await this.run(async () => {
+      const system = Array.from(await this.readUnqueued(REGISTER.system, 10));
+      system.splice(ATK_ANTI_MISTOUCH_OFFSET, 2, ...pair);
+      await this.writeUnqueued(REGISTER.system, system);
+      return await this.readUnqueued(REGISTER.system, 10);
+    });
     const confirmed = atkDecodeAntiMistouch(
       reread[ATK_ANTI_MISTOUCH_OFFSET]!,
       reread[ATK_ANTI_MISTOUCH_OFFSET + 1]!,
@@ -1657,9 +1663,12 @@ export class AtkHidClient {
       weBuildCmdPayload(ATK_GET_DONGLE_LIGHT_COMMAND),
       (frame) => frame[0] === ATK_GET_DONGLE_LIGHT_COMMAND
         && frame[1] === 0
+        && frame[4] >= 1
         && this.hasValidChecksum(frame),
     );
-    return atkDecodeDongleLightMode(reply.subarray(DATA_OFFSET));
+    return atkDecodeDongleLightMode(
+      reply.subarray(DATA_OFFSET, DATA_OFFSET + Math.min(reply[4], MAX_DATA_LENGTH)),
+    );
   }
 
   /**
@@ -1677,6 +1686,12 @@ export class AtkHidClient {
     if (!frame) throw new Error("Dongle light mode must be between 0 and 3.");
     await this.send(frame);
     await delay(WRITE_SETTLE_MS);
+    if (this.isA9Ultimate()) {
+      const confirmed = await this.readDongleLight();
+      if (confirmed !== mode) {
+        throw new Error(`The mouse kept dongle light mode ${confirmed} instead of ${mode}.`);
+      }
+    }
     if (this.isF1Ultimate()) this.dongleLightCache = mode;
     this.patch({ atkDongleLight: mode });
     return mode;

@@ -2110,13 +2110,30 @@ test("F1 Ultimate setDongleLight sends the 0x14 frame without a readback", async
 test("A9 Ultimate writes the dongle light over its receiver and hides it on cable", async () => {
   const receiver = device(0x11d9, "Wireless mouse 8k dongle-L");
   const receiverRaw = receiver as unknown as FakeAtkDevice;
-  receiverRaw.replies = [reply(0x10, 0x0000, [0x01, 0x03])];
+  receiverRaw.ignoredCommands.add(0x14);
+  receiverRaw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x15, 0x0000, [0x03]),
+  ];
   const client = new AtkHidClient(receiver);
   assert.equal(await client.setDongleLight(3), 3);
-  const sent = receiverRaw.sent.at(-1)!;
+  const sent = receiverRaw.sent.find(({ data }) => data[0] === 0x14)!;
   assert.deepEqual([...sent.data.subarray(0, 6)], [0x14, 0, 0, 0, 10, 3]);
+  assert.equal(receiverRaw.sent.some(({ data }) => data[0] === 0x15), true);
   assert.equal((client as unknown as { lastStatus: unknown }).lastStatus, null);
   await assert.rejects(client.setDongleLight(4), /between 0 and 3/);
+
+  const unconfirmed = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const unconfirmedRaw = unconfirmed as unknown as FakeAtkDevice;
+  unconfirmedRaw.ignoredCommands.add(0x14);
+  unconfirmedRaw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x15, 0x0000, [0x01]),
+  ];
+  await assert.rejects(
+    new AtkHidClient(unconfirmed).setDongleLight(3),
+    /kept dongle light mode 1 instead of 3/,
+  );
 
   const wired = device(0x11b6, "ATK A9 Ultimate");
   (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0x0000, [0x01, 0x03])];
@@ -2162,6 +2179,15 @@ test("A9 Ultimate anti-mistouch patches the system row pair and commits", async 
     new AtkHidClient(tooLong).setAntiMistouchMs(1010),
     /up to 1000 ms/,
   );
+});
+
+test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
+  const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
+  (fake as unknown as FakeAtkDevice).replies = [reply(0x15, 0x0000, [])];
+  const client = new AtkHidClient(fake) as unknown as {
+    readDongleLight(): Promise<number | null>;
+  };
+  await assert.rejects(client.readDongleLight(), /did not answer/);
 });
 
 test("A9 Ultimate long-range mode is available over the receiver and hidden on cable", async () => {
