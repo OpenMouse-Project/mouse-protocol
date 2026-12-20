@@ -142,6 +142,8 @@ import {
   encodeAnalogButtons,
   encodeButtonAssignment,
   encodeMacroButtonAssignment,
+  isBlankSector,
+  macroJumpTargets,
   macroSectorOf,
   encodeMacroSector,
   encodeProfileName,
@@ -1805,6 +1807,7 @@ export class LogitechHidppClient {
       const active = await this.request(feature.index, PROFILE_FN.getCurrentProfile);
       sector = ((active[3] ?? 0) << 8) | (active[4] ?? 0);
     }
+    if (!sector) throw new Error("The mouse reports no running profile.");
     const sectorSize = info.sectorSize > 0 && info.sectorSize <= 1024 ? info.sectorSize : 255;
 
     const profile = await this.readProfileSector(feature.index, sector, sectorSize);
@@ -1900,6 +1903,7 @@ export class LogitechHidppClient {
       let macroSector = ownSector && ownSector > info.profileCount && ownSector < info.sectorCount && currentMacro?.[3] === 0x00 && !shared && !profileSectors.has(ownSector) ? ownSector : undefined;
       const rejected: string[] = [];
       if (!macroSector) {
+        const dead: number[] = [];
         for (let candidate = info.profileCount + 1; candidate < info.sectorCount; candidate += 1) {
           const reason = profileSectors.has(candidate) ? "is a profile"
             : referenced.has(candidate) ? "in use"
@@ -1909,12 +1913,26 @@ export class LogitechHidppClient {
             continue;
           }
           const bytes = await this.readProfileSector(featureIndex, candidate, sectorSize);
-          if (bytes.every((byte) => byte === 0x00) || bytes.every((byte, index) => byte === 0xff || (index === bytes.length - 1 && byte === 0x00))) {
+          if (isBlankSector(bytes)) {
             macroSector = candidate;
             break;
           }
+          if (macroJumpTargets(bytes)) dead.push(candidate);
           rejected.push(`${candidate} holds data`);
         }
+        const inUse = new Set<number>();
+        const queue = [...referenced];
+        let readable = !macroSector && dead.length > 0;
+        while (readable && queue.length) {
+          const next = queue.pop()!;
+          if (inUse.has(next)) continue;
+          inUse.add(next);
+          if (next <= info.profileCount || next >= info.sectorCount || profileSectors.has(next)) continue;
+          const targets = macroJumpTargets(await this.readProfileSector(featureIndex, next, sectorSize));
+          if (targets) queue.push(...targets);
+          else readable = false;
+        }
+        if (readable) macroSector = dead.find((candidate) => !inUse.has(candidate));
       }
       if (!macroSector) throw new Error(`No free onboard macro sector is available${rejected.length ? ` (${rejected.join(", ")})` : ""}.`);
       const backup = await this.readProfileSector(featureIndex, macroSector, sectorSize);
@@ -2036,6 +2054,20 @@ export class LogitechHidppClient {
       }
       throw error;
     }
+  }
+
+  async restoreButton(target: { sector: number; layer: "primary" | "g-shift"; button: number; raw: readonly number[] }): Promise<boolean> {
+    const { sector, layer, button, raw } = target;
+    const macro = macroSectorOf(raw);
+    if (macro) {
+      const { featureIndex, sectorSize } = await this.openActiveProfile(sector);
+      const directory = parseDirectory(await this.readProfileSector(featureIndex, 0x0000, Math.min(sectorSize, 64)));
+      if (directory.some((entry) => entry.sector === macro)) return false;
+      const bytes = await this.readProfileSector(featureIndex, macro, sectorSize);
+      if (isBlankSector(bytes) || !macroJumpTargets(bytes)) return false;
+    }
+    await this.writeActiveProfile({ sector, buttonAssignments: [{ layer, button, binding: { kind: "stored", raw } }] });
+    return true;
   }
 
   async setBunnyHoppingMs(milliseconds: number): Promise<void> {

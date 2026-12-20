@@ -466,13 +466,18 @@ export interface OnboardButtonAssignment {
 export type LogitechButtonBinding =
   | { kind: "action"; action: LogitechButtonAction }
   | { kind: "keyboard"; key: number; modifiers: number }
-  | { kind: "consumer"; usage: number };
+  | { kind: "consumer"; usage: number }
+  | { kind: "stored"; raw: readonly number[] };
 
 export interface LogitechMacroStep {
   key: number;
   modifiers: number;
   /** Pause before this chord, in milliseconds. */
   delayMs: number;
+  /** How long the key stays down, in milliseconds. */
+  holdMs?: number;
+  /** Pause after the chord is released, in milliseconds. */
+  gapMs?: number;
 }
 
 export type LogitechMacroKind = "once" | "hold" | "sequence";
@@ -498,7 +503,7 @@ export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMa
   if (kind === "hold") records.push([MACRO_REPEAT_WHILE_PRESSED]);
   if (kind === "sequence") {
     records.push([MACRO_WAIT_FOR_RELEASE]);
-    macroRecords(release, records, true);
+    macroRecords(release, records);
   }
   records.push([0xff]);
   const length = records.reduce((sum, record) => sum + record.length, 0);
@@ -512,20 +517,41 @@ export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMa
   return applyCrc(result);
 }
 
-function macroRecords(steps: readonly LogitechMacroStep[], records: number[][], leadingDelay = false): void {
-  for (const [index, step] of steps.entries()) {
+function macroRecords(steps: readonly LogitechMacroStep[], records: number[][]): void {
+  for (const step of steps) {
     if (!Number.isInteger(step.key) || step.key < 1 || step.key > 0xff
       || !Number.isInteger(step.modifiers) || step.modifiers < 0 || step.modifiers > 0xff
-      || !Number.isInteger(step.delayMs) || step.delayMs < 0 || step.delayMs > 0xffff) {
+      || !Number.isInteger(step.delayMs) || step.delayMs < 0 || step.delayMs > 0xffff
+      || [step.holdMs ?? 0, step.gapMs ?? 0].some((ms) => !Number.isInteger(ms) || ms < 0 || ms > 0xffff)) {
       throw new Error("The macro contains an invalid key, modifier, or delay.");
     }
-    if ((index > 0 || leadingDelay) && step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
+    if (step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
     const modifiers = Array.from({ length: 8 }, (_, bit) => 1 << bit)
       .filter((bit) => (step.modifiers & bit) !== 0);
     for (const modifier of modifiers) records.push([0x43, modifier, 0x00]);
-    records.push([0x43, 0x00, step.key], [0x44, 0x00, step.key]);
+    records.push([0x43, 0x00, step.key]);
+    if (step.holdMs) records.push([0x40, step.holdMs >> 8, step.holdMs & 0xff]);
+    records.push([0x44, 0x00, step.key]);
     for (const modifier of modifiers.reverse()) records.push([0x44, modifier, 0x00]);
+    if (step.gapMs) records.push([0x40, step.gapMs >> 8, step.gapMs & 0xff]);
   }
+}
+
+export function macroJumpTargets(bytes: ArrayLike<number>): number[] | null {
+  const targets: number[] = [];
+  for (let index = 0; index < bytes.length - 2;) {
+    const code = bytes[index]!;
+    const size = code === 0xff || code < 0x40 ? 1 : code < 0x60 ? 3 : code < 0x80 ? 5 : 0;
+    if (!size || index + size > bytes.length - 2) return null;
+    if (size === 5) targets.push((bytes[index + 1]! << 8) | bytes[index + 2]!);
+    index += size;
+  }
+  return targets;
+}
+
+export function isBlankSector(bytes: ArrayLike<number>): boolean {
+  const all = Array.from(bytes);
+  return all.every((byte) => byte === 0x00) || all.every((byte, index) => byte === 0xff || (index === all.length - 1 && byte === 0x00));
 }
 
 export function macroSectorOf(raw: ArrayLike<number> | undefined): number | undefined {
@@ -637,11 +663,16 @@ export function encodeButtonAssignment(
   const normalized: LogitechButtonBinding = typeof binding === "string"
     ? { kind: "action", action: binding }
     : binding;
+  if (normalized.kind === "stored" && (normalized.raw.length !== 4 || normalized.raw.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 0xff))) {
+    throw new Error("A stored button record is four bytes.");
+  }
   const record = normalized.kind === "action"
     ? ACTION_RECORDS[normalized.action]
-    : normalized.kind === "keyboard"
-      ? [0x80, 0x02, normalized.modifiers & 0xff, normalized.key & 0xff]
-      : [0x80, 0x03, (normalized.usage >> 8) & 0xff, normalized.usage & 0xff];
+    : normalized.kind === "stored"
+      ? normalized.raw
+      : normalized.kind === "keyboard"
+        ? [0x80, 0x02, normalized.modifiers & 0xff, normalized.key & 0xff]
+        : [0x80, 0x03, (normalized.usage >> 8) & 0xff, normalized.usage & 0xff];
   const result = sector.slice();
   result.set(record, component.offset + button * 4);
   return applyCrc(result);
