@@ -311,6 +311,10 @@
       "types": "./dist/coolermaster/index.d.ts",
       "import": "./dist/coolermaster/index.js"
     },
+    "./coolermaster/mm712": {
+      "types": "./dist/coolermaster/mm712.d.ts",
+      "import": "./dist/coolermaster/mm712.js"
+    },
     "./scyrox": {
       "types": "./dist/scyrox/index.d.ts",
       "import": "./dist/scyrox/index.js"
