@@ -218,6 +218,19 @@ test("a shared receiver paired with a mouse it does not list is refused", async 
   await assert.rejects(() => client.readStatus(), /paired mouse \(model 1,1\) is not one this receiver supports/);
 });
 
+test("the shared receiver drives an A9 Plus 3.0 NK (2,34), capped at the receiver's 1000 Hz", async () => {
+  const { client, sent } = simulate({ productId: 0x1216, cidMid: [2, 34] });
+
+  const status = await client.readStatus();
+
+  assert.equal(status.name, "ATK A9 Plus 3.0 NK");
+  assert.equal(status.ui?.settingsReady, undefined, "the model is writable");
+  assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000]);
+  assert.equal(status.longRangeMode, null, "the catalog marks it noFarDistance");
+  await client.setPollingRate(1000);
+  assert.ok(sent.some((frame) => frame[5] === BITMOUSE_COMMAND.setReportRate && frame[4] === 1));
+});
+
 test("a write re-checks the paired mouse, so swapping it for a read-only one sends nothing", async () => {
   const { client, sent, identity } = simulate({ productId: 0x1216, cidMid: [2, 13] });
   await client.readStatus();

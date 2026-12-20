@@ -179,7 +179,7 @@ test("A9 Plus 2.0+ exposes a 1K transport and one reported 800 DPI stage on both
 });
 
 test("an unknown or unreachable paired mouse cannot inherit A9 settings through the Nano receiver", async () => {
-  for (const mouseIdentity of [undefined, [0, 2, 34, 0, 0, 0]]) {
+  for (const mouseIdentity of [undefined, [0, 2, 99, 0, 0, 0]]) {
     const { client, sent } = fakeBitmouse(0, [800], { productId: 0x1216, mouseIdentity });
     await assert.rejects(client.readStatus(), /paired mouse/);
     await assert.rejects(client.setPollingRate(500), /paired mouse/);
