@@ -70,6 +70,8 @@ interface AresonModel {
   supportsMacros?: boolean;
   /** The main RGB zone speaks the Fallen lighting codec at 0x00a0. */
   fallenLighting?: boolean;
+  /** True when 0xB3 stores the 2-byte checksummed "turn off light when moving" boolean. */
+  supportsLightsOffWhileMoving?: boolean;
 }
 
 // Fallen's effects under OpenMouse's shared mode names, in the order its
@@ -112,6 +114,21 @@ const ARESON_MODELS: ReadonlyMap<number, AresonModel> = new Map([
     supportsPerformanceMode: false,
     supportsMacros: true,
   }],
+  // ARDOR GAMING Ulta (CompX JM03, PAW3395, 50–26,000 DPI, 1K max).
+  // Official Windows software (Cfg.ini) lists VID 0x25A7, PID 0xFA7B (cable) /
+  // 0xFA7C (receiver), [DEV_1] CID 0x08, MID 0x07, DM=6 DPI stages,
+  // ShowLOD=1, ShowAutoSleep=1, ShowMotionSync=1, MacroDir=1, and the same
+  // 7-effect LedOpt1..7 lighting table as Fallen Pantera Pro.
+  [0x0807, {
+    brand: "ARDOR GAMING",
+    name: "ARDOR GAMING Ulta",
+    dpiMin: 50,
+    dpiMax: 26_000,
+    maxDpiStages: 6,
+    supportsMacros: true,
+    fallenLighting: true,
+    supportsLightsOffWhileMoving: true,
+  }],
 ]);
 
 export class PulsarAresonHidClient extends PulsarHidClient {
@@ -149,9 +166,12 @@ export class PulsarAresonHidClient extends PulsarHidClient {
     const productName = this.device.productName || "X2 Wireless";
     const wired = this.device.productId === WIRED_PRODUCT_ID;
     const transport = wired ? "USB · Areson report 8" : "2.4 GHz receiver · Areson report 8";
-    const lighting = model?.fallenLighting
+    const baseLighting = model?.fallenLighting
       ? fallenLighting(await this.withDeviceControl(() => this.readFlash(FALLEN_RGB_ADDRESS, FALLEN_RGB_RECORD_LENGTH)))
       : null;
+    const lighting = baseLighting && model?.supportsLightsOffWhileMoving
+      ? { ...baseLighting, lightsOffWhileMoving: await this.readLightsOffWhileMoving() }
+      : baseLighting;
     const onboardStages = model?.maxDpiStages && this.lastFlash
       ? this.readOnboardDpiStages(this.lastFlash, model.maxDpiStages)
       : null;
@@ -291,10 +311,11 @@ export class PulsarAresonHidClient extends PulsarHidClient {
 
   /** Fallen models only: writes the main RGB zone and returns what the mouse kept. */
   async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
-    if (!this.model()?.fallenLighting) throw new Error("This mouse does not support changing the lighting yet.");
+    const model = this.model();
+    if (!model?.fallenLighting) throw new Error("This mouse does not support changing the lighting yet.");
     const effect = FALLEN_LIGHTING_MODES.find(([mode]) => mode === lighting.mode)?.[1];
     if (effect === undefined) throw new Error(`Unsupported Fallen lighting mode: ${String(lighting.mode)}.`);
-    return await this.withDeviceControl(async () => {
+    const updated = await this.withDeviceControl(async () => {
       const current = fallenDecodeRgb(await this.readFlash(FALLEN_RGB_ADDRESS, FALLEN_RGB_RECORD_LENGTH));
       // Omitted fields fall back to the stored record, so only trust it when
       // its checksum holds. A request naming every field Steady or the chosen
@@ -316,8 +337,46 @@ export class PulsarAresonHidClient extends PulsarHidClient {
       if (!encoded.every((byte, index) => confirmed[index] === byte)) {
         throw new Error("The mouse did not keep the requested lighting.");
       }
-      return fallenLighting(confirmed)!;
+      const lightingState = fallenLighting(confirmed)!;
+      if (!model.supportsLightsOffWhileMoving) return lightingState;
+      const flagBytes = await this.readFlash(FLASH.lightsOffWhileMoving, 2);
+      if (this.lastFlash && this.lastFlash.length > FLASH.lightsOffWhileMoving + 1) {
+        this.lastFlash.set(flagBytes, FLASH.lightsOffWhileMoving);
+      }
+      return {
+        ...lightingState,
+        lightsOffWhileMoving: decodeLightsOffWhileMoving(flagBytes),
+      };
     });
+    return updated;
+  }
+
+  /** Toggle turning off the main RGB zone while moving (0x00B3, 2-byte checksummed bool). */
+  async setLightsOffWhileMoving(enabled: boolean): Promise<boolean> {
+    if (!(await this.resolvedModel())?.supportsLightsOffWhileMoving) {
+      throw new Error("This mouse does not support turning off lighting while moving.");
+    }
+    const value = enabled ? 1 : 0;
+    return await this.withDeviceControl(async () => {
+      await this.writeFlash(FLASH.lightsOffWhileMoving, new Uint8Array([value, (0x55 - value) & 0xff]));
+      const confirmed = await this.readFlash(FLASH.lightsOffWhileMoving, 2);
+      if ((((confirmed[0] ?? 0) + (confirmed[1] ?? 0)) & 0xff) !== 0x55 || (confirmed[0] !== 0) !== enabled) {
+        throw new Error("The mouse did not keep the lighting-off-while-moving setting.");
+      }
+      if (this.lastFlash && this.lastFlash.length > FLASH.lightsOffWhileMoving + 1) {
+        this.lastFlash[FLASH.lightsOffWhileMoving] = value;
+        this.lastFlash[FLASH.lightsOffWhileMoving + 1] = (0x55 - value) & 0xff;
+      }
+      return enabled;
+    });
+  }
+
+  private async readLightsOffWhileMoving(): Promise<boolean> {
+    const addr = FLASH.lightsOffWhileMoving;
+    const bytes = this.lastFlash && this.lastFlash.length > addr + 1
+      ? this.lastFlash.subarray(addr, addr + 2)
+      : await this.withDeviceControl(() => this.readFlash(addr, 2));
+    return decodeLightsOffWhileMoving(bytes);
   }
 
   /**
@@ -552,6 +611,12 @@ export class PulsarAresonHidClient extends PulsarHidClient {
   protected override async sendPacket(packet: Uint8Array<ArrayBuffer>): Promise<void> {
     await this.device.sendFeatureReport(COMMAND_REPORT_ID, packet);
   }
+}
+
+function decodeLightsOffWhileMoving(bytes: Uint8Array): boolean {
+  const value = bytes[0] ?? 0;
+  const checksum = bytes[1] ?? 0;
+  return ((value + checksum) & 0xff) === 0x55 ? value !== 0 : false;
 }
 
 function decodeStageColor(record: Uint8Array): string | null {

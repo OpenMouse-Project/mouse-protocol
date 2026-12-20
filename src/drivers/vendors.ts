@@ -179,6 +179,8 @@ import {
   RAPOO_CONFIG_USAGE_PAGE,
   RAPOO_PRODUCT_IDS,
   RAPOO_VENDOR_ID,
+  RAPOO_VT2_PRODUCT_IDS,
+  RAPOO_VT2_USAGE,
 } from "@openmouse/protocol/rapoo";
 import {
   REDRAGON_CONFIG_USAGE,
@@ -577,6 +579,13 @@ export const GLORIOUS_CLASSIC_PRODUCTS: ReadonlyMap<number, { name: string; wire
   // its own driver, GloriousModelIHidClient (see GLORIOUS_MODEL_I_HID_FILTERS).
   [0x821a, { name: "Model I 2 Wireless", wireless: false, generation: "core1" }], // unconfirmed - see the note on 0x823a above
   [0x831a, { name: "Model I 2 Wired", wireless: false, generation: "core1" }], // unconfirmed - see the note on 0x823a above
+  // Model O 2 Mini Wired: a real unit enumerates as 0x320f:0x827a, not the
+  // 0x093a VID the community table assumed (see GLORIOUS_PRODUCTS above), with
+  // the same config channel as 0x320f:0x823a — usage 0xff01:1, numbered
+  // feature report 7 at a declared 263-byte length. It connects through this
+  // driver's descriptor-driven report lookup; writes stay refused until that
+  // report's payload layout is captured.
+  [0x827a, { name: "Model O 2 Mini Wired", wireless: false, generation: "core1" }],
   // core2 — RGB/debounce/battery only, see the doc comment above.
   // (Model D 2 PRO 4K/8KHz Edition used to live here; it has graduated to the
   // full GloriousCore2HidClient driver — see GLORIOUS_CORE2_PRODUCTS.)
@@ -757,6 +766,13 @@ export const RAZER_VIPER_V4_CONTROL_FILTERS: HIDDeviceFilter[] = [0x00e5, 0x00e6
   (productId) => [0x01, 0x0c].map((usagePage) => ({ vendorId: VENDOR_ID.razer, productId, usagePage })),
 );
 
+// Basilisk V4 Pro (`0x00e2` wired, `0x00e3` wireless) exposes its 90-byte
+// feature-report control channel on MI_03 (Consumer Control `0x0c:0x01`),
+// confirmed on Windows hardware without needing OpenMouse Bridge.
+export const RAZER_BASILISK_V4_CONTROL_FILTERS: HIDDeviceFilter[] = [0x00e2, 0x00e3].map(
+  (productId) => ({ vendorId: VENDOR_ID.razer, productId, usagePage: 0x0c, usage: 0x01 }),
+);
+
 // The DeathAdder Essential family splits its pointer and configuration
 // channels across separate interfaces, and which usage page carries the
 // configuration one varies by hardware revision. Request the whole device so
@@ -788,7 +804,7 @@ const RAZER_NARROWED_PRODUCT_IDS: ReadonlySet<number> = new Set([
   0x0078, 0x008a,
   0x007a, 0x007c, 0x007d, 0x009e, 0x009f, 0x00b8, 0x00c2, 0x00c3, 0x00b6,
   0x00b7, 0x00c4, 0x00c5, 0x00aa, 0x00ab, 0x00cc, 0x00cd, 0x00d6, 0x00d7,
-  0x00be, 0x00bf, 0x00ef, 0x00f0,
+  0x00be, 0x00bf, 0x00ef, 0x00f0, 0x00e2, 0x00e3,
 ]);
 
 /**
@@ -1121,14 +1137,10 @@ export const AMKETTE_XS_FLOW_HID_FILTERS: HIDDeviceFilter[] = [{
   usage: AMKETTE_XS_FLOW_USAGE,
 }, { vendorId: AMKETTE_XS_FLOW_VENDOR_ID, productId: AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID }];
 
-// Both the 2.4 GHz receiver and the mouse on its cable answer on the same
-// usage page and usage, so one filter per product id covers the family.
-export const RAPOO_HID_FILTERS: HIDDeviceFilter[] = [...RAPOO_PRODUCT_IDS].map((productId) => ({
-  vendorId: RAPOO_VENDOR_ID,
-  productId,
-  usagePage: RAPOO_CONFIG_USAGE_PAGE,
-  usage: RAPOO_CONFIG_USAGE,
-}));
+export const RAPOO_HID_FILTERS: HIDDeviceFilter[] = [
+  ...[...RAPOO_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_CONFIG_USAGE })),
+  ...[...RAPOO_VT2_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_VT2_USAGE })),
+].map((filter) => ({ ...filter, vendorId: RAPOO_VENDOR_ID, usagePage: RAPOO_CONFIG_USAGE_PAGE }));
 
 export const MOTOSPEED_HID_FILTERS: HIDDeviceFilter[] = MOTOSPEED_PRODUCTS.map(({ productId }) => ({
   vendorId: MOTOSPEED_VENDOR_ID,
@@ -1309,6 +1321,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   { vendorId: VENDOR_ID.attackShark },
   { vendorId: VENDOR_ID.attackSharkX },
   ...RAZER_VIPER_V4_CONTROL_FILTERS,
+  ...RAZER_BASILISK_V4_CONTROL_FILTERS,
   ...RAZER_DEATHADDER_ESSENTIAL_FILTERS,
   ...RAZER_COBRA_FILTERS,
   ...KEYCHRON_NAPE_HID_FILTERS,

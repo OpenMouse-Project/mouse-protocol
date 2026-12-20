@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GloriousClassicHidClient } from "./classic-hid.ts";
-import { VENDOR_ID } from "../vendors.ts";
+import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "../vendors.ts";
 
 function fakeCollection(usagePage: number, usage = 1) {
   return {
@@ -118,6 +118,24 @@ test("a report length other than 64 bytes refuses writes instead of guessing at 
   assert.equal(status.dpi, 0);
   assert.equal(status.pollingRateHz, 0);
   assert.equal(status.liftOffDistance, null);
+});
+
+test("recognizes the Model O 2 Mini Wired (0x320f:0x827a) and offers it to the picker", () => {
+  // A real unit enumerated as 0x320f:0x827a with usage 0xff01:1 and numbered
+  // feature report 7 at a declared 263-byte length — the same config channel
+  // as 0x320f:0x823a. Filing the PID only under 0x093a left the picker with no
+  // filter matching 320f:827a, so the mouse was never offered.
+  const { device } = fakeDevice(VENDOR_ID.gloriousClassicIWired, 0x827a, "Model O 2 Mini");
+  const report = device.collections[0].featureReports[0] as {
+    reportId: number;
+    items: Array<{ reportSize: number; reportCount: number }>;
+  };
+  report.reportId = 7;
+  report.items = [{ reportSize: 8, reportCount: 263 }];
+  assert.equal(GloriousClassicHidClient.isSupported(device), true);
+  assert.ok(SUPPORTED_HID_FILTERS.some(
+    (filter) => filter.vendorId === VENDOR_ID.gloriousClassicIWired && filter.productId === 0x827a,
+  ));
 });
 
 test("rejects an unrecognized VID/PID pair", () => {

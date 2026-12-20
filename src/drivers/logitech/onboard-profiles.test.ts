@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  describeOffset,
   applyCrc,
   decodeOnboardButtonBinding,
   decodeOnboardProfile,
@@ -1632,6 +1633,15 @@ test("repeat while holding ends with its code and toggle is refused", () => {
   assert.throws(() => encodeMacroSector(36, a, { kind: "toggle" } as never), /Toggle/);
 });
 
+test("a key keeps its hold time and the pause after its release, which spaces the passes of repeat while holding", () => {
+  const a = [{ key: 0x04, modifiers: 0, delayMs: 0, holdMs: 30, gapMs: 100 }];
+  const played = [0x43, 0, 0x04, 0x40, 0, 30, 0x44, 0, 0x04, 0x40, 0, 100];
+  assert.deepEqual([...encodeMacroSector(36, a).slice(0, 13)], [...played, 0xff]);
+  assert.deepEqual([...encodeMacroSector(36, a, { kind: "hold" }).slice(0, 14)], [...played, 0x02, 0xff]);
+  assert.throws(() => encodeMacroSector(36, [{ ...a[0]!, holdMs: 0x10000 }]), /invalid key, modifier, or delay/);
+  assert.throws(() => encodeMacroSector(36, [{ ...a[0]!, gapMs: -1 }]), /invalid key, modifier, or delay/);
+});
+
 test("a sequence waits for the release before its release part", () => {
   const macro = encodeMacroSector(36, [{ key: 0x04, modifiers: 0, delayMs: 0 }], {
     kind: "sequence",
@@ -1641,12 +1651,12 @@ test("a sequence waits for the release before its release part", () => {
   assert.equal(profileCrc(macro), storedCrc(macro));
 });
 
-test("a sequence keeps the delay before its first release key", () => {
+test("a delay before the first key of either part is kept", () => {
   const macro = encodeMacroSector(36, [{ key: 0x04, modifiers: 0, delayMs: 250 }], {
     kind: "sequence",
     release: [{ key: 0x05, modifiers: 0, delayMs: 250 }],
   });
-  assert.deepEqual([...macro.slice(0, 17)], [0x43, 0, 0x04, 0x44, 0, 0x04, 0x01, 0x40, 0x00, 0xfa, 0x43, 0, 0x05, 0x44, 0, 0x05, 0xff]);
+  assert.deepEqual([...macro.slice(0, 20)], [0x40, 0x00, 0xfa, 0x43, 0, 0x04, 0x44, 0, 0x04, 0x01, 0x40, 0x00, 0xfa, 0x43, 0, 0x05, 0x44, 0, 0x05, 0xff]);
 });
 
 test("a sequence may have only a release part", () => {
@@ -1689,4 +1699,62 @@ test("a real G309 profile decodes on format 6, so format 6 is verified and writa
   assert.equal(describeProfileFormat(6).verified, true);
   assert.equal(isProfileWritable(6), true);
   assert.equal(capabilitiesForFormat(6).dpiStages, null);
+});
+
+/** Profile sector 1 read from a wired G502 X PLUS that reports format 10. */
+const G502_X_PLUS_FORMAT_10_PROFILE = bytes(`
+  01 01 01 00 00 dc 05 00 00 00 00 00 00 ff ff ff
+  ff 01 ff ff 03 03 ff ff ff ff ff ff 3c 00 2c 01
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  80 01 00 20 80 01 00 10 90 01 00 00 90 02 00 00
+  80 00 ff ff 80 01 00 80 80 01 00 40 ff ff ff ff
+  ff ff ff ff ff ff 20 03 b0 04 40 06 60 09 80 0c
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  00 00 00 00 00 00 00 00 00 00 00 01 ff ff ff 02
+  00 00 00 00 00 00 10 00 00 00 00 00 00 20 64 00
+  00 00 00 00 00 00 00 00 00 00 00 00 02 5d 81
+`);
+
+test("decodes a format-10 G502 X PLUS profile on base v1", () => {
+  assert.equal(profileCrc(G502_X_PLUS_FORMAT_10_PROFILE), storedCrc(G502_X_PLUS_FORMAT_10_PROFILE));
+  const profile = decodeOnboardProfile(G502_X_PLUS_FORMAT_10_PROFILE, 10, { sector: 1, enabled: true }, true);
+  // The mouse ran this stage at 1500 x 1200: the Y table at 0x56 holds 800/1200/1600/2400/3200.
+  assert.deepEqual(profile.dpiStages, [{ x: 1500, y: 1200, lod: 0 }]);
+  // Stored as slot 2 of 5; the only stage in use is index 0.
+  assert.equal(profile.defaultDpiIndex, 0);
+  assert.equal(profile.reportRateWired, 1000);
+  // Three fewer than formats 1-5: the Y table takes their place. The mouse has 11.
+  assert.equal(profile.buttonAssignments.length, 13);
+  assert.deepEqual(describeProfileFormat(10), { id: 10, name: "FORMAT 10", base: "v1", supported: true, verified: true, writable: true });
+  assert.equal(supportsOnboardMacros(10), false);
+});
+
+test("a format-10 DPI change keeps every byte outside the DPI table and CRC", () => {
+  const next = encodeDpiStages(G502_X_PLUS_FORMAT_10_PROFILE, 10, { stages: [{ x: 1600, y: 1600, lod: 0 }], defaultIndex: 0 });
+  const changed = [...next.keys()].filter((index) => next[index] !== G502_X_PLUS_FORMAT_10_PROFILE[index]);
+  assert.ok(changed.every((index) => (index >= 1 && index < 13) || index === 0x56 || index === 0x57 || index >= 253), `changed ${changed}`);
+  assert.equal(profileCrc(next), storedCrc(next));
+  assert.deepEqual(decodeOnboardProfile(next, 10, { sector: 1, enabled: true }, true).dpiStages.map((stage) => [stage.x, stage.y]), [[1600, 1600]]);
+  assert.deepEqual([...next.slice(0x56, 0x58)], [0x40, 0x06]);
+  const split = encodeDpiStages(G502_X_PLUS_FORMAT_10_PROFILE, 10, { stages: [{ x: 1600, y: 800, lod: 0 }], defaultIndex: 0 });
+  assert.deepEqual(decodeOnboardProfile(split, 10, { sector: 1, enabled: true }, true).dpiStages, [{ x: 1600, y: 800, lod: 0 }]);
+});
+
+test("a format-10 button write cannot reach the Y DPI table", () => {
+  const sector = G502_X_PLUS_FORMAT_10_PROFILE;
+  const last = encodeButtonAssignment(sector, 10, "primary", 12, "Disabled");
+  assert.deepEqual(last.slice(0x56, 0x60), sector.slice(0x56, 0x60));
+  assert.throws(() => encodeButtonAssignment(sector, 10, "primary", 13, "Disabled"), /outside this profile format/);
+  assert.equal(describeOffset(10, 0x56), "dpi_y +0");
+});
+
+test("reproducing a format-10 profile carries the Y table", () => {
+  const after = encodeDpiStages(G502_X_PLUS_FORMAT_10_PROFILE, 10, { stages: [{ x: 1600, y: 800, lod: 0 }], defaultIndex: 0 });
+  assert.deepEqual(reproduceProfile(G502_X_PLUS_FORMAT_10_PROFILE, after, 10).slice(0x56, 0x60), after.slice(0x56, 0x60));
 });
