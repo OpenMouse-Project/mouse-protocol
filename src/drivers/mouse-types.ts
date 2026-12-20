@@ -77,6 +77,13 @@ export interface MouseUiHints {
   /** Hide the advanced angle tuning row when it moved to performance. */
   hideAdvancedAngleTuning?: boolean;
   /**
+   * Whether angle tuning can be written on this connection. Overrides the
+   * UI's default of checking whether the client exposes `setAngleTuning`, so a
+   * shared client can keep the row read-only for models without a verified
+   * rotation write.
+   */
+  angleTuningWritable?: boolean;
+  /**
    * Render the advanced settings section for a driver outside the brands that
    * open it by default. The section is the only place the signal, debounce,
    * sleep and processing cards live, so a driver that fills one of them stays
@@ -192,6 +199,8 @@ export interface MouseLighting {
   /** True when Aura Sync / Windows Dynamic Lighting owns the LEDs; undefined when unsupported.
    *  This is the app's selected owner, not a firmware read-back. */
   sync?: boolean;
+  /** True when the mouse turns off main RGB lighting while moving; undefined when unsupported. */
+  lightsOffWhileMoving?: boolean;
 }
 
 export type MouseLightingMode =
@@ -312,7 +321,7 @@ export interface MouseStatus {
     dynamicDpi: KeychronDynamicDpi | null;
     factoryReset: boolean;
   };
-  brand: "Darmoshark" | "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "XINMENG" | "Angry Miao" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "AJAZZ" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "HUAWEI" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech" | "INPHIC" | "HECATE" | "Bloody" | "AQIRYS" | "Royal Kludge" | "VortexSeries";
+  brand: "Darmoshark" | "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "XINMENG" | "Angry Miao" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "HUAWEI" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech" | "INPHIC" | "HECATE" | "Bloody" | "AQIRYS" | "Royal Kludge" | "VortexSeries" | "ARDOR GAMING";
   name: string;
   /** Optional LunaFury controls, populated only after successful device reads. */
   lunafury?: import("../lamzu/lunafury.js").LunaFurySettings;
@@ -620,6 +629,10 @@ export interface MouseStatus {
   razerScrollMode?: RazerScrollMode | null;
   razerScrollAcceleration?: boolean | null;
   razerScrollSmartReel?: boolean | null;
+  /** HyperScroll Gen-2 scroll acceleration strength (1–5; wire 0–4 via `0x02/0xa2` & `0x02/0x22`). */
+  razerScrollAccelerationLevel?: number | null;
+  /** HyperScroll Gen-2 Smart-Reel threshold/sensitivity (1–5; wire 0–4 via `0x02/0xa3` & `0x02/0x23`). */
+  razerScrollSmartReelLevel?: number | null;
   /** Onboard profile slots reported by Razer class `0x05` when queried. */
   razerOnboardProfiles?: { totalSlots: number; enabledProfiles: number[] } | null;
   /** Keychron Nape Pro user layer currently running on the device (1–8).

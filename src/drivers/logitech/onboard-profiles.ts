@@ -23,6 +23,9 @@ export const PROFILE_FN = {
   memoryAddrWrite: 0x60,
   memoryWrite: 0x70,
   memoryWriteEnd: 0x80,
+  // The stage the mouse is running, as a slot index of the current profile. Volatile.
+  getCurrentDpiIndex: 0xb0,
+  setCurrentDpiIndex: 0xc0,
 } as const;
 
 export const ONBOARD_MODE = { onboard: 0x01, host: 0x02 } as const;
@@ -41,7 +44,13 @@ const PROFILE_FORMAT_NAMES: Record<number, string> = {
   6: "BAYMAX",
   7: "FORMAT 7", // (v6 + bunny hopping)
   8: "FORMAT 8", // (v6 + bunny hopping + analog buttons)
+  10: "FORMAT 10", // (base v1; G502 X PLUS)
 };
+
+/** Whether a format uses base v6. The numbers are not ordered by layout: format 10 is base v1 again. */
+export function isBaseV6(profileFormatId: number): boolean {
+  return profileFormatId >= 6 && profileFormatId !== 10;
+}
 
 /**
  * Formats whose layout has been confirmed by decoding a real profile whose
@@ -66,8 +75,11 @@ const PROFILE_FORMAT_NAMES: Record<number, string> = {
  *
  * Format 5 joins on a G502 X PLUS dump: the directory and all five profile
  * sectors match their CRCs and decode on base v1.
+ *
+ * Format 10 joins on a second G502 X PLUS: its profile sector matches its CRC
+ * and decodes on base v1.
  */
-const VERIFIED_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8]);
+const VERIFIED_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8, 10]);
 /**
  * Format 8 is a testing-phase addition: the same base-v6 stage table and write
  * sequence format 7 already proved on hardware, and its layout is verified, but
@@ -82,11 +94,17 @@ const VERIFIED_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8]);
  * 2-4 keep them, both tools write the same layout, and no encoder touches its
  * lighting bytes at 0xd0-0xfc. Pull it back out if the guided content probe
  * does not pass on a G502 X PLUS.
+ *
+ * Format 10 (a wired G502 X PLUS) is writable on OpenMouse writes read back from
+ * the mouse: DPI on both axes and the report rate, each changing only its own
+ * bytes and the CRC. Its Y axis has a table of its own at 0x56. Button, name and
+ * receiver writes have not been run on it, and the guided content probe cannot:
+ * it needs the legacy DPI and report-rate features.
  */
-const WRITABLE_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8]);
+const WRITABLE_FORMATS = new Set([2, 3, 4, 5, 6, 7, 8, 10]);
 const PROFILE_WRITE_PROBE_FORMATS = new Set([2, 3, 4, 5]);
 const FACTORY_RESET_FORMATS = new Set([7, 8]);
-const UNVERIFIED_MACRO_FORMATS = new Set([5]);
+const UNVERIFIED_MACRO_FORMATS = new Set([5, 10]);
 
 /** Whether profile-content writes for `profileFormatId` are trusted at all. */
 export function isProfileWritable(profileFormatId: number | null | undefined): boolean {
@@ -121,7 +139,7 @@ export function isLodWritableForProduct(
   if (!isProfileWritable(profileFormatId)) return false;
   // Base v1 (formats 1-5) stores one scalar DPI per slot and has no lift-off
   // byte, so there is nothing for the product guard to refuse.
-  if ((profileFormatId ?? 0) < 6) return true;
+  if (!isBaseV6(profileFormatId ?? 0)) return true;
   if (productId !== null && productId !== undefined && UNVERIFIED_LOD_PRODUCT_IDS.has(productId)) return false;
   return true;
 }
@@ -161,8 +179,8 @@ export function describeProfileFormat(profileFormatId: number): ProfileFormat {
   return {
     id: profileFormatId,
     name: PROFILE_FORMAT_NAMES[profileFormatId] ?? "unknown",
-    base: profileFormatId >= 6 ? "v6" : "v1",
-    supported: profileFormatId >= 1 && profileFormatId <= 8,
+    base: isBaseV6(profileFormatId) ? "v6" : "v1",
+    supported: (profileFormatId >= 1 && profileFormatId <= 8) || profileFormatId === 10,
     verified: VERIFIED_FORMATS.has(profileFormatId),
     writable: WRITABLE_FORMATS.has(profileFormatId),
   };
@@ -302,6 +320,15 @@ const FORMAT_CAPABILITIES: Record<number, ProfileFormatCapabilities> = {
     bunnyHop: false,
   },
   5: {
+    supportedLods: [],
+    lodEncoding: LOD_ENCODING,
+    dpiStages: { maxStages: 5, minDpi: 100, maxDpi: 25600, stepDpi: 50 },
+    reportRates: { wirelessMaxHz: 1000, wiredMaxHz: 1000 },
+    maxNameLength: PROFILE_NAME_MAX_CHARS,
+    bunnyHop: false,
+  },
+  // Format 10 carries format 5's fields, so it takes the same limits.
+  10: {
     supportedLods: [],
     lodEncoding: LOD_ENCODING,
     dpiStages: { maxStages: 5, minDpi: 100, maxDpi: 25600, stepDpi: 50 },
@@ -466,13 +493,18 @@ export interface OnboardButtonAssignment {
 export type LogitechButtonBinding =
   | { kind: "action"; action: LogitechButtonAction }
   | { kind: "keyboard"; key: number; modifiers: number }
-  | { kind: "consumer"; usage: number };
+  | { kind: "consumer"; usage: number }
+  | { kind: "stored"; raw: readonly number[] };
 
 export interface LogitechMacroStep {
   key: number;
   modifiers: number;
   /** Pause before this chord, in milliseconds. */
   delayMs: number;
+  /** How long the key stays down, in milliseconds. */
+  holdMs?: number;
+  /** Pause after the chord is released, in milliseconds. */
+  gapMs?: number;
 }
 
 export type LogitechMacroKind = "once" | "hold" | "sequence";
@@ -498,7 +530,7 @@ export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMa
   if (kind === "hold") records.push([MACRO_REPEAT_WHILE_PRESSED]);
   if (kind === "sequence") {
     records.push([MACRO_WAIT_FOR_RELEASE]);
-    macroRecords(release, records, true);
+    macroRecords(release, records);
   }
   records.push([0xff]);
   const length = records.reduce((sum, record) => sum + record.length, 0);
@@ -512,20 +544,41 @@ export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMa
   return applyCrc(result);
 }
 
-function macroRecords(steps: readonly LogitechMacroStep[], records: number[][], leadingDelay = false): void {
-  for (const [index, step] of steps.entries()) {
+function macroRecords(steps: readonly LogitechMacroStep[], records: number[][]): void {
+  for (const step of steps) {
     if (!Number.isInteger(step.key) || step.key < 1 || step.key > 0xff
       || !Number.isInteger(step.modifiers) || step.modifiers < 0 || step.modifiers > 0xff
-      || !Number.isInteger(step.delayMs) || step.delayMs < 0 || step.delayMs > 0xffff) {
+      || !Number.isInteger(step.delayMs) || step.delayMs < 0 || step.delayMs > 0xffff
+      || [step.holdMs ?? 0, step.gapMs ?? 0].some((ms) => !Number.isInteger(ms) || ms < 0 || ms > 0xffff)) {
       throw new Error("The macro contains an invalid key, modifier, or delay.");
     }
-    if ((index > 0 || leadingDelay) && step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
+    if (step.delayMs > 0) records.push([0x40, step.delayMs >> 8, step.delayMs & 0xff]);
     const modifiers = Array.from({ length: 8 }, (_, bit) => 1 << bit)
       .filter((bit) => (step.modifiers & bit) !== 0);
     for (const modifier of modifiers) records.push([0x43, modifier, 0x00]);
-    records.push([0x43, 0x00, step.key], [0x44, 0x00, step.key]);
+    records.push([0x43, 0x00, step.key]);
+    if (step.holdMs) records.push([0x40, step.holdMs >> 8, step.holdMs & 0xff]);
+    records.push([0x44, 0x00, step.key]);
     for (const modifier of modifiers.reverse()) records.push([0x44, modifier, 0x00]);
+    if (step.gapMs) records.push([0x40, step.gapMs >> 8, step.gapMs & 0xff]);
   }
+}
+
+export function macroJumpTargets(bytes: ArrayLike<number>): number[] | null {
+  const targets: number[] = [];
+  for (let index = 0; index < bytes.length - 2;) {
+    const code = bytes[index]!;
+    const size = code === 0xff || code < 0x40 ? 1 : code < 0x60 ? 3 : code < 0x80 ? 5 : 0;
+    if (!size || index + size > bytes.length - 2) return null;
+    if (size === 5) targets.push((bytes[index + 1]! << 8) | bytes[index + 2]!);
+    index += size;
+  }
+  return targets;
+}
+
+export function isBlankSector(bytes: ArrayLike<number>): boolean {
+  const all = Array.from(bytes);
+  return all.every((byte) => byte === 0x00) || all.every((byte, index) => byte === 0xff || (index === all.length - 1 && byte === 0x00));
 }
 
 export function macroSectorOf(raw: ArrayLike<number> | undefined): number | undefined {
@@ -637,11 +690,16 @@ export function encodeButtonAssignment(
   const normalized: LogitechButtonBinding = typeof binding === "string"
     ? { kind: "action", action: binding }
     : binding;
+  if (normalized.kind === "stored" && (normalized.raw.length !== 4 || normalized.raw.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 0xff))) {
+    throw new Error("A stored button record is four bytes.");
+  }
   const record = normalized.kind === "action"
     ? ACTION_RECORDS[normalized.action]
-    : normalized.kind === "keyboard"
-      ? [0x80, 0x02, normalized.modifiers & 0xff, normalized.key & 0xff]
-      : [0x80, 0x03, (normalized.usage >> 8) & 0xff, normalized.usage & 0xff];
+    : normalized.kind === "stored"
+      ? normalized.raw
+      : normalized.kind === "keyboard"
+        ? [0x80, 0x02, normalized.modifiers & 0xff, normalized.key & 0xff]
+        : [0x80, 0x03, (normalized.usage >> 8) & 0xff, normalized.usage & 0xff];
   const result = sector.slice();
   result.set(record, component.offset + button * 4);
   return applyCrc(result);
@@ -659,6 +717,8 @@ interface ProfileLayout {
   reportRateWired: number | null;
   /** Start of the DPI block: two index bytes, then five 5-byte stages. */
   dpi: number | null;
+  /** A second table of five little-endian Y values, on formats that store the axes apart from base v6. */
+  dpiY: number | null;
   angleSnapping: number;
   powerSaveTimeout: number | null;
   powerOffTimeout: number | null;
@@ -672,6 +732,7 @@ const LAYOUT_V1: ProfileLayout = {
   reportRateWireless: 0x00,
   reportRateWired: 0x00,
   dpi: 0x01,
+  dpiY: null,
   angleSnapping: 0x11,
   powerSaveTimeout: 0x1c,
   powerOffTimeout: 0x1e,
@@ -683,6 +744,7 @@ const LAYOUT_V6: ProfileLayout = {
   reportRateWireless: 0x00,
   reportRateWired: 0x01,
   dpi: 0x02,
+  dpiY: null,
   angleSnapping: 0x22,
   powerSaveTimeout: 0x2c,
   powerOffTimeout: 0x2e,
@@ -691,8 +753,14 @@ const LAYOUT_V6: ProfileLayout = {
 };
 
 export function layoutForFormat(profileFormatId: number): ProfileLayout {
-  const base = profileFormatId >= 6 ? LAYOUT_V6 : LAYOUT_V1;
-  return { ...base, bunnyHopping: profileFormatId >= 7 ? 0x25 : null };
+  const base = isBaseV6(profileFormatId) ? LAYOUT_V6 : LAYOUT_V1;
+  return {
+    ...base,
+    // Format 10 keeps X where base v1 does and Y here. A G502 X PLUS ran 1500 x 800
+    // while only the X table held 1500; the Y table held 800 in that slot.
+    dpiY: profileFormatId === 10 ? 0x56 : null,
+    bunnyHopping: isBaseV6(profileFormatId) && profileFormatId >= 7 ? 0x25 : null,
+  };
 }
 
 export interface ComponentSpec {
@@ -762,7 +830,7 @@ export function decodeAnalogButtons(
   sector: Uint8Array,
   profileFormatId: number,
 ): AnalogButtonProfileValues[] | null {
-  if (profileFormatId < 8) return null;
+  if (!isBaseV6(profileFormatId) || profileFormatId < 8) return null;
   return Array.from({ length: ANALOG_BUTTON_COUNT }, (_, button) => {
     const base = ANALOG_BUTTON.offset + button * ANALOG_BUTTON_BYTES;
     return {
@@ -790,7 +858,7 @@ export function encodeAnalogButtons(
     rapidTriggerEnabled?: boolean;
   }>,
 ): Uint8Array {
-  if (profileFormatId < 8) throw new Error("This profile format has no analog button settings.");
+  if (!isBaseV6(profileFormatId) || profileFormatId < 8) throw new Error("This profile format has no analog button settings.");
   const result = sector.slice();
   for (const entry of buttons) {
     if (!Number.isInteger(entry.button) || entry.button < 0 || entry.button >= ANALOG_BUTTON_COUNT) {
@@ -814,9 +882,16 @@ export function encodeAnalogButtons(
 }
 
 export function componentsForFormat(profileFormatId: number): ComponentSpec[] {
-  const components = profileFormatId >= 6 ? [...COMPONENTS_V6] : [...COMPONENTS_V1];
-  if (profileFormatId >= 7) components.push(BUNNY_HOPPING);
-  if (profileFormatId >= 8) components.push(ANALOG_BUTTON);
+  const v6 = isBaseV6(profileFormatId);
+  const components = v6 ? [...COMPONENTS_V6] : [...COMPONENTS_V1];
+  if (profileFormatId === 10) {
+    // The Y-DPI table sits inside base v1's button table, which therefore ends at 13 buttons.
+    const index = components.findIndex((component) => component.name === "button_functions");
+    components[index] = { ...components[index]!, size: 0x34 };
+    components.push({ offset: 0x56, size: 0x0a, name: "dpi_y" });
+  }
+  if (v6 && profileFormatId >= 7) components.push(BUNNY_HOPPING);
+  if (v6 && profileFormatId >= 8) components.push(ANALOG_BUTTON);
   return components.sort((left, right) => left.offset - right.offset);
 }
 
@@ -1018,19 +1093,20 @@ function decodeDpi(bytes: Uint8Array, offset: number): { stages: DpiStage[]; def
   return { stages, defaultIndex: defaultIndex === 0xff ? null : defaultIndex };
 }
 
-/** Formats 1-5 store one little-endian DPI value per slot, without X/Y or LOD. */
-function decodeLegacyDpi(bytes: Uint8Array, offset: number): { stages: DpiStage[]; defaultIndex: number | null } {
+/** Base v1 stores one little-endian DPI value per slot, without LOD; format 10 adds a Y table (`yOffset`). */
+function decodeLegacyDpi(bytes: Uint8Array, offset: number, yOffset: number | null = null): { stages: DpiStage[]; defaultIndex: number | null } {
   const rawDefaultIndex = bytes[offset];
   const stages: DpiStage[] = [];
+  // Empty slots are dropped, so the stored default is translated to its place among the rest.
+  let defaultIndex: number | null = null;
   for (let stage = 0; stage < DPI_STAGE_SLOTS; stage += 1) {
     const dpi = readUint16LE(bytes, offset + 2 + stage * 2);
     if (dpi === null || dpi === 0) continue;
-    stages.push({ x: dpi, y: dpi, lod: 0 });
+    const y = yOffset === null ? null : readUint16LE(bytes, yOffset + stage * 2);
+    if (stage === rawDefaultIndex) defaultIndex = stages.length;
+    stages.push({ x: dpi, y: y || dpi, lod: 0 });
   }
-  return {
-    stages,
-    defaultIndex: rawDefaultIndex === undefined || rawDefaultIndex === 0xff ? null : rawDefaultIndex,
-  };
+  return { stages, defaultIndex };
 }
 
 function decodeReportRate(bytes: Uint8Array, offset: number | null): number | null {
@@ -1142,7 +1218,7 @@ export function encodeReportRate(
   // Base v1 (formats 1-5) stores the USB polling interval in milliseconds, the
   // same encoding legacy 0x8060 uses; base v6 and later index the rate table
   // 0x8061 shares. Writing the wrong one would read back as another rate.
-  result[offset] = profileFormatId < 6
+  result[offset] = !isBaseV6(profileFormatId)
     ? Math.round(1000 / hz)
     : REPORT_RATE_HZ.indexOf(hz as (typeof REPORT_RATE_HZ)[number]);
   return applyCrc(result);
@@ -1231,6 +1307,7 @@ export function validateDpiStagePlan(
   plan: DpiStagePlan,
   capabilities: DpiStageCapabilities | null,
   legacyScalar = false,
+  separateY = false,
 ): string | null {
   if (capabilities === null) {
     return "DPI slots are not known for this profile format.";
@@ -1252,7 +1329,7 @@ export function validateDpiStagePlan(
       }
     }
     if (legacyScalar) {
-      if (stage.x !== stage.y) return `Slot ${index + 1} must use the same X and Y DPI.`;
+      if (!separateY && stage.x !== stage.y) return `Slot ${index + 1} must use the same X and Y DPI.`;
       // Lift-off is not stored here and the writer ignores it, so UI defaults must not fail the flash.
     } else if (!Number.isInteger(stage.lod) || stage.lod < 1 || stage.lod > 3) {
       // 0 is the "unused stage" marker on formats with per-stage lift-off.
@@ -1300,13 +1377,13 @@ export function encodeDpiStages(
    */
   writeLod = true,
 ): Uint8Array {
-  const legacyScalar = profileFormatId < 6;
+  const legacyScalar = !isBaseV6(profileFormatId);
   const capabilities = capabilitiesOverride === undefined
     ? capabilitiesForFormat(profileFormatId).dpiStages
     : capabilitiesOverride;
-  const invalid = validateDpiStagePlan(plan, capabilities, legacyScalar);
-  if (invalid) throw new Error(invalid);
   const layout = layoutForFormat(profileFormatId);
+  const invalid = validateDpiStagePlan(plan, capabilities, legacyScalar, layout.dpiY !== null);
+  if (invalid) throw new Error(invalid);
   if (layout.dpi === null) throw new Error("This profile format has no DPI stages.");
 
   const result = sector.slice();
@@ -1319,6 +1396,9 @@ export function encodeDpiStages(
   if (legacyScalar) {
     for (let stage = 0; stage < DPI_STAGE_SLOTS; stage += 1) {
       writeUint16LE(result, layout.dpi + 2 + stage * 2, plan.stages[stage]?.x ?? 0);
+      // An unused slot's Y is left as read: the zero in X is what disables the slot.
+      const y = plan.stages[stage]?.y;
+      if (layout.dpiY !== null && y !== undefined) writeUint16LE(result, layout.dpiY + stage * 2, y);
     }
     return applyCrc(result);
   }
@@ -1375,7 +1455,7 @@ function writeUint16LE(bytes: Uint8Array, offset: number, value: number): void {
 export function reproduceProfile(before: Uint8Array, after: Uint8Array, profileFormatId: number): Uint8Array {
   const layout = layoutForFormat(profileFormatId);
   const result = before.slice();
-  const legacyLayout = profileFormatId < 6;
+  const legacyLayout = !isBaseV6(profileFormatId);
   const isErased = (offset: number, size: number): boolean =>
     after.slice(offset, offset + size).every((byte) => byte === 0xff);
 
@@ -1393,7 +1473,7 @@ export function reproduceProfile(before: Uint8Array, after: Uint8Array, profileF
   copyRate(layout.reportRateWired);
 
   if (layout.dpi !== null) {
-    const dpi = legacyLayout ? decodeLegacyDpi(after, layout.dpi) : decodeDpi(after, layout.dpi);
+    const dpi = legacyLayout ? decodeLegacyDpi(after, layout.dpi, layout.dpiY) : decodeDpi(after, layout.dpi);
     if (dpi.defaultIndex !== null) result[layout.dpi] = dpi.defaultIndex;
     result[layout.dpi + 1] = after[layout.dpi + 1];
     // Stages are re-encoded from decoded values, not copied, so their
@@ -1402,6 +1482,7 @@ export function reproduceProfile(before: Uint8Array, after: Uint8Array, profileF
     for (const { x, y, lod } of dpi.stages) {
       const base = layout.dpi + 2 + stage * (legacyLayout ? 2 : 5);
       writeUint16LE(result, base, x);
+      if (layout.dpiY !== null) writeUint16LE(result, layout.dpiY + stage * 2, y);
       if (!legacyLayout) {
         writeUint16LE(result, base + 2, y);
         result[base + 4] = lod;
@@ -1461,10 +1542,10 @@ export function decodeOnboardProfile(
   isCurrent: boolean,
 ): OnboardProfile {
   const layout = layoutForFormat(profileFormatId);
-  const legacyLayout = profileFormatId < 6;
+  const legacyLayout = !isBaseV6(profileFormatId);
   const dpi = layout.dpi === null
     ? { stages: [], defaultIndex: null }
-    : legacyLayout ? decodeLegacyDpi(bytes, layout.dpi) : decodeDpi(bytes, layout.dpi);
+    : legacyLayout ? decodeLegacyDpi(bytes, layout.dpi, layout.dpiY) : decodeDpi(bytes, layout.dpi);
   const angleSnappingByte = bytes[layout.angleSnapping];
   const components = componentsForFormat(profileFormatId);
   const buttons = components.find((component) => component.name === "button_functions")!;

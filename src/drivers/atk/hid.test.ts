@@ -1227,6 +1227,457 @@ test("the F1 Ultimate 2.0 identity names the mouse, not its receiver", async () 
   });
 });
 
+/** Replies reported for an ATK A9 Ultimate (373b:11b6, firmware 3.03, CID/MID 1,3). */
+function a9UltimateReplies(
+  withReceiver = false,
+  options: { pollingCode?: number; profileBank?: number } = {},
+): number[][] {
+  const pollingCode = options.pollingCode ?? 0x40;
+  return [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x04, 0x0000, [0x46, 0x01]),
+    // Polling code 0x40 = 8000 Hz, four stages, stage 3 (index 2) active.
+    reply(0x08, 0x0000, [pollingCode, 0x55 - pollingCode, 0x04, 0x51, 0x02, 0x53]),
+    ...[400, 800, 1600, 3200].map((dpi, index) =>
+      reply(0x08, 0x000c + index * 4, atkPackDpiStageForSensor("PAW3950Ultra", dpi, dpi)!)),
+    reply(0x12, 0x0000, [0x03, 0x03]),
+    // Lift-off code 6 reads 1.2 mm on the continuous scale.
+    reply(0x08, 0x000a, [0x06, 0x4f]),
+    // Debounce 1 ms, Motion Sync on, sleep 300 s, straight-line and ripple off.
+    reply(0x08, 0x00a9, [0x01, 0x54, 0x01, 0x54, 0x1e, 0x37, 0x00, 0x55, 0x00, 0x55]),
+    // The 0x00bd row is rotation (0 degrees, switch on), not straight-line.
+    reply(0x08, 0x00bd, [0x00, 0x55, 0x01, 0x54]),
+    // Lighting off with speed 1; two colour groups for four stages.
+    reply(0x08, 0x004c, [0x00, 0x55, 0x00, 0x55, 0x01, 0x54, 0x00, 0x55]),
+    reply(0x08, 0x002c, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
+    reply(0x08, 0x0034, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
+    // Active bank 1 and the six standard button records.
+    reply(0x0e, 0x0000, [options.profileBank ?? 0]),
+    reply(0x08, 0x0060, [...button(1, 1), ...button(1, 2)]),
+    reply(0x08, 0x0068, [...button(1, 4), ...button(1, 8)]),
+    reply(0x08, 0x0070, [...button(1, 16), ...button(2, 1)]),
+    ...(withReceiver ? [reply(0x03, 0x0000, [0x01, 0xaa, 0xbb, 0xcc])] : []),
+  ];
+}
+
+/** The 0x0e/0x0f replies a successful A9 Ultimate commit_settings bounce consumes. */
+function a9CommitReplies(profileBank = 0): number[][] {
+  const otherBank = profileBank === 0 ? 1 : 0;
+  return [
+    reply(0x0e, 0x0000, [profileBank]),
+    reply(0x0f, 0x0000, []),
+    // The away switch is confirmed with 0x0e before returning.
+    reply(0x0e, 0x0000, [otherBank]),
+    reply(0x0f, 0x0000, []),
+    reply(0x0e, 0x0000, [profileBank]),
+  ];
+}
+
+test("the A9 Ultimate identity names the mouse on its wired and 8K receiver paths", async () => {
+  for (const [pid, usbName, connectionType, connectionDetail] of [
+    [0x11b6, "ATK A9 Ultimate", "Wired", "Wired USB"],
+    [0x11d9, "Wireless mouse 8k dongle-L", "Wireless", "2.4 GHz receiver"],
+  ] as const) {
+    const fake = device(pid, usbName);
+    (fake as unknown as FakeAtkDevice).replies = a9UltimateReplies(pid === 0x11d9);
+    const client = new AtkHidClient(fake);
+    const status = await client.readStatus();
+
+    assert.equal(status.name, "ATK A9 Ultimate");
+    assert.equal(status.brand, "ATK");
+    assert.equal(client.displayName(), "ATK A9 Ultimate");
+    assert.equal(status.ui?.statusNote, undefined);
+    assert.equal(status.connectionType, connectionType);
+    assert.equal(status.connectionDetail, connectionDetail);
+    assert.equal(status.dpi, 1600);
+    assert.deepEqual(status.dpiStages, [400, 800, 1600, 3200]);
+    assert.equal(status.activeDpiStage, 2);
+    assert.equal(status.pollingRateHz, 8000);
+    assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000, 2000, 4000, 8000]);
+    assert.equal(client.maxDpi(), 42000);
+    assert.equal(status.liftOffDistance, "Medium");
+    assert.deepEqual(status.liftOffScale, {
+      value: 6,
+      min: 1,
+      max: 11,
+      millimetres: 1.2,
+      minMillimetres: 0.7,
+      maxMillimetres: 1.7,
+    });
+    assert.equal(status.debounceMs, 1);
+    assert.equal(status.motionSync, true);
+    assert.equal(status.sleepTimeout, 300);
+    assert.equal(status.rippleControl, false);
+    // Straight-line correction is 0x00a9 offset 6 (off), not the 0x00bd rotation switch (on).
+    assert.equal(status.angleSnapping, false);
+    assert.equal(status.angleTuning, 0);
+    assert.equal(status.activeProfile, 1);
+    assert.equal(status.atkProfileCount, 4);
+    assert.deepEqual(
+      status.atkButtonMappings?.map(({ id, action }) => ({ id, action })),
+      [
+        { id: "left", action: "Left click" },
+        { id: "right", action: "Right click" },
+        { id: "middle", action: "Middle click" },
+        { id: "back", action: "Back" },
+        { id: "forward", action: "Forward" },
+        { id: "bottom", action: "DPI cycle" },
+      ],
+    );
+    assert.deepEqual(status.dpiStageColors, ["#0400ff", "#ff0000", "#0400ff", "#ff0000"]);
+    assert.equal(status.dpiLedMode, 0);
+    assert.equal(status.dpiLedBrightness, 0);
+    assert.equal(status.dpiLedSpeed, 0);
+    assert.deepEqual(status.ui?.dpiStageEditor, {
+      maxStages: 8,
+      countEditable: true,
+      minDpi: 10,
+      maxDpi: 42000,
+      stepDpi: 50,
+      dpiValues: atkDpiOptionsForSensor("PAW3950Ultra"),
+    });
+    assert.deepEqual(status.ui?.dpiLighting, {
+      modes: [0, 1, 2],
+      brightness: [0, 1, 2],
+      brightnessModes: undefined,
+      speed: [0, 1, 2],
+    });
+    assert.equal(status.ui?.angleTuningWritable, true);
+    assert.equal(status.performanceMode, undefined);
+    assert.equal(status.longRangeMode, undefined);
+    assert.deepEqual(status.firmware, ["Mouse 3.03"]);
+    if (pid === 0x11d9) {
+      assert.deepEqual(status.atkReceiver, {
+        online: true,
+        status: 1,
+        rfId: "CCBBAA",
+        pairingStatus: null,
+        pairingSecondsRemaining: null,
+      });
+    } else {
+      assert.equal(status.atkReceiver, undefined);
+    }
+  }
+});
+
+test("A9 Ultimate wireless receiver telemetry reads online status without R1 pairing", async () => {
+  const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const transport = fake as unknown as FakeAtkDevice;
+  transport.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x03, 0x0000, [0x01, 0xaa, 0xbb, 0xcc]),
+  ];
+
+  assert.deepEqual(await new AtkHidClient(fake).readR1ReceiverInfo(), {
+    online: true,
+    status: 1,
+    rfId: "CCBBAA",
+    pairingStatus: null,
+    pairingSecondsRemaining: null,
+  });
+  assert.deepEqual(transport.sent.map(({ data }) => data[0]), [0x10, 0x03]);
+
+  const wired = device(0x11b6, "ATK A9 Ultimate");
+  (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0x0000, [0x01, 0x03])];
+  await assert.rejects(new AtkHidClient(wired).readR1ReceiverInfo(), /Receiver telemetry/);
+});
+
+test("A9 Ultimate straight-line switches the advanced row and leaves the angle row alone", async () => {
+  const fake = device(0x11b6, "ATK A9 Ultimate");
+  const before = [0x01, 0x54, 0x01, 0x54, 0x1e, 0x37, 0x01, 0x54, 0x00, 0x55];
+  const after = [0x01, 0x54, 0x01, 0x54, 0x1e, 0x37, 0x00, 0x55, 0x00, 0x55];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00a9, before),
+    reply(0x08, 0x00a9, after),
+    ...a9CommitReplies(),
+  ];
+
+  assert.equal(await new AtkHidClient(fake).setAngleSnapping(false), false);
+  assert.deepEqual(Array.from(wrote(fake).subarray(2, 15)), [0, 0xa9, 10, ...after]);
+  // The A9 commit bounce sends SetCurrentConfig twice, returning to bank 0.
+  const profileCommands = (fake as unknown as FakeAtkDevice).sent
+    .filter(({ data }) => data[0] === 0x0f)
+    .map(({ data }) => data[5]);
+  assert.deepEqual(profileCommands, [1, 0]);
+});
+
+test("A9 Ultimate button writes preserve their neighbour, read back and commit", async () => {
+  const fake = device(0x11b6, "ATK A9 Ultimate");
+  const before = [...button(1, 1), ...button(1, 2)];
+  const after = [...button(1, 1), ...button(2, 1)];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x0060, before),
+    reply(0x08, 0x0060, after),
+    ...a9CommitReplies(),
+  ];
+
+  const assignment = await new AtkHidClient(fake).setR1ButtonAssignment(1, "dpi-cycle");
+  assert.equal(assignment.label, "DPI cycle");
+  const write = wrote(fake);
+  assert.deepEqual([write[2], write[3], write[4]], [0x00, 0x60, 0x08]);
+  assert.deepEqual(Array.from(write.subarray(5, 13)), after);
+  const profileCommands = (fake as unknown as FakeAtkDevice).sent
+    .filter(({ data }) => data[0] === 0x0f)
+    .map(({ data }) => data[5]);
+  assert.deepEqual(profileCommands, [1, 0]);
+});
+
+test("A9 Ultimate button writes refuse to drop the last Left click", async () => {
+  const fake = device(0x11b6, "ATK A9 Ultimate");
+  const raw = fake as unknown as FakeAtkDevice;
+  raw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x0060, [...button(1, 1), ...button(1, 2)]),
+    reply(0x08, 0x0068, [...button(1, 4), ...button(1, 8)]),
+    reply(0x08, 0x0070, [...button(1, 16), ...button(2, 1)]),
+  ];
+  await assert.rejects(
+    new AtkHidClient(fake).setR1ButtonAssignment(0, "dpi-cycle"),
+    /Keep Left click on at least one button/,
+  );
+  assert.equal(raw.sent.some(({ data }) => data[0] === 0x07), false);
+});
+
+test("A9 Ultimate profile switching sends the vendor command and confirms the bank", async () => {
+  for (const [pid, usbName] of [
+    [0x11b6, "ATK A9 Ultimate"],
+    [0x11d9, "Wireless mouse 8k dongle-L"],
+  ] as const) {
+    const fake = device(pid, usbName);
+    const raw = fake as unknown as FakeAtkDevice;
+    raw.replies = [
+      reply(0x10, 0x0000, [0x01, 0x03]),
+      reply(0x0f, 0x0000, []),
+      reply(0x0e, 0x0000, [0x02]),
+    ];
+    assert.equal(await new AtkHidClient(fake).setR1ActiveProfile(3), 3);
+    const setProfile = raw.sent.find(({ data }) => data[0] === 0x0f);
+    assert.ok(setProfile);
+    assert.equal(setProfile!.data[4], 1);
+    assert.equal(setProfile!.data[5], 2);
+    assert.equal(setProfile!.data[15], (0x55 - ((0x08 + 0x0f + 1 + 2) & 0xff)) & 0xff);
+  }
+
+  const mismatched = device(0x11b6, "ATK A9 Ultimate");
+  (mismatched as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x0f, 0x0000, []),
+    reply(0x0e, 0x0000, [0x00]),
+  ];
+  await assert.rejects(
+    new AtkHidClient(mismatched).setR1ActiveProfile(2),
+    /kept profile 1 instead of 2/,
+  );
+});
+
+test("A9 Ultimate stage count accepts eight stages and preserves the system row", async () => {
+  const fake = device(0x11b6, "ATK A9 Ultimate");
+  const raw = fake as unknown as FakeAtkDevice;
+  const before = [0x40, 0x15, 0x04, 0x51, 0x02, 0x53, 0xaa, 0xbb, 0xcc, 0xdd];
+  const after = [0x40, 0x15, 0x08, 0x4d, 0x02, 0x53, 0xaa, 0xbb, 0xcc, 0xdd];
+  const dpis = [400, 800, 1600, 3200, 6400, 8000, 16000, 32000];
+  raw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x0000, before),
+    reply(0x08, 0x0000, after),
+    ...dpis.map((dpi, index) =>
+      reply(0x08, 0x000c + index * 4, atkPackDpiStageForSensor("PAW3950Ultra", dpi, dpi)!)),
+    ...a9CommitReplies(),
+  ];
+
+  assert.equal(await new AtkHidClient(fake).setDpiStageCount(8), 8);
+  const write = wrote(fake);
+  assert.deepEqual([write[2], write[3], write[4]], [0x00, 0x00, 10]);
+  assert.deepEqual(Array.from(write.subarray(5, 15)), after, "polling and unknown tail stay put");
+});
+
+test("A9 Ultimate stage colour writes preserve the neighbouring stage and commit", async () => {
+  const fake = device(0x11b6, "ATK A9 Ultimate");
+  const raw = fake as unknown as FakeAtkDevice;
+  const expected = [0x04, 0x00, 0xff, 0x52, 0x01, 0x02, 0x03, 0x4f];
+  raw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x0000, [0x40, 0x15, 0x04, 0x51, 0x02, 0x53]),
+    reply(0x08, 0x002c, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
+    reply(0x08, 0x002c, expected),
+    ...a9CommitReplies(),
+  ];
+
+  assert.equal(await new AtkHidClient(fake).setDpiStageColor(1, "#010203"), "#010203");
+  const write = wrote(fake);
+  assert.deepEqual([write[2], write[3], write[4]], [0x00, 0x2c, 8]);
+  assert.deepEqual(Array.from(write.subarray(5, 13)), expected);
+});
+
+test("A9 Ultimate DPI lighting writes ATK Control's lit and off rows and commits", async () => {
+  const lit = device(0x11b6, "ATK A9 Ultimate");
+  const litRaw = lit as unknown as FakeAtkDevice;
+  const expectedLit = [0x02, 0x53, 0xff, 0x56, 0x03, 0x52, 0x01, 0x54];
+  litRaw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x004c, [0x00, 0x55, 0x00, 0x55, 0x01, 0x54, 0x00, 0x55]),
+    reply(0x08, 0x004c, expectedLit),
+    ...a9CommitReplies(),
+  ];
+  await new AtkHidClient(lit).setDpiLighting(2, 2, 1);
+  assert.deepEqual(Array.from(wrote(lit).subarray(5, 13)), expectedLit);
+  assert.deepEqual(
+    litRaw.sent.filter(({ data }) => data[0] === 0x0f).map(({ data }) => data[5]),
+    [1, 0],
+  );
+
+  const off = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const offRaw = off as unknown as FakeAtkDevice;
+  const expectedOff = [0x00, 0x55, 0x00, 0x55, 0x05, 0x50, 0x00, 0x55];
+  offRaw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x004c, [0x01, 0x54, 0x80, 0xd5, 0x01, 0x54, 0x01, 0x54]),
+    reply(0x08, 0x004c, expectedOff),
+    ...a9CommitReplies(),
+  ];
+  await new AtkHidClient(off).setDpiLighting(0, 2, 2);
+  assert.deepEqual(Array.from(wrote(off).subarray(5, 13)), expectedOff);
+});
+
+test("A9 Ultimate rotation writes signed degrees plus the switch and commits", async () => {
+  const positive = device(0x11b6, "ATK A9 Ultimate");
+  const positiveRaw = positive as unknown as FakeAtkDevice;
+  positiveRaw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00bd, [0x0f, 0x46, 0x01, 0x54]),
+    ...a9CommitReplies(),
+  ];
+  assert.equal(await new AtkHidClient(positive).setAngleTuning(15), 15);
+  const positiveWrite = wrote(positive);
+  assert.deepEqual([positiveWrite[2], positiveWrite[3], positiveWrite[4]], [0x00, 0xbd, 4]);
+  assert.deepEqual(Array.from(positiveWrite.subarray(5, 9)), [0x0f, 0x46, 0x01, 0x54]);
+  assert.deepEqual(
+    positiveRaw.sent.filter(({ data }) => data[0] === 0x0f).map(({ data }) => data[5]),
+    [1, 0],
+  );
+
+  const negative = device(0x11d9, "Wireless mouse 8k dongle-L");
+  (negative as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00bd, [0xf4, 0x61, 0x01, 0x54]),
+    ...a9CommitReplies(),
+  ];
+  assert.equal(await new AtkHidClient(negative).setAngleTuning(-12), -12);
+  assert.deepEqual(Array.from(wrote(negative).subarray(5, 9)), [0xf4, 0x61, 0x01, 0x54]);
+
+  const zero = device(0x11b6, "ATK A9 Ultimate");
+  (zero as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
+    ...a9CommitReplies(),
+  ];
+  assert.equal(await new AtkHidClient(zero).setAngleTuning(0), 0);
+  assert.deepEqual(Array.from(wrote(zero).subarray(5, 9)), [0x00, 0x55, 0x00, 0x55]);
+});
+
+test("A9 Ultimate rotation rejects bad input, other models, and unconfirmed readback", async () => {
+  const invalid = new AtkHidClient(device(0x11b6, "ATK A9 Ultimate"));
+  (invalid.device as unknown as FakeAtkDevice).replies = [reply(0x10, 0x0000, [0x01, 0x03])];
+  await assert.rejects(invalid.setAngleTuning(31), /between -30 and 30/);
+  await assert.rejects(invalid.setAngleTuning(1.5), /between -30 and 30/);
+
+  const other = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const otherRaw = other as unknown as FakeAtkDevice;
+  otherRaw.replies = [reply(0x10, 0x0000, [0x01, 0x08])];
+  await assert.rejects(new AtkHidClient(other).setAngleTuning(5), /Sensor rotation is not available/);
+  assert.equal(otherRaw.sent.some(({ data }) => data[0] === 0x07), false);
+
+  const mismatch = device(0x11b6, "ATK A9 Ultimate");
+  const mismatchRaw = mismatch as unknown as FakeAtkDevice;
+  mismatchRaw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00bd, [0x00, 0x55, 0x01, 0x54]),
+  ];
+  await assert.rejects(new AtkHidClient(mismatch).setAngleTuning(15), /kept a 0° sensor angle/);
+  assert.equal(mismatchRaw.sent.some(({ data }) => data[0] === 0x0f), false, "a failed readback does not commit");
+
+  const unsaved = device(0x11b6, "ATK A9 Ultimate");
+  const unsavedRaw = unsaved as unknown as FakeAtkDevice;
+  unsavedRaw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00bd, [0x05, 0x50, 0x01, 0x54]),
+    reply(0x0e, 0x0000, [0x00]),
+    reply(0x0f, 0x0000, []),
+    reply(0x0e, 0x0000, [0x01]),
+    reply(0x0f, 0x0000, []),
+    // Final read says bank 1 (profile 2) did not return to bank 0.
+    reply(0x0e, 0x0000, [0x01]),
+    // Restoration is attempted and verified with a readback.
+    reply(0x0f, 0x0000, []),
+    reply(0x0e, 0x0000, [0x00]),
+  ];
+  const unsavedClient = new AtkHidClient(unsaved);
+  await assert.rejects(
+    unsavedClient.setAngleTuning(5),
+    /saving it to onboard storage failed: The mouse returned to profile 2 instead of 1/,
+  );
+  assert.deepEqual(
+    unsavedRaw.sent.filter(({ data }) => data[0] === 0x0f).map(({ data }) => data[5]),
+    [1, 0, 0],
+    "a failed return still restores profile 1",
+  );
+  assert.equal((unsavedClient as unknown as { lastStatus: unknown }).lastStatus, null);
+});
+
+test("A9 Ultimate save rejects a no-op away switch and restores the original bank", async () => {
+  const fake = device(0x11b6, "ATK A9 Ultimate");
+  const raw = fake as unknown as FakeAtkDevice;
+  raw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00bd, [0x05, 0x50, 0x01, 0x54]),
+    reply(0x0e, 0x0000, [0x00]),
+    reply(0x0f, 0x0000, []),
+    // The away command was acknowledged, but 0x0e still reports bank 0.
+    reply(0x0e, 0x0000, [0x00]),
+    // Restoration switch and readback.
+    reply(0x0f, 0x0000, []),
+    reply(0x0e, 0x0000, [0x00]),
+  ];
+  await assert.rejects(
+    new AtkHidClient(fake).setAngleTuning(5),
+    /The mouse selected profile 1 instead of 2 while saving/,
+  );
+  assert.deepEqual(
+    raw.sent.filter(({ data }) => data[0] === 0x0f).map(({ data }) => data[5]),
+    [1, 0],
+  );
+});
+
+test("A9 Ultimate keeps the 8000 Hz ladder on wired and receiver regardless of the stored rate", async () => {
+  const wired = device(0x11b6, "ATK A9 Ultimate");
+  const wiredRaw = wired as unknown as FakeAtkDevice;
+  wiredRaw.replies = a9UltimateReplies(false, { pollingCode: 0x20 });
+  const wiredClient = new AtkHidClient(wired);
+  const wiredStatus = await wiredClient.readStatus();
+  assert.equal(wiredStatus.pollingRateHz, 4000);
+  // ATK HUB still lists 8 kHz on the cable, so a stored 4 kHz rate must not
+  // narrow the wired choices to 4 kHz.
+  assert.deepEqual(wiredStatus.supportedPollingRates, [125, 250, 500, 1000, 2000, 4000, 8000]);
+  assert.deepEqual(wiredClient.getSupportedPollingRates(), [125, 250, 500, 1000, 2000, 4000, 8000]);
+
+  wiredRaw.replies = [
+    reply(0x08, 0x0000, [0x40, 0x15, 0x04, 0x51, 0x02, 0x53]),
+    ...a9CommitReplies(),
+  ];
+  assert.equal(await wiredClient.setPollingRate(8000), 8000);
+  const write = wrote(wired);
+  assert.deepEqual([write[2], write[3], write[4]], [0x00, 0x00, 2]);
+  assert.deepEqual(Array.from(write.subarray(5, 7)), [0x40, 0x15]);
+
+  const receiver = device(0x11d9, "Wireless mouse 8k dongle-L");
+  (receiver as unknown as FakeAtkDevice).replies = a9UltimateReplies(true, { pollingCode: 0x20 });
+  const receiverStatus = await new AtkHidClient(receiver).readStatus();
+  assert.equal(receiverStatus.pollingRateHz, 4000);
+  assert.deepEqual(receiverStatus.supportedPollingRates, [125, 250, 500, 1000, 2000, 4000, 8000]);
+});
+
 test("X1 Pro Max identity selects PAW3950 decoding on wired and 8K receiver transports", async () => {
   // Synthetic replies using the CID/MID and sensor mapping in ATK HUB 3.2.27.
   // This is protocol regression coverage, not evidence of hardware verification.
