@@ -106,6 +106,12 @@ export interface RazerProduct {
    */
   scrollWheelControl?: boolean;
   /**
+   * Gen-2 HyperScroll wheel mode commands (`0x02/0xb0` get, `0x02/0x30` set)
+   * supporting Tactile (24 notches), Free-spin, and Precision tactile (48 notches),
+   * confirmed on Basilisk V4 Pro (`0x00e3`).
+   */
+  scrollModeV2?: boolean;
+  /**
    * The older Chroma lighting commands (class `0x03`: the `0x0a` effect write
    * and the backlight brightness pair). OpenRazer drives some Chroma-era mice
    * this way and others through the extended matrix or plain led commands, and
@@ -125,8 +131,34 @@ export interface RazerProduct {
    * read-back, so only a hardware run proves the mouse obeys it.
    */
   extendedMatrixLighting?: boolean;
+  /** Adds the dedicated Underglow LED zone (`0x0a`) to extended-matrix lighting. */
+  underglowLighting?: boolean;
+  /** Volatile, zero-based RGB cells using extended custom-frame writes (`0x0f/0x03` + `0x0f/0x02` `0x08`). */
+  extendedCustomFrameLedCount?: number;
+  /** Sensor rotation ("Angle Tuning") via class `0x0b` (`0x94`/`0x14`, `-44°..+44°`). */
+  angleTuning?: boolean;
+  /** Onboard Dynamic Sensitivity (acceleration) via class `0x0b` (`0x90`/`0x10`, `0x91`/`0x11`, `0x93`/`0x13`). */
+  dynamicSensitivity?: boolean;
   /** Also accept a vendor-defined collection as the control interface. */
   vendorControlInterface?: boolean;
+  /**
+   * Control channel sits on a dedicated Consumer Control collection
+   * (`0x0c:0x01`) exposing Feature Report 0 (90 bytes), e.g. Basilisk V4 Pro
+   * (`MI_03`). When true, ordinary boot-mouse interfaces (`0x01:0x02`) are not
+   * matched so the browser never picks a non-control interface.
+   */
+  consumerControlInterface?: boolean;
+  /**
+   * Persistent settings (DPI stages, scroll acceleration/Smart-Reel, extended
+   * lighting, button mappings) are stored per active onboard profile (`0x05/0x84`,
+   * 1..5) rather than always using `VARSTORE` (`0x01`).
+   */
+  activeProfileStorage?: boolean;
+  /**
+   * Apply single-DPI writes by updating the active stage in the DPI stage table
+   * (`0x04/0x06`) so the live sensor DPI and onboard stage table stay in sync.
+   */
+  dpiViaStages?: boolean;
   /** DPI storage selector; some generations use the no-store command form. */
   dpiStorageByte?: number;
   transport: RazerTransport;
@@ -262,6 +294,9 @@ const TRANSACTION_1F: readonly number[] = [
   // groups them the same way, receiver id one above the mouse id), so it
   // shares that pair's transaction id — not independently audited.
   0x00ef, 0x00f0,
+  // Basilisk V4 Pro (`0x00e2` wired, `0x00e3` wireless). Confirmed on hardware
+  // (`0x00e3`, firmware 1.01) and OpenRazer PR #2975.
+  0x00e2, 0x00e3,
   0x00e7, 0x00e8,
 ];
 
@@ -293,6 +328,7 @@ const DPI_FOCUS_PRO_35K = 35_000;
 // ceiling than the rest of the 35K-sensor generation above, so it gets its
 // own constant rather than reusing DPI_FOCUS_PRO_35K.
 const DPI_DEATHADDER_V4_PRO = 45_000;
+const DPI_FOCUS_PRO_50K = 50_000;
 
 /**
  * Chroma-era and older wired mice. OpenRazer's `standard` group answers on the
@@ -742,6 +778,56 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   [0x00d4, { model: "Basilisk Mobile", ...LEGACY_RECEIVER, maxDpi: 18_000, buttonLayout: "basilisk" }],
   [0x00d6, { model: "Basilisk V3 Pro 35K Phantom Green (Wired)", ...MODERN_WIRED, maxDpi: DPI_FOCUS_PRO_35K, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
   [0x00d7, { model: "Basilisk V3 Pro 35K Phantom Green", ...LEGACY_RECEIVER, maxDpi: DPI_FOCUS_PRO_35K, scrollWheelControl: true, buttonLayout: "basiliskV3" }],
+  // Basilisk V4 Pro (Focus Pro 50K Gen-3, 8000 Hz wired & HyperSpeed Gen-2,
+  // HyperScroll Tilt Wheel Gen-2, 4-zone extended Chroma lighting including
+  // Underglow 0x0a, 14 physical buttons via class 0x02). Both wired (`0x00e2`)
+  // and wireless (`0x00e3`) verified on firmware 1.01 over MI_03 (`0x0c:0x01`
+  // feature report 0): DPI stages, 8 kHz polling with 0x01 commit, scroll mode
+  // v2 (`02/b0` & `02/30`), scroll accel/Smart-Reel, extended lighting +
+  // Underglow, symmetric & asymmetric lift-off (calibration + arm), sleep,
+  // low power, and all 14 buttons round-tripped cleanly.
+  [0x00e2, {
+    model: "Basilisk V4 Pro",
+    ...MODERN_WIRED,
+    pollingRates: RATES_8K,
+    highRatePolling: true,
+    extendedPollingCommitTransactionId: RAZER_TRANSACTION_ID_1F,
+    maxDpi: DPI_FOCUS_PRO_50K,
+    consumerControlInterface: true,
+    activeProfileStorage: true,
+    dpiViaStages: true,
+    scrollWheelControl: true,
+    scrollModeV2: true,
+    extendedMatrixLighting: true,
+    underglowLighting: true,
+    extendedCustomFrameLedCount: 7,
+    liftOff: true,
+    asymmetricLiftOff: true,
+    angleTuning: true,
+    dynamicSensitivity: true,
+    buttonLayout: "basiliskV4Pro",
+    verified: true,
+  }],
+  [0x00e3, {
+    model: "Basilisk V4 Pro",
+    ...HYPERPOLLING_RECEIVER,
+    extendedPollingCommitTransactionId: RAZER_TRANSACTION_ID_1F,
+    maxDpi: DPI_FOCUS_PRO_50K,
+    consumerControlInterface: true,
+    activeProfileStorage: true,
+    dpiViaStages: true,
+    scrollWheelControl: true,
+    scrollModeV2: true,
+    extendedMatrixLighting: true,
+    underglowLighting: true,
+    extendedCustomFrameLedCount: 7,
+    liftOff: true,
+    asymmetricLiftOff: true,
+    angleTuning: true,
+    dynamicSensitivity: true,
+    buttonLayout: "basiliskV4Pro",
+    verified: true,
+  }],
 ];
 
 /**

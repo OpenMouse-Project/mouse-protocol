@@ -629,6 +629,10 @@ export interface MouseStatus {
   razerScrollMode?: RazerScrollMode | null;
   razerScrollAcceleration?: boolean | null;
   razerScrollSmartReel?: boolean | null;
+  /** HyperScroll Gen-2 scroll acceleration strength (1–5; wire 0–4 via `0x02/0xa2` & `0x02/0x22`). */
+  razerScrollAccelerationLevel?: number | null;
+  /** HyperScroll Gen-2 Smart-Reel threshold/sensitivity (1–5; wire 0–4 via `0x02/0xa3` & `0x02/0x23`). */
+  razerScrollSmartReelLevel?: number | null;
   /** Onboard profile slots reported by Razer class `0x05` when queried. */
   razerOnboardProfiles?: { totalSlots: number; enabledProfiles: number[] } | null;
   /** Keychron Nape Pro user layer currently running on the device (1–8).

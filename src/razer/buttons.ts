@@ -52,6 +52,7 @@ export const RAZER_PHYSICAL_BUTTON_ID = {
   sniperClutch: 0x0f,
   tiltLeft: 0x34,
   tiltRight: 0x35,
+  multiFunctionTrigger: 0x39,
   side1: 0x40,
   side2: 0x41,
   side3: 0x42,
@@ -66,6 +67,7 @@ export const RAZER_PHYSICAL_BUTTON_ID = {
   side12: 0x4b,
   dpiLower: 0x60,
   dpiUpper: 0x6a,
+  sideButton3: 0x80,
 } as const;
 
 export type RazerPhysicalButtonKey = keyof typeof RAZER_PHYSICAL_BUTTON_ID;
@@ -84,6 +86,7 @@ export const RAZER_PHYSICAL_BUTTON_LABELS: Readonly<Record<number, string>> = {
   0x0f: "Sniper / Clutch Button",
   0x34: "Wheel Tilt Left",
   0x35: "Wheel Tilt Right",
+  0x39: "Multi-Function Trigger (Thumb Clutch)",
   0x40: "Side Button 1",
   0x41: "Side Button 2",
   0x42: "Side Button 3",
@@ -98,6 +101,7 @@ export const RAZER_PHYSICAL_BUTTON_LABELS: Readonly<Record<number, string>> = {
   0x4b: "Side Button 12",
   0x60: "DPI Button",
   0x6a: "Scroll Mode / Upper DPI Button",
+  0x80: "Side Button 3 (AI Prompt)",
 };
 
 export interface RazerLayoutControl {
@@ -115,6 +119,7 @@ export type RazerButtonLayoutId =
   | "standard5"
   | "standard6"
   | "basiliskV3"
+  | "basiliskV4Pro"
   | "basilisk"
   | "naga12";
 
@@ -162,6 +167,29 @@ export const RAZER_BUTTON_LAYOUTS: Readonly<Record<RazerButtonLayoutId, readonly
     layoutEntry("dpiLower"),
     layoutEntry("dpiUpper"),
     layoutEntry("profileButton"),
+  ],
+  /**
+   * Basilisk V4 Pro (14 controls enumerated directly from firmware `0x02/0x84`):
+   * - `0x04`, `0x05`, `0x80`, `0x39`: the 4 left-side thumb controls (Back,
+   *   Forward, 3rd side / AI Prompt button, and Multi-Function Trigger / clutch).
+   * - `0x0e`: the M1 Edge button next to Left Click (defaults to Cycle Profile).
+   * - `0x6a`, `0x60`: top Scroll Mode and DPI stage buttons behind the wheel.
+   */
+  basiliskV4Pro: [
+    layoutEntry("leftClick"),
+    layoutEntry("rightClick"),
+    layoutEntry("middleClick"),
+    layoutEntry("wheelUp"),
+    layoutEntry("wheelDown"),
+    layoutEntry("tiltLeft"),
+    layoutEntry("tiltRight"),
+    layoutEntry("back"),
+    layoutEntry("forward"),
+    layoutEntry("sideButton3"),
+    layoutEntry("multiFunctionTrigger"),
+    { id: RAZER_PHYSICAL_BUTTON_ID.profileButton, key: "profileButton", label: "M1 Edge Button" },
+    layoutEntry("dpiLower"),
+    { id: RAZER_PHYSICAL_BUTTON_ID.dpiUpper, key: "dpiUpper", label: "Scroll Mode Button" },
   ],
   /** Basilisk / Basilisk V2 / Ultimate / X HyperSpeed. */
   basilisk: [
@@ -677,6 +705,24 @@ export function razerSetScrollModeCommand(mode: RazerScrollMode): RazerCommand {
   return { commandClass: 0x02, commandId: 0x14, dataSize: 0x02, args: [RAZER_STORAGE, value] };
 }
 
+/**
+ * Gen-2 HyperScroll wheel mode read (`0x02`/`0xb0`, Basilisk V4 Pro).
+ * Supports Tactile (0 = 24 notches), Free-spin (1), and Precision tactile (2 = 48 notches).
+ */
+export function razerReadScrollModeV2Command(): RazerCommand {
+  return { commandClass: 0x02, commandId: 0xb0, dataSize: 0x02 };
+}
+
+/** Gen-2 HyperScroll wheel mode write (`0x02`/`0x30`, Basilisk V4 Pro). */
+export function razerSetScrollModeV2Command(mode: RazerScrollMode): RazerCommand {
+  const value = mode === "Tactile"
+    ? RAZER_SCROLL_MODE.tactile
+    : mode === "Free-spin"
+      ? RAZER_SCROLL_MODE.freespin
+      : RAZER_SCROLL_MODE.precisionTactile;
+  return { commandClass: 0x02, commandId: 0x30, dataSize: 0x02, args: [0x00, value] };
+}
+
 export function decodeRazerScrollMode(args: Uint8Array | readonly number[]): RazerScrollMode | null {
   switch (args[1]) {
     case RAZER_SCROLL_MODE.tactile: return "Tactile";
@@ -686,12 +732,12 @@ export function decodeRazerScrollMode(args: Uint8Array | readonly number[]): Raz
   }
 }
 
-export function razerReadScrollAccelerationCommand(): RazerCommand {
-  return { commandClass: 0x02, commandId: 0x96, dataSize: 0x02, args: [RAZER_STORAGE] };
+export function razerReadScrollAccelerationCommand(storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x02, commandId: 0x96, dataSize: 0x02, args: [storage] };
 }
 
-export function razerSetScrollAccelerationCommand(enabled: boolean): RazerCommand {
-  return { commandClass: 0x02, commandId: 0x16, dataSize: 0x02, args: [RAZER_STORAGE, enabled ? 0x01 : 0x00] };
+export function razerSetScrollAccelerationCommand(enabled: boolean, storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x02, commandId: 0x16, dataSize: 0x02, args: [storage, enabled ? 0x01 : 0x00] };
 }
 
 export function decodeRazerScrollAcceleration(args: Uint8Array | readonly number[]): boolean | null {
@@ -699,17 +745,67 @@ export function decodeRazerScrollAcceleration(args: Uint8Array | readonly number
   return args[1] !== 0;
 }
 
-export function razerReadScrollSmartReelCommand(): RazerCommand {
-  return { commandClass: 0x02, commandId: 0x97, dataSize: 0x02, args: [RAZER_STORAGE] };
+export function razerReadScrollSmartReelCommand(storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x02, commandId: 0x97, dataSize: 0x02, args: [storage] };
 }
 
-export function razerSetScrollSmartReelCommand(enabled: boolean): RazerCommand {
-  return { commandClass: 0x02, commandId: 0x17, dataSize: 0x02, args: [RAZER_STORAGE, enabled ? 0x01 : 0x00] };
+export function razerSetScrollSmartReelCommand(enabled: boolean, storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x02, commandId: 0x17, dataSize: 0x02, args: [storage, enabled ? 0x01 : 0x00] };
 }
 
 export function decodeRazerScrollSmartReel(args: Uint8Array | readonly number[]): boolean | null {
   if (args[1] === undefined) return null;
   return args[1] !== 0;
+}
+
+/** HyperScroll Gen-2 sensitivity/acceleration level bounds (1..5 -> wire 0..4). */
+export const RAZER_SCROLL_LEVEL_MIN = 1;
+export const RAZER_SCROLL_LEVEL_MAX = 5;
+
+function encodeRazerScrollLevel(level: number, label: string): number {
+  if (!Number.isInteger(level) || level < RAZER_SCROLL_LEVEL_MIN || level > RAZER_SCROLL_LEVEL_MAX) {
+    throw new RazerProtocolError(`${label} must be a whole level from ${RAZER_SCROLL_LEVEL_MIN} to ${RAZER_SCROLL_LEVEL_MAX}.`);
+  }
+  return level - 1;
+}
+
+export function decodeRazerScrollLevel(args: Uint8Array | readonly number[]): number | null {
+  const raw = args[1];
+  if (raw === undefined || raw < 0 || raw > RAZER_SCROLL_LEVEL_MAX - RAZER_SCROLL_LEVEL_MIN) return null;
+  return raw + 1;
+}
+
+/** Reads HyperScroll Gen-2 scroll acceleration level (`0x02/0xa2`, 1..5 -> wire 0..4). */
+export function razerReadScrollAccelerationLevelCommand(storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x02, commandId: 0xa2, dataSize: 0x02, args: [storage] };
+}
+
+/** Sets HyperScroll Gen-2 scroll acceleration level (`0x02/0x22`, 1..5 -> wire 0..4). */
+export function razerSetScrollAccelerationLevelCommand(level: number, storage: number = RAZER_STORAGE): RazerCommand {
+  return {
+    commandClass: 0x02,
+    commandId: 0x22,
+    dataSize: 0x02,
+    args: [storage, encodeRazerScrollLevel(level, "Scroll acceleration level")],
+  };
+}
+
+/**
+ * Reads HyperScroll Gen-2 Smart-Reel sensitivity/threshold level (`0x02/0xa3`,
+ * 1..5 -> wire 0..4, where 1 requires a harder flick and 5 triggers easiest).
+ */
+export function razerReadScrollSmartReelLevelCommand(storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x02, commandId: 0xa3, dataSize: 0x02, args: [storage] };
+}
+
+/** Sets HyperScroll Gen-2 Smart-Reel sensitivity/threshold level (`0x02/0x23`, 1..5 -> wire 0..4). */
+export function razerSetScrollSmartReelLevelCommand(level: number, storage: number = RAZER_STORAGE): RazerCommand {
+  return {
+    commandClass: 0x02,
+    commandId: 0x23,
+    dataSize: 0x02,
+    args: [storage, encodeRazerScrollLevel(level, "Smart-Reel sensitivity")],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -723,7 +819,15 @@ export const RAZER_PROFILE_READ = {
   availableCount: { commandClass: 0x05, commandId: 0x80, dataSize: 0x01 } as RazerCommand,
   /** List of enabled profile numbers: `[totalCount, ...enabledIds]`. */
   list: { commandClass: 0x05, commandId: 0x81, dataSize: 0x06 } as RazerCommand,
+  /** Active onboard profile id (`1..5`), used as variable storage on Basilisk V4 Pro. */
+  activeProfile: { commandClass: 0x05, commandId: 0x84, dataSize: 0x01 } as RazerCommand,
 } as const;
+
+export function decodeRazerActiveProfile(args: Uint8Array | readonly number[]): number | null {
+  const profile = args[0];
+  if (profile === undefined || profile < 1 || profile > 5) return null;
+  return profile;
+}
 
 export function decodeRazerProfileList(
   args: Uint8Array | readonly number[],
