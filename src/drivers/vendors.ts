@@ -576,6 +576,13 @@ export const GLORIOUS_CLASSIC_PRODUCTS: ReadonlyMap<number, { name: string; wire
   // its own driver, GloriousModelIHidClient (see GLORIOUS_MODEL_I_HID_FILTERS).
   [0x821a, { name: "Model I 2 Wireless", wireless: false, generation: "core1" }], // unconfirmed - see the note on 0x823a above
   [0x831a, { name: "Model I 2 Wired", wireless: false, generation: "core1" }], // unconfirmed - see the note on 0x823a above
+  // Model O 2 Mini Wired: a real unit enumerates as 0x320f:0x827a, not the
+  // 0x093a VID the community table assumed (see GLORIOUS_PRODUCTS above), with
+  // the same config channel as 0x320f:0x823a — usage 0xff01:1, numbered
+  // feature report 7 at a declared 263-byte length. It connects through this
+  // driver's descriptor-driven report lookup; writes stay refused until that
+  // report's payload layout is captured.
+  [0x827a, { name: "Model O 2 Mini Wired", wireless: false, generation: "core1" }],
   // core2 — RGB/debounce/battery only, see the doc comment above.
   // (Model D 2 PRO 4K/8KHz Edition used to live here; it has graduated to the
   // full GloriousCore2HidClient driver — see GLORIOUS_CORE2_PRODUCTS.)
