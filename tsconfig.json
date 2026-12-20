@@ -69,7 +69,8 @@
       "@openmouse/protocol/hyperx": ["./src/hyperx/index.ts"],
       "@openmouse/protocol/hyperx/universal": ["./src/hyperx/universal.ts"],
       "@openmouse/protocol/xiaomi": ["./src/xiaomi/index.ts"],
-      "@openmouse/protocol/huawei": ["./src/huawei/index.ts"]
+      "@openmouse/protocol/huawei": ["./src/huawei/index.ts"],
+      "@openmouse/protocol/darmoshark": ["./src/darmoshark/index.ts"]
     }
   },
   "include": ["src/**/*"],

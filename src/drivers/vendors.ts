@@ -242,6 +242,12 @@ import {
   INSTANT_VENDOR_ID,
 } from "@openmouse/protocol/instant";
 import { AJ200P_PRODUCTS, AJ200P_USAGE, AJ200P_USAGE_PAGE, AJ200P_VENDOR_ID } from "../ajazz/aj200p.ts";
+import {
+  DARMOSHARK_PRODUCT_IDS,
+  DARMOSHARK_USAGE,
+  DARMOSHARK_USAGE_PAGE,
+  DARMOSHARK_VENDOR_ID,
+} from "@openmouse/protocol/darmoshark";
 
 export const VENDOR_ID = {
   aulaSc590: SC590_PRO_WIRED_FILTER.vendorId,
@@ -274,6 +280,7 @@ export const VENDOR_ID = {
   attackshark: 0x373e,
   logitech: 0x046d,
   orbital: 0x1915,
+  darmoshark: DARMOSHARK_VENDOR_ID,
   rawm: RAWM_VENDOR_ID,
   razer: 0x1532,
   teevolution: 0x3554,
@@ -1199,6 +1206,14 @@ export const A4TECH_HID_FILTERS: HIDDeviceFilter[] = [0xfa38].map((productId) =>
   usagePage: A4TECH_CONFIG_USAGE_PAGE,
 }));
 
+/** Darmoshark nRF54L `dms_v2` mice and 8K receivers on vendor collection 0xFF0A:0x0001. */
+export const DARMOSHARK_HID_FILTERS: HIDDeviceFilter[] = DARMOSHARK_PRODUCT_IDS.map((productId) => ({
+  vendorId: DARMOSHARK_VENDOR_ID,
+  productId,
+  usagePage: DARMOSHARK_USAGE_PAGE,
+  usage: DARMOSHARK_USAGE,
+}));
+
 export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...[HECATE_G3M_PRO_RECEIVER_ID, HECATE_G3M_PRO_WIRED_ID].map((productId) => ({
     vendorId: VENDOR_ID.hecate, productId, usagePage: HECATE_G3M_PRO_USAGE_PAGE, usage: HECATE_G3M_PRO_USAGE,
@@ -1387,4 +1402,5 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   // A4Tech ships mice, keyboards and audio under 0x09da, so this pins the
   // product id and the ff32 collection rather than the vendor id alone.
   ...A4TECH_HID_FILTERS,
+  ...DARMOSHARK_HID_FILTERS,
 ];

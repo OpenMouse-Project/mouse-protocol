@@ -67,3 +67,4 @@ export * as xiaomi from "./xiaomi/index.js";
 export * as huawei from "./huawei/index.js";
 export * as inphic from "./inphic/index.js";
 export * as bloody from "./bloody/index.js";
+export * as darmoshark from "./darmoshark/index.js";
