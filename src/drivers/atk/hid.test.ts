@@ -1245,18 +1245,25 @@ function a9UltimateReplies(
     reply(0x08, 0x000a, [0x06, 0x4f]),
     // Debounce 1 ms, Motion Sync on, sleep 300 s, straight-line and ripple off.
     reply(0x08, 0x00a9, [0x01, 0x54, 0x01, 0x54, 0x1e, 0x37, 0x00, 0x55, 0x00, 0x55]),
+    // Sensor mode 1 (Shard) with a live first pair; anti-mistouch off in the
+    // 10-byte system row.
+    reply(0x08, 0x00b5, [0x01, 0x54, 0x06, 0x4f, 0x01, 0x54]),
+    reply(0x08, 0x0000, [pollingCode, 0x55 - pollingCode, 0x04, 0x51, 0x02, 0x53, 0x00, 0x55, 0x00, 0x55]),
     // The 0x00bd row is rotation (0 degrees, switch on), not straight-line.
     reply(0x08, 0x00bd, [0x00, 0x55, 0x01, 0x54]),
     // Lighting off with speed 1; two colour groups for four stages.
     reply(0x08, 0x004c, [0x00, 0x55, 0x00, 0x55, 0x01, 0x54, 0x00, 0x55]),
     reply(0x08, 0x002c, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
     reply(0x08, 0x0034, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
+    // The receiver answers the long-range query (off), the wired link skips it.
+    ...(withReceiver ? [reply(0x17, 0x0000, [0x00])] : []),
     // Active bank 1 and the six standard button records.
     reply(0x0e, 0x0000, [options.profileBank ?? 0]),
     reply(0x08, 0x0060, [...button(1, 1), ...button(1, 2)]),
     reply(0x08, 0x0068, [...button(1, 4), ...button(1, 8)]),
     reply(0x08, 0x0070, [...button(1, 16), ...button(2, 1)]),
     ...(withReceiver ? [reply(0x03, 0x0000, [0x01, 0xaa, 0xbb, 0xcc])] : []),
+    ...(withReceiver ? [reply(0x15, 0x0000, [0x02])] : []),
   ];
 }
 
@@ -1344,9 +1351,12 @@ test("the A9 Ultimate identity names the mouse on its wired and 8K receiver path
     });
     assert.equal(status.ui?.angleTuningWritable, true);
     assert.equal(status.performanceMode, undefined);
-    assert.equal(status.longRangeMode, undefined);
+    assert.equal(status.atkSensorMode, 1);
+    assert.equal(status.atkAntiMistouchMs, 0);
     assert.deepEqual(status.firmware, ["Mouse 3.03"]);
     if (pid === 0x11d9) {
+      assert.equal(status.atkDongleLight, 2);
+      assert.equal(status.longRangeMode, false);
       assert.deepEqual(status.atkReceiver, {
         online: true,
         status: 1,
@@ -1355,6 +1365,8 @@ test("the A9 Ultimate identity names the mouse on its wired and 8K receiver path
         pairingSecondsRemaining: null,
       });
     } else {
+      assert.equal(status.atkDongleLight, undefined);
+      assert.equal(status.longRangeMode, undefined);
       assert.equal(status.atkReceiver, undefined);
     }
   }
@@ -2095,6 +2107,86 @@ test("F1 Ultimate setDongleLight sends the 0x14 frame without a readback", async
   await assert.rejects(client.setDongleLight(4), /between 0 and 3/);
 });
 
+test("A9 Ultimate writes the dongle light over its receiver and hides it on cable", async () => {
+  const receiver = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const receiverRaw = receiver as unknown as FakeAtkDevice;
+  receiverRaw.replies = [reply(0x10, 0x0000, [0x01, 0x03])];
+  const client = new AtkHidClient(receiver);
+  assert.equal(await client.setDongleLight(3), 3);
+  const sent = receiverRaw.sent.at(-1)!;
+  assert.deepEqual([...sent.data.subarray(0, 6)], [0x14, 0, 0, 0, 10, 3]);
+  assert.equal((client as unknown as { lastStatus: unknown }).lastStatus, null);
+  await assert.rejects(client.setDongleLight(4), /between 0 and 3/);
+
+  const wired = device(0x11b6, "ATK A9 Ultimate");
+  (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0x0000, [0x01, 0x03])];
+  await assert.rejects(
+    new AtkHidClient(wired).setDongleLight(2),
+    /Dongle lighting is not available on this connection/,
+  );
+});
+
+test("A9 Ultimate sensor mode writes preserve the row bytes and commit", async () => {
+  const fake = device(0x11b6, "ATK A9 Ultimate");
+  const expected = [0x01, 0x54, 0x06, 0x4f, 0x02, 0x53];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00b5, [0x01, 0x54, 0x06, 0x4f, 0x00, 0x55]),
+    reply(0x08, 0x00b5, expected),
+    ...a9CommitReplies(),
+  ];
+  assert.equal(await new AtkHidClient(fake).setAtkSensorMode(2), 2);
+  const write = wrote(fake);
+  assert.deepEqual([write[2], write[3], write[4]], [0x00, 0xb5, 6]);
+  assert.deepEqual(Array.from(write.subarray(5, 11)), expected);
+});
+
+test("A9 Ultimate anti-mistouch patches the system row pair and commits", async () => {
+  const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const before = [0x40, 0x15, 0x04, 0x51, 0x02, 0x53, 0x00, 0x55, 0x00, 0x55];
+  const after = [0x40, 0x15, 0x04, 0x51, 0x02, 0x53, 100, 241, 0x00, 0x55];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x0000, before),
+    reply(0x08, 0x0000, after),
+    ...a9CommitReplies(),
+  ];
+  assert.equal(await new AtkHidClient(fake).setAntiMistouchMs(1000), 1000);
+  const write = wrote(fake);
+  assert.deepEqual([write[2], write[3], write[4]], [0x00, 0x00, 10]);
+  assert.deepEqual(Array.from(write.subarray(5, 15)), after);
+
+  const tooLong = device(0x11d9, "Wireless mouse 8k dongle-L");
+  (tooLong as unknown as FakeAtkDevice).replies = [reply(0x10, 0x0000, [0x01, 0x03])];
+  await assert.rejects(
+    new AtkHidClient(tooLong).setAntiMistouchMs(1010),
+    /up to 1000 ms/,
+  );
+});
+
+test("A9 Ultimate long-range mode is available over the receiver and hidden on cable", async () => {
+  const receiver = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const raw = receiver as unknown as FakeAtkDevice;
+  raw.ignoredCommands.add(0x16);
+  raw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x17, 0x0000, [0x01]),
+  ];
+  const client = new AtkHidClient(receiver);
+  assert.equal(await client.setLongRangeMode(true), true);
+  const frame = raw.sent.find(({ data }) => data[0] === 0x16);
+  assert.ok(frame);
+  assert.equal(frame!.data[5], 1);
+  assert.equal((client as unknown as { lastStatus: unknown }).lastStatus, null);
+
+  const wired = device(0x11b6, "ATK A9 Ultimate");
+  (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0x0000, [0x01, 0x03])];
+  await assert.rejects(
+    new AtkHidClient(wired).setLongRangeMode(true),
+    /Long-range mode is not available on this connection/,
+  );
+});
+
 test("non-F1 ATK mice reject the F1-only setters", async () => {
   const fake = device(0x11d5, "ATK dongle");
   (fake as unknown as FakeAtkDevice).replies = [reply(0x10, 0x0000, [0xfe, 0xed])];
@@ -2145,6 +2237,20 @@ test("F1 Ultimate debounce accepts the HUB-listed 20 ms ceiling", async () => {
   const client = new AtkHidClient(fake);
   assert.equal(await client.setDebounceTime(20), 20);
   assert.equal(client.getDebounceMaxMs(), 20);
+});
+
+test("A9 Ultimate debounce accepts the HUB-listed 20 ms ceiling and commits", async () => {
+  const fake = device(0x11b6, "ATK A9 Ultimate");
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00a9, [0x01, 0x54, 0x01, 0x54, 0xb4, 0xa1, 0x00, 0x55, 0x00, 0x55]),
+    reply(0x08, 0x00a9, [0x14, 0x41, 0x01, 0x54, 0xb4, 0xa1, 0x00, 0x55, 0x00, 0x55]),
+    ...a9CommitReplies(),
+  ];
+  const client = new AtkHidClient(fake);
+  assert.equal(await client.setDebounceTime(20), 20);
+  assert.equal(client.getDebounceMaxMs(), 20);
+  assert.deepEqual(Array.from(wrote(fake).subarray(5, 7)), [20, 0x41]);
 });
 
 test("an unrecognised identity on the same receiver keeps the dongle name", async () => {

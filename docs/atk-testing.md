@@ -291,8 +291,13 @@ rotation row only for the A9 Ultimate (other 0xff02 models stay read-only via
 the `ui.angleTuningWritable` hint). Rotation-switch semantics follow ATK
 Control: non-zero degrees enable it and 0 disables it.
 
-Button macros, performance/long-range modes, firmware updates and resets remain
-outside this transport's exposed surface pending separate verification.
+Long-range mode is exposed over the 8K receiver path only and hidden on the
+wired connection. Sensor sampling mode and scroll-wheel anti-mistouch (HUB
+ceiling 1000 ms) are shared with the F1 Ultimate, the A9 Ultimate debounce
+range matches HUB's 0-20 ms, and its receiver's dongle LED effect is read with
+command `0x15` and written with `0x14` (hidden on wired A9). Button macros,
+performance mode, firmware updates and resets remain outside this transport's
+exposed surface pending separate verification.
 
 ## Verified VXE R1 SE+
 

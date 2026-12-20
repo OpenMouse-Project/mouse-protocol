@@ -20,6 +20,8 @@ import {
   ATK_R1_MACRO_START_TYPES,
   ATK_R1_PROFILE_COUNT,
   ATK_SENSOR_PERFORMANCE_REGISTER,
+  ATK_ANTI_MISTOUCH_MAX_MS,
+  ATK_A9_ANTI_MISTOUCH_MAX_MS,
   ATK_ANTI_MISTOUCH_OFFSET,
   ATK_VXE_R1_ANGLE_SELECTOR,
   ATK_VXE_R1_DEBOUNCE_SELECTOR,
@@ -29,11 +31,13 @@ import {
   ATK_SENSORS,
   ATK_LIFT_OFF_MIN_CODE,
   ATK_LIFT_OFF_MAX_CODE,
+  ATK_GET_DONGLE_LIGHT_COMMAND,
   atkButtonAction,
   atkBuildReceiverPairRequest,
   atkBuildSetCurrentProfile,
   atkBuildDongleLight,
   atkDecodeAntiMistouch,
+  atkDecodeDongleLightMode,
   atkDecodeLiftOff,
   atkDecodeSensorMode,
   atkDecodeButtonAssignment,
@@ -183,7 +187,7 @@ export class AtkHidClient {
   private catalogResolved = false;
   /** CID/MID key the catalog entry was resolved for (null = USB id only). */
   private catalogResolvedFor: string | null = null;
-  /** Last dongle-light mode written; no read command is known. */
+  /** Last F1 Ultimate dongle-light mode written; that path has no readback. */
   private dongleLightCache: number | null = null;
 
   constructor(device: HIDDevice) {
@@ -316,6 +320,18 @@ export class AtkHidClient {
     return this.isA9Ultimate() && this.isWireless();
   }
 
+  /** Dongle LED control: existing F1 Ultimate support plus the A9 Ultimate receiver. */
+  private supportsDongleLight(): boolean {
+    return this.isF1Ultimate() || this.usesA9UltimateReceiverTelemetry();
+  }
+
+  /** A9 Ultimate reads dongle lighting over its receiver; other models keep their old status. */
+  private async readA9DongleLight(): Promise<number | null | undefined> {
+    if (!this.isA9Ultimate()) return this.dongleLightCache;
+    if (!this.isWireless()) return undefined;
+    return await this.readDongleLight().catch(() => null);
+  }
+
   /** ATK HUB's wired-R1 debounce and sleep lists, and straight-line correction at advanced offset 6. */
   private sharesR1Settings(): boolean {
     return this.isX1ProMax() || this.isA9PlusNearlink();
@@ -326,7 +342,9 @@ export class AtkHidClient {
   }
 
   getDebounceMaxMs(): number {
-    return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() ? R1_DEBOUNCE_MAX_MS : DEBOUNCE_MAX_MS;
+    return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate()
+      ? R1_DEBOUNCE_MAX_MS
+      : DEBOUNCE_MAX_MS;
   }
 
   getDebounceOptions(): readonly number[] {
@@ -397,7 +415,7 @@ export class AtkHidClient {
     const firmware = await this.readFirmware();
     const liftOffDistance = await this.read(REGISTER.liftOffDistance, 2);
     const advanced = await this.read(REGISTER.advanced, ADVANCED_LENGTH);
-    const f1Extras = this.isF1Ultimate()
+    const f1Extras = this.isF1Ultimate() || this.isA9Ultimate()
       ? await this.readF1Extras().catch(() => null)
       : null;
     const angle = await this.read(REGISTER.angle, ANGLE_LENGTH).catch(() => null);
@@ -416,6 +434,7 @@ export class AtkHidClient {
     const receiver = this.usesR1LiveSettings() || this.usesA9UltimateReceiverTelemetry()
       ? await this.readR1ReceiverInfo().catch(() => null)
       : null;
+    const dongleLight = await this.readA9DongleLight();
     const angleTuning = angle ? weUnpackScalarPair(angle[0], angle[1]) : null;
     const angleSnapping = angle ? weUnpackScalarPair(angle[2], angle[3]) : null;
     const sensor = this.sensorKey();
@@ -497,10 +516,10 @@ export class AtkHidClient {
       rippleControl: advanced[8] === 1,
       // ATK HUB offers no performance-mode switch for the R1 Pro.
       performanceMode: this.isR1Pro() ? undefined : r1Extras?.performanceMode ?? a9PerformanceMode,
-      longRangeMode: r1Extras?.longRangeMode,
+      longRangeMode: r1Extras?.longRangeMode ?? a9Extras?.longRangeMode,
       atkSensorMode: f1Extras?.sensorMode ?? null,
       atkAntiMistouchMs: f1Extras?.antiMistouchMs ?? null,
-      atkDongleLight: this.dongleLightCache,
+      atkDongleLight: dongleLight,
       dpiLedMode: extras?.dpiLedMode,
       dpiLedBrightness: extras?.dpiLedBrightness,
       dpiLedSpeed: extras?.dpiLedSpeed,
@@ -1505,7 +1524,8 @@ export class AtkHidClient {
     }
 
     const receiver = this.usesVerifiedR1ProMaxReceiverTransport();
-    if (!this.usesVerifiedR1WiredTransport() && !receiver) {
+    const a9Receiver = this.isA9Ultimate() && this.isWireless();
+    if (!this.usesVerifiedR1WiredTransport() && !receiver && !a9Receiver) {
       throw new Error("Long-range mode is not available on this connection.");
     }
 
@@ -1525,6 +1545,7 @@ export class AtkHidClient {
     }
 
     await delay(WRITE_SETTLE_MS);
+    if (a9Receiver) await delay(20);
 
     const confirmed = await this.readLongRangeMode();
     if (confirmed !== enabled) {
@@ -1544,7 +1565,8 @@ export class AtkHidClient {
 
   /**
    * Sensor mode (@0x00b5) and anti-mistouch (system row bytes 6-7), read
-   * independently so one unreadable row never hides the other.
+   * independently so one unreadable row never hides the other. Shared by F1
+   * Ultimate and the A9 Ultimate.
    */
   private async readF1Extras(): Promise<{
     sensorMode: number | null;
@@ -1563,14 +1585,31 @@ export class AtkHidClient {
     };
   }
 
-  /** Write one sensor mode and require readback; F1 Ultimate only. */
+  /** Write one sensor mode and require readback; F1 Ultimate and A9 Ultimate. */
   async setAtkSensorMode(mode: number): Promise<number> {
     await this.identify();
-    if (!this.isF1Ultimate()) {
+    if (!this.isF1Ultimate() && !this.isA9Ultimate()) {
       throw new Error("Sensor modes are not available on this connection.");
     }
     const row = atkPackSensorMode(mode);
     if (!row) throw new Error("Sensor mode must be 0, 1, or 2.");
+    if (this.isA9Ultimate()) {
+      // A9 preserves the unknown bytes 0-3 (the live row can carry [1,0x54]
+      // instead of HUB's [0,0x55]) and only replaces the mode pair.
+      const current = Array.from(await this.read(ATK_SENSOR_PERFORMANCE_REGISTER, 6));
+      current.splice(4, 2, ...row.slice(4, 6));
+      await this.write(ATK_SENSOR_PERFORMANCE_REGISTER, current);
+      await delay(30);
+      const confirmed = atkDecodeSensorMode(
+        await this.read(ATK_SENSOR_PERFORMANCE_REGISTER, 6),
+      );
+      if (confirmed !== mode) {
+        throw new Error(`The mouse kept sensor mode ${confirmed} instead of ${mode}.`);
+      }
+      this.patch({ atkSensorMode: confirmed });
+      await this.commitA9Settings();
+      return confirmed;
+    }
     await this.write(ATK_SENSOR_PERFORMANCE_REGISTER, row);
     const confirmed = atkDecodeSensorMode(
       await this.read(ATK_SENSOR_PERFORMANCE_REGISTER, 6),
@@ -1584,15 +1623,18 @@ export class AtkHidClient {
 
   /**
    * Write the anti-mistouch window (0 = off) as one scalar pair inside the
-   * complete 10-byte system row; F1 Ultimate only.
+   * complete 10-byte system row; F1 Ultimate and A9 Ultimate.
    */
   async setAntiMistouchMs(milliseconds: number): Promise<number> {
     await this.identify();
-    if (!this.isF1Ultimate()) {
+    if (!this.isF1Ultimate() && !this.isA9Ultimate()) {
       throw new Error("Anti-mistouch is not available on this connection.");
     }
-    const pair = atkPackAntiMistouch(milliseconds);
-    if (!pair) throw new Error("Anti-mistouch must be 0 or a multiple of 10 ms up to 2550 ms.");
+    const maxMs = this.isA9Ultimate() ? ATK_A9_ANTI_MISTOUCH_MAX_MS : ATK_ANTI_MISTOUCH_MAX_MS;
+    const pair = milliseconds > maxMs ? null : atkPackAntiMistouch(milliseconds);
+    if (!pair) {
+      throw new Error(`Anti-mistouch must be 0 or a multiple of 10 ms up to ${maxMs} ms.`);
+    }
     const system = Array.from(await this.read(REGISTER.system, 10));
     system.splice(ATK_ANTI_MISTOUCH_OFFSET, 2, ...pair);
     await this.write(REGISTER.system, system);
@@ -1605,24 +1647,37 @@ export class AtkHidClient {
       throw new Error(`The mouse kept a ${confirmed} ms anti-mistouch window instead of ${milliseconds} ms.`);
     }
     this.patch({ atkAntiMistouchMs: confirmed });
+    if (this.isA9Ultimate()) await this.commitA9Settings();
     return confirmed;
   }
 
+  /** Read the receiver's simple dongle-light mode through command 0x15. */
+  private async readDongleLight(): Promise<number | null> {
+    const reply = await this.exchange(
+      weBuildCmdPayload(ATK_GET_DONGLE_LIGHT_COMMAND),
+      (frame) => frame[0] === ATK_GET_DONGLE_LIGHT_COMMAND
+        && frame[1] === 0
+        && this.hasValidChecksum(frame),
+    );
+    return atkDecodeDongleLightMode(reply.subarray(DATA_OFFSET));
+  }
+
   /**
-   * Dongle LED effect (0 off, 1 polling, 2 battery, 3 low battery). No read
-   * command is known, so confirmation stays optimistic and the last write is
-   * mirrored for the UI; F1 Ultimate receiver only.
+   * Dongle LED effect (0 off, 1 polling, 2 battery, 3 low battery). Supported
+   * by F1 Ultimate and the A9 Ultimate through their shared 8K dongle; wired
+   * A9 has no receiver to drive. F1 keeps its optimistic last-write mirror,
+   * while A9 reads the receiver's 0x15 getter when refreshing status.
    */
   async setDongleLight(mode: number): Promise<number> {
     await this.identify();
-    if (!this.isF1Ultimate()) {
+    if (!this.supportsDongleLight()) {
       throw new Error("Dongle lighting is not available on this connection.");
     }
     const frame = atkBuildDongleLight(mode);
     if (!frame) throw new Error("Dongle light mode must be between 0 and 3.");
     await this.send(frame);
     await delay(WRITE_SETTLE_MS);
-    this.dongleLightCache = mode;
+    if (this.isF1Ultimate()) this.dongleLightCache = mode;
     this.patch({ atkDongleLight: mode });
     return mode;
   }
@@ -2067,22 +2122,24 @@ export class AtkHidClient {
   }
 
   /**
-   * A9 Ultimate extras: modelled abilities are rotation, DPI lighting, stage
-   * colours and button remapping; performance and long-range modes stay off
-   * (unverified on this model). Each row is read independently so one absent
-   * register does not hide the other.
+   * A9 Ultimate extras: rotation, DPI lighting, stage colours, button
+   * remapping, sensor mode/anti-mistouch and the receiver's long-range switch.
+   * Each row is read independently so one absent register does not hide the
+   * other.
    */
   private async readA9Extras(stageCount: number): Promise<{
     dpiStageColors?: string[];
     dpiLedMode?: number;
     dpiLedBrightness?: number;
     dpiLedSpeed?: number;
+    longRangeMode?: boolean;
   }> {
     const extras: {
       dpiStageColors?: string[];
       dpiLedMode?: number;
       dpiLedBrightness?: number;
       dpiLedSpeed?: number;
+      longRangeMode?: boolean;
     } = {};
     try {
       const lighting = this.decodeR1DpiLighting(
@@ -2096,6 +2153,13 @@ export class AtkHidClient {
       extras.dpiStageColors = await this.readR1DpiColors(stageCount);
     } catch {
       // Lighting stays available when a colour group fails its checksum.
+    }
+    if (this.isWireless()) {
+      try {
+        extras.longRangeMode = await this.readLongRangeMode();
+      } catch {
+        // The long-range query is receiver-only and optional.
+      }
     }
     return extras;
   }

@@ -418,9 +418,10 @@ export interface MouseStatus {
    */
   atkAntiMistouchMs?: number | null;
   /**
-   * Dongle LED effect last written (0 off, 1 polling, 2 battery, 3 low
-   * battery). Write-only: no read command is known, so this mirrors the
-   * driver's last write rather than the hardware.
+   * Dongle LED effect (0 off, 1 polling, 2 battery, 3 low battery). A9
+   * Ultimate wireless connections read the receiver with command 0x15 and
+   * report null on failure; wired A9 reports undefined. F1 Ultimate mirrors
+   * its last write, matching the pre-existing write-only behavior.
    */
   atkDongleLight?: number | null;
   /**

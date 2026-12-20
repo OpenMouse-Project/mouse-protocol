@@ -31,6 +31,7 @@ import {
   ATK_LIFT_OFF_MAX_CODE,
   atkDecodePairingStatus,
   atkDecodeReceiverStatus,
+  atkDecodeDongleLightMode,
   atkDecodeSensorMode,
   atkDpiOptionsForSensor,
   atkDpiStageLength,
@@ -569,7 +570,14 @@ test("F1 Ultimate anti-mistouch pairs encode 10 ms units", () => {
   assert.equal(atkPackAntiMistouch(2560), null);
   assert.equal(atkDecodeAntiMistouch(10, 75), 100);
   assert.equal(atkDecodeAntiMistouch(0, 0x55), 0);
+  assert.equal(atkDecodeAntiMistouch(0, 0x55), 0);
   assert.equal(atkDecodeAntiMistouch(10, 0), null);
+});
+
+test("dongle-light replies decode modes 0-3 only", () => {
+  for (const mode of [0, 1, 2, 3]) assert.equal(atkDecodeDongleLightMode([mode]), mode);
+  assert.equal(atkDecodeDongleLightMode([4]), null);
+  assert.equal(atkDecodeDongleLightMode([]), null);
 });
 
 test("F1 Ultimate dongle-light frames match the captured 0x14 commands", () => {

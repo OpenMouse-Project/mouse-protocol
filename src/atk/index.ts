@@ -1096,6 +1096,8 @@ export function atkDecodeSensorMode(data: Uint8Array | readonly number[]): numbe
 export const ATK_ANTI_MISTOUCH_OFFSET = 6;
 export const ATK_ANTI_MISTOUCH_STEP_MS = 10;
 export const ATK_ANTI_MISTOUCH_MAX_MS = 255 * ATK_ANTI_MISTOUCH_STEP_MS;
+/** ATK HUB caps the A9 Ultimate anti-mistouch window at 1000 ms. */
+export const ATK_A9_ANTI_MISTOUCH_MAX_MS = 1000;
 
 /** Build the value/checksum pair for an anti-mistouch time, or null. */
 export function atkPackAntiMistouch(milliseconds: number): number[] | null {
@@ -1112,8 +1114,9 @@ export function atkDecodeAntiMistouch(value: number, checksum: number): number |
   return value * ATK_ANTI_MISTOUCH_STEP_MS;
 }
 
-/** Dongle LED effect command; modes are 0 off, 1 polling, 2 battery, 3 low battery. */
+/** Dongle LED effect commands; modes are 0 off, 1 polling, 2 battery, 3 low battery. */
 export const ATK_DONGLE_LIGHT_COMMAND = 0x14;
+export const ATK_GET_DONGLE_LIGHT_COMMAND = 0x15;
 
 /** Build the 16-byte SetDongleLight frame for a mode, or null when invalid. */
 export function atkBuildDongleLight(mode: number): Uint8Array | null {
@@ -1125,4 +1128,10 @@ export function atkBuildDongleLight(mode: number): Uint8Array | null {
   const sum = 0x08 + payload.subarray(0, 15).reduce((total, byte) => total + byte, 0);
   payload[15] = (CHECKSUM_TOTAL - (sum & 0xff)) & 0xff;
   return payload;
+}
+
+/** Decode the GetDongleLight mode byte (0 off, 1 polling, 2 battery, 3 low). */
+export function atkDecodeDongleLightMode(data: Uint8Array | readonly number[]): number | null {
+  const mode = data[0];
+  return Number.isInteger(mode) && mode! >= 0 && mode! <= 3 ? mode! : null;
 }
