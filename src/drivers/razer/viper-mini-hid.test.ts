@@ -138,7 +138,7 @@ function fakeViperMini(options: {
     ["0:2", [0x01, 0x01, 0x02]],
     ["0:4", [0x01, 0x01, 0x04]],
     ["0:5", [0x01, 0x01, 0x05]],
-    // A factory bottom button steps the sensitivity, not a mouse action.
+    // A factory wheel-side button steps the sensitivity, not a mouse action.
     ["0:96", [0x06, 0x01, 0x06]],
     // Hypershift layer starts empty on a factory mouse.
     ["1:4", [0x00, 0x00, 0x00]],
@@ -264,7 +264,7 @@ test("Viper Mini assigns a middle click to another button", async () => {
   assert.equal((await client.readStatus()).razerButtonMappings?.dpiButton, "Middle Click");
 });
 
-test("Viper Mini turns its bottom button into the Hypershift modifier", async () => {
+test("Viper Mini turns its wheel-side button into the Hypershift modifier", async () => {
   // The reporter's original ask, and the write verified on hardware: `0c 01 01`
   // on index 0x60 makes the button a layer modifier.
   const { client, sent } = fakeViperMini();
@@ -462,8 +462,8 @@ test("Viper Mini reports every control when status is read twice at once", async
   assert.deepEqual(second.razerButtonMappings, ALL_DEFAULT_MAPPINGS);
 });
 
-test("Viper Mini names the bottom button's factory DPI action", async () => {
-  // A mouse nobody has remapped reads its bottom button as a DPI step, which is
+test("Viper Mini names the wheel-side button's factory DPI action", async () => {
+  // A mouse nobody has remapped reads that button as a DPI step, which is
   // a type the mouse-action decoder reports as unknown. Without this the row
   // would vanish on exactly the mice that have never been touched.
   const { client } = fakeViperMini();
@@ -473,7 +473,7 @@ test("Viper Mini names the bottom button's factory DPI action", async () => {
   assert.equal(status.razerButtonMappings?.dpiButton, "DPI Up Wrap");
 });
 
-test("Viper Mini still reports a keyboard key left on the bottom button", async () => {
+test("Viper Mini still reports a keyboard key left on the wheel-side button", async () => {
   const { client, actions } = fakeViperMini();
   actions.set("0:96", [0x02, 0x02, 0x00, 0x73]);
 

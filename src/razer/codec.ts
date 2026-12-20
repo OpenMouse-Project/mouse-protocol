@@ -920,7 +920,10 @@ export const RAZER_HYPERSHIFT_LAYER = 0x01;
 export const RAZER_BUTTON_CONTROLS: readonly RazerButtonControl[] = ["leftClick", "rightClick", "mouse4", "mouse5"];
 
 /**
- * The Viper Mini's whole button set, in the order the panel shows it.
+ * The Viper Mini's whole button set, in the order the panel shows it. `dpiButton`
+ * is the button behind the scroll wheel, not an underside button: the V3 Pro's
+ * `sensitivityButton` sits underneath, and this model reuses the same index for a
+ * top-side control.
  *
  * Two of these are model-specific. `scrollClick` (`0x03`) is the wheel press:
  * the index is known everywhere, but this driver's own write to it on the V3
@@ -988,7 +991,8 @@ export type RazerButtonMapping =
  * - `Middle Click` (`01 01 03`) — the mouse's own wheel-press action, so the
  *   encoding is read straight off the device even though no other control has
  *   been assigned it yet.
- * - `Hypershift` (`0c 01 01`) — checked on this firmware: the bottom button
+ * - `Hypershift` (`0c 01 01`) — checked on this firmware: the button behind the
+ *   scroll wheel
  *   became the layer modifier and the other buttons changed what they send
  *   while it was held.
  */
@@ -1214,6 +1218,17 @@ const RAZER_KEY_NAMES: Readonly<Record<number, string>> = (() => {
   for (let i = 0; i < 12; i += 1) names[0x3a + i] = `F${i + 1}`;
   for (let i = 0; i < 12; i += 1) names[0x68 + i] = `F${i + 13}`;
   return Object.assign(names, {
+    // Modifier keys as keys, for a button that sends Ctrl / Shift / Alt on its
+    // own: the HID usage form, 02 02 00 e0, which `wev` confirmed sends a real
+    // Control_L press and release.
+    0xe0: "Ctrl",
+    0xe1: "Shift",
+    0xe2: "Alt",
+    0xe3: "Meta",
+    0xe4: "Right Ctrl",
+    0xe5: "Right Shift",
+    0xe6: "Right Alt",
+    0xe7: "Right Meta",
     0x28: "Enter",
     0x29: "Esc",
     0x2a: "Backspace",
@@ -1297,7 +1312,7 @@ export function razerSetKeyboardMappingCommand(
 }
 
 /**
- * DPI actions, type `0x06`: the bottom button's factory job on most of these
+ * DPI actions, type `0x06`: the wheel-side button's factory job on most of these
  * mice is to step or cycle the sensitivity, not to send a key. Sub-operation
  * ids are the ones the class `0x04` commands use (`01` up, `02` down, `06`
  * cycle up with wraparound, `07` cycle down).
