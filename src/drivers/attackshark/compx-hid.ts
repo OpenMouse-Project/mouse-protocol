@@ -207,8 +207,9 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
   }
 
   override async setReceiverLedModes(modes: readonly [number, number, number]): Promise<[number, number, number]> {
+    const snapshot: [number, number, number] = [modes[0], modes[1], modes[2]];
     await this.ensureReceiverIdentified();
-    return await super.setReceiverLedModes(modes);
+    return await super.setReceiverLedModes(snapshot);
   }
 
   override async setDpiLighting(

@@ -373,7 +373,26 @@ test("V2 Air reads and writes DPI Lighting Effect (Off/Always On/Breathing, brig
   ]);
 
   client.writes.length = 0;
-  await client.setDpiLighting(0, 5, 3);
+  const disabled = await client.setDpiLighting(0, 5, 3);
   assert.deepEqual(client.writes, [{ address: 0x52, data: [0] }]);
+  assert.deepEqual(disabled, { mode: 0, brightness: 6, speed: 4 });
+});
+
+test("V2 Air invalidates cached status on DPI lighting mismatch and receiver LED write failure", async () => {
+  const client = new MockV2AirClient(device(0xf517, "ATTACK SHARK Mouse"));
+  client.setCachedStatusForTest({ dpiLedMode: 1, dpiLedBrightness: 6, dpiLedSpeed: 4, receiverLedModes: [1, 2, 3] }, []);
+
+  // Simulate writeByte mismatch on 0x52
+  const origWriteByte = (client as unknown as { writeByte(a: number, v: number): Promise<number> }).writeByte;
+  (client as unknown as { writeByte(a: number, v: number): Promise<number> }).writeByte = async (a, v) => (a === 0x52 ? 1 : v);
+  await assert.rejects(client.setDpiLighting(0, 5, 3), /kept DPI LED enable at 1/);
+  assert.equal(client.getCachedStateForTest().lastStatus, null);
+  (client as unknown as { writeByte(a: number, v: number): Promise<number> }).writeByte = origWriteByte;
+
+  // Snapshot modes at call time even if caller mutates input array before transaction runs
+  const mutable: [number, number, number] = [1, 2, 3];
+  const pending = client.setReceiverLedModes(mutable);
+  mutable[0] = 99;
+  assert.deepEqual(await pending, [1, 2, 3]);
 });
 

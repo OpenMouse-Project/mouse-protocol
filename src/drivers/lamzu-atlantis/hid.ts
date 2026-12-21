@@ -609,9 +609,13 @@ export class LamzuAtlantisHidClient {
     );
     const dpi = stages[stageIndex];
     const pollingRateHz = this.decodePollingRate(pollingRaw) ?? previous.pollingRateHz;
+    const wireless = this.isWireless();
     const sensorState = pollingRateHz !== previous.pollingRateHz
-      ? await this.resolveSensorPerformanceState(pollingRateHz, this.isWireless())
+      ? await this.resolveSensorPerformanceState(pollingRateHz, wireless)
       : null;
+    const receiverLedModes = wireless && this.supportsReceiverLedCommand() && previous.receiverLedModes === undefined
+      ? await this.readReceiverLedModes()
+      : undefined;
     return this.lastStatus = {
       ...previous,
       name: this.displayName(),
@@ -620,6 +624,7 @@ export class LamzuAtlantisHidClient {
       batteryState: battery.charging ? "Charging" : "Discharging",
       pollingRateHz,
       ...(sensorState ?? {}),
+      ...(receiverLedModes !== undefined ? { receiverLedModes } : {}),
       ...(dpi === undefined ? {} : {
         activeDpiStage: stageIndex,
         dpi,
@@ -824,6 +829,13 @@ export class LamzuAtlantisHidClient {
     };
   }
 
+  private async writeVerifiedByte(address: number, target: number, label: string): Promise<void> {
+    const stored = await this.writeByte(address, target);
+    if (stored !== target) {
+      throw new Error(`The mouse kept ${label} at ${stored} instead of ${target}.`);
+    }
+  }
+
   async setDpiLighting(
     mode: number,
     brightness: number,
@@ -842,16 +854,35 @@ export class LamzuAtlantisHidClient {
       throw new Error("DPI LED speed must be between 1 and 5.");
     }
     return await this.transaction(async () => {
-      if (mode === 0) {
-        await this.writeByte(FLASH_DPI_LED_ENABLED, 0);
-      } else {
-        await this.writeByte(FLASH_DPI_LED_MODE, mode);
-        await this.writeByte(FLASH_DPI_LED_BRIGHTNESS, DPI_LED_BRIGHTNESS_BYTES[brightness - 1]!);
-        await this.writeByte(FLASH_DPI_LED_SPEED, speed);
-        await this.writeByte(FLASH_DPI_LED_ENABLED, 1);
+      try {
+        if (mode === 0) {
+          await this.writeVerifiedByte(FLASH_DPI_LED_ENABLED, 0, "DPI LED enable");
+          const storedBrightness = this.lastStatus?.dpiLedBrightness;
+          const storedSpeed = this.lastStatus?.dpiLedSpeed;
+          const persisted = storedBrightness != null && storedSpeed != null
+            ? { dpiLedBrightness: storedBrightness, dpiLedSpeed: storedSpeed }
+            : await this.readDpiLighting();
+          this.patch({
+            dpiLedMode: 0,
+            dpiLedBrightness: persisted.dpiLedBrightness,
+            dpiLedSpeed: persisted.dpiLedSpeed,
+          });
+          return { mode: 0, brightness: persisted.dpiLedBrightness, speed: persisted.dpiLedSpeed };
+        }
+        await this.writeVerifiedByte(FLASH_DPI_LED_MODE, mode, "DPI LED mode");
+        await this.writeVerifiedByte(
+          FLASH_DPI_LED_BRIGHTNESS,
+          DPI_LED_BRIGHTNESS_BYTES[brightness - 1]!,
+          "DPI LED brightness",
+        );
+        await this.writeVerifiedByte(FLASH_DPI_LED_SPEED, speed, "DPI LED speed");
+        await this.writeVerifiedByte(FLASH_DPI_LED_ENABLED, 1, "DPI LED enable");
+        this.patch({ dpiLedMode: mode, dpiLedBrightness: brightness, dpiLedSpeed: speed });
+        return { mode, brightness, speed };
+      } catch (error) {
+        this.lastStatus = null;
+        throw error;
       }
-      this.patch({ dpiLedMode: mode, dpiLedBrightness: brightness, dpiLedSpeed: speed });
-      return { mode, brightness, speed };
     });
   }
 
@@ -870,14 +901,19 @@ export class LamzuAtlantisHidClient {
     if (!this.supportsReceiverLedCommand() || !this.isWireless()) {
       throw new Error("This mouse does not expose wireless receiver LED modes.");
     }
-    if (modes.length !== 3 || modes.some((mode) => !Number.isInteger(mode) || mode < 0 || mode > 3)) {
+    const snapshot: [number, number, number] = [modes[0], modes[1], modes[2]];
+    if (modes.length !== 3 || snapshot.some((mode) => !Number.isInteger(mode) || mode < 0 || mode > 3)) {
       throw new Error("Receiver LED modes must be three integers from 0 to 3.");
     }
     return await this.transaction(async () => {
-      const next: [number, number, number] = [modes[0], modes[1], modes[2]];
-      await this.request(0x2c, 0, [next[0], next[1], next[2], 0, 0, 0, 0, 0, 0, 0]);
-      this.patch({ receiverLedModes: next });
-      return next;
+      try {
+        await this.request(0x2c, 0, [snapshot[0], snapshot[1], snapshot[2], 0, 0, 0, 0, 0, 0, 0]);
+        this.patch({ receiverLedModes: snapshot });
+        return snapshot;
+      } catch (error) {
+        this.lastStatus = null;
+        throw error;
+      }
     });
   }
 
