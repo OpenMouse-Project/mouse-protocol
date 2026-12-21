@@ -482,9 +482,9 @@ export function lamzuAtlantisDecodeDpiStageOm76(field: Uint8Array): LamzuAtlanti
   const flags = field[2] ?? 0;
   const decodeAxis = (low: number, extraBits: number, band: number): number | null => {
     const raw = ((extraBits & 0x03) << 8) | low;
-    if (band === 0x00) return (raw + 1) * 10;
-    if (band === 0x02) return raw * 100;
-    if (band === 0x03) return raw * 200;
+    if (band === 0x00) return raw <= 999 ? (raw + 1) * 10 : null;
+    if (band === 0x02) return raw >= 101 && raw <= 300 ? raw * 100 : null;
+    if (band === 0x03) return raw >= 151 && raw <= 225 ? raw * 200 : null;
     return null;
   };
   const x = decodeAxis(field[0] ?? 0, flags >> 2, flags & 0x03);

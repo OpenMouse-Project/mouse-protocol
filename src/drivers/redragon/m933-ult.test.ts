@@ -72,6 +72,12 @@ test("OM76 DPI codec rejects invalid step values, truncated buffers, and bad che
   assert.equal(lamzuAtlantisDecodeDpiStageOm76(Uint8Array.from([0x27, 0x27, 0x00])), null);
   assert.equal(lamzuAtlantisDecodeDpiStageOm76(Uint8Array.from([0x27, 0x27, 0x00, 0x00])), null);
   assert.equal(lamzuAtlantisDecodeDpiStageOm76(Uint8Array.from([0x27, 0x27, 0x11, 0x16])), null);
+  // Out-of-band raw values with valid checksums must decode to null
+  assert.equal(lamzuAtlantisDecodeDpiStageOm76(Uint8Array.from([0xff, 0xff, 0xcc, 0x8b])), null);
+  assert.equal(lamzuAtlantisDecodeDpiStageOm76(Uint8Array.from([0x00, 0x00, 0x22, 0x33])), null);
+  assert.equal(lamzuAtlantisDecodeDpiStageOm76(Uint8Array.from([0x64, 0x64, 0x22, 0x6b])), null);
+  assert.equal(lamzuAtlantisDecodeDpiStageOm76(Uint8Array.from([0x96, 0x96, 0x33, 0xf6])), null);
+  assert.equal(lamzuAtlantisDecodeDpiStageOm76(Uint8Array.from([0xe2, 0xe2, 0x33, 0x5e])), null);
 
   for (const bad of [0, 5, 15, 10050, 30100, 45200]) {
     assert.throws(() => lamzuAtlantisEncodeDpiStageOm76(bad));

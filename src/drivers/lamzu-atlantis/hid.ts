@@ -526,6 +526,7 @@ export class LamzuAtlantisHidClient {
             minDpi: this.minimumDpi(),
             maxDpi: this.maximumDpi(),
             stepDpi: this.dpiStep(),
+            ...(this.isOm76() ? { dpiValues: this.getDpiOptions() } : {}),
           },
         },
         batteryPercent: battery.percent,
