@@ -41,6 +41,7 @@ confirm the change, and restored to its exact original bytes:
 
 - Polling rate (offset `0`, wireless `3554:fb35`): `1000` (`01 54`) -> `125` (`08 4d`), `250` (`04 51`), `500` (`02 53`), `2000` (`10 45`), `4000` (`20 35`), `8000` (`40 15`) -> restored `1000` (`01 54`)
 - Polling rate (offset `0`, wired `3554:fb36`): `1000` (`01 54`) -> `125` (`08 4d`), `250` (`04 51`), `500` (`02 53`), `1000` (`01 54`) -> restored `1000` (`01 54`)
+- Lift-off distance (offset `10`): `0x01` (1 mm, `01 54`) -> `0x02` (2 mm, `02 53`) -> `0x03` (`03 52`) -> restored `0x01` (`01 54`)
 - Debounce (offset `169`): `8` -> `10` (`0a 4b`) -> restored `8` (`08 4d`)
 - Motion sync (offset `171`): `1` -> `0` (`00 55`) -> restored `1` (`01 54`)
 - Sleep timeout (offset `173`): `180 s` (`12 43`) -> `60 s` (`06 4f`) -> restored `180 s` (`12 43`)
@@ -52,5 +53,4 @@ confirm the change, and restored to its exact original bytes:
 
 ## Not Exposed
 
-- **Lift-off distance:** OM76 does not expose a lift-off control on this firmware, so `supportsLiftOffDistance` is `false`.
 - **Angle tuning / factory reset:** not exercised on hardware and left disabled.

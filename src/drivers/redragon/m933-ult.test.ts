@@ -88,6 +88,7 @@ test("OM76 DPI options cover all three step bands cleanly", () => {
   assert.equal(options.includes(30100), false);
   assert.equal(options.includes(30200), true);
   assert.equal(options[options.length - 1], 45000);
+  assert.deepEqual(lamzuAtlantisOm76DpiOptions(10250, 10500), [10300, 10400, 10500]);
 });
 
 test("Redragon M933-ULT routes uniquely to RedragonCompxHidClient", () => {

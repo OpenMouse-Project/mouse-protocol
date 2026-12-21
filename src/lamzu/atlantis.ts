@@ -531,12 +531,13 @@ export function lamzuAtlantisEncodeDpiStageOm76(dpiX: number, dpiY: number = dpi
  */
 export function lamzuAtlantisOm76DpiOptions(minDpi = 10, maxDpi = 45000): number[] {
   const options: number[] = [];
+  const alignUp = (value: number, step: number) => Math.ceil(value / step) * step;
   const lowEnd = Math.min(maxDpi, 10000);
-  for (let dpi = Math.max(10, minDpi); dpi <= lowEnd; dpi += 10) options.push(dpi);
+  for (let dpi = alignUp(Math.max(10, minDpi), 10); dpi <= lowEnd; dpi += 10) options.push(dpi);
   const midEnd = Math.min(maxDpi, 30000);
-  for (let dpi = Math.max(10100, minDpi); dpi <= midEnd; dpi += 100) options.push(dpi);
+  for (let dpi = alignUp(Math.max(10100, minDpi), 100); dpi <= midEnd; dpi += 100) options.push(dpi);
   const highEnd = Math.min(maxDpi, 45000);
-  for (let dpi = Math.max(30200, minDpi); dpi <= highEnd; dpi += 200) options.push(dpi);
+  for (let dpi = alignUp(Math.max(30200, minDpi), 200); dpi <= highEnd; dpi += 200) options.push(dpi);
   return options;
 }
 
