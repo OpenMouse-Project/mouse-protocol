@@ -1,6 +1,8 @@
 import type { MouseStatus } from "../mouse-types.ts";
 import {
   CMD,
+  HYPERX_UNIVERSAL_CMD,
+  HYPERX_UNIVERSAL_PIDS,
   HYPERX_USAGE,
   HYPERX_USAGE_PAGE,
   HYPERX_VENDOR_ID_HP,
@@ -59,11 +61,17 @@ export class HyperXHidClient {
   static isSupported(device: HIDDevice): boolean {
     const vid = device.vendorId;
     if (vid !== HYPERX_VENDOR_ID_KINGSTON && vid !== HYPERX_VENDOR_ID_HP) return false;
+    if (vid === HYPERX_VENDOR_ID_HP && HYPERX_UNIVERSAL_PIDS.has(device.productId)) return false;
+    const isUniversalCollection = (collection: HIDCollectionInfo): boolean =>
+      collection.outputReports?.some((r) => r.reportId === HYPERX_UNIVERSAL_CMD.DEVICE_INFO.reportId) === true
+      && collection.inputReports?.some((r) => r.reportId === HYPERX_UNIVERSAL_CMD.DEVICE_INFO.replyId) === true;
     const hasVendorCollection = (collections: readonly HIDCollectionInfo[]): boolean =>
       collections.some(
         (collection) =>
-          (collection.usagePage === HYPERX_USAGE_PAGE && collection.usage === HYPERX_USAGE) ||
-          hasVendorCollection(collection.children),
+          (collection.usagePage === HYPERX_USAGE_PAGE
+            && collection.usage === HYPERX_USAGE
+            && !isUniversalCollection(collection))
+          || hasVendorCollection(collection.children),
       );
     return hasVendorCollection(device.collections);
   }
@@ -181,7 +189,7 @@ export class HyperXHidClient {
 
     const confirmed = await this.confirmDpi((settings) => settings !== null && settings.profiles[0] === dpi);
     if (confirmed && confirmed.profiles[0] !== dpi) {
-      throw new Error(`The mouse kept ${confirmed.profiles[0].toLocaleString()} DPI instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed.profiles[0].toLocaleString("en-US")} DPI instead of ${dpi.toLocaleString("en-US")}.`);
     }
     return confirmed?.profiles[0] ?? dpi;
   }

@@ -570,7 +570,7 @@ export class EggOtHidClient {
   private assertCpi(value: number): void {
     if (!otIsValidCpi(this.profile, value)) {
       throw new Error(
-        `${this.profile.name} CPI must be 50 to ${this.profile.maxCpi.toLocaleString()} in 50 CPI steps (100 above 10,000).`,
+        `${this.profile.name} CPI must be 50 to ${this.profile.maxCpi.toLocaleString("en-US")} in 50 CPI steps (100 above 10,000).`,
       );
     }
   }

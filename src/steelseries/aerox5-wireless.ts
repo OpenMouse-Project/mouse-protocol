@@ -206,7 +206,7 @@ export function steelseriesAerox5WirelessEncodeDpiPresets(
     const byte = TRUEMOVE_AIR_DPI_TO_BYTE.get(dpi);
     if (byte === undefined) {
       throw new Aerox5WirelessProtocolError(
-        `SteelSeries Aerox 5 Wireless DPI must be ${AEROX5_WIRELESS_DPI_MIN}–${AEROX5_WIRELESS_DPI_MAX.toLocaleString()} in ${AEROX5_WIRELESS_DPI_STEP} DPI steps.`,
+        `SteelSeries Aerox 5 Wireless DPI must be ${AEROX5_WIRELESS_DPI_MIN}–${AEROX5_WIRELESS_DPI_MAX.toLocaleString("en-US")} in ${AEROX5_WIRELESS_DPI_STEP} DPI steps.`,
       );
     }
     return byte;
@@ -373,7 +373,9 @@ export function steelseriesAerox5WirelessDecodeBattery(payload: Uint8Array): Aer
   }
   const statusByte = payload[1]!;
   const isCharging = (statusByte & BATTERY_CHARGING_FLAG) !== 0;
-  const level = ((statusByte & ~BATTERY_CHARGING_FLAG) - 1) * 5;
+  // The full-charge reply carries 0x7F in the level bits, which would scale
+  // to 630; clamp so it reads 100 like Aerox 3 Wireless does.
+  const level = Math.min(100, Math.max(0, ((statusByte & ~BATTERY_CHARGING_FLAG) - 1) * 5));
   return { level, isCharging };
 }
 

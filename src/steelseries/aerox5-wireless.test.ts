@@ -163,6 +163,21 @@ test("decodes the two-byte battery response — charging flag and *5-scaled, 1-i
   assert.equal(AEROX5_WIRELESS_BATTERY_RESPONSE_LENGTH, 2);
 });
 
+test("clamps the battery level to 0-100, so the 0x7F full-charge reply reads 100 instead of 630 (#424)", () => {
+  assert.deepEqual(steelseriesAerox5WirelessDecodeBattery(new Uint8Array([0x00, 0xff])), {
+    level: 100,
+    isCharging: true,
+  });
+  assert.deepEqual(steelseriesAerox5WirelessDecodeBattery(new Uint8Array([0x00, 0x15])), {
+    level: 100,
+    isCharging: false,
+  });
+  assert.deepEqual(steelseriesAerox5WirelessDecodeBattery(new Uint8Array([0x00, 0x00])), {
+    level: 0,
+    isCharging: false,
+  });
+});
+
 test("buttons mapping covers 9 buttons + scroll up/down (55-byte packet), wired vs. wireless prefix", () => {
   const zeros = () => new Array(55).fill(0x00);
 

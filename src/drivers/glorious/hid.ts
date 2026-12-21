@@ -92,7 +92,7 @@ export class GloriousHidClient {
   }
 
   async setDpi(dpi: number): Promise<number> {
-    if (!gloriousIsSupportedDpi(dpi)) throw new Error(`${dpi.toLocaleString()} is not a supported DPI value.`);
+    if (!gloriousIsSupportedDpi(dpi)) throw new Error(`${dpi.toLocaleString("en-US")} is not a supported DPI value.`);
     const settings = this.loadState();
     settings.stageDpis[settings.activeStage] = dpi;
     await this.pushSettings(settings);

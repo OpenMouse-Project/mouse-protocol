@@ -3,6 +3,7 @@ import {
   REDRAGON_M719_PRO_BRIGHTNESS_PERCENTS,
   REDRAGON_M719_PRO_BUTTONS,
   REDRAGON_M719_PRO_BUTTON_ACTIONS,
+  REDRAGON_M913_BUTTONS,
   REDRAGON_M719_PRO_COMMAND,
   REDRAGON_M719_PRO_COMMAND_REPORT_ID,
   REDRAGON_M719_PRO_COMMAND_USAGE_PAGE,
@@ -22,15 +23,29 @@ import {
   REDRAGON_M719_PRO_SPEED_LEVELS,
   REDRAGON_M719_PRO_VENDOR_ID,
   REDRAGON_M719_PRO_WIRED_PRODUCT_ID,
-  REDRAGON_M719_PRO_WIRELESS_PRODUCT_ID,
+  REDRAGON_M913_DPI_MAX,
+  REDRAGON_M913_DPI_MIN,
+  REDRAGON_M913_DPI_OPTIONS,
+  REDRAGON_M913_WIRELESS_PRODUCT_ID,
+  REDRAGON_M913_WIRED_PRODUCT_ID,
+  redragonM913DecodeDpiStage,
+  redragonM913DecodeMacro,
+  redragonM913DecodeMacroAction,
+  redragonM913EncodeDpiStage,
+  redragonM913EncodeMacro,
+  redragonM913EncodeMacroAction,
+  redragonM913MacroRepeatFromCode,
+  redragonM913MacroWrittenLength,
+  redragonM913NearestDpi,
+  REDRAGON_M913_MACRO_BASE,
+  REDRAGON_M913_MACRO_STRIDE,
+  type RedragonM913Macro,
   redragonM719ProDecodeBattery,
   redragonM719ProDecodeButtonAction,
   redragonM719ProDecodeConnectStatus,
   redragonM719ProDecodeDpiLedEffect,
   redragonM719ProDecodeDpiStage,
   redragonM719ProDecodeDpiStageColor,
-  redragonM719ProDecodeDpiStageColors,
-  redragonM719ProDecodeDpiStages,
   redragonM719ProDecodeHardwareNotification,
   redragonM719ProDecodePollingRate,
   redragonM719ProDecodeReadEeprom,
@@ -38,6 +53,7 @@ import {
   redragonM719ProDecodeWriteEeprom,
   redragonM719ProEncodeButtonAction,
   redragonM719ProEncodeDpiLedEffect,
+  redragonM719ProEncodeCommand,
   redragonM719ProEncodeDpiStage,
   redragonM719ProEncodeDpiStageColor,
   redragonM719ProEncodeGetBattery,
@@ -50,6 +66,7 @@ import {
   redragonM719ProEncodeWriteEeprom,
   redragonM719ProNearestDpi,
   redragonM719ProNormalizeReply,
+  redragonM719ProPacketChecksum,
   redragonM719ProPackScalar,
   redragonM719ProUnpackScalar,
   redragonM719ProVerifyDataChecksum,
@@ -58,9 +75,147 @@ import {
   type RedragonM719ProDpiLedMode,
   type RedragonM719ProRgb,
   type RedragonM719ProRgbEffectCode,
+  AQIRYS_POLARIS_BUTTONS,
+  AQIRYS_POLARIS_DPI_MAX,
+  AQIRYS_POLARIS_DPI_MIN,
+  AQIRYS_POLARIS_DPI_OPTIONS,
+  AQIRYS_POLARIS_HANDSHAKE_KEY,
+  AQIRYS_POLARIS_LOD_ADDRESS,
+  AQIRYS_POLARIS_MAX_DPI_STAGES,
+  AQIRYS_POLARIS_PRODUCT_IDS,
+  AQIRYS_POLARIS_WIRED_PRODUCT_ID,
+  aqirysPolarisDecodeDpiStage,
+  aqirysPolarisEncodeDpiStage,
+  aqirysPolarisNearestDpi,
+  REDRAGON_M991_BUTTONS,
+  REDRAGON_M991_DPI_MAX,
+  REDRAGON_M991_DPI_MIN,
+  REDRAGON_M991_DPI_OPTIONS,
+  REDRAGON_M991_DPI_STEP,
+  REDRAGON_M991_PRODUCTS,
+  REDRAGON_M991_WIRED_PRODUCT_ID,
+  redragonM991DecodeDpiStage,
+  redragonM991EncodeDpiStage,
+  redragonM991NearestDpi,
 } from "@openmouse/protocol/redragon";
 
-const DISPLAY_NAME = "Redragon M719RGB-PRO";
+
+/** What differs between the CompX mice that share this wire protocol and EEPROM layout. */
+interface CompxModel {
+  name: string;
+  brand: MouseStatus["brand"];
+  /** First byte of the handshake key when the OEM build differs from Redragon's 0x05. */
+  handshakeKey?: number;
+  /** Cfg.ini ShowDpiEffect=0: no configurable DPI-indicator LED zone. */
+  mainLightingOnly?: boolean;
+  /** DPI stages the mouse holds when it differs from the M719 family's 5. */
+  maxDpiStages?: number;
+  /** Lift-off distance record; absent on models where it was never captured. */
+  liftOffAddress?: number;
+  /** The vendor's Restore was captured as a bare 0x09 command. */
+  factoryReset?: boolean;
+  wiredProductId: number;
+  dpiMin: number;
+  dpiMax: number;
+  dpiStep: number;
+  dpiOptions: readonly number[];
+  nearestDpi: (dpi: number) => number;
+  encodeDpiStage: (dpi: number) => Uint8Array;
+  decodeDpiStage: (bytes: ArrayLike<number>) => number;
+  buttons: readonly { label: string; slot: number; offset: number }[];
+}
+
+const M719_PRO_MODEL: CompxModel = {
+  brand: "Redragon",
+  name: "Redragon M719RGB-PRO",
+  wiredProductId: REDRAGON_M719_PRO_WIRED_PRODUCT_ID,
+  dpiMin: REDRAGON_M719_PRO_DPI_MIN,
+  dpiMax: REDRAGON_M719_PRO_DPI_MAX,
+  dpiStep: REDRAGON_M719_PRO_DPI_STEP,
+  dpiOptions: REDRAGON_M719_PRO_DPI_OPTIONS,
+  nearestDpi: redragonM719ProNearestDpi,
+  encodeDpiStage: redragonM719ProEncodeDpiStage,
+  decodeDpiStage: redragonM719ProDecodeDpiStage,
+  buttons: REDRAGON_M719_PRO_BUTTONS,
+};
+
+const M991_MODEL: CompxModel = {
+  brand: "Redragon",
+  name: "Redragon M991",
+  wiredProductId: REDRAGON_M991_WIRED_PRODUCT_ID,
+  dpiMin: REDRAGON_M991_DPI_MIN,
+  dpiMax: REDRAGON_M991_DPI_MAX,
+  dpiStep: REDRAGON_M991_DPI_STEP,
+  dpiOptions: REDRAGON_M991_DPI_OPTIONS,
+  nearestDpi: redragonM991NearestDpi,
+  encodeDpiStage: redragonM991EncodeDpiStage,
+  decodeDpiStage: redragonM991DecodeDpiStage,
+  buttons: REDRAGON_M991_BUTTONS,
+};
+
+const M913_MODEL: CompxModel = {
+  brand: "Redragon",
+  name: "Redragon Impact Elite",
+  wiredProductId: REDRAGON_M913_WIRED_PRODUCT_ID,
+  dpiMin: REDRAGON_M913_DPI_MIN,
+  dpiMax: REDRAGON_M913_DPI_MAX,
+  dpiStep: 100,
+  dpiOptions: REDRAGON_M913_DPI_OPTIONS,
+  nearestDpi: redragonM913NearestDpi,
+  encodeDpiStage: redragonM913EncodeDpiStage,
+  decodeDpiStage: redragonM913DecodeDpiStage,
+  buttons: REDRAGON_M913_BUTTONS,
+};
+
+const POLARIS_MODEL: CompxModel = {
+  brand: "AQIRYS",
+  handshakeKey: AQIRYS_POLARIS_HANDSHAKE_KEY,
+  mainLightingOnly: true,
+  maxDpiStages: AQIRYS_POLARIS_MAX_DPI_STAGES,
+  liftOffAddress: AQIRYS_POLARIS_LOD_ADDRESS,
+  factoryReset: true,
+  name: "AQIRYS Polaris",
+  wiredProductId: AQIRYS_POLARIS_WIRED_PRODUCT_ID,
+  dpiMin: AQIRYS_POLARIS_DPI_MIN,
+  dpiMax: AQIRYS_POLARIS_DPI_MAX,
+  dpiStep: 100,
+  dpiOptions: AQIRYS_POLARIS_DPI_OPTIONS,
+  nearestDpi: aqirysPolarisNearestDpi,
+  encodeDpiStage: aqirysPolarisEncodeDpiStage,
+  decodeDpiStage: aqirysPolarisDecodeDpiStage,
+  buttons: AQIRYS_POLARIS_BUTTONS,
+};
+
+/** Lift-off codes 1 and 2 (1 mm and 2 mm), in the Pulsar driver's naming. */
+const LIFT_OFF_LEVELS = ["Medium", "High"] as const;
+
+function decodeLiftOff(record: Uint8Array): "Medium" | "High" | null {
+  const code = redragonM719ProUnpackScalar(record);
+  return code === null ? null : LIFT_OFF_LEVELS[code - 1] ?? null;
+}
+
+function isM913Product(productId: number, productName = ""): boolean {
+  if (productId !== REDRAGON_M913_WIRELESS_PRODUCT_ID && productId !== REDRAGON_M913_WIRED_PRODUCT_ID) return false;
+  const name = productName.toLowerCase();
+  return name.includes("m913") || name.includes("impact elite");
+}
+
+function compxModel(productId: number, productName = ""): CompxModel | undefined {
+  // M913 shares its receiver/cable PIDs with M991. Product name is the only
+  // reliable discriminator when a device exposes both pairs of IDs.
+  if (productId === REDRAGON_M913_WIRELESS_PRODUCT_ID || productId === REDRAGON_M913_WIRED_PRODUCT_ID) {
+    if (isM913Product(productId, productName)) return M913_MODEL;
+    // Preserve M991 on the shared PIDs when the name is absent or does not
+    // identify another model; simple PID-only matching cannot distinguish it.
+    return M991_MODEL;
+  }
+
+  if (AQIRYS_POLARIS_PRODUCT_IDS.includes(productId)) return POLARIS_MODEL;
+  if (REDRAGON_M719_PRO_PRODUCTS.has(productId)) return M719_PRO_MODEL;
+  if (REDRAGON_M991_PRODUCTS.has(productId)) return M991_MODEL;
+  return undefined;
+}
+const M913_DISPLAY_NAME = "Redragon Impact Elite";
 const COMMAND_TIMEOUT_MS = 900;
 const WRITE_RETRY_LIMIT = 4;
 const WRITE_SETTLE_DELAY_MS = 15;
@@ -74,6 +229,25 @@ const MAIN_LIGHTING_MODES: readonly MouseLightingMode[] = [
 ];
 const MAIN_COLOR_MODES: readonly MouseLightingMode[] = ["Static", "Breathing single"];
 const MAIN_REACTIVE_MODES: readonly MouseLightingMode[] = ["Breathing single", "Neon"];
+const M913_SPEED_LEVELS: readonly number[] = [1, 2, 3, 4, 5];
+const M913_BRIGHTNESS_LEVELS: readonly number[] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
+function m913Lighting(mode: MouseLightingMode, color: string, speed: number, brightness: number): MouseLighting {
+  return {
+    zone: "Mouse",
+    modes: MAIN_LIGHTING_MODES,
+    mode,
+    color,
+    color2: null,
+    colorModes: MAIN_COLOR_MODES,
+    dualColorModes: [],
+    reactiveModes: MAIN_REACTIVE_MODES,
+    speeds: [...M913_SPEED_LEVELS],
+    speed,
+    brightness,
+    brightnessLevels: [...M913_BRIGHTNESS_LEVELS],
+  };
+}
 
 const DPI_INDICATOR_MODES: readonly MouseLightingMode[] = [
   "Static",
@@ -234,9 +408,13 @@ function delay(ms: number): Promise<void> {
 /**
  * WebHID driver client for the Redragon M719RGB-PRO (INVADER PRO) gaming mouse
  * (`0x25a7:0xfa7e` 2.4 GHz wireless receiver and `0x25a7:0xfab0` wired USB).
+ * Also drives the Redragon M991 (`0x25a7:0xfa07` receiver, `0x25a7:0xfa08`
+ * wired), which runs the same CompX firmware protocol with a PAW3370 sensor
+ * and a ninth button; the model follows the PID.
  */
 export class RedragonM719ProHidClient {
   readonly device: HIDDevice;
+  private readonly model: CompxModel;
   private cmdDevice: HIDDevice | null = null;
   private notifyDevice: HIDDevice | null = null;
   private ambiguousPeers = false;
@@ -302,6 +480,7 @@ export class RedragonM719ProHidClient {
    */
   constructor(device: HIDDevice) {
     this.device = device;
+    this.model = compxModel(device.productId, device.productName ?? "") ?? M719_PRO_MODEL;
   }
 
   /**
@@ -309,7 +488,7 @@ export class RedragonM719ProHidClient {
    */
   static isSupported(device: HIDDevice): boolean {
     if (device.vendorId !== REDRAGON_M719_PRO_VENDOR_ID) return false;
-    if (!REDRAGON_M719_PRO_PRODUCTS.has(device.productId)) return false;
+    if (!compxModel(device.productId, device.productName ?? "")) return false;
     return hasCommandChannel(device) || hasResponseChannel(device);
   }
 
@@ -322,7 +501,7 @@ export class RedragonM719ProHidClient {
     let score = 2;
     if (hasCommandChannel(device)) score += 12;
     if (hasResponseChannel(device)) score += 8;
-    if (device.productId === REDRAGON_M719_PRO_WIRED_PRODUCT_ID) score += 2;
+    if (device.productId === compxModel(device.productId, device.productName ?? "")?.wiredProductId) score += 2;
     return score;
   }
 
@@ -330,28 +509,36 @@ export class RedragonM719ProHidClient {
    * Return the human-readable model name (`"Redragon M719RGB-PRO"`).
    */
   displayName(): string {
-    return DISPLAY_NAME;
+    return this.isM913() ? M913_DISPLAY_NAME : this.model.name;
   }
 
   /**
-   * Return the canonical brand identifier (`"Redragon"`).
+   * Return the canonical brand identifier (`"Redragon"`, or `"AQIRYS"` for the Polaris).
    */
-  deviceBrand(): "Redragon" {
-    return "Redragon";
+  deviceBrand(): MouseStatus["brand"] {
+    return this.model.brand;
   }
 
   /**
-   * Return `true` when connected via the `0x25a7:0xfa7e` 2.4 GHz wireless receiver.
+   * Return `true` when connected via the 2.4 GHz wireless receiver.
    */
   isWireless(): boolean {
-    return this.device.productId === REDRAGON_M719_PRO_WIRELESS_PRODUCT_ID;
+    return this.device.productId !== this.model.wiredProductId;
+  }
+
+  private isM913(): boolean {
+    return isM913Product(this.device.productId, this.device.productName ?? "");
   }
 
   /**
    * Return all discrete DPI steps supported by the PAW3325 hardware lookup table.
    */
+  private get maxDpiStages(): number {
+    return this.model.maxDpiStages ?? REDRAGON_M719_PRO_MAX_DPI_STAGES;
+  }
+
   getDpiOptions(): number[] {
-    return [...REDRAGON_M719_PRO_DPI_OPTIONS];
+    return [...this.model.dpiOptions];
   }
 
   /**
@@ -407,7 +594,7 @@ export class RedragonM719ProHidClient {
    */
   async open(): Promise<void> {
     if (!RedragonM719ProHidClient.isSupported(this.device)) {
-      throw new Error("The Redragon M719RGB-PRO vendor configuration collection is not present on this HID interface.");
+      throw new Error(`The ${this.model.name} vendor configuration collection is not present on this HID interface.`);
     }
     if (!this.channelsResolved) {
       if (hasCommandChannel(this.device) && hasResponseChannel(this.device)) {
@@ -425,16 +612,16 @@ export class RedragonM719ProHidClient {
 
     if (this.ambiguousPeers) {
       throw new Error(
-        "Multiple Redragon M719RGB-PRO split HID interfaces are authorized; cannot unambiguously pair command (0xff02) and response (0xff01) collections.",
+        `Multiple ${this.model.name} split HID interfaces are authorized; cannot unambiguously pair command (0xff02) and response (0xff01) collections.`,
       );
     }
     const cmd = this.cmdDevice;
     if (!cmd || !hasCommandChannel(cmd)) {
-      throw new Error("The Redragon M719RGB-PRO command collection (0xff02, feature report 8) is missing.");
+      throw new Error(`The ${this.model.name} command collection (0xff02, feature report 8) is missing.`);
     }
     const notify = this.notifyDevice;
     if (!notify || !hasResponseChannel(notify)) {
-      throw new Error("The Redragon M719RGB-PRO response collection (0xff01, input report 9) is missing.");
+      throw new Error(`The ${this.model.name} response collection (0xff01, input report 9) is missing.`);
     }
 
     if (!cmd.opened) await cmd.open();
@@ -453,9 +640,9 @@ export class RedragonM719ProHidClient {
    * Abort any in-flight command waiter and close all bound HID interfaces in serialized order.
    */
   async close(): Promise<void> {
-    this.failWaiter(new Error("The Redragon M719RGB-PRO device was closed."));
+    this.failWaiter(new Error(`The ${this.model.name} device was closed.`));
     await this.serialized(async () => {
-      this.failWaiter(new Error("The Redragon M719RGB-PRO device was closed."));
+      this.failWaiter(new Error(`The ${this.model.name} device was closed.`));
       this.notificationListener = null;
       this.handshakeCompleted = false;
       const devices = new Set<HIDDevice>([
@@ -512,13 +699,17 @@ export class RedragonM719ProHidClient {
       let batteryPercent: number | null = null;
       let batteryState: MouseStatus["batteryState"] = wireless ? "Unknown" : "Charging";
       if (battery) {
-        batteryPercent = battery.percent;
+        // The M913 receiver reports battery in ten-percent units (4 means 40),
+        // while the M719 reports a percentage directly.
+        batteryPercent = this.isM913()
+          ? Math.max(0, Math.min(100, battery.rawLevel * 10))
+          : battery.percent;
         if (wireless) {
           batteryState = battery.charging
-            ? (battery.percent >= 100 ? "Full" : "Charging")
+            ? (batteryPercent >= 100 ? "Full" : "Charging")
             : "Discharging";
         } else {
-          batteryState = battery.percent >= 100 ? "Full" : "Charging";
+          batteryState = batteryPercent >= 100 ? "Full" : "Charging";
         }
       }
 
@@ -528,25 +719,35 @@ export class RedragonM719ProHidClient {
       const visibleColors = snapshot.stageColors.slice(0, stageCount).map(rgbToHex);
       const activeColorHex = visibleColors[activeStage] ?? rgbToHex(snapshot.stageColors[0]!);
 
-      const mainLighting = this.buildMainLighting(snapshot.rgb);
+      const mainLighting = this.isM913()
+        ? this.buildM913MainLighting(snapshot.rgb)
+        : this.buildMainLighting(snapshot.rgb);
       const dpiIndicatorLighting = this.buildDpiIndicatorLighting(snapshot.dpiLedMode, activeColorHex);
 
       return {
-        brand: "Redragon",
-        name: DISPLAY_NAME,
+        brand: this.model.brand,
+        name: this.displayName(),
         ui: {
           family: "redragon",
-          defaultDisplayName: DISPLAY_NAME,
+          defaultDisplayName: this.displayName(),
           settingsReady: true,
           valuesVerified: snapshot.dpiLedMode !== null,
           hideUnsupportedPollingRates: true,
-          dpiStageEditor: {
-            maxStages: REDRAGON_M719_PRO_MAX_DPI_STAGES,
-            countEditable: true,
-            minDpi: REDRAGON_M719_PRO_DPI_MIN,
-            maxDpi: REDRAGON_M719_PRO_DPI_MAX,
-            stepDpi: REDRAGON_M719_PRO_DPI_STEP,
-          },
+          dpiStageEditor: this.isM913()
+            ? {
+                maxStages: this.maxDpiStages,
+                countEditable: true,
+                minDpi: REDRAGON_M913_DPI_MIN,
+                maxDpi: REDRAGON_M913_DPI_MAX,
+                stepDpi: 100,
+              }
+            : {
+                maxStages: this.maxDpiStages,
+                countEditable: true,
+                minDpi: this.model.dpiMin,
+                maxDpi: this.model.dpiMax,
+                stepDpi: this.model.dpiStep,
+              },
         },
         batteryPercent,
         batteryState,
@@ -558,13 +759,20 @@ export class RedragonM719ProHidClient {
         supportedPollingRates: [...REDRAGON_M719_PRO_POLLING_RATES],
         activeProfile: null,
         buttonMappings: snapshot.buttonMappings,
-        buttonOptions: [...REDRAGON_M719_PRO_BUTTON_ACTIONS],
+        // The Impact Elite has no shared macro pool: every button owns one
+        // named macro region, so a single "Macro" action binds that region.
+        buttonOptions: this.isM913()
+          ? [...REDRAGON_M719_PRO_BUTTON_ACTIONS, "Macro"]
+          : [...REDRAGON_M719_PRO_BUTTON_ACTIONS],
         fixedButtons: snapshot.fixedButtons,
         connectionType: wireless ? "Wireless" : "Wired",
         connectionDetail: wireless ? "2.4 GHz receiver" : "USB",
-        liftOffDistance: null,
+        liftOffDistance: snapshot.liftOffDistance,
+        ...(this.model.liftOffAddress === undefined ? {} : { supportedLiftOffDistances: [...LIFT_OFF_LEVELS] }),
         lighting: mainLighting,
-        lightingZones: [mainLighting, dpiIndicatorLighting],
+         // M913 has no configurable DPI-indicator LED zone. Its indicator
+         // colours are fixed by firmware, so do not expose the M719 control.
+         lightingZones: this.isM913() || this.model.mainLightingOnly ? [mainLighting] : [mainLighting, dpiIndicatorLighting],
         firmware: [],
       };
     });
@@ -591,12 +799,14 @@ export class RedragonM719ProHidClient {
    * Update the DPI value of the currently active DPI stage.
    */
   async setDpi(dpi: number): Promise<number> {
-    if (!Number.isFinite(dpi) || dpi < REDRAGON_M719_PRO_DPI_MIN || dpi > REDRAGON_M719_PRO_DPI_MAX) {
+    const min = this.isM913() ? REDRAGON_M913_DPI_MIN : this.model.dpiMin;
+    const max = this.isM913() ? REDRAGON_M913_DPI_MAX : this.model.dpiMax;
+    if (!Number.isFinite(dpi) || dpi < min || dpi > max) {
       throw new RangeError(
-        `Redragon M719RGB-PRO DPI must be between ${REDRAGON_M719_PRO_DPI_MIN} and ${REDRAGON_M719_PRO_DPI_MAX}.`,
+        `Redragon ${this.displayName()} DPI must be between ${min} and ${max}.`,
       );
     }
-    const target = redragonM719ProNearestDpi(dpi);
+    const target = this.isM913() ? redragonM913NearestDpi(dpi) : this.model.nearestDpi(dpi);
     return await this.serialized(async () => {
       await this.requireReady();
       const activeStage = await this.readActiveStageIndex();
@@ -608,15 +818,17 @@ export class RedragonM719ProHidClient {
    * Update the DPI value for a specific 0-based stage index (`0..4`).
    */
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    if (!Number.isInteger(stage) || stage < 0 || stage >= REDRAGON_M719_PRO_MAX_DPI_STAGES) {
-      throw new RangeError(`Redragon M719RGB-PRO DPI stage must be 0–${REDRAGON_M719_PRO_MAX_DPI_STAGES - 1}.`);
+    if (!Number.isInteger(stage) || stage < 0 || stage >= this.maxDpiStages) {
+      throw new RangeError(`${this.model.name} DPI stage must be 0–${this.maxDpiStages - 1}.`);
     }
-    if (!Number.isFinite(dpi) || dpi < REDRAGON_M719_PRO_DPI_MIN || dpi > REDRAGON_M719_PRO_DPI_MAX) {
+    const min = this.isM913() ? REDRAGON_M913_DPI_MIN : this.model.dpiMin;
+    const max = this.isM913() ? REDRAGON_M913_DPI_MAX : this.model.dpiMax;
+    if (!Number.isFinite(dpi) || dpi < min || dpi > max) {
       throw new RangeError(
-        `Redragon M719RGB-PRO DPI must be between ${REDRAGON_M719_PRO_DPI_MIN} and ${REDRAGON_M719_PRO_DPI_MAX}.`,
+        `Redragon ${this.displayName()} DPI must be between ${min} and ${max}.`,
       );
     }
-    const target = redragonM719ProNearestDpi(dpi);
+    const target = this.isM913() ? redragonM913NearestDpi(dpi) : this.model.nearestDpi(dpi);
     return await this.serialized(async () => {
       await this.requireReady();
       return await this.writeStageDpi(stage, target);
@@ -627,8 +839,8 @@ export class RedragonM719ProHidClient {
    * Switch the active 0-based DPI stage index (`0..stageCount-1`) at EEPROM `0x0004`.
    */
   async setActiveDpiStage(stage: number): Promise<number> {
-    if (!Number.isInteger(stage) || stage < 0 || stage >= REDRAGON_M719_PRO_MAX_DPI_STAGES) {
-      throw new RangeError(`Redragon M719RGB-PRO active DPI stage must be 0–${REDRAGON_M719_PRO_MAX_DPI_STAGES - 1}.`);
+    if (!Number.isInteger(stage) || stage < 0 || stage >= this.maxDpiStages) {
+      throw new RangeError(`${this.model.name} active DPI stage must be 0–${this.maxDpiStages - 1}.`);
     }
     return await this.serialized(async () => {
       await this.requireReady();
@@ -650,8 +862,8 @@ export class RedragonM719ProHidClient {
    * `activeDpiStage` first if the active stage index would exceed `count - 1`.
    */
   async setDpiStageCount(count: number): Promise<number> {
-    if (!Number.isInteger(count) || count < 1 || count > REDRAGON_M719_PRO_MAX_DPI_STAGES) {
-      throw new RangeError(`Redragon M719RGB-PRO supports 1–${REDRAGON_M719_PRO_MAX_DPI_STAGES} DPI stages.`);
+    if (!Number.isInteger(count) || count < 1 || count > this.maxDpiStages) {
+      throw new RangeError(`${this.model.name} supports 1–${this.maxDpiStages} DPI stages.`);
     }
     return await this.serialized(async () => {
       await this.requireReady();
@@ -673,12 +885,38 @@ export class RedragonM719ProHidClient {
     });
   }
 
+  /** Write and verify the lift-off distance: "Medium" is 1 mm, "High" is 2 mm. */
+  async setLiftOffDistance(value: "Low" | "Medium" | "High"): Promise<"Medium" | "High"> {
+    const address = this.model.liftOffAddress;
+    if (address === undefined) throw new Error(`${this.model.name} has no configurable lift-off distance.`);
+    const code = LIFT_OFF_LEVELS.indexOf(value as "Medium" | "High") + 1;
+    if (code === 0) throw new RangeError(`${this.model.name} lift-off distance must be 1 mm or 2 mm.`);
+    return await this.serialized(async () => {
+      await this.requireReady();
+      await this.writeEeprom(address, redragonM719ProPackScalar(code));
+      const confirmed = decodeLiftOff(await this.readEeprom(address, 2));
+      if (confirmed !== value) throw new Error("The mouse did not keep the lift-off distance.");
+      return confirmed;
+    });
+  }
+
+  /** Restore every onboard setting to the factory default, like the vendor's Restore. */
+  async factoryReset(): Promise<void> {
+    if (!this.model.factoryReset) throw new Error(`${this.model.name} does not support factory reset.`);
+    await this.serialized(async () => {
+      await this.requireReady();
+      // 0x09 is named `commit` in the shared table; on the wire it restores defaults.
+      await this.exchange(redragonM719ProEncodeCommand(REDRAGON_M719_PRO_COMMAND.commit));
+      this.handshakeCompleted = false;
+    });
+  }
+
   /**
    * Set the indicator RGB colour (`#rrggbb`) for a specific 0-based DPI stage (`0..4`).
    */
   async setDpiStageColor(stage: number, color: string): Promise<string> {
-    if (!Number.isInteger(stage) || stage < 0 || stage >= REDRAGON_M719_PRO_MAX_DPI_STAGES) {
-      throw new RangeError(`Redragon M719RGB-PRO DPI stage must be 0–${REDRAGON_M719_PRO_MAX_DPI_STAGES - 1}.`);
+    if (!Number.isInteger(stage) || stage < 0 || stage >= this.maxDpiStages) {
+      throw new RangeError(`${this.model.name} DPI stage must be 0–${this.maxDpiStages - 1}.`);
     }
     const rgb = hexToRgb(color);
     const expectedHex = rgbToHex(rgb);
@@ -700,8 +938,9 @@ export class RedragonM719ProHidClient {
    */
   async setDpiIndicatorMode(mode: RedragonM719ProDpiLedMode): Promise<RedragonM719ProDpiLedMode> {
     if (mode !== 0 && mode !== 1 && mode !== 2) {
-      throw new RangeError(`Redragon M719RGB-PRO DPI indicator mode must be 0, 1, or 2.`);
+      throw new RangeError(`${this.model.name} DPI indicator mode must be 0, 1, or 2.`);
     }
+    if (this.isM913() || this.model.mainLightingOnly) throw new Error(`${this.model.name} has no configurable DPI-indicator LED mode.`);
     return await this.serialized(async () => {
       await this.requireReady();
       const activeStage = await this.readActiveStageIndex();
@@ -718,11 +957,100 @@ export class RedragonM719ProHidClient {
     });
   }
 
+  private async setM913Lighting(lighting: MouseLighting): Promise<MouseLighting> {
+    if (lighting.zone === "DPI indicator") {
+      // M913 has fixed DPI indicator colours (the OEM protocol does not expose
+      // the M719-style DPI LED mode register). Treat the UI mode change as a
+      // harmless no-op and keep the zone usable instead of sending an invalid
+      // M719 EEPROM command.
+      return this.buildDpiIndicatorLighting(
+        lighting.mode === "Static" ? 1 : lighting.mode === "Breathing single" ? 2 : 0,
+        lighting.color ?? "#ff0000",
+      );
+    }
+    if (lighting.zone && lighting.zone !== "Mouse") {
+      throw new Error(`Unknown Redragon Impact Elite lighting zone: ${lighting.zone}.`);
+    }
+    const mode = lighting.mode;
+    if (mode == null || !MAIN_LIGHTING_MODES.includes(mode)) {
+      throw new Error(`Unsupported Redragon Impact Elite lighting mode: ${String(mode)}.`);
+    }
+
+    const checksum = (values: ArrayLike<number>): number => {
+      let sum = 0;
+      for (let i = 0; i < values.length; i += 1) sum = (sum + (values[i] ?? 0)) & 0xff;
+      return (0x55 - sum) & 0xff;
+    };
+    const clampInt = (value: number, min: number, max: number, fallback = min): number => {
+      const safe = Number.isFinite(value) ? value : fallback;
+      return Math.max(min, Math.min(max, Math.round(safe)));
+    };
+
+    return await this.serialized(async () => {
+      await this.requireReady();
+      // Preserve omitted fields: read current M913 color/brightness/speed. A failed
+      // read stops here rather than writing made-up values over the stored ones.
+      const currentRaw = await this.readEeprom(0x54, 8);
+      const currentSpeed = await this.readEeprom(0x5c, 1);
+      const currentColor = { r: (currentRaw[0] ?? 0xff) & 0xff, g: (currentRaw[1] ?? 0) & 0xff, b: (currentRaw[2] ?? 0) & 0xff };
+      const currentBrightness = clampInt((currentRaw[6] ?? 255) / 2.55, 1, 100, 100);
+      const color = lighting.color ? hexToRgb(lighting.color) : currentColor;
+      const brightnessPercent = clampInt(lighting.brightness ?? currentBrightness, 1, 100, currentBrightness);
+      const hardwareBrightness = Math.max(1, Math.min(255, Math.round(brightnessPercent * 2.55)));
+      const speed = clampInt(lighting.speed ?? (currentSpeed[0] || 3), 1, 5, currentSpeed[0] || 3);
+
+      if (mode === "Off") {
+        const record = new Uint8Array([0x00, 0x55]);
+        await this.writeEeprom(0x58, record);
+        const readBack = await this.readEeprom(0x58, 2);
+        if (readBack[0] !== 0x00 || readBack[1] !== 0x55) {
+          throw new Error("The mouse did not confirm the requested lighting off state.");
+        }
+        return m913Lighting(mode, rgbToHex(color), speed, brightnessPercent);
+      }
+
+      const outputColor = mode === "Neon" ? { r: 0xff, g: 0x00, b: 0xff } : color;
+      const effect = mode === "Breathing single" ? 0x02 : mode === "Neon" ? 0x03 : 0x01;
+      const record = new Uint8Array([outputColor.r, outputColor.g, outputColor.b, 0, effect, 0, hardwareBrightness, 0]);
+      record[3] = checksum(record.subarray(0, 3));
+      record[5] = checksum(record.subarray(4, 5));
+      record[7] = checksum(record.subarray(6, 7));
+      await this.writeEeprom(0x54, record);
+      this.lastRgbColor = { r: outputColor.r, g: outputColor.g, b: outputColor.b };
+
+      const readBack = await this.readEeprom(0x54, 8);
+      for (let i = 0; i < record.length; i += 1) {
+        if (readBack[i] !== record[i]) {
+          throw new Error(`The mouse did not confirm the requested lighting record byte ${i}.`);
+        }
+      }
+
+      let verifiedSpeed = speed;
+      if (effect !== 0x01) {
+        const speedRecord = new Uint8Array([speed, checksum([speed])]);
+        await this.writeEeprom(0x5c, speedRecord);
+        const speedBack = await this.readEeprom(0x5c, 2);
+        if (speedBack[0] !== speedRecord[0] || speedBack[1] !== speedRecord[1]) {
+          throw new Error("The mouse did not confirm the requested lighting speed.");
+        }
+        verifiedSpeed = speedBack[0] ?? speed;
+      }
+
+      return m913Lighting(
+        mode,
+        rgbToHex(outputColor),
+        verifiedSpeed,
+        Math.round((readBack[6] ?? 0) / 2.55),
+      );
+    });
+  }
+
   /**
    * Update either the main RGB zone (`"Mouse"`, EEPROM `0x00a0`) or the DPI indicator
    * LED zone (`"DPI indicator"`, EEPROM `0x004c`).
    */
   async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
+    if (this.isM913()) return await this.setM913Lighting(lighting);
     if (lighting.zone === "DPI indicator") {
       const code = modeToDpiLedCode(lighting.mode);
       return await this.serialized(async () => {
@@ -747,7 +1075,7 @@ export class RedragonM719ProHidClient {
     }
 
     if (lighting.zone && lighting.zone !== "Mouse") {
-      throw new Error(`Unknown Redragon M719RGB-PRO lighting zone: ${lighting.zone}.`);
+      throw new Error(`Unknown ${this.model.name} lighting zone: ${lighting.zone}.`);
     }
 
     const effect = modeToEffect(lighting.mode);
@@ -797,14 +1125,42 @@ export class RedragonM719ProHidClient {
    * to one of the 8 physical buttons, ensuring at least one button retains `"Left click"`.
    */
   async setButtonMapping(button: string, action: string): Promise<void> {
-    const entry = REDRAGON_M719_PRO_BUTTONS.find((candidate) => candidate.label === button);
+    const entry = this.buttonDefinitions().find((candidate) => candidate.label === button);
     if (!entry) {
-      throw new Error(`Unknown Redragon M719RGB-PRO button: ${button}.`);
+      throw new Error(`Unknown ${this.model.name} button: ${button}.`);
     }
-    const encoded = redragonM719ProEncodeButtonAction(action);
+    const macroSlot = this.isM913() ? /^Macro(?: ([1-9]|1[0-6]))?$/.exec(action) : null;
+    const macroNumbered = this.isM913() ? null : /^Macro ([1-9]|1[0-6])$/.exec(action);
 
     await this.serialized(async () => {
       await this.requireReady();
+      let encoded: ReturnType<typeof redragonM719ProEncodeButtonAction>;
+
+      if (macroSlot) {
+        // Re-selecting "Macro" in the button card must not reset the repeat
+        // mode the macro editor stored for this button.
+        const slot = macroSlot[1] ? Number(macroSlot[1]) - 1 : entry.slot;
+        if (slot !== entry.slot) {
+          throw new Error(`M913 ${button} can only bind its own macro region.`);
+        }
+        const existing = redragonM913DecodeMacroAction(await this.readEeprom(entry.offset, 4));
+        const repeat = existing && existing.slot === slot
+          ? redragonM913MacroRepeatFromCode(existing.repeat)
+          : 1;
+        encoded = { slotBytes: redragonM913EncodeMacroAction(slot, repeat) };
+      } else if (macroNumbered) {
+        const slot = Number(macroNumbered[1]) - 1;
+        const existing = await this.readEeprom(entry.offset, 4);
+        if (existing[0] !== 0x06 || (existing[1] ?? 0) !== slot) {
+          throw new Error(`Cannot create ${button} macro binding ${action}; only reselect an existing macro on this model.`);
+        }
+        // M991 has no numbered-macro encoder. Reselecting its current binding
+        // must leave repeat/reserved bytes and checksum exactly as stored.
+        encoded = { slotBytes: Uint8Array.from(existing) };
+      } else {
+        encoded = redragonM719ProEncodeButtonAction(action);
+      }
+
       const currentButtons = await this.readButtons();
       const nextMappings = { ...currentButtons.buttonMappings, [button]: action };
       if (!Object.values(nextMappings).includes("Left click")) {
@@ -843,6 +1199,137 @@ export class RedragonM719ProHidClient {
     });
   }
 
+  // ── M913 Per-Button Macros ───────────────────────────────────────────────
+
+  /**
+   * Read the macro region that belongs to each of the 16 M913 buttons.
+   *
+   * The Areson M913 stores one 384-byte region per button at
+   * `0x0300 + slot * 0x0180`; there is no shared numbered pool. The region
+   * starts with a UTF-16LE name, the event count sits at `0x1f`, and the
+   * events follow at `0x20`. An erased region reads as all `0xff`.
+   */
+  async getM913Macros(): Promise<(RedragonM913Macro | null)[]> {
+    if (!this.isM913()) throw new Error("M913 macros are only available on the Redragon Impact Elite.");
+    return await this.serialized(async () => {
+      await this.requireReady();
+      const macros: (RedragonM913Macro | null)[] = [];
+      for (const button of this.buttonDefinitions()) {
+        const base = REDRAGON_M913_MACRO_BASE + button.slot * REDRAGON_M913_MACRO_STRIDE;
+        const header = await this.readEeprom(base, 0x20);
+        const count = header[0x1f] ?? 0;
+        if (count === 0 || count > 70) {
+          macros.push(null);
+          continue;
+        }
+        const tailLength = redragonM913MacroWrittenLength(count) - 0x20;
+        const region = new Uint8Array(0x20 + tailLength);
+        region.set(header, 0);
+        region.set(await this.readEeprom(base + 0x20, tailLength), 0x20);
+        const macro = redragonM913DecodeMacro(region);
+        if (!macro) {
+          macros.push(null);
+          continue;
+        }
+        const binding = redragonM913DecodeMacroAction(await this.readEeprom(button.offset, 4));
+        macros.push(binding && binding.slot === button.slot
+          ? { ...macro, repeat: redragonM913MacroRepeatFromCode(binding.repeat) }
+          : macro);
+      }
+      return macros;
+    });
+  }
+
+  /**
+   * Write one M913 macro into a button's own region and bind that button to it.
+   * `repeat` is stored in the button record, not in the macro region.
+   */
+  async setM913Macro(button: string, macro: RedragonM913Macro): Promise<void> {
+    if (!this.isM913()) throw new Error("M913 macros are only available on the Redragon Impact Elite.");
+    const entry = this.buttonDefinitions().find((candidate) => candidate.label === button);
+    if (!entry) throw new Error(`Unknown Redragon Impact Elite button: ${button}.`);
+    if (macro.events.length === 0) throw new Error(`Cannot write empty ${button} macro; use clearM913Macro() instead.`);
+    const region = redragonM913EncodeMacro(macro);
+    const written = redragonM913MacroWrittenLength(macro.events.length);
+    const action = redragonM913EncodeMacroAction(entry.slot, macro.repeat);
+    const base = REDRAGON_M913_MACRO_BASE + entry.slot * REDRAGON_M913_MACRO_STRIDE;
+
+    await this.serialized(async () => {
+      await this.requireReady();
+
+      // Preserve Left click: never let a macro replace the only left-click button.
+      const currentButtons = await this.readButtons();
+      const nextMappings = { ...currentButtons.buttonMappings, [button]: "Macro" };
+      if (!Object.values(nextMappings).includes("Left click")) {
+        throw new Error("Keep Left click on at least one button before assigning a macro to this one.");
+      }
+
+      const previousRegion = Uint8Array.from(await this.readEeprom(base, REDRAGON_M913_MACRO_STRIDE));
+      try {
+        await this.writeEeprom(base, region.subarray(0, written));
+
+        // Verify macro contents BEFORE installing the binding.
+        const confirmedRegion = await this.readEeprom(base, written);
+        for (let i = 0; i < written; i += 1) {
+          if (confirmedRegion[i] !== region[i]) {
+            throw new Error(`The mouse did not confirm the ${button} macro contents.`);
+          }
+        }
+      } catch (error) {
+        // A committed partial replacement must not remain for this binding or
+        // for a later settings commit. Restore and verify the original region.
+        let restorationDetail = "";
+        try {
+          await this.writeEeprom(base, previousRegion);
+          const restoredRegion = await this.readEeprom(base, previousRegion.length);
+          let restorationMismatch = restoredRegion.length !== previousRegion.length;
+          for (let i = 0; !restorationMismatch && i < previousRegion.length; i += 1) {
+            if (restoredRegion[i] !== previousRegion[i]) restorationMismatch = true;
+          }
+          if (restorationMismatch) restorationDetail = " Original macro restoration readback did not match.";
+        } catch (restoreError) {
+          const detail = restoreError instanceof Error ? restoreError.message : String(restoreError);
+          restorationDetail = ` Original macro restoration failed: ${detail}`;
+        }
+        const originalDetail = error instanceof Error ? error.message : String(error);
+        if (restorationDetail) throw new Error(`${originalDetail}${restorationDetail}`);
+        throw error;
+      }
+
+      const pairBaseSlot = entry.slot & ~1;
+      const pairAddress = REDRAGON_M719_PRO_EEPROM.buttonMatrix + pairBaseSlot * 4;
+      const pairChunk = await this.readEeprom(pairAddress, 8);
+      pairChunk.set(action, (entry.slot & 1) * 4);
+      await this.writeEeprom(pairAddress, pairChunk);
+
+      const confirmedAction = await this.readEeprom(entry.offset, 4);
+      for (let i = 0; i < 4; i += 1) {
+        if (confirmedAction[i] !== action[i]) {
+          throw new Error(`The mouse did not confirm the ${button} macro binding.`);
+        }
+      }
+    });
+  }
+
+  /**
+   * Empty one M913 macro region. The button stays bound to the region, which
+   * then runs nothing; remap it in the button card to give the button a job.
+   */
+  async clearM913Macro(button: string): Promise<void> {
+    if (!this.isM913()) throw new Error("M913 macros are only available on the Redragon Impact Elite.");
+    const entry = this.buttonDefinitions().find((candidate) => candidate.label === button);
+    if (!entry) throw new Error(`Unknown Redragon Impact Elite button: ${button}.`);
+    const base = REDRAGON_M913_MACRO_BASE + entry.slot * REDRAGON_M913_MACRO_STRIDE;
+    await this.serialized(async () => {
+      await this.requireReady();
+      await this.writeEeprom(base, new Uint8Array(0x20));
+      const confirmed = await this.readEeprom(base, 0x20);
+      if (confirmed.some((byte) => byte !== 0)) {
+        throw new Error(`The mouse did not clear the ${button} macro.`);
+      }
+    });
+  }
+
   // ── Internal Transport & EEPROM Helpers ──────────────────────────────────
 
   /**
@@ -851,11 +1338,11 @@ export class RedragonM719ProHidClient {
   private unreadyStatus(statusNote: string): MouseStatus {
     const wireless = this.isWireless();
     return {
-      brand: "Redragon",
-      name: DISPLAY_NAME,
+      brand: this.model.brand,
+      name: this.displayName(),
       ui: {
         family: "redragon",
-        defaultDisplayName: DISPLAY_NAME,
+        defaultDisplayName: this.displayName(),
         settingsReady: false,
         hideUnsupportedPollingRates: true,
         statusNote,
@@ -871,6 +1358,21 @@ export class RedragonM719ProHidClient {
       liftOffDistance: null,
       firmware: [],
     };
+  }
+
+  /** Build an M913 main-lighting descriptor; snapshot brightness is already percent. */
+  private buildM913MainLighting(rgb: {
+    effect: RedragonM719ProRgbEffectCode;
+    color: RedragonM719ProRgb;
+    speed: number;
+    brightness: number;
+  }): MouseLighting {
+    return m913Lighting(
+      effectToMode(rgb.effect),
+      rgbToHex(rgb.color),
+      Math.max(1, Math.min(5, Math.round(rgb.speed))),
+      Math.max(0, Math.min(100, Math.round(rgb.brightness))),
+    );
   }
 
   /**
@@ -953,7 +1455,7 @@ export class RedragonM719ProHidClient {
     const challenge: [number, number, number, number] = [0x17, 0x2a, 0x3d, 0x50];
     try {
       const reply = await this.exchange(redragonM719ProEncodeHandshake(challenge));
-      if (redragonM719ProVerifyHandshakeReply(challenge, reply)) {
+      if (redragonM719ProVerifyHandshakeReply(challenge, reply, this.model.handshakeKey)) {
         await this.sendOnly(redragonM719ProEncodeTellDriverStatus(true)).catch(() => undefined);
       }
     } catch {
@@ -979,7 +1481,7 @@ export class RedragonM719ProHidClient {
     if (count === null) {
       throw new Error("The mouse returned a corrupt DPI stage count record.");
     }
-    return Math.max(1, Math.min(REDRAGON_M719_PRO_MAX_DPI_STAGES, count));
+    return Math.max(1, Math.min(this.maxDpiStages, count));
   }
 
   /**
@@ -992,7 +1494,7 @@ export class RedragonM719ProHidClient {
       throw new Error("The mouse returned a corrupt active DPI stage record.");
     }
     const index = scalar & 0x0f;
-    return Math.max(0, Math.min(REDRAGON_M719_PRO_MAX_DPI_STAGES - 1, index));
+    return Math.max(0, Math.min(this.maxDpiStages - 1, index));
   }
 
   /**
@@ -1000,10 +1502,14 @@ export class RedragonM719ProHidClient {
    */
   private async writeStageDpi(stage: number, targetDpi: number): Promise<number> {
     const address = REDRAGON_M719_PRO_EEPROM.dpiStages + stage * 4;
-    const encoded = redragonM719ProEncodeDpiStage(targetDpi);
+    const encoded = this.isM913()
+      ? redragonM913EncodeDpiStage(targetDpi)
+      : this.model.encodeDpiStage(targetDpi);
     await this.writeEeprom(address, encoded);
     const readBack = await this.readEeprom(address, 4);
-    const confirmed = redragonM719ProDecodeDpiStage(readBack);
+    const confirmed = this.isM913()
+      ? redragonM913DecodeDpiStage(readBack)
+      : this.model.decodeDpiStage(readBack);
     const exactMatch =
       redragonM719ProVerifyDataChecksum(readBack)
       && readBack[0] === encoded[0]
@@ -1024,41 +1530,55 @@ export class RedragonM719ProHidClient {
     buttonMappings: Record<string, string>;
     fixedButtons: string[];
   }> {
-    const chunk60 = await this.readEeprom(0x0060, 8);
-    const chunk68 = await this.readEeprom(0x0068, 8);
-    const chunk70 = await this.readEeprom(0x0070, 8);
-    const chunk80 = await this.readEeprom(0x0080, 8);
-    const chunk88 = await this.readEeprom(0x0088, 8);
-
-    const slotMap = new Map<number, Uint8Array>([
-      [0, chunk60.subarray(0, 4)],
-      [1, chunk60.subarray(4, 8)],
-      [2, chunk68.subarray(0, 4)],
-      [3, chunk68.subarray(4, 8)],
-      [4, chunk70.subarray(0, 4)],
-      [8, chunk80.subarray(0, 4)],
-      [10, chunk88.subarray(0, 4)],
-      [11, chunk88.subarray(4, 8)],
-    ]);
+    const definitions = this.buttonDefinitions();
+    const slotMap = new Map<number, Uint8Array>();
+    if (this.isM913()) {
+      for (const button of definitions) {
+        slotMap.set(button.slot, await this.readEeprom(button.offset, 4));
+      }
+    } else {
+      const chunk60 = await this.readEeprom(0x0060, 8);
+      const chunk68 = await this.readEeprom(0x0068, 8);
+      const chunk70 = await this.readEeprom(0x0070, 8);
+      const chunk80 = await this.readEeprom(0x0080, 8);
+      const chunk88 = await this.readEeprom(0x0088, 8);
+      slotMap.set(0, chunk60.subarray(0, 4));
+      slotMap.set(1, chunk60.subarray(4, 8));
+      slotMap.set(2, chunk68.subarray(0, 4));
+      slotMap.set(3, chunk68.subarray(4, 8));
+      slotMap.set(4, chunk70.subarray(0, 4));
+      slotMap.set(8, chunk80.subarray(0, 4));
+      slotMap.set(9, chunk80.subarray(4, 8)); // M991 adds a ninth button in slot 9.
+      slotMap.set(10, chunk88.subarray(0, 4));
+      slotMap.set(11, chunk88.subarray(4, 8));
+    }
 
     const buttonMappings: Record<string, string> = {};
     const fixedButtons: string[] = [];
 
-    for (const button of REDRAGON_M719_PRO_BUTTONS) {
+    for (const button of definitions) {
       const slotBytes = slotMap.get(button.slot)!;
       let comboBytes: Uint8Array | null = null;
       if (slotBytes[0] === 0x05) {
         const comboAddress = REDRAGON_M719_PRO_EEPROM.comboBase + button.slot * REDRAGON_M719_PRO_EEPROM.comboSlotStride;
         comboBytes = await this.readEeprom(comboAddress, REDRAGON_M719_PRO_EEPROM.comboSlotStride).catch(() => null);
       }
-      const action = redragonM719ProDecodeButtonAction(slotBytes, comboBytes);
+      const decoded = redragonM719ProDecodeButtonAction(slotBytes, comboBytes);
+      // On the Impact Elite a macro action always points at the button's own
+      // region, so surface the generic label instead of a pool slot number.
+      const action = this.isM913() && slotBytes[0] === 0x06 ? "Macro" : decoded;
       buttonMappings[button.label] = action;
-      if (!REDRAGON_M719_PRO_BUTTON_ACTIONS.includes(action)) {
+      // A macro button stays editable: overwriting its slot only unbinds the macro, the macro block is untouched.
+      if (!REDRAGON_M719_PRO_BUTTON_ACTIONS.includes(action) && slotBytes[0] !== 0x06) {
         fixedButtons.push(button.label);
       }
     }
 
     return { buttonMappings, fixedButtons };
+  }
+
+  private buttonDefinitions(): ReadonlyArray<{ label: string; slot: number; offset: number }> {
+    return this.model.buttons;
   }
 
   /**
@@ -1071,17 +1591,21 @@ export class RedragonM719ProHidClient {
     const stageCount = await this.readStageCount();
     const activeStage = await this.readActiveStageIndex();
 
-    const stagesRaw = new Uint8Array(20);
-    stagesRaw.set(await this.readEeprom(0x000c, 8), 0);
-    stagesRaw.set(await this.readEeprom(0x0014, 8), 8);
-    stagesRaw.set(await this.readEeprom(0x001c, 4), 16);
-    const stages = redragonM719ProDecodeDpiStages(stagesRaw);
+    const stagesRaw = await this.readStageRecords(REDRAGON_M719_PRO_EEPROM.dpiStages);
+    const stages = this.isM913()
+      ? Array.from({ length: this.maxDpiStages }, (_, i) =>
+        redragonM913DecodeDpiStage(stagesRaw.subarray(i * 4, i * 4 + 4)))
+      : Array.from({ length: this.maxDpiStages }, (_, i) =>
+        this.model.decodeDpiStage(stagesRaw.subarray(i * 4, i * 4 + 4)));
 
-    const colorsRaw = new Uint8Array(20);
-    colorsRaw.set(await this.readEeprom(0x002c, 8), 0);
-    colorsRaw.set(await this.readEeprom(0x0034, 8), 8);
-    colorsRaw.set(await this.readEeprom(0x003c, 4), 16);
-    const stageColors = redragonM719ProDecodeDpiStageColors(colorsRaw);
+    const colorsRaw = await this.readStageRecords(REDRAGON_M719_PRO_EEPROM.dpiColors);
+    const stageColors = Array.from({ length: this.maxDpiStages }, (_, i) =>
+      redragonM719ProDecodeDpiStageColor(colorsRaw.subarray(i * 4, i * 4 + 4)));
+
+    const liftOffRaw = this.model.liftOffAddress === undefined
+      ? null
+      : await this.readEeprom(this.model.liftOffAddress, 2);
+    const liftOffDistance = liftOffRaw ? decodeLiftOff(liftOffRaw) : null;
 
     // A failed read stays unknown (null) instead of being decoded as a made-up mode.
     const dpiLedRaw = await this.readEeprom(REDRAGON_M719_PRO_EEPROM.dpiLedEffect, 6).catch(() => null);
@@ -1089,8 +1613,36 @@ export class RedragonM719ProHidClient {
 
     const { buttonMappings, fixedButtons } = await this.readButtons();
 
-    const rgbRaw = await this.readEeprom(REDRAGON_M719_PRO_EEPROM.rgbLighting, 7);
-    const rgb = redragonM719ProDecodeRgbLighting(rgbRaw);
+    let rgb;
+    if (this.isM913()) {
+      const raw = await this.readEeprom(0x54, 8);
+      const off = await this.readEeprom(0x58, 2).catch(() => new Uint8Array());
+      const speedRaw = await this.readEeprom(0x5c, 1).catch(() => new Uint8Array());
+      // M913: RGB at 0x54 [r,g,b,chk,mode,chk,brightness,chk]; off at 0x58; speed 1-5 at 0x5c.
+      // M913 mode 1=static -> steady, 2=breathing -> breathing (reverse of M719); 3=neon; off.
+      const off_ = off[0] === 0;
+      const m913effect = raw[4] ?? 0;
+      const effect = off_
+        ? REDRAGON_M719_PRO_RGB_EFFECT.off
+        : m913effect === 3
+          ? REDRAGON_M719_PRO_RGB_EFFECT.neon
+          : m913effect === 2
+            ? REDRAGON_M719_PRO_RGB_EFFECT.breathing
+            : m913effect === 1
+              ? REDRAGON_M719_PRO_RGB_EFFECT.steady
+              : REDRAGON_M719_PRO_RGB_EFFECT.off;
+      const speed = Math.max(1, Math.min(5, speedRaw[0] || 3));
+      const brightness = Math.round(((raw[6] ?? 255) / 2.55));
+      rgb = {
+        effect,
+        color: { r: (raw[0] ?? 0xff) & 0xff, g: (raw[1] ?? 0) & 0xff, b: (raw[2] ?? 0) & 0xff },
+        speed,
+        brightness: Math.max(10, Math.min(100, brightness)),
+      };
+    } else {
+      const rgbRaw = await this.readEeprom(REDRAGON_M719_PRO_EEPROM.rgbLighting, 7);
+      rgb = redragonM719ProDecodeRgbLighting(rgbRaw);
+    }
 
     return {
       pollingHz,
@@ -1102,7 +1654,17 @@ export class RedragonM719ProHidClient {
       buttonMappings,
       fixedButtons,
       rgb,
+      liftOffDistance,
     };
+  }
+
+  /** One 4-byte record per DPI stage, read two records at a time. */
+  private async readStageRecords(address: number): Promise<Uint8Array> {
+    const out = new Uint8Array(this.maxDpiStages * 4);
+    for (let offset = 0; offset < out.length; offset += 8) {
+      out.set(await this.readEeprom(address + offset, Math.min(8, out.length - offset)), offset);
+    }
+    return out;
   }
 
   /**
@@ -1113,12 +1675,14 @@ export class RedragonM719ProHidClient {
     for (let offset = 0; offset < length; offset += REDRAGON_M719_PRO_MAX_CHUNK_LENGTH) {
       const chunkLen = Math.min(REDRAGON_M719_PRO_MAX_CHUNK_LENGTH, length - offset);
       const currentAddr = address + offset;
-      const packet = redragonM719ProEncodeReadEeprom(currentAddr, chunkLen);
+      const packet = this.isM913()
+        ? this.encodeM913ReadEeprom(currentAddr, chunkLen)
+        : redragonM719ProEncodeReadEeprom(currentAddr, chunkLen);
       const reply = await this.exchange(packet);
       const decoded = redragonM719ProDecodeReadEeprom(reply, currentAddr, chunkLen);
       if (!decoded) {
         throw new Error(
-          `Redragon M719RGB-PRO rejected EEPROM read at 0x${currentAddr.toString(16).padStart(4, "0")}.`,
+          `${this.model.name} rejected EEPROM read at 0x${currentAddr.toString(16).padStart(4, "0")}.`,
         );
       }
       out.set(decoded, offset);
@@ -1151,12 +1715,22 @@ export class RedragonM719ProHidClient {
       }
       if (!acked) {
         throw new Error(
-          `Redragon M719RGB-PRO did not acknowledge EEPROM write at 0x${currentAddr.toString(16).padStart(4, "0")}.`,
+          `${this.model.name} did not acknowledge EEPROM write at 0x${currentAddr.toString(16).padStart(4, "0")}.`,
         );
       }
       if (this.isWireless() || offset + REDRAGON_M719_PRO_MAX_CHUNK_LENGTH < data.length) {
         await delay(WRITE_SETTLE_DELAY_MS);
       }
+    }
+    if (this.isM913()) {
+      // M913 keeps EEPROM writes in a pending configuration buffer until the
+      // OEM commit command is sent twice.
+      const commit = new Uint8Array(16);
+      commit[0] = 0x04;
+      commit[15] = redragonM719ProPacketChecksum(commit, REDRAGON_M719_PRO_COMMAND_REPORT_ID);
+      await this.sendOnly(commit);
+      await delay(WRITE_SETTLE_DELAY_MS);
+      await this.sendOnly(commit);
     }
   }
 
@@ -1169,11 +1743,23 @@ export class RedragonM719ProHidClient {
     await cmd.sendFeatureReport(REDRAGON_M719_PRO_COMMAND_REPORT_ID, copy);
   }
 
+  /** M913 read packets contain an extra zero byte before the 16-bit address. */
+  private encodeM913ReadEeprom(address: number, length: number): Uint8Array {
+    const payload = new Uint8Array(16);
+    payload[0] = REDRAGON_M719_PRO_COMMAND.readEeprom;
+    payload[1] = 0x00;
+    payload[2] = (address >> 8) & 0xff;
+    payload[3] = address & 0xff;
+    payload[4] = length & 0xff;
+    payload[15] = redragonM719ProPacketChecksum(payload, REDRAGON_M719_PRO_COMMAND_REPORT_ID);
+    return payload;
+  }
+
   /**
    * Send a 16-byte Feature Report `0x08` command and await its matching Input Report `0x09` response.
    */
   private async exchange(payload: Uint8Array): Promise<Uint8Array> {
-    this.failWaiter(new Error("Superseded by another Redragon M719RGB-PRO request."));
+    this.failWaiter(new Error(`Superseded by another ${this.model.name} request.`));
     const command = payload[0]!;
     const address =
       command === REDRAGON_M719_PRO_COMMAND.readEeprom || command === REDRAGON_M719_PRO_COMMAND.writeEeprom
@@ -1186,7 +1772,7 @@ export class RedragonM719ProHidClient {
         if (this.waiter?.resolve === resolve) this.waiter = null;
         reject(
           new Error(
-            `The Redragon M719RGB-PRO did not answer command 0x${command.toString(16).padStart(2, "0")}.`,
+            `The ${this.model.name} did not answer command 0x${command.toString(16).padStart(2, "0")}.`,
           ),
         );
       }, COMMAND_TIMEOUT_MS);
@@ -1198,7 +1784,7 @@ export class RedragonM719ProHidClient {
       await cmd.sendFeatureReport(REDRAGON_M719_PRO_COMMAND_REPORT_ID, copy);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      this.failWaiter(new Error(`Could not write Redragon M719RGB-PRO feature report 8 (${detail}).`));
+      this.failWaiter(new Error(`Could not write ${this.model.name} feature report 8 (${detail}).`));
     }
     return await promise;
   }

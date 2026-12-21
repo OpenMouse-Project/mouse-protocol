@@ -61,7 +61,7 @@ function controlsResponder(
   state: DeviceState,
   options: {
     present?: boolean; sticky?: boolean; resetsMappingOnClear?: boolean;
-    truncatedInfoAt?: number; truncatedReportingFor?: number;
+    truncatedInfoAt?: number; truncatedReportingFor?: number; ignoresWritesTo?: number;
   } = {},
 ) {
   const present = options.present ?? true;
@@ -124,7 +124,7 @@ function controlsResponder(
         const written = request[5]!;
         const target = (request[6]! << 8) | request[7]!;
         const control = state.controls.get(controlId);
-        if (control && !options.sticky) {
+        if (control && !options.sticky && controlId !== options.ignoresWritesTo) {
           // A flag changes only when its valid bit is set; the value bit one
           // position lower carries the new state.
           for (const flag of [0x01, 0x04]) {
@@ -166,6 +166,11 @@ class FakeHidDevice {
 
   async close(): Promise<void> {}
 
+  push(report: number[]): void {
+    const bytes = Uint8Array.from(report);
+    this.listeners.get("inputreport")?.({ reportId: 0x11, data: new DataView(bytes.buffer) });
+  }
+
   async sendReport(reportId: number, data: Uint8Array): Promise<void> {
     const answer = this.onRequest(data.slice());
     if (answer) {
@@ -188,13 +193,15 @@ type ButtonClient = {
   }>>;
   setButtonMapping(controlId: number, targetControlId: number): Promise<unknown>;
   clearButtonDiversion(): Promise<unknown>;
+  divertButtons(controlIds: number[]): Promise<Array<{ controlId: number; mappedTo: number; diverted: boolean }>>;
+  onDivertedButtons(listener: (held: number[]) => void): () => void;
 };
 
 async function harness(
   overrides: Record<number, Partial<ControlState>> = {},
   options: {
     present?: boolean; sticky?: boolean; resetsMappingOnClear?: boolean;
-    truncatedInfoAt?: number; truncatedReportingFor?: number;
+    truncatedInfoAt?: number; truncatedReportingFor?: number; ignoresWritesTo?: number;
   } = {},
 ) {
   const state = initialState(overrides);
@@ -207,7 +214,7 @@ async function harness(
   // a method sent should not have to subtract that.
   state.calls.length = 0;
   state.allCalls.length = 0;
-  return { client, state };
+  return { client, state, device };
 }
 
 const writes = (state: DeviceState) => state.calls.filter((call) => call.functionId === 0x30);
@@ -368,4 +375,49 @@ test("a mouse without 0x1B04 is asked once and then left alone", async () => {
   assert.deepEqual(state.allCalls.map((call) => call.featureIndex), [0x00]);
   await assert.rejects(() => client.setButtonMapping(0x00c3, 0x0052), /does not expose reprogrammable controls/);
   await assert.rejects(() => client.clearButtonDiversion(), /does not expose reprogrammable controls/);
+});
+
+test("divertButtons diverts a button and confirms it by reading back", async () => {
+  const { client, state } = await harness();
+  const after = await client.divertButtons([0x00c3]);
+  assert.equal(after.find((control) => control.controlId === 0x00c3)?.diverted, true);
+  assert.equal(state.controls.get(0x00c3)!.flags & 0x0004, 0, "never persistently diverted");
+});
+
+test("divertButtons refuses a button the mouse cannot hand over, writing nothing", async () => {
+  const { client, state } = await harness();
+  await assert.rejects(() => client.divertButtons([0x0050]), /cannot be taken over/);
+  assert.equal(writes(state).length, 0);
+});
+
+test("divertButtons keeps the remap target", async () => {
+  const { client } = await harness({ 0x00c3: { mappedTo: 0x0053 } });
+  const after = await client.divertButtons([0x00c3]);
+  assert.equal(after.find((control) => control.controlId === 0x00c3)?.mappedTo, 0x0053);
+});
+
+test("a diversion that does not stick is reported", async () => {
+  const { client } = await harness({}, { sticky: true });
+  await assert.rejects(() => client.divertButtons([0x00c3]), /did not hand Gesture button over/);
+});
+
+test("a failed take-over hands back only the buttons it took", async () => {
+  const { client, state } = await harness({ 0x0052: { flags: 0x0001 } }, { ignoresWritesTo: 0x0053 });
+  await assert.rejects(() => client.divertButtons([0x0052, 0x00c3, 0x0053]), /did not hand/);
+  assert.equal(state.controls.get(0x00c3)!.flags & 0x0001, 0, "handed back");
+  assert.equal(state.controls.get(0x0052)!.flags & 0x0001, 1, "diverted before the call, so left alone");
+});
+
+test("diverted button events report the controls held right now", async () => {
+  const { client, device } = await harness();
+  await client.divertButtons([0x00c3, 0x0053]);
+  const seen: number[][] = [];
+  const stop = client.onDivertedButtons((held) => seen.push(held));
+  device.push([0x02, CONTROLS_INDEX, 0x00, 0x00, 0xc3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  device.push([0x02, CONTROLS_INDEX, 0x00, 0x00, 0xc3, 0x00, 0x53, 0x00, 0x00, 0x00, 0x00]);
+  device.push([0x02, CONTROLS_INDEX, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  device.push([0x02, CONTROLS_INDEX, 0x10, 0x00, 0xc3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  stop();
+  device.push([0x02, CONTROLS_INDEX, 0x00, 0x00, 0xc3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  assert.deepEqual(seen, [[0x00c3], [0x00c3, 0x0053], []]);
 });

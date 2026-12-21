@@ -173,8 +173,8 @@ export const TEEVOLUTION_KEY_TABLE_LENGTH = TEEVOLUTION_BUTTONS.length * TEEVOLU
 /** TeevoLink ProfileOptions: four firmware-managed flash banks. */
 export const TEEVOLUTION_PROFILE_COUNT = 4;
 
-export function teevolutionKeyFunctionAddress(index: number): number {
-  if (!Number.isInteger(index) || index < 0 || index >= TEEVOLUTION_BUTTONS.length) {
+export function teevolutionKeyFunctionAddress(index: number, buttons: number = TEEVOLUTION_BUTTONS.length): number {
+  if (!Number.isInteger(index) || index < 0 || index >= buttons) {
     throw new Error("Teevolution button index is out of range.");
   }
   return TEEVOLUTION_FLASH.keyFunction + index * TEEVOLUTION_KEY_RECORD_LENGTH;
@@ -221,8 +221,11 @@ export function teevolutionIsLeftClick(cls: number, param: number): boolean {
   return cls === TEEVOLUTION_KEY_CLASS.mouse && param === 0x0100;
 }
 
-export function teevolutionKeyTableHasLeftClick(table: Uint8Array | readonly number[]): boolean {
-  for (let index = 0; index < TEEVOLUTION_BUTTONS.length; index += 1) {
+export function teevolutionKeyTableHasLeftClick(
+  table: Uint8Array | readonly number[],
+  buttons: number = TEEVOLUTION_BUTTONS.length,
+): boolean {
+  for (let index = 0; index < buttons; index += 1) {
     const offset = index * TEEVOLUTION_KEY_RECORD_LENGTH;
     const { cls, param } = teevolutionDecodeKeyFunction(table.slice(offset, offset + TEEVOLUTION_KEY_RECORD_LENGTH));
     if (teevolutionIsLeftClick(cls, param)) return true;
@@ -257,10 +260,14 @@ export type TeevolutionFlashRead = (address: number, length: number) => Promise<
  * The six key records on their own. Two records per read keeps every request
  * under the 10-byte payload cap these transports share.
  */
-export async function teevolutionReadKeyTable(read: TeevolutionFlashRead): Promise<Uint8Array> {
-  const table = new Uint8Array(TEEVOLUTION_KEY_TABLE_LENGTH);
+export async function teevolutionReadKeyTable(
+  read: TeevolutionFlashRead,
+  buttons: number = TEEVOLUTION_BUTTONS.length,
+): Promise<Uint8Array> {
+  const table = new Uint8Array(buttons * TEEVOLUTION_KEY_RECORD_LENGTH);
   for (let offset = 0; offset < table.length; offset += 2 * TEEVOLUTION_KEY_RECORD_LENGTH) {
-    table.set(await read(TEEVOLUTION_FLASH.keyFunction + offset, 2 * TEEVOLUTION_KEY_RECORD_LENGTH), offset);
+    const length = Math.min(2 * TEEVOLUTION_KEY_RECORD_LENGTH, table.length - offset);
+    table.set(await read(TEEVOLUTION_FLASH.keyFunction + offset, length), offset);
   }
   return table;
 }
@@ -269,28 +276,32 @@ export async function teevolutionReadKeyTable(read: TeevolutionFlashRead): Promi
  * One remap, for any firmware that keeps this key table at this address
  * (Teevolution, Pulsar, Lamzu Atlantis, VGN F2, G-Wolves). Writes only the
  * record that changes and reads it back. Returns the confirmed action, or
- * null when the button already had it and nothing was written. `buttons`
- * and `actions` hold a driver to what its mouse actually offers.
+ * null when the button already had it and nothing was written. `buttons`,
+ * `names` and `actions` hold a driver to what its mouse actually offers; a
+ * mouse with a right flank passes its own eight-slot name list.
  */
 export async function teevolutionRemapButton(
   read: TeevolutionFlashRead,
   write: (address: number, data: Uint8Array) => Promise<void>,
   button: string,
   action: string,
-  { buttons = TEEVOLUTION_BUTTONS.length, actions = TEEVOLUTION_BUTTON_OPTIONS }:
-    { buttons?: number; actions?: readonly string[] } = {},
+  {
+    buttons = TEEVOLUTION_BUTTONS.length,
+    actions = TEEVOLUTION_BUTTON_OPTIONS,
+    names = TEEVOLUTION_BUTTONS.map((slot) => slot.name),
+  }: { buttons?: number; actions?: readonly string[]; names?: readonly string[] } = {},
 ): Promise<string | null> {
-  const slot = teevolutionFindButton(button);
-  if (!slot || slot.index >= buttons) throw new Error(`This mouse has no "${button}" button.`);
-  const table = await teevolutionReadKeyTable(read);
-  const offset = slot.index * TEEVOLUTION_KEY_RECORD_LENGTH;
+  const index = names.indexOf(button);
+  if (index < 0 || index >= buttons) throw new Error(`This mouse has no "${button}" button.`);
+  const table = await teevolutionReadKeyTable(read, buttons);
+  const offset = index * TEEVOLUTION_KEY_RECORD_LENGTH;
   if (teevolutionKeyFunctionLabel(table.slice(offset, offset + TEEVOLUTION_KEY_RECORD_LENGTH)) === action) return null;
   const assigned = actions.includes(action) ? teevolutionFindButtonAction(action) : null;
   if (!assigned) throw new Error(`Unknown button action "${action}".`);
   const payload = teevolutionEncodeKeyFunction(assigned.cls, assigned.param);
   table.set(payload, offset);
-  if (!teevolutionKeyTableHasLeftClick(table)) throw new Error("Keep at least one button as Left Click.");
-  const address = teevolutionKeyFunctionAddress(slot.index);
+  if (!teevolutionKeyTableHasLeftClick(table, buttons)) throw new Error("Keep at least one button as Left Click.");
+  const address = teevolutionKeyFunctionAddress(index, buttons);
   await write(address, payload);
   const confirmed = teevolutionKeyFunctionLabel(await read(address, payload.length));
   if (confirmed !== assigned.label) throw new Error(`The mouse kept ${confirmed} on ${button} instead of ${assigned.label}.`);

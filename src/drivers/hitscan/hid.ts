@@ -2,7 +2,8 @@ import type { MouseStatus } from "../mouse-types.ts";
 import {
   HITSCAN_REPORT_ID, HITSCAN_PAYLOAD_LENGTH, HITSCAN_COMMAND, HITSCAN_CONFIG_LENGTH,
   HITSCAN_VENDOR_ID, HITSCAN_PRODUCTS, HITSCAN_MODELS, HITSCAN_ADDRESS, HITSCAN_SETTING_ADDRESS,
-  HITSCAN_3395_DPI_VALUES, HITSCAN_DEBOUNCE_MAX_MS, HITSCAN_LIFT_OFF_MILLIMETRES,
+  HITSCAN_3395_DPI_VALUES, HITSCAN_DEBOUNCE_MAX_MS, HITSCAN_SLEEP_SECONDS, HITSCAN_SLEEP_UNIT_SECONDS,
+  HITSCAN_LIFT_OFF_MILLIMETRES,
   HITSCAN_BUTTON_NAMES, HITSCAN_BUTTON_OPTIONS,
   HitscanConfig,
   hitscanChecksumIsValid, hitscanMatchesResponse, hitscanParseReadResponse,
@@ -49,6 +50,7 @@ export class HitscanHidClient {
   private readonly attempts: number;
   private readonly notify?: (payload: Uint8Array) => void;
   private lastStatus: MouseStatus | null = null;
+  private wiredBattery = true;
   private firmware: string | null = null;
 
   constructor(device: HIDDevice, options: HitscanClientOptions = {}) {
@@ -227,6 +229,10 @@ export class HitscanHidClient {
     return HITSCAN_DEBOUNCE_MAX_MS;
   }
 
+  getSleepOptions(): number[] {
+    return [...HITSCAN_SLEEP_SECONDS];
+  }
+
   readStatus(live = false): Promise<MouseStatus> {
     return this.run(async () => {
       if (live && this.lastStatus) return await this.readLiveStatus(this.lastStatus);
@@ -277,10 +283,11 @@ export class HitscanHidClient {
           family: "hitscan",
           hideUnsupportedPollingRates: true,
           hideSignalCard: true,
-          hideSleepCard: true,
           showAdvancedSection: true,
           ...(wireless ? { forceShowBattery: true } : {}),
-          statusNote: "Hitscan support was recovered from the vendor utility and has not been tested on hardware yet.",
+          ...(HITSCAN_PRODUCTS.get(this.device.productId)?.verified ? {} : {
+            statusNote: "Hitscan support was recovered from the vendor utility and has not been tested on hardware yet.",
+          }),
           dpiStageEditor: {
             maxStages: MODEL.maxDpiStages,
             countEditable: true,
@@ -308,6 +315,9 @@ export class HitscanHidClient {
         motionSync: flag(HITSCAN_SETTING_ADDRESS.motionSync),
         angleSnapping: flag(HITSCAN_SETTING_ADDRESS.angleSnapping),
         rippleControl: flag(HITSCAN_SETTING_ADDRESS.rippleControl),
+        sleepTimeout: flag(HITSCAN_SETTING_ADDRESS.autoSleep) === true
+          ? (config.scalar(HITSCAN_SETTING_ADDRESS.sleepSelection) ?? 0) * HITSCAN_SLEEP_UNIT_SECONDS || null
+          : null,
         buttonMappings,
         fixedButtons,
         buttonOptions: HITSCAN_BUTTON_OPTIONS.map(([label]) => label),
@@ -349,13 +359,18 @@ export class HitscanHidClient {
   }
 
   /**
-   * Wireless only. The reply layout is inferred from CompX, so an unanswered
-   * or unrecognized query reports an unknown battery instead of failing the read.
+   * An unanswered or unrecognized query reports an unknown battery instead of
+   * failing the read. A Hyperlight answers on the cable too, with the charging
+   * flag set; a wired mouse that does not answer is not asked again.
    */
   private async readBattery(): Promise<ReturnType<typeof hitscanDecodeBattery>> {
-    if (!this.isWireless()) return null;
+    const wired = !this.isWireless();
+    if (wired && !this.wiredBattery) return null;
     return await this.exchangeNow(hitscanBuildCommand(HITSCAN_COMMAND.battery))
-      .then(reply => hitscanDecodeBattery(reply), () => null);
+      .then(reply => hitscanDecodeBattery(reply), () => {
+        if (wired) this.wiredBattery = false;
+        return null;
+      });
   }
 
   private liftOffScale(code: 1 | 2): NonNullable<MouseStatus["liftOffScale"]> {
@@ -374,6 +389,17 @@ export class HitscanHidClient {
   /** Writes one checksummed scalar record; writeNow verifies the read-back. */
   private async writeScalar(address: number, value: number): Promise<void> {
     await this.writeNow(address, hitscanEncodeScalar(value));
+  }
+
+  setSleepTimeout(seconds: number): Promise<number> {
+    return this.run(async () => {
+      if (!(HITSCAN_SLEEP_SECONDS as readonly number[]).includes(seconds)) {
+        throw new Error(`Auto sleep must be one of ${HITSCAN_SLEEP_SECONDS.join(", ")} seconds.`);
+      }
+      await this.writeScalar(HITSCAN_SETTING_ADDRESS.sleepSelection, seconds / HITSCAN_SLEEP_UNIT_SECONDS);
+      if (this.lastStatus?.sleepTimeout !== null) this.patch({ sleepTimeout: seconds });
+      return seconds;
+    });
   }
 
   setPollingRate(pollingRateHz: number): Promise<number> {

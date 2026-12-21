@@ -24,6 +24,8 @@ class FakeDareuDevice {
   ];
   readonly memory = new Uint8Array(7000);
   readonly sent: Sent[] = [];
+  /** MID the device-info command reports; 13 is the A950 Wing. */
+  pairedMid = 13;
   maxInFlight = 0;
   private inFlight = 0;
   private profile = 1;
@@ -72,12 +74,22 @@ class FakeDareuDevice {
       }
       const reply = new Uint8Array(16);
       reply[0] = frame[0]!;
+      // The TM275DG receiver answers a refused command with status 1: its
+      // own firmware query, and a profile switch aimed at the 0x81 target.
+      const wingReceiver = this.productId === 0x1154;
+      if (frame[0] === 1) { reply[4] = 8; reply[9] = 10; reply[10] = this.pairedMid; reply[11] = 5; }
       if (frame[0] === 3) reply[5] = 1;
       if (frame[0] === 4) { reply[5] = 86; reply[6] = 1; }
       if (frame[0] === 14) reply[5] = this.profile - 1;
-      if (frame[0] === 15) this.profile = frame[5]! + 1;
+      if (frame[0] === 15) {
+        if (wingReceiver && frame[4] !== 1) reply[1] = 1;
+        else this.profile = frame[5]! + 1;
+      }
       if (frame[0] === 18) { reply[5] = 1; reply[6] = 0x30; }
-      if (frame[0] === 29) { reply[5] = 1; reply[6] = 1; }
+      if (frame[0] === 29) {
+        if (wingReceiver) reply[1] = 1;
+        else { reply[5] = 1; reply[6] = 1; }
+      }
       if (frame[0] === 8) {
         const address = frame[2]! << 8 | frame[3]!;
         reply.set(frame.slice(0, 5));
@@ -198,4 +210,52 @@ test("Dareu rejects unsupported rates and unknown button records before writing 
 
   const wired = new DareuHidClient(device(0x1117));
   await assert.rejects(wired.setPollingRate(4000), /unavailable/i);
+});
+
+test("Dareu reads the A950 Wing through its 8K receiver with that model's limits", async () => {
+  const receiver = device(0x1154);
+  assert.equal(DareuHidClient.isSupported(receiver), true);
+  assert.equal(DareuHidClient.isSupported(device(0x1196)), true);
+  const status = await new DareuHidClient(receiver).readStatus();
+
+  assert.equal(status.name, "Dareu A950 Wing");
+  assert.equal(status.connectionType, "Wireless");
+  assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000, 2000, 4000, 8000]);
+  assert.equal(status.ui?.dpiStageEditor?.maxDpi, 30000);
+  // Five buttons and no DPI indicator, although both records hold values.
+  assert.deepEqual(Object.keys(status.buttonMappings ?? {}), ["Left", "Right", "Middle", "Back", "Forward"]);
+  assert.equal(status.dpiLedMode, null);
+  assert.equal(status.dpiLedSleepTimeout, null);
+  assert.equal(status.ui?.dpiLighting, undefined);
+  // The receiver refuses its own firmware query, so only the mouse is listed.
+  assert.deepEqual(status.firmware, ["Mouse 1.30"]);
+});
+
+test("Dareu writes A950 Wing values the A950 PRO Mg does not have", async () => {
+  const receiver = device(0x1154);
+  const client = new DareuHidClient(receiver);
+
+  assert.equal(await client.setPollingRate(8000), 8000);
+  assert.equal(fake(receiver).memory[0], 64);
+  assert.equal(await client.setDpiStageValue(0, 30000), 30000);
+  await assert.rejects(client.setDpiStageValue(0, 30050), /30,000/);
+  await client.setProfile(3);
+  assert.equal(fake(receiver).sent.find(({ data }) => data[0] === 15)?.data[4], 1);
+  assert.equal((await client.readStatus()).activeProfile, 3);
+
+  const writesBefore = fake(receiver).sent.filter(({ data }) => data[0] === 7).length;
+  await assert.rejects(client.setDpiLighting(1, 5, 3), /no DPI indicator/i);
+  await assert.rejects(client.setDpiLedSleepTimeout(600), /no DPI indicator/i);
+  await assert.rejects(client.setButtonMapping("DPI", "DPI Up"), /read-only/i);
+  assert.equal(fake(receiver).sent.filter(({ data }) => data[0] === 7).length, writesBefore);
+});
+
+test("Dareu refuses the 8K receiver when another mouse is paired with it", async () => {
+  const receiver = device(0x1154);
+  fake(receiver).pairedMid = 5;
+  const client = new DareuHidClient(receiver);
+
+  await assert.rejects(client.readStatus(), /other than the A950 Wing/i);
+  await assert.rejects(client.setPollingRate(1000), /other than the A950 Wing/i);
+  assert.equal(fake(receiver).sent.some(({ data }) => data[0] === 7), false);
 });

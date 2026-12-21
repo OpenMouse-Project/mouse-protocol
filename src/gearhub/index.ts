@@ -246,8 +246,26 @@ export interface GearHubTransport {
  */
 export const GEARHUB_PRODUCTS: ReadonlyMap<number, GearHubTransport> = new Map([
   [0x402d, { transport: "dongle" }],
+  [0x5007, { transport: "dongle" }],
   [0x4026, { transport: "direct", wiredPollingCeilingHz: 1000 }],
   [0x402c, { transport: "bluetooth" }],
+]);
+
+export interface GearHubRy6601Transport {
+  transport: "dongle" | "direct" | "bluetooth";
+  maxPollingHz: number;
+}
+
+/**
+ * Verified RY6601 transport product ids on VID 0x3151:
+ * - 0x5043: USB cable (1000 Hz, 0xFFFF:0x0002 feature report)
+ * - 0x5045: 2.4 GHz receiver (1000 Hz, 0xFFFF:0x0002 feature report relay)
+ * - 0x503C: Bluetooth (0xFF55:0x0202, report ID 6, 65-byte input/output)
+ */
+export const GEARHUB_RY6601_PRODUCTS: ReadonlyMap<number, GearHubRy6601Transport> = new Map([
+  [0x5043, { transport: "direct", maxPollingHz: 1000 }],
+  [0x5045, { transport: "dongle", maxPollingHz: 1000 }],
+  [0x503c, { transport: "bluetooth", maxPollingHz: 1000 }],
 ]);
 
 // ── Device catalog (by GET_USB_VERSION device id) ──────────────────────────
@@ -302,9 +320,9 @@ export const LINGBAO_M5_PRO_PROFILE: GearHubProfile = {
  *
  * qmk.top's catalog carries three R2 device ids: 1893 and 3009 on the
  * original 0x40xx MCU (PID 0x4026 / 0x402D), and 3016 on the newer 0x50xx
- * MCU (PID 0x5043). 1893 and 3009 share this profile; 3016 is not handled
- * here - its PID is not in GEARHUB_PRODUCTS and it is most likely the
- * individual-command firmware this block-protocol driver cannot drive.
+ * RY6601 MCU (PID 0x5043 / 0x5045, handled by `./ry6601.ts` and
+ * `GearHubRy6601HidClient`). 1893 and 3009 share this profile; 3016 remains
+ * uncatalogued/read-only until verified on hardware.
  */
 export const ATTACK_SHARK_R2_PROFILE: GearHubProfile = {
   deviceId: 1893,
@@ -363,6 +381,27 @@ export const ATTACK_SHARK_X3_PRO_PROFILE: GearHubProfile = {
   dpiStep: 50,
 };
 
+/** AJ159 Apex, device id 1755 (0x06DB). Verified on 2.4 GHz 8K receiver
+ * (0x3151:0x5007) and USB cable (0x3151:0x4026). PixArt PAW3950 (50..42000 DPI,
+ * 0.7/1/2 mm lift-off), 8000 Hz receiver polling, swapped Back/Forward slots.
+ * See docs/ajazz-aj159-apex.md for measured capabilities and limitations. */
+export const AJAZZ_AJ159_APEX_PROFILE: GearHubProfile = {
+  deviceId: 1755,
+  brand: "AJAZZ",
+  model: "AJ159 Apex",
+  sensor: "PixArt PAW3950",
+  maxPollingHz: 8000,
+  minDpi: 50,
+  maxDpi: 42000,
+  dpiStep: 50,
+  buttons: GEARHUB_BUTTONS.map((button) => ({
+    ...button,
+    slot: button.name === "Back" ? 4 : button.name === "Forward" ? 3 : button.slot,
+  })),
+  dpiStageCountIsCapacity: true,
+  batteryPercentageOnly: true,
+};
+
 /** AJ179 PRO, device id 1851. Verified on receiver, USB cable and Bluetooth.
  * Vendor AJAZZ Driver (R) also maps id 1851 to its PAW3395 AJ179 PRO profile.
  * See docs/ajazz-aj179-pro.md for measured capabilities and limitations. */
@@ -387,6 +426,7 @@ export const GEARHUB_DEVICE_PROFILES: ReadonlyMap<number, GearHubProfile> = new 
   number,
   GearHubProfile
 >([
+  [AJAZZ_AJ159_APEX_PROFILE.deviceId, AJAZZ_AJ159_APEX_PROFILE],
   [AJAZZ_AJ179_PRO_PROFILE.deviceId, AJAZZ_AJ179_PRO_PROFILE],
   [LINGBAO_M5_PRO_PROFILE.deviceId, LINGBAO_M5_PRO_PROFILE],
   [ATTACK_SHARK_R2_PROFILE.deviceId, ATTACK_SHARK_R2_PROFILE],

@@ -5,8 +5,9 @@ Every mouse OpenMouse recognizes, with the settings each driver exposes.
 "Vendor-only" lists what the official web driver (mouse.xyz,
 `Config/env-models.json` AppVer 1.0.0.50) has and OpenMouse does not (yet).
 VID is 0x33e4 throughout. Only the HTX Ultra pair, the HTX Mini 8K
-receiver and the Fenrir pair (0x3508 / 0x3517) are hardware-verified; everything
-else is recognition-grade.
+receiver, the Fenrir pair (0x3508 / 0x3517) and the HSK Pro's 4K
+receiver (0x5807) are hardware-verified; everything else is
+recognition-grade.
 
 ## XVI:0 platform — GWolvesHidClient (`gwolves/hid`)
 
@@ -55,7 +56,7 @@ yet). No ripple control on any XVI model (matches the vendor page).
 | HTR Pro | 0x7708 / 0x7717 | 26,000 | 1000 wired / 8000 on 8K dongle | recognition-grade |
 | Fenrir | 0x3508 / 0x3517 | 30,000 | 1000 wired / 8000 on 8K dongle | verified (wired + 0x3517 receiver, firmware 1.0.39.0; sold as Fenrir Asym) |
 | HT-S2 Pro | 0x7908 / 0x7917 | 30,000 | 1000 wired / 8000 on 8K dongle | recognition-grade |
-| HSK Pro | 0x5808 / 0x5817 (+ 4K 0x5807) | 26,000 | 1000 wired / 8000 / 4000 on 4K | recognition-grade |
+| HSK Pro | 0x5808 / 0x5817 (+ 4K 0x5807) | 26,000 | 1000 wired / 8000 / 4000 on 4K | verified (0x5807 4K receiver, mouse firmware 1.0.7.0) |
 | HTS Plus | 0x5408 / 0x5417 (+ 4K 0x5407) | 26,000 | 1000 wired / 8000 / 4000 on 4K | recognition-grade |
 | HTX | 0x5708 / 0x5717 (+ 4K 0x5707) | 26,000 | 1000 wired / 8000 / 4000 on 4K | recognition-grade |
 | HSK Plus | 0x5908 / 0x5917 (+ 4K 0x5907) | 26,000 | 1000 wired / 8000 / 4000 on 4K | recognition-grade |

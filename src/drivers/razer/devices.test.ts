@@ -68,6 +68,17 @@ const VERIFIED_SINCE: ReadonlyArray<[number, VerifiedProfile]> = [
   // Diamondback Chroma (firmware 1.0) over the cable through OpenMouse Bridge:
   // answers on `0xff`, and DPI and legacy polling each round-tripped.
   [0x004c, { model: "Diamondback Chroma", wireless: false, maxDpi: 16000, transactionId: RAZER_TRANSACTION_ID_FF, rates: RATES_1K, highRate: false }],
+  // Naga V2 HyperSpeed (firmware 1.1) on the stock receiver: extended polling
+  // refused, and DPI, legacy polling, auto sleep and low power each survived a
+  // power cycle.
+  [0x00b4, { model: "Naga V2 HyperSpeed", wireless: true, maxDpi: 30000, transactionId: RAZER_TRANSACTION_ID, rates: RATES_1K, highRate: false }],
+  // Basilisk V4 Pro (firmware 1.01) on cable (`0x00e2`) and HyperSpeed Gen-2
+  // receiver (`0x00e3`) over `MI_03` (`0x0c:0x01` feature report 0): 50k DPI
+  // stages, 8 kHz extended polling with 0x01 commit, HyperScroll Gen-2
+  // (`02/b0`/`02/30`), Underglow (`0x0a`), symmetric & asymmetric lift-off,
+  // sleep, low power, and all 14 buttons via class 0x02.
+  [0x00e2, { model: "Basilisk V4 Pro", wireless: false, maxDpi: 50000, transactionId: RAZER_TRANSACTION_ID, rates: RATES_8K, highRate: true }],
+  [0x00e3, { model: "Basilisk V4 Pro", wireless: true, maxDpi: 50000, transactionId: RAZER_TRANSACTION_ID, rates: RATES_8K, highRate: true }],
 ];
 
 const VERIFIED = [...REFACTOR_BASELINE, ...VERIFIED_SINCE];
@@ -80,7 +91,7 @@ const VERIFIED = [...REFACTOR_BASELINE, ...VERIFIED_SINCE];
  * hardware-tested", so it is pinned like the others without claiming to be
  * verified.
  */
-const HARDWARE_VERIFIED: readonly number[] = [0x00a4, 0x00a5, 0x00a6, 0x00a7, 0x00a8, 0x00c0, 0x00c1, 0x00b8, 0x00b7, 0x00b6, 0x004c];
+const HARDWARE_VERIFIED: readonly number[] = [0x00a4, 0x00a5, 0x00a6, 0x00a7, 0x00a8, 0x00c0, 0x00c1, 0x00b8, 0x00b7, 0x00b6, 0x004c, 0x00b4, 0x00e2, 0x00e3];
 
 test("every pinned product keeps exactly the profile it was given", () => {
   // A silent change to any of these would only show up on hardware, which is
@@ -138,6 +149,20 @@ test("the DeathAdder V3 Pro receiver writes polling on the legacy command", () =
   }
 });
 
+test("every Basilisk V3 Pro receiver writes polling on the legacy command at up to 1000 Hz", () => {
+  for (const productId of [0x00ab, 0x00cd, 0x00d7]) {
+    const receiver = RAZER_PRODUCTS.get(productId);
+    assert.equal(receiver?.wireless, true, `0x${productId.toString(16)}`);
+    assert.equal(receiver?.highRatePolling, false, `0x${productId.toString(16)}`);
+    assert.deepEqual(receiver?.pollingRates, RATES_1K, `0x${productId.toString(16)}`);
+    for (const rate of receiver?.pollingRates ?? []) {
+      assert.doesNotThrow(() => razerSetLegacyPollingCommand(rate));
+    }
+  }
+  assert.equal(RAZER_PRODUCTS.get(0x00cd)?.maxDpi, RAZER_PRODUCTS.get(0x00cc)?.maxDpi);
+  assert.equal(RAZER_PRODUCTS.get(0x00d7)?.maxDpi, RAZER_PRODUCTS.get(0x00d6)?.maxDpi);
+});
+
 test("the wired DeathAdder V3 writes polling on the extended command", () => {
   // Reported on hardware: the legacy read `00/85` answered with status 0x05
   // (not supported) and the extended read `00/c0` answered 8000/4, so the mouse
@@ -154,6 +179,12 @@ test("the wired DeathAdder V3 writes polling on the extended command", () => {
   for (const rate of wired?.pollingRates ?? []) {
     assert.doesNotThrow(() => razerSetExtendedPollingCommand(rate));
   }
+});
+
+test("the DeathAdder V2 Pro receiver writes polling on the legacy command", () => {
+  const wireless = RAZER_PRODUCTS.get(0x007d);
+  assert.equal(wireless?.highRatePolling, false);
+  assert.deepEqual(wireless?.pollingRates, RATES_1K);
 });
 
 test("the wireless Viper V3 Pro commits polling with selector 0x01", () => {
@@ -248,7 +279,7 @@ test("lift-off is only offered where the mouse is known to have it", () => {
   // the control on a successful read gave a picker where Medium was silently
   // ignored and High was refused, on a mouse with no lift-off control at all.
   const offered = RAZER_PRODUCT_IDS.filter((id) => RAZER_PRODUCTS.get(id)?.liftOff === true);
-  assert.deepEqual(offered.sort(), [0x00a5, 0x00a6, 0x00b8, 0x00c0, 0x00c1]);
+  assert.deepEqual(offered.sort(), [0x00a5, 0x00a6, 0x00b8, 0x00c0, 0x00c1, 0x00e2, 0x00e3]);
   for (const id of offered) {
     assert.equal(RAZER_PRODUCTS.get(id)?.verified, true, `0x${id.toString(16)} offers lift-off without being verified`);
   }
@@ -268,7 +299,7 @@ test("the asymmetric lift-off write probe is only armed where it was confirmed",
   // Establishing the mode is a write, so an unverified model must not be sent
   // one during an ordinary status read.
   const armed = RAZER_PRODUCT_IDS.filter((id) => RAZER_PRODUCTS.get(id)?.asymmetricLiftOff === true);
-  assert.deepEqual(armed.sort(), [0x00a5, 0x00a6, 0x00c0, 0x00c1]);
+  assert.deepEqual(armed.sort(), [0x00a5, 0x00a6, 0x00c0, 0x00c1, 0x00e2, 0x00e3]);
   for (const id of armed) assert.equal(RAZER_PRODUCTS.get(id)?.verified, true);
 });
 
@@ -280,18 +311,18 @@ test("button mapping is only offered on connections where class 0x02 answered", 
   // allowlist, and hence a hardware run per entry even for two connections of
   // the same mouse.
   const offered = RAZER_PRODUCT_IDS.filter((id) => RAZER_PRODUCTS.get(id)?.buttonMapping === true);
-  assert.deepEqual(offered.sort(), [0x00c0, 0x00c1]);
+  assert.deepEqual(offered.sort(), [0x00b8, 0x00c0, 0x00c1]);
   for (const id of offered) {
     assert.equal(RAZER_PRODUCTS.get(id)?.verified, true, `0x${id.toString(16)} offers button mapping without being verified`);
   }
 });
 
-test("extended-matrix lighting is offered on the Basilisk V3 pair OpenRazer drives that way", () => {
+test("extended-matrix lighting is offered on the Basilisk V3 and V4 Pro models OpenRazer drives that way", () => {
   // Untested on hardware: a reporter with the mouse connected and asked for
   // the lighting, which is the only way an effect write without a read-back
   // ever gets checked. Each id here needs its owner to watch the LEDs.
   const offered = RAZER_PRODUCT_IDS.filter((id) => RAZER_PRODUCTS.get(id)?.extendedMatrixLighting === true);
-  assert.deepEqual(offered, [0x0099, 0x00cb]);
+  assert.deepEqual(offered, [0x0099, 0x00cb, 0x00e2, 0x00e3]);
   for (const id of offered) assert.notEqual(RAZER_PRODUCTS.get(id)?.standardMatrixLighting, true);
 });
 
@@ -365,6 +396,12 @@ const OPENRAZER_TRANSACTION_IDS: ReadonlyMap<number, number> = new Map([
     // Not a divergence — but a pending PR is weaker provenance than the rest of
     // this table, and still no substitute for connecting one.
     0x00de, 0x00df,
+    // Cobra HyperSpeed and Orochi V2 (2026), audited against OpenRazer
+    // `razer_attr_read_firmware_version`.
+    0x00da, 0x00db, 0x00e0,
+    // Basilisk V4 Pro (`0x00e2` wired, `0x00e3` wireless), confirmed on
+    // hardware (`0x00e3`, firmware 1.01) and OpenRazer PR #2975.
+    0x00e2, 0x00e3,
   ].map((id) => [id, 0x1f] as const),
 ]);
 
@@ -384,6 +421,8 @@ const EXPECTED_DIVERGENCE: ReadonlyMap<number, { ours: number; openRazer: number
   // same electronics under a different shell — unverified either way.
   [0x00ef, { ours: 0x1f, openRazer: 0xff, why: "not yet in OpenRazer; assumed same generation as 0x00be" }],
   [0x00f0, { ours: 0x1f, openRazer: 0xff, why: "not yet in OpenRazer; assumed same generation as 0x00bf" }],
+  [0x00e7, { ours: 0x1f, openRazer: 0xff, why: "OpenRazer PRs #2904 and #2945 (unmerged) group it with the Naga V2 Pro 0x00a7" }],
+  [0x00e8, { ours: 0x1f, openRazer: 0xff, why: "OpenRazer PRs #2904 and #2945 (unmerged) group it with the Naga V2 Pro 0x00a8" }],
 ]);
 
 test("every transaction id matches OpenRazer, or is a divergence with a reason", () => {
@@ -505,5 +544,17 @@ test("the catch-all filter does not widen a filter that was deliberately narrowe
   for (const productId of RAZER_PRODUCT_IDS) {
     if (RAZER_PRODUCTS.get(productId)?.nativeOnly) continue;
     assert.ok(offered.includes(productId), `0x${productId.toString(16)} is not offered in the picker`);
+  }
+});
+
+test("the Naga V3 Pro follows the Naga V2 Pro transport on cable and receiver", () => {
+  for (const [productId, wireless] of [[0x00e7, false], [0x00e8, true]] as const) {
+    const product = RAZER_PRODUCTS.get(productId);
+    assert.ok(product);
+    assert.equal(product.wireless, wireless);
+    assert.equal(product.transactionId, RAZER_TRANSACTION_ID);
+    assert.equal(product.maxDpi, 50000);
+    assert.deepEqual(product.pollingRates, RATES_1K);
+    assert.equal(product.verified, false);
   }
 });

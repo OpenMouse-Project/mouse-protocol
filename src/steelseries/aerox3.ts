@@ -161,7 +161,7 @@ export function steelseriesAerox3EncodeDpiPresets(
     const byte = TRUEMOVE_CORE_DPI_TO_BYTE.get(dpi);
     if (byte === undefined) {
       throw new Aerox3ProtocolError(
-        `SteelSeries Aerox 3 DPI must be ${AEROX3_DPI_MIN}–${AEROX3_DPI_MAX.toLocaleString()} in ${AEROX3_DPI_STEP} DPI steps.`,
+        `SteelSeries Aerox 3 DPI must be ${AEROX3_DPI_MIN}–${AEROX3_DPI_MAX.toLocaleString("en-US")} in ${AEROX3_DPI_STEP} DPI steps.`,
       );
     }
     return byte;

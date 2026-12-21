@@ -348,7 +348,7 @@ export class EggWeHidClient {
     const confirmed = weDecodeProfile(await this.readProfileMemory());
     if (confirmed.pollingRateHz !== rate) {
       throw new Error(
-        `The mouse kept ${confirmed.pollingRateHz.toLocaleString()} Hz instead of ${rate.toLocaleString()} Hz.`,
+        `The mouse kept ${confirmed.pollingRateHz.toLocaleString("en-US")} Hz instead of ${rate.toLocaleString("en-US")} Hz.`,
       );
     }
     return confirmed.pollingRateHz;

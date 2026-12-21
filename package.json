@@ -14,10 +14,24 @@
   },
   "files": [
     "dist",
+    "docs/attackshark-rs3-ultra.md",
+    "docs/darmoshark-m5-v2.md",
+    "docs/hecate-g3m-pro.md",
+    "docs/roccat-kone-pro-air-testing.md",
+    "docs/vortexseries-ignix-f3-pro.md",
+    "docs/xinmeng-m3.md",
     "README.md",
     "CONTRIBUTING.md"
   ],
   "exports": {
+    "./hecate": {
+      "types": "./dist/hecate/index.d.ts",
+      "import": "./dist/hecate/index.js"
+    },
+    "./a4tech": {
+      "types": "./dist/a4tech/index.d.ts",
+      "import": "./dist/a4tech/index.js"
+    },
     "./redgear": {
       "types": "./dist/redgear/index.d.ts",
       "import": "./dist/redgear/index.js"
@@ -29,6 +43,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./aula": {
+      "types": "./dist/aula/index.d.ts",
+      "import": "./dist/aula/index.js"
     },
     "./bytech": {
       "types": "./dist/bytech/index.d.ts",
@@ -66,6 +84,14 @@
       "types": "./dist/gearhub/index.d.ts",
       "import": "./dist/gearhub/index.js"
     },
+    "./gearhub/ry6601": {
+      "types": "./dist/gearhub/ry6601.d.ts",
+      "import": "./dist/gearhub/ry6601.js"
+    },
+    "./angry-miao": {
+      "types": "./dist/angry-miao/index.d.ts",
+      "import": "./dist/angry-miao/index.js"
+    },
     "./keychron": {
       "types": "./dist/keychron/index.d.ts",
       "import": "./dist/keychron/index.js"
@@ -73,6 +99,10 @@
     "./lamzu": {
       "types": "./dist/lamzu/index.d.ts",
       "import": "./dist/lamzu/index.js"
+    },
+    "./leobog": {
+      "types": "./dist/leobog/index.d.ts",
+      "import": "./dist/leobog/index.js"
     },
     "./mchose": {
       "types": "./dist/mchose/index.d.ts",
@@ -134,6 +164,18 @@
       "types": "./dist/valkyrie/index.d.ts",
       "import": "./dist/valkyrie/index.js"
     },
+    "./kmart": {
+      "types": "./dist/kmart/index.d.ts",
+      "import": "./dist/kmart/index.js"
+    },
+    "./inphic": {
+      "types": "./dist/inphic/index.d.ts",
+      "import": "./dist/inphic/index.js"
+    },
+    "./8bitdo": {
+      "types": "./dist/8bitdo/index.d.ts",
+      "import": "./dist/8bitdo/index.js"
+    },
     "./vaxee": {
       "types": "./dist/vaxee/index.d.ts",
       "import": "./dist/vaxee/index.js"
@@ -166,9 +208,21 @@
       "types": "./dist/dareu/index.d.ts",
       "import": "./dist/dareu/index.js"
     },
+    "./fallen": {
+      "types": "./dist/fallen/index.d.ts",
+      "import": "./dist/fallen/index.js"
+    },
     "./redragon": {
       "types": "./dist/redragon/index.d.ts",
       "import": "./dist/redragon/index.js"
+    },
+    "./sinowealth": {
+      "types": "./dist/sinowealth/index.d.ts",
+      "import": "./dist/sinowealth/index.js"
+    },
+    "./utechsmart": {
+      "types": "./dist/utechsmart/index.d.ts",
+      "import": "./dist/utechsmart/index.js"
     },
     "./drivers": {
       "types": "./dist/drivers/index.d.ts",
@@ -198,6 +252,10 @@
       "types": "./dist/glorious-core2/index.d.ts",
       "import": "./dist/glorious-core2/index.js"
     },
+    "./glorious-model-i": {
+      "types": "./dist/glorious-model-i/index.d.ts",
+      "import": "./dist/glorious-model-i/index.js"
+    },
     "./ksnake": {
       "types": "./dist/ksnake/index.d.ts",
       "import": "./dist/ksnake/index.js"
@@ -210,9 +268,17 @@
       "types": "./dist/hyperx/index.d.ts",
       "import": "./dist/hyperx/index.js"
     },
+    "./hyperx/universal": {
+      "types": "./dist/hyperx/universal.d.ts",
+      "import": "./dist/hyperx/universal.js"
+    },
     "./ryunix": {
       "types": "./dist/ryunix/index.d.ts",
       "import": "./dist/ryunix/index.js"
+    },
+    "./instant": {
+      "types": "./dist/instant/index.d.ts",
+      "import": "./dist/instant/index.js"
     },
     "./amkette": {
       "types": "./dist/amkette/index.d.ts",
@@ -225,6 +291,10 @@
     "./delux": {
       "types": "./dist/delux/index.d.ts",
       "import": "./dist/delux/index.js"
+    },
+    "./vortexseries": {
+      "types": "./dist/vortexseries/index.d.ts",
+      "import": "./dist/vortexseries/index.js"
     },
     "./fater": {
       "types": "./dist/fater/index.d.ts",
@@ -246,17 +316,41 @@
       "types": "./dist/coolermaster/index.d.ts",
       "import": "./dist/coolermaster/index.js"
     },
+    "./coolermaster/mm712": {
+      "types": "./dist/coolermaster/mm712.d.ts",
+      "import": "./dist/coolermaster/mm712.js"
+    },
     "./scyrox": {
       "types": "./dist/scyrox/index.d.ts",
       "import": "./dist/scyrox/index.js"
+    },
+    "./zaopin": {
+      "types": "./dist/zaopin/index.d.ts",
+      "import": "./dist/zaopin/index.js"
     },
     "./hitscan": {
       "types": "./dist/hitscan/index.d.ts",
       "import": "./dist/hitscan/index.js"
     },
+    "./bloody": {
+      "types": "./dist/bloody/index.d.ts",
+      "import": "./dist/bloody/index.js"
+    },
     "./roccat": {
       "types": "./dist/roccat/index.d.ts",
       "import": "./dist/roccat/index.js"
+    },
+    "./xiaomi": {
+      "types": "./dist/xiaomi/index.d.ts",
+      "import": "./dist/xiaomi/index.js"
+    },
+    "./huawei": {
+      "types": "./dist/huawei/index.d.ts",
+      "import": "./dist/huawei/index.js"
+    },
+    "./darmoshark": {
+      "types": "./dist/darmoshark/index.d.ts",
+      "import": "./dist/darmoshark/index.js"
     }
   },
   "scripts": {

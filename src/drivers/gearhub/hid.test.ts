@@ -260,6 +260,58 @@ describe("GearHubHidClient", () => {
     await assert.rejects(client.setPollingRate(2000), /Unsupported rate/);
   });
 
+  it("identifies AJ159 Apex on 0x5007 8K receiver and decodes captured settings", async () => {
+    const capture = JSON.parse(readFileSync(new URL("../../../captures/ajazz-aj159-apex.json", import.meta.url), "utf8"));
+    const bytes = (key: string) => [...Buffer.from(capture.replies[key], "hex")];
+    const { device, sent } = fakeReceiver({
+      ids: { vendorId: 0x3151, productId: 0x5007 },
+      deviceId: 1755,
+      mouseBattery: 84,
+      replies: {
+        [CMD.GET_USB_VERSION]: bytes("usbVersion"),
+        [CMD.GET_FIRMWARE]: bytes("firmware"),
+        [CMD.GET_DPI]: bytes("dpi"),
+        [CMD.GET_OPTIONPARAM0]: bytes("option0"),
+        [CMD.GET_KEYMATRIX]: bytes("keyMatrix"),
+      },
+    });
+    assert.equal(GearHubHidClient.isSupported(device), true);
+    const client = new GearHubHidClient(device);
+    const status = await client.readStatus();
+    assert.equal(status.brand, "AJAZZ");
+    assert.equal(status.name, "AJAZZ AJ159 Apex");
+    assert.equal(status.connectionDetail, "2.4 GHz");
+    assert.equal(status.dpi, 2400);
+    assert.deepEqual(status.dpiStages, [1600, 2400, 3200, 4200]);
+    assert.equal(status.activeDpiStage, 1);
+    assert.equal(status.pollingRateHz, 8000);
+    assert.equal(status.batteryPercent, 84);
+    assert.equal(status.batteryState, "Unknown");
+    assert.equal(status.debounceMs, 2);
+    assert.equal(status.sleepTimeout, 20);
+    assert.equal(status.liftOffDistance, "High");
+    assert.equal(status.supportedLiftOffDistances, undefined);
+    assert.deepEqual(status.firmware, ["v3.02", "PixArt PAW3950"]);
+    assert.deepEqual(status.buttonMappings, {
+      Left: "Left Click",
+      Right: "Right Click",
+      Middle: "Middle Click",
+      Back: "Back",
+      Forward: "Forward",
+      DPI: "DPI Loop",
+    });
+    await client.setDpiStageValue(1, 2450);
+    const dpiWrite = sent.filter((report) => report[0] === CMD.SET_DPI).at(-1)!;
+    assert.equal(dpiWrite[3], 8, "preserve full 8-slot wire capacity");
+    assert.equal(dpiWrite[8 + 4 * 2] | (dpiWrite[9 + 4 * 2] << 8), 2450, "UI stage 1 maps to wire slot 4");
+    assert.equal(dpiWrite[8] | (dpiWrite[9] << 8), 0, "disabled leading slot 0 stays zero");
+    await client.setButtonMapping("Back", "Middle Click");
+    const mapping = sent.filter((report) => report[0] === CMD.SET_KEYMATRIX).at(-1)!;
+    assert.equal(mapping[2], 4, "AJ159 Apex Back is slot 4, not slot 3");
+    assert.equal(client.getDpiOptions().at(-1), 42000);
+    assert.equal(client.getDpiOptions()[0], 50);
+  });
+
   it("derives typed DPI options and validation from sibling model limits", async () => {
     for (const [deviceId, maxDpi] of [[2285, 26000], [1893, 42000]]) {
       const { device, sent } = fakeReceiver({ ids: M5_PRO_WIRED, deviceId, replies: {

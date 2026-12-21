@@ -12,6 +12,7 @@ import {
   mchoseDecodeVersion,
   mchoseEncodeCommand,
   mchoseEncodeConfigWrite,
+  mchoseEncodeDpiWrite,
   mchoseFindProduct,
   mchoseDecodeProfileName,
   mchosePackLinkByte,
@@ -60,6 +61,23 @@ test("long commands invert all 64 tokens", () => {
   assert.equal(body[63], 0xff);
 });
 
+test("long DPI command carries independent Y values and rejects inactive indices", () => {
+  const before = Uint8Array.from([...CONFIG, ...new Array<number>(63 - CONFIG.length).fill(0)]);
+  const y = [2400, 800, 1600, 3200, 6400, 42000];
+  assert.equal(mchoseDecodeConfig(before)?.dpiStagesY, undefined, "legacy payloads do not advertise Y DPI");
+  assert.deepEqual(mchoseDecodeConfig(before, "l7-ultra")?.dpiStagesY, [0, 0, 0, 0, 0, 0]);
+  assert.equal(mchoseDecodeConfig(before.subarray(0, 62), "l7-ultra"), null);
+  const command = mchoseEncodeDpiWrite(before, { dpiStagesY: y });
+  assert.equal(command[17], 0xff, "M HUB uses the same diff byte for both axis modes");
+  assert.deepEqual(command.slice(18, 22), [0x60, 0x09, 0x20, 0x03]);
+  assert.throws(() => mchoseEncodeDpiWrite(before, { wiredDpiIndex: 1 }), /must be enabled/);
+  assert.throws(() => mchoseEncodeDpiWrite(before.subarray(0, 62)), /requires 63/);
+  const sparse = [...y];
+  delete sparse[1];
+  assert.throws(() => mchoseEncodeDpiWrite(before, { dpiStages: sparse }), /six uint16/);
+  assert.throws(() => mchoseEncodeDpiWrite(before, { dpiStagesY: sparse }), /six uint16/);
+});
+
 test("a reply is un-inverted behind its report-id byte", () => {
   // [reportId, ~cmd, ~payload…]
   const raw = new Uint8Array([MCHOSE_LONG_REPORT_ID, 0x98, 0xff, 0xcf]);
@@ -100,6 +118,28 @@ test("battery reports the mouse's own id, not the receiver's", () => {
   assert.equal(battery.productId, 0x4021, "the A7 V2 Ultra+ behind the 0x100b receiver");
   assert.equal(battery.batteryPercent, 41);
   assert.equal(battery.charging, false);
+});
+
+test("the L7 Ultra+ id uses the low-nibble flag layout", () => {
+  // Observed on the L7 Ultra+ behind the 0x1020 receiver: product id 0x4016,
+  // flags byte 0x09 (low nibble: mode 1, connected), 86%, not charging.
+  const battery = mchoseDecodeBattery(bytes("37 38 16 40 22 05 05 00 09 56 00 57"));
+  assert.ok(battery);
+  assert.equal(battery.productId, 0x4016);
+  assert.equal(battery.batteryPercent, 86);
+  assert.equal(battery.connectMode, 1);
+  assert.equal(battery.connected, true);
+  assert.equal(battery.charging, false);
+});
+
+test("the L7 Ultra+ id and receiver product string identify its model", () => {
+  const byId = mchoseFindProduct(0x4016);
+  assert.ok(byId);
+  assert.equal(byId.name, "L7 Ultra+");
+  // The 8K receiver's product string names the L7 Ultra+ too; the longer
+  // model must win over the L7 Ultra substring.
+  assert.equal(mchoseFindProduct(null, "MCHOSE L7 Ultra+")?.name, "L7 Ultra+");
+  assert.equal(mchoseFindProduct(0x00b1)?.name, "L7 Ultra");
 });
 
 test("config decodes the DPI stage table past the reserved byte", () => {
@@ -151,6 +191,7 @@ test("the mouse id identifies the model, since host PIDs are shared", () => {
   assert.equal(mchoseFindProduct(0x4019)?.name, "A7 V2 Ultra");
   assert.equal(mchoseFindProduct(0x4018)?.dpiMax, 26000);
   assert.equal(mchoseFindProduct(0x1011)?.name, "A7 Ultra");
+  assert.equal(mchoseFindProduct(0x0011), mchoseFindProduct(0x1011));
   assert.equal(mchoseFindProduct(0x00b0)?.name, "L7 Pro");
   assert.equal(mchoseFindProduct(0x4015)?.name, "L7 Pro+");
 });
@@ -349,4 +390,12 @@ test("profile names decode as UTF-8 and translate the Chinese factory names", ()
   assert.equal(mchoseDecodeProfileName(reply(0, [...new TextEncoder().encode("Config 1")])), "Config 1");
   assert.equal(mchoseDecodeProfileName(reply(0, [...new TextEncoder().encode("配置")])), "配置");
   assert.equal(mchoseDecodeProfileName(reply(0, [])), null);
+});
+
+test("legacy config writes still accept a short payload and a partial X table", () => {
+  const before = CONFIG.subarray(0, 20);
+  const tokens = mchoseEncodeConfigWrite(before, { dpiStages: [2400] });
+  const expected = [MCHOSE_COMMAND.writeConfig, ...before];
+  expected.splice(5, 2, 0x60, 0x09);
+  assert.deepEqual(tokens, expected);
 });

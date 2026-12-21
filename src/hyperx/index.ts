@@ -386,3 +386,5 @@ export function encodeSave(subcommand: 0xff | 0x03 = 0xff): Uint8Array {
   buf[1] = subcommand;
   return buf;
 }
+
+export * from "./universal.js";

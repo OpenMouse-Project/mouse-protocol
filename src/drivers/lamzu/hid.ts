@@ -421,6 +421,7 @@ export class LamzuHidClient {
       debounceMs: debounce ? debounce[1] : null,
       sleepTimeout: this.decodeSleepTimeout(sleepTimeout),
       liftOffDistance: this.decodeLiftOffDistance(liftOffDistance[1]),
+      ...(this.profile()?.liftOffDistances ? { supportedLiftOffDistances: [...this.profile()!.liftOffDistances!] } : {}),
       firmware: dongleFirmware
         ? [this.decodeFirmware("Mouse", firmware), this.decodeFirmware("Dongle", dongleFirmware)]
         : [this.decodeFirmware("Mouse", firmware)],
@@ -801,7 +802,8 @@ export class LamzuHidClient {
   }
 
   async setLiftOffDistance(value: LiftOffDistance): Promise<LiftOffDistance> {
-    const encoded = LIFT_OFF_DISTANCES.find(([, name]) => name === value);
+    const allowed = this.profile()?.liftOffDistances;
+    const encoded = allowed && !allowed.includes(value) ? undefined : LIFT_OFF_DISTANCES.find(([, name]) => name === value);
     if (!encoded) throw new Error(`This mouse does not support a ${value.toLowerCase()} lift-off distance.`);
     return this.profileOperation(async (profile) => {
       await this.write(PAGE.profile, WRITE.liftOffDistance, profile, [encoded[0]]);
@@ -915,7 +917,7 @@ export class LamzuHidClient {
     const ceiling = this.maxDpi();
     for (const value of [dpi, dpiY]) {
       if (!Number.isInteger(value) || value < DPI_STEP || value > ceiling || value % DPI_STEP !== 0) {
-        throw new Error(`${value.toLocaleString()} is not a supported DPI value.`);
+        throw new Error(`${value.toLocaleString("en-US")} is not a supported DPI value.`);
       }
     }
     const profile = await this.currentProfile();
@@ -931,7 +933,7 @@ export class LamzuHidClient {
       await this.request(PROFILE_READ.dpiStages(profile, this.maxDpiStages())),
     )[active];
     if (!confirmed || confirmed.x !== dpi || confirmed.y !== dpiY) {
-      throw new Error(`The mouse kept ${confirmed ? confirmed.x.toLocaleString() : "an unknown"} DPI instead of ${dpi.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed ? confirmed.x.toLocaleString("en-US") : "an unknown"} DPI instead of ${dpi.toLocaleString("en-US")}.`);
     }
     this.patch({ dpi: confirmed.x, dpiY: confirmed.y });
     return confirmed.x;

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  describeOffset,
   applyCrc,
+  decodeOnboardButtonBinding,
   decodeOnboardProfile,
   parseDirectory,
   parseProfilesInfo,
@@ -21,6 +23,7 @@ import {
   encodeDpiStages,
   encodeButtonAssignment,
   encodeMacroButtonAssignment,
+  macroSectorOf,
   encodeMacroSector,
   encodeProfileName,
   decodeAnalogButtons,
@@ -30,6 +33,8 @@ import {
   factoryProfileForFormat,
   isBlankDirectory,
   supportsFactoryReset,
+  supportsOnboardMacros,
+  supportsProfileWriteProbe,
   reportRateCapabilitiesFor,
   reportRatesFor,
   reportRatesForDevice,
@@ -299,6 +304,81 @@ const G102_LIGHTSYNC_DIRECTORY = (() => {
   return sector;
 })();
 
+const G502_X_PLUS_PROFILE_1 = bytes(`
+  01 01 00 20 03 b0 04 40 06 60 09 80 0c ff ff ff
+  ff 00 ff ff ff ff ff ff ff ff ff ff 3c 00 ff ff
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  00 06 00 00 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0c 00 00 90 03 00 00 90 04 00 00 90 10 00 00
+  90 11 00 00 ff ff ff ff ff ff ff ff ff ff ff ff
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  00 06 00 16 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0c 00 00 90 03 00 00 90 04 00 00 90 10 00 00
+  90 11 00 00 ff ff ff ff ff ff ff ff ff ff ff ff
+  50 00 52 00 4f 00 46 00 49 00 4c 00 45 00 5f 00
+  4e 00 41 00 4d 00 45 00 5f 00 44 00 45 00 46 00
+  41 00 55 00 4c 00 54 00 00 00 00 00 00 00 00 00
+  04 00 00 00 00 00 00 88 01 64 13 00 00 00 00 00
+  00 00 00 00 00 00 10 00 00 00 00 00 00 20 64 00
+  00 00 00 00 00 00 00 00 00 00 00 00 03 bb 1d
+`);
+
+const G502_X_PLUS_PROFILE_2 = bytes(`
+  02 02 00 20 03 b0 04 40 06 60 09 80 0c ff ff ff
+  ff 00 ff ff ff ff ff ff ff ff ff ff 3c 00 2c 01
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  90 0b 00 00 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0a 00 00 90 03 00 00 90 04 00 00 90 10 00 00
+  90 11 00 00 ff ff ff ff ff ff ff ff ff ff ff ff
+  80 01 00 01 80 01 00 02 80 02 01 17 80 01 00 08
+  ff ff ff ff 80 01 00 10 80 02 03 2b 80 02 01 2b
+  80 02 01 27 80 02 01 1d 80 02 01 1b 80 03 00 ea
+  80 03 00 e9 ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  0f 00 00 00 00 00 00 00 64 00 00 0f 00 00 00 00
+  00 00 00 64 00 00 10 00 00 00 00 00 00 00 64 00
+  00 10 00 00 00 00 00 00 00 64 00 00 03 0b 6e
+`);
+
+const G502_X_PLUS_PROFILE_3_TO_5 = bytes(`
+  01 02 00 20 03 b0 04 40 06 60 09 80 0c ff ff ff
+  ff 00 ff ff ff ff ff ff ff ff ff ff 3c 00 2c 01
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  90 07 00 00 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0a 00 00 90 03 00 00 90 04 00 00 ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  0f 00 00 00 00 00 00 00 64 00 00 0f 00 00 00 00
+  00 00 00 64 00 00 10 00 00 00 00 00 00 00 64 00
+  00 10 00 00 00 00 00 00 00 64 00 00 03 94 fb
+`);
+
+const G502_X_PLUS_SECTORS = [
+  G502_X_PLUS_PROFILE_1,
+  G502_X_PLUS_PROFILE_2,
+  G502_X_PLUS_PROFILE_3_TO_5,
+  G502_X_PLUS_PROFILE_3_TO_5,
+  G502_X_PLUS_PROFILE_3_TO_5,
+];
+
+const G502_X_PLUS_INFO_REPLY = bytes(
+  "01 0b 0a 01 05 01 05 02 0b 10 00 ff 0a 04 00 00 00 00 00",
+);
+const G502_X_PLUS_DIRECTORY = (() => {
+  const sector = new Uint8Array(255).fill(0xff);
+  sector.set(bytes("00 01 01 ff 00 02 00 ff 00 03 00 ff 00 04 00 ff 00 05 00 ff"));
+  sector.set([0x40, 0x37], sector.length - 2);
+  return sector;
+})();
+
 test("parses getOnboardProfilesInfo", () => {
   assert.deepEqual(parseProfilesInfo(INFO_REPLY), {
     memoryModelId: 1,
@@ -321,7 +401,14 @@ test("encodes an onboard keyboard macro and links it to a button", () => {
     0x44, 0x02, 0, 0x44, 0x01, 0, 0x40, 0, 250, 0x43, 0, 0x2c,
   ]);
   const linked = encodeMacroButtonAssignment(G502_SECTORS[0], 2, "primary", 5, 9);
-  assert.deepEqual([...linked.slice(0x20 + 20, 0x20 + 24)], [0, 5, 9, 0]);
+  assert.deepEqual([...linked.slice(0x20 + 20, 0x20 + 24)], [0, 9, 0, 0]);
+  assert.deepEqual(decodeOnboardButtonBinding([...linked.slice(0x20 + 20, 0x20 + 24)]), { kind: "macro", sector: 9, offset: 0, label: "Macro (sector 9)" });
+  assert.deepEqual(decodeOnboardButtonBinding([0, 6, 0, 0x22]), { kind: "macro", sector: 6, offset: 0x22, label: "Macro (sector 6)" });
+  assert.equal(decodeOnboardButtonBinding([0, 3, 6, 0]).kind, "custom");
+  assert.equal(macroSectorOf([0, 9, 0, 0]), 9);
+  assert.equal(macroSectorOf([0, 5, 9, 0]), undefined);
+  assert.equal(macroSectorOf([0, 0, 0, 0]), undefined);
+  assert.equal(macroSectorOf([0x80, 1, 0, 0]), undefined);
   assert.equal(profileCrc(linked), storedCrc(linked));
 });
 
@@ -727,6 +814,129 @@ test("format-4 encoders prepare reversible scalar DPI, shared-rate and name prob
   const named = encodeProfileName(G102_LIGHTSYNC_PROFILE, 4, "OM_VERIFY");
   assert.equal(decodeOnboardProfile(named, 4, { sector: 1, enabled: true }, false).name, "OM_VERIFY");
   assert.equal(profileCrc(named), storedCrc(named));
+});
+
+test("the captured G502 X PLUS format-5 directory and profile sectors match their stored CRCs", () => {
+  assert.equal(G502_X_PLUS_DIRECTORY.length, 255);
+  assert.equal(storedCrc(G502_X_PLUS_DIRECTORY), 0x4037);
+  assert.equal(profileCrc(G502_X_PLUS_DIRECTORY), 0x4037);
+  const expected = [0xbb1d, 0x0b6e, 0x94fb, 0x94fb, 0x94fb];
+  G502_X_PLUS_SECTORS.forEach((sector, index) => {
+    assert.equal(sector.length, 255, `sector ${index + 1}`);
+    assert.equal(storedCrc(sector), expected[index], `sector ${index + 1}`);
+    assert.equal(profileCrc(sector), expected[index], `sector ${index + 1}`);
+  });
+});
+
+test("parses the captured G502 X PLUS format-5 geometry and directory", () => {
+  assert.deepEqual(
+    { verified: describeProfileFormat(5).verified, writable: describeProfileFormat(5).writable },
+    { verified: true, writable: true },
+  );
+  assert.equal(describeProfileFormat(5).base, "v1");
+  assert.equal(supportsProfileWriteProbe(5), true);
+  assert.equal(supportsOnboardMacros(5), false);
+  for (const format of [2, 3, 4, 6, 7, 8]) assert.equal(supportsOnboardMacros(format), true, `format ${format}`);
+  assert.deepEqual(parseProfilesInfo(G502_X_PLUS_INFO_REPLY), {
+    memoryModelId: 1,
+    profileFormatId: 5,
+    macroFormatId: 1,
+    profileCount: 5,
+    buttonCount: 11,
+    sectorCount: 16,
+    sectorSize: 255,
+  });
+  assert.deepEqual(parseDirectory(G502_X_PLUS_DIRECTORY), [
+    { sector: 1, enabled: true },
+    { sector: 2, enabled: false },
+    { sector: 3, enabled: false },
+    { sector: 4, enabled: false },
+    { sector: 5, enabled: false },
+  ]);
+});
+
+test("decodes the captured G502 X PLUS format-5 profiles", () => {
+  const factoryStages = [800, 1200, 1600, 2400, 3200].map((dpi) => ({ x: dpi, y: dpi, lod: 0 }));
+  const active = decodeOnboardProfile(G502_X_PLUS_PROFILE_1, 5, { sector: 1, enabled: true }, true);
+  assert.equal(active.crcValid, true);
+  assert.equal(active.enabled, true);
+  assert.equal(active.isCurrent, true);
+  assert.equal(active.name, "PROFILE_NAME_DEFAULT");
+  assert.deepEqual(active.dpiStages, factoryStages);
+  assert.equal(active.defaultDpiIndex, 1);
+  assert.equal(active.reportRateWireless, 1000);
+  assert.equal(active.reportRateWired, 1000);
+  assert.equal(active.angleSnapping, false);
+  assert.equal(active.powerSaveTimeoutSeconds, 60);
+  assert.equal(active.powerOffTimeoutSeconds, null);
+  assert.equal(active.bunnyHoppingMs, null);
+  assert.deepEqual(active.buttonAssignments[4].binding, { kind: "macro", sector: 6, offset: 0, label: "Macro (sector 6)" });
+
+  const disabled = decodeOnboardProfile(G502_X_PLUS_PROFILE_2, 5, { sector: 2, enabled: false }, false);
+  assert.equal(disabled.crcValid, true);
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.isCurrent, false);
+  assert.equal(disabled.name, null);
+  assert.deepEqual(disabled.dpiStages, factoryStages);
+  assert.equal(disabled.defaultDpiIndex, 2);
+  assert.equal(disabled.reportRateWireless, 500);
+  assert.equal(disabled.reportRateWired, 500);
+  assert.equal(disabled.angleSnapping, false);
+  assert.equal(disabled.powerSaveTimeoutSeconds, 60);
+  assert.equal(disabled.powerOffTimeoutSeconds, 300);
+  assert.equal(disabled.bunnyHoppingMs, null);
+
+  for (let sector = 3; sector <= 5; sector += 1) {
+    const spare = decodeOnboardProfile(G502_X_PLUS_SECTORS[sector - 1], 5, { sector, enabled: false }, false);
+    assert.equal(spare.crcValid, true);
+    assert.equal(spare.name, null);
+    assert.deepEqual(spare.dpiStages, factoryStages);
+    assert.equal(spare.defaultDpiIndex, 2);
+    assert.equal(spare.reportRateWired, 1000);
+    assert.equal(spare.powerOffTimeoutSeconds, 300);
+  }
+});
+
+test("format-5 limits match the G502 X PLUS 0x2201 DPI list and 0x8060 rates", () => {
+  const capabilities = capabilitiesForFormat(5);
+  assert.deepEqual(capabilities.supportedLods, []);
+  assert.deepEqual(capabilities.dpiStages, { maxStages: 5, minDpi: 100, maxDpi: 25600, stepDpi: 50 });
+  const advertised = Array.from({ length: 511 }, (_, step) => 100 + step * 50);
+  assert.deepEqual(dpiStageCapabilitiesForOptions(capabilities.dpiStages, advertised), capabilities.dpiStages);
+  assert.deepEqual(reportRatesFor(capabilities.reportRates, "wired"), [125, 250, 500, 1000]);
+  assert.deepEqual(reportRatesFor(capabilities.reportRates, "wireless"), [125, 250, 500, 1000]);
+  assert.equal(capabilities.maxNameLength, PROFILE_NAME_MAX_CHARS);
+  assert.equal(capabilities.bunnyHop, false);
+});
+
+test("format-5 encoders change only the requested fields and keep lighting, write counter and timeouts", () => {
+  const original = G502_X_PLUS_PROFILE_1;
+  const stages = [800, 1200, 1600, 2000, 3200].map((dpi) => ({ x: dpi, y: dpi, lod: 0 }));
+  let updated = encodeDpiStages(original, 5, { stages, defaultIndex: 2 });
+  updated = encodeReportRate(updated, 5, "wireless", 500);
+  updated = encodeProfileName(updated, 5, "OM_VERIFY");
+  updated = encodeButtonAssignment(updated, 5, "primary", 5, "Back");
+
+  const decoded = decodeOnboardProfile(updated, 5, { sector: 1, enabled: true }, true);
+  assert.deepEqual(decoded.dpiStages, stages);
+  assert.equal(decoded.defaultDpiIndex, 2);
+  assert.equal(decoded.reportRateWireless, 500);
+  assert.equal(decoded.reportRateWired, 500);
+  assert.equal(decoded.name, "OM_VERIFY");
+  assert.equal(decoded.buttonAssignments[5].action, "Back");
+  assert.equal(decoded.crcValid, true);
+  assert.equal(profileCrc(updated), storedCrc(updated));
+
+  for (const [from, to] of [[0xd0, 0xfd], [0x12, 0x14], [0x1c, 0x20], [0x60, 0xa0]]) {
+    assert.deepEqual([...updated.slice(from, to)], [...original.slice(from, to)], `bytes 0x${from.toString(16)}-0x${(to - 1).toString(16)}`);
+  }
+  const intended = (offset: number) => offset <= 0x0c
+    || (offset >= 0x34 && offset < 0x38)
+    || (offset >= 0xa0 && offset < 0xd0)
+    || offset >= 0xfd;
+  const changed = [...updated].flatMap((byte, index) => (byte === original[index] ? [] : [index]));
+  assert.deepEqual(changed.filter((offset) => !intended(offset)), []);
+  assert.deepEqual(changed.filter((offset) => offset <= 0x0c), [0x00, 0x01, 0x09, 0x0a]);
 });
 
 test("factory reset image is exact, CRC-valid and limited to captured geometry", () => {
@@ -1276,7 +1486,7 @@ test("only the per-stage lift-off byte is refused on the original G Pro X Superl
   assert.equal(isLodWritableForProduct(7, null), true);
   assert.equal(isLodWritableForProduct(7, undefined), true);
   // Unwritable formats stay refused regardless of product id.
-  assert.equal(isLodWritableForProduct(6, 0xc099), false);
+  assert.equal(isLodWritableForProduct(1, 0xc099), false);
   assert.equal(isLodWritableForProduct(null, 0xc099), false);
   // Format 8 (PRO X 2 / PRO X 3 Superstrike) is writable in the testing phase,
   // including its per-stage lift-off byte.
@@ -1402,4 +1612,149 @@ test("a directory is blank only when it lists no profiles", () => {
   assert.equal(isBlankDirectory(new Uint8Array(255)), true);
   assert.equal(isBlankDirectory(factoryDirectoryForFormat(8, 255)!), false);
   assert.equal(isBlankDirectory(new Uint8Array(2)), false, "a short read is not proof of blank");
+});
+
+test("a macro sector ends in a checksum the mouse accepts", () => {
+  const macro = encodeMacroSector(255, [{ key: 0x04, modifiers: 0x01, delayMs: 0 }]);
+  assert.equal(profileCrc(macro), storedCrc(macro));
+});
+
+test("a macro that would cover the checksum is refused", () => {
+  const chords = [0x04, 0x05, 0x06, 0x07, 0x08].map((key, index) => ({ key, modifiers: 0, delayMs: index === 1 ? 10 : 0 }));
+  assert.throws(() => encodeMacroSector(35, chords), /too long/);
+  assert.equal(encodeMacroSector(36, chords)[33], 0xff);
+});
+
+test("repeat while holding ends with its code and toggle is refused", () => {
+  const a = [{ key: 0x04, modifiers: 0, delayMs: 0 }];
+  const tap = [0x43, 0, 0x04, 0x44, 0, 0x04];
+  assert.deepEqual([...encodeMacroSector(36, a).slice(0, 7)], [...tap, 0xff]);
+  assert.deepEqual([...encodeMacroSector(36, a, { kind: "hold" }).slice(0, 8)], [...tap, 0x02, 0xff]);
+  assert.throws(() => encodeMacroSector(36, a, { kind: "toggle" } as never), /Toggle/);
+});
+
+test("a key keeps its hold time and the pause after its release, which spaces the passes of repeat while holding", () => {
+  const a = [{ key: 0x04, modifiers: 0, delayMs: 0, holdMs: 30, gapMs: 100 }];
+  const played = [0x43, 0, 0x04, 0x40, 0, 30, 0x44, 0, 0x04, 0x40, 0, 100];
+  assert.deepEqual([...encodeMacroSector(36, a).slice(0, 13)], [...played, 0xff]);
+  assert.deepEqual([...encodeMacroSector(36, a, { kind: "hold" }).slice(0, 14)], [...played, 0x02, 0xff]);
+  assert.throws(() => encodeMacroSector(36, [{ ...a[0]!, holdMs: 0x10000 }]), /invalid key, modifier, or delay/);
+  assert.throws(() => encodeMacroSector(36, [{ ...a[0]!, gapMs: -1 }]), /invalid key, modifier, or delay/);
+});
+
+test("a sequence waits for the release before its release part", () => {
+  const macro = encodeMacroSector(36, [{ key: 0x04, modifiers: 0, delayMs: 0 }], {
+    kind: "sequence",
+    release: [{ key: 0x05, modifiers: 0, delayMs: 0 }],
+  });
+  assert.deepEqual([...macro.slice(0, 14)], [0x43, 0, 0x04, 0x44, 0, 0x04, 0x01, 0x43, 0, 0x05, 0x44, 0, 0x05, 0xff]);
+  assert.equal(profileCrc(macro), storedCrc(macro));
+});
+
+test("a delay before the first key of either part is kept", () => {
+  const macro = encodeMacroSector(36, [{ key: 0x04, modifiers: 0, delayMs: 250 }], {
+    kind: "sequence",
+    release: [{ key: 0x05, modifiers: 0, delayMs: 250 }],
+  });
+  assert.deepEqual([...macro.slice(0, 20)], [0x40, 0x00, 0xfa, 0x43, 0, 0x04, 0x44, 0, 0x04, 0x01, 0x40, 0x00, 0xfa, 0x43, 0, 0x05, 0x44, 0, 0x05, 0xff]);
+});
+
+test("a sequence may have only a release part", () => {
+  const macro = encodeMacroSector(36, [], { kind: "sequence", release: [{ key: 0x05, modifiers: 0, delayMs: 0 }] });
+  assert.deepEqual([...macro.slice(0, 8)], [0x01, 0x43, 0, 0x05, 0x44, 0, 0x05, 0xff]);
+});
+
+const G309_PROFILE = Uint8Array.from([
+  0x03, 0x03, 0x03, 0x00, 0x90, 0x01, 0x00, 0x00, 0x00, 0x20, 0x03, 0x00, 0x00, 0x00, 0xb0, 0x04,
+  0x00, 0x00, 0x00, 0x40, 0x06, 0x00, 0x00, 0x00, 0x60, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0xff, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3c, 0x00, 0x2c, 0x01,
+  0x80, 0x01, 0x00, 0x01, 0x80, 0x01, 0x00, 0x02, 0x80, 0x01, 0x00, 0x04, 0x80, 0x01, 0x00, 0x08,
+  0x80, 0x01, 0x00, 0x10, 0x90, 0x05, 0x00, 0x00, 0x90, 0x05, 0x00, 0x00, 0x90, 0x05, 0x00, 0x00,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x32, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x17, 0x4c,
+]);
+
+test("a real G309 profile decodes on format 6, so format 6 is verified and writable", () => {
+  assert.equal(G309_PROFILE.length, 255);
+  assert.equal(profileCrc(G309_PROFILE), storedCrc(G309_PROFILE));
+  const profile = decodeOnboardProfile(G309_PROFILE, 6, { sector: 1, enabled: true }, true);
+  assert.equal(profile.crcValid, true);
+  assert.deepEqual(profile.dpiStages.map((stage) => stage.x), [400, 800, 1200, 1600, 2400]);
+  assert.equal(profile.reportRateWireless, 1000);
+  assert.equal(profile.powerSaveTimeoutSeconds, 60);
+  assert.equal(profile.powerOffTimeoutSeconds, 300);
+  assert.deepEqual(
+    profile.buttonAssignments.slice(0, 6).map((button) => button.action),
+    ["Left click", "Right click", "Middle click", "Back", "Forward", "Cycle DPI"],
+  );
+  assert.equal(describeProfileFormat(6).verified, true);
+  assert.equal(isProfileWritable(6), true);
+  assert.equal(capabilitiesForFormat(6).dpiStages, null);
+});
+
+/** Profile sector 1 read from a wired G502 X PLUS that reports format 10. */
+const G502_X_PLUS_FORMAT_10_PROFILE = bytes(`
+  01 01 01 00 00 dc 05 00 00 00 00 00 00 ff ff ff
+  ff 01 ff ff 03 03 ff ff ff ff ff ff 3c 00 2c 01
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  80 01 00 20 80 01 00 10 90 01 00 00 90 02 00 00
+  80 00 ff ff 80 01 00 80 80 01 00 40 ff ff ff ff
+  ff ff ff ff ff ff 20 03 b0 04 40 06 60 09 80 0c
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+  00 00 00 00 00 00 00 00 00 00 00 01 ff ff ff 02
+  00 00 00 00 00 00 10 00 00 00 00 00 00 20 64 00
+  00 00 00 00 00 00 00 00 00 00 00 00 02 5d 81
+`);
+
+test("decodes a format-10 G502 X PLUS profile on base v1", () => {
+  assert.equal(profileCrc(G502_X_PLUS_FORMAT_10_PROFILE), storedCrc(G502_X_PLUS_FORMAT_10_PROFILE));
+  const profile = decodeOnboardProfile(G502_X_PLUS_FORMAT_10_PROFILE, 10, { sector: 1, enabled: true }, true);
+  // The mouse ran this stage at 1500 x 1200: the Y table at 0x56 holds 800/1200/1600/2400/3200.
+  assert.deepEqual(profile.dpiStages, [{ x: 1500, y: 1200, lod: 0 }]);
+  // Stored as slot 2 of 5; the only stage in use is index 0.
+  assert.equal(profile.defaultDpiIndex, 0);
+  assert.equal(profile.reportRateWired, 1000);
+  // Three fewer than formats 1-5: the Y table takes their place. The mouse has 11.
+  assert.equal(profile.buttonAssignments.length, 13);
+  assert.deepEqual(describeProfileFormat(10), { id: 10, name: "FORMAT 10", base: "v1", supported: true, verified: true, writable: true });
+  assert.equal(supportsOnboardMacros(10), false);
+});
+
+test("a format-10 DPI change keeps every byte outside the DPI table and CRC", () => {
+  const next = encodeDpiStages(G502_X_PLUS_FORMAT_10_PROFILE, 10, { stages: [{ x: 1600, y: 1600, lod: 0 }], defaultIndex: 0 });
+  const changed = [...next.keys()].filter((index) => next[index] !== G502_X_PLUS_FORMAT_10_PROFILE[index]);
+  assert.ok(changed.every((index) => (index >= 1 && index < 13) || index === 0x56 || index === 0x57 || index >= 253), `changed ${changed}`);
+  assert.equal(profileCrc(next), storedCrc(next));
+  assert.deepEqual(decodeOnboardProfile(next, 10, { sector: 1, enabled: true }, true).dpiStages.map((stage) => [stage.x, stage.y]), [[1600, 1600]]);
+  assert.deepEqual([...next.slice(0x56, 0x58)], [0x40, 0x06]);
+  const split = encodeDpiStages(G502_X_PLUS_FORMAT_10_PROFILE, 10, { stages: [{ x: 1600, y: 800, lod: 0 }], defaultIndex: 0 });
+  assert.deepEqual(decodeOnboardProfile(split, 10, { sector: 1, enabled: true }, true).dpiStages, [{ x: 1600, y: 800, lod: 0 }]);
+});
+
+test("a format-10 button write cannot reach the Y DPI table", () => {
+  const sector = G502_X_PLUS_FORMAT_10_PROFILE;
+  const last = encodeButtonAssignment(sector, 10, "primary", 12, "Disabled");
+  assert.deepEqual(last.slice(0x56, 0x60), sector.slice(0x56, 0x60));
+  assert.throws(() => encodeButtonAssignment(sector, 10, "primary", 13, "Disabled"), /outside this profile format/);
+  assert.equal(describeOffset(10, 0x56), "dpi_y +0");
+});
+
+test("reproducing a format-10 profile carries the Y table", () => {
+  const after = encodeDpiStages(G502_X_PLUS_FORMAT_10_PROFILE, 10, { stages: [{ x: 1600, y: 800, lod: 0 }], defaultIndex: 0 });
+  assert.deepEqual(reproduceProfile(G502_X_PLUS_FORMAT_10_PROFILE, after, 10).slice(0x56, 0x60), after.slice(0x56, 0x60));
 });

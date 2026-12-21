@@ -337,7 +337,7 @@ export class CorsairHidClient {
     await this.send(corsairEncode.setStageDpi(slot, x, y, color));
     const confirmed = corsairDecode.stage(await this.request(corsairEncode.stage(slot)));
     if (confirmed.x !== x || confirmed.y !== y) {
-      throw new Error(`The mouse kept ${confirmed.x.toLocaleString()} DPI on stage ${slot} instead of ${x.toLocaleString()}.`);
+      throw new Error(`The mouse kept ${confirmed.x.toLocaleString("en-US")} DPI on stage ${slot} instead of ${x.toLocaleString("en-US")}.`);
     }
     if (confirmed.rgb.some((channel, index) => channel !== color[index])) {
       throw new Error(`The mouse kept colour ${corsairRgbHex(confirmed.rgb)} on stage ${slot} instead of ${corsairRgbHex(color)}.`);
@@ -355,7 +355,7 @@ export class CorsairHidClient {
   private assertDpi(dpi: number): void {
     const { dpiMax } = corsairDevice(this.device.productId);
     if (!Number.isInteger(dpi) || dpi < DPI_MIN || dpi > dpiMax) {
-      throw new Error(`Corsair DPI must be ${DPI_MIN}–${dpiMax.toLocaleString()}.`);
+      throw new Error(`Corsair DPI must be ${DPI_MIN}–${dpiMax.toLocaleString("en-US")}.`);
     }
   }
 

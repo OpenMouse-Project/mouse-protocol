@@ -111,6 +111,8 @@ export class GearHubHidClient {
   private readonly transportEntry: GearHubTransport | undefined;
   /** Model identity, resolved from the device id on the first readStatus(). */
   private resolvedProfile: GearHubProfile | null = null;
+  /** Maps UI DPI stage index to wire slot index when disabled zero slots are hidden. */
+  private visibleDpiSlots: number[] | null = null;
 
   private targetSelected = false;
 
@@ -610,6 +612,11 @@ export class GearHubHidClient {
     return x;
   }
 
+  private resolveWireDpiSlot(index: number, wireCount: number, fallback: number): number {
+    const mapped = this.visibleDpiSlots ? this.visibleDpiSlots[index] : index;
+    return mapped !== undefined && mapped >= 0 && mapped < wireCount ? mapped : fallback;
+  }
+
   /**
    * The app's shared-name entry point for the stage editor, which checks for
    * this exact method to decide a stage table is writable. A gear has one
@@ -617,7 +624,8 @@ export class GearHubHidClient {
    * per-stage colour already have their shared-name methods here.
    */
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    return this.setDpiForStage(dpi, dpi, stage);
+    const target = this.visibleDpiSlots ? (this.visibleDpiSlots[stage] ?? stage) : stage;
+    return this.setDpiForStage(dpi, dpi, target);
   }
 
   /**
@@ -630,7 +638,7 @@ export class GearHubHidClient {
     if (!Number.isFinite(rgb)) throw new Error(`Invalid DPI stage colour "${color}".`);
 
     const { stages, activeIndex } = await this.getDpi();
-    const target = index >= 0 && index < stages.length ? index : activeIndex;
+    const target = this.resolveWireDpiSlot(index, stages.length, activeIndex);
     stages[target] = { ...stages[target], rgb: rgb & 0xffffff };
     await this.writeDpiTable(stages, activeIndex);
     return `#${(rgb & 0xffffff).toString(16).padStart(6, "0")}`;
@@ -643,9 +651,12 @@ export class GearHubHidClient {
   async setActiveDpiStage(index: number): Promise<number> {
     const { stages } = await this.getDpi();
     if (stages.length === 0) throw new Error("GearHub reported no DPI stages.");
-    const target = Math.max(0, Math.min(index, stages.length - 1));
+    const clampedUi = this.visibleDpiSlots
+      ? Math.max(0, Math.min(index, this.visibleDpiSlots.length - 1))
+      : Math.max(0, Math.min(index, stages.length - 1));
+    const target = this.resolveWireDpiSlot(clampedUi, stages.length, stages.length - 1);
     await this.writeDpiTable(stages, target);
-    return target;
+    return clampedUi;
   }
 
   /** Encode the full stage table into one SET_DPI report and send it. */
@@ -739,14 +750,27 @@ export class GearHubHidClient {
     // The DPI read has to work: it carries the values the UI exists to show,
     // and it is the cheapest proof the whole relay + checksum path is right.
     const dpi = await this.getDpi();
-    // AJ179 PRO reports capacity (8), including trailing disabled zero slots.
-    // Trim only the UI view; getDpi()/writes retain the complete wire table.
+    // AJAZZ models report capacity (8), including disabled zero slots (which
+    // may be leading, interior, or trailing). Hide disabled slots from the UI
+    // view while keeping the wire-slot mapping so writes preserve all 8 slots.
+    let visibleStages = dpi.stages;
+    let visibleActiveIndex = dpi.activeIndex;
     if (profile.dpiStageCountIsCapacity) {
-      while (dpi.stages.length > 1 && dpi.stages.at(-1)?.x === 0 && dpi.stages.at(-1)?.y === 0) {
-        dpi.stages.pop();
+      const enabledIndices = dpi.stages
+        .map((stage, index) => (stage.x !== 0 || stage.y !== 0 ? index : -1))
+        .filter((index) => index >= 0);
+      if (enabledIndices.length > 0) {
+        this.visibleDpiSlots = enabledIndices;
+        visibleStages = enabledIndices.map((index) => dpi.stages[index]);
+        const mappedActive = enabledIndices.indexOf(dpi.activeIndex);
+        visibleActiveIndex = mappedActive >= 0 ? mappedActive : 0;
+      } else {
+        this.visibleDpiSlots = null;
       }
+    } else {
+      this.visibleDpiSlots = null;
     }
-    const active = dpi.stages[dpi.activeIndex] ?? dpi.stages[0];
+    const active = visibleStages[visibleActiveIndex] ?? visibleStages[0];
 
     // Report rate and lift-off both live in the OPTIONPARAM0 block — one read
     // covers both. A failure leaves the rate at a safe default and lift-off
@@ -799,7 +823,7 @@ export class GearHubHidClient {
         // way GearHub itself shows it. Stage count is fixed (no SET for it), so
         // countEditable is left off and the count picker stays hidden.
         dpiStageEditor: {
-          maxStages: dpi.stages.length,
+          maxStages: visibleStages.length,
           minDpi: profile.minDpi,
           maxDpi: profile.maxDpi,
           stepDpi: profile.dpiStep,
@@ -810,11 +834,11 @@ export class GearHubHidClient {
       dpi: active.x,
       dpiY: active.y,
       supportsSeparateDpiAxes: true,
-      dpiStages: dpi.stages.map((stage) => stage.x),
-      dpiStageColors: dpi.stages.map(
+      dpiStages: visibleStages.map((stage) => stage.x),
+      dpiStageColors: visibleStages.map(
         (stage) => `#${(stage.rgb & 0xffffff).toString(16).padStart(6, "0")}`,
       ),
-      activeDpiStage: dpi.activeIndex,
+      activeDpiStage: visibleActiveIndex,
       pollingRateHz,
       supportedPollingRates: this.supportedPollingRates,
       activeProfile: this.currentProfile,

@@ -1,3 +1,4 @@
+import { LogitechReceiverTimeoutError, type LogitechReceiverEndpoint } from "./shared-receiver.ts";
 import type { MouseLighting, MouseStatus } from "../mouse-types.ts";
 import { LOGITECH_BLUETOOTH_FILTERS, LOGITECH_RECEIVER_FILTERS, LOGITECH_RECEIVER_PRODUCT_IDS } from "../vendors.ts";
 import {
@@ -11,18 +12,52 @@ import {
   resolveBoltReportDevice,
 } from "./bolt.ts";
 import {
+  LOGITECH_ANGLE_SNAPPING,
   LOGITECH_CHANGE_HOST,
+  LOGITECH_FORCE_BUTTON,
   LOGITECH_FRIENDLY_NAME,
+  LOGITECH_HIRES_SCROLLING_LEGACY,
   LOGITECH_KEY_FLAG,
+  LOGITECH_MAPPING_FLAG,
+  LOGITECH_PERSISTENT_CURRENT_HOST,
+  LOGITECH_PERSISTENT_REMAP,
+  LOGITECH_POINTER_SPEED,
   LOGITECH_REPROG_CONTROLS,
+  LOGITECH_REPROG_EVENT,
+  buildAngleSnappingWrite,
   buildControlDiversionClearWrite,
+  buildControlDiversionSetWrite,
   buildControlRemapWrite,
+  buildControlReportingWrite,
+  buildForceButtonWrite,
+  buildLegacyHiresScrollingWrite,
+  buildPersistentRemapActionRead,
+  buildPersistentRemapControlIdRead,
+  buildPersistentRemapReset,
+  buildPersistentRemapWrite,
+  buildPointerSpeedWrite,
+  decodeAngleSnapping,
   decodeControlInfo,
   decodeControlReporting,
+  decodeDivertedButtonsEvent,
+  decodeDivertedRawXyEvent,
+  decodeForceButtonCount,
+  decodeForceButtonInfo,
+  decodeForceButtonValue,
+  decodeLegacyHiresScrolling,
+  decodePersistentRemapAction,
+  decodePersistentRemapCapabilities,
+  decodePersistentRemapControlId,
+  decodePersistentRemapCount,
+  decodePointerSpeed,
+  encodePersistentRemapActionBytes,
   logitechControlName,
   logitechTaskName,
   remappableControlTargets,
   type LogitechControlInfo,
+  type LogitechForceButton,
+  type LogitechPersistentAction,
+  type LogitechPersistentRemapEntry,
   type LogitechReprogrammableControl,
   LOGITECH_HAPTIC,
   LOGITECH_HAPTIC_EFFECTS,
@@ -66,12 +101,15 @@ import {
   decodeUnifiedBatteryState,
   hidppDeviceIndexCandidates,
   hidppErrorForRequest,
+  hidppErrorMessage,
   isBoltReceiverProduct,
   isDirectConnectProduct,
   isDirectConnection,
   OnboardOnlyError,
   withSoftwareId,
 } from "@openmouse/protocol/logitech";
+
+export { claimSecondarySoftwareId } from "@openmouse/protocol/logitech";
 
 export {
   collapseBoltPeers,
@@ -104,6 +142,9 @@ import {
   encodeAnalogButtons,
   encodeButtonAssignment,
   encodeMacroButtonAssignment,
+  isBlankSector,
+  macroJumpTargets,
+  macroSectorOf,
   encodeMacroSector,
   encodeProfileName,
   encodeReportRate,
@@ -115,6 +156,7 @@ import {
   type LogitechButtonAction,
   type LogitechButtonBinding,
   type LogitechMacroStep,
+  type LogitechMacroShape,
   layoutForFormat,
   parseDirectory,
   parseProfilesInfo,
@@ -123,6 +165,8 @@ import {
   reportRatesForDevice,
   setDirectoryEnabled,
   storedCrc,
+  supportsOnboardMacros,
+  isBaseV6,
   supportsProfileWriteProbe,
   validateBunnyHoppingMs,
   type OnboardProfile,
@@ -336,14 +380,19 @@ const FEATURE = {
   onboardProfiles: 0x8100,
   analogButtons: 0x1b0c,
   haptic: 0x19b0,
+  forceSensingButton: 0x19c0,
   smartShift: 0x2111,
   smartShiftLegacy: 0x2110,
   hiresWheel: 0x2121,
+  hiresScrollingLegacy: 0x2120,
   thumbWheel: 0x2150,
+  pointerSpeed: 0x2205,
+  angleSnapping: 0x2230,
   friendlyName: 0x0007,
   hostsInfo: 0x1815,
   changeHost: 0x1814,
   reprogControls: 0x1b04,
+  persistentRemappableAction: 0x1c00,
   hostBunnyHop: 0x80e0,
   buttonListener: 0x8110,
 } as const;
@@ -465,6 +514,9 @@ export class LogitechHidppClient {
   private readonly analogPressListeners = new Set<(left: number, right: number) => void>();
   private buttonListenerFeatureIndex: number | null = null;
   private readonly buttonChangeListeners = new Set<(buttons: number) => void>();
+  private reprogControlsFeatureIndex: number | null = null;
+  private readonly divertedButtonsListeners = new Set<(controlIds: number[]) => void>();
+  private readonly divertedRawXyListeners = new Set<(delta: { dx: number; dy: number }) => void>();
   private supportedPollingRatesCache: number[] | null = null;
   private livePollingRateHz: number | null = null;
   /** Discovered by resolveDeviceIndex; null until the mouse has answered. */
@@ -472,6 +524,7 @@ export class LogitechHidppClient {
   /** Last format read from 0x8100, so a refusal can name it. */
   private profileFormatId: number | null = null;
   private wiredConnection = false;
+  private linkIdentityRead = false;
   /** The mouse's own reported USB transport id; keys per-product cable limits. */
   private usbTransportId: string | null = null;
   /** Lift-off levels this device advertised; the single source of truth for both UI and validation. */
@@ -533,6 +586,16 @@ export class LogitechHidppClient {
     if (report[0] === this.deviceIndex && report[1] === this.buttonListenerFeatureIndex && report[2] === 0x00) {
       this.buttonChangeListeners.forEach((listener) => listener(report[4] ?? 0));
     }
+    // 0x1B04 REPROG CONTROLS V4 notifications: event 0 = diverted buttons held, event 1 = raw XY deltas.
+    if (report[0] === this.deviceIndex && report[1] === this.reprogControlsFeatureIndex) {
+      if (report[2] === LOGITECH_REPROG_EVENT.divertedButtons && this.divertedButtonsListeners.size > 0) {
+        const pressed = decodeDivertedButtonsEvent(report.slice(3));
+        this.divertedButtonsListeners.forEach((listener) => listener(pressed));
+      } else if (report[2] === LOGITECH_REPROG_EVENT.divertedRawXy && this.divertedRawXyListeners.size > 0) {
+        const delta = decodeDivertedRawXyEvent(report.slice(3));
+        if (delta) this.divertedRawXyListeners.forEach((listener) => listener(delta));
+      }
+    }
     const matchingIndex = this.waiters.findIndex(
       (waiter) => report[0] === this.deviceIndex
         && report[1] === waiter.featureIndex
@@ -581,7 +644,7 @@ export class LogitechHidppClient {
 
   readonly device: HIDDevice;
 
-  constructor(device: HIDDevice) {
+  constructor(device: HIDDevice, private readonly receiver?: LogitechReceiverEndpoint) {
     this.device = device;
   }
 
@@ -636,6 +699,11 @@ export class LogitechHidppClient {
     excluded?: ReadonlySet<number>,
     priorAnsweredWithoutSensor = false,
   ): Promise<void> {
+    if (this.receiver) {
+      if (excluded?.has(this.receiver.slot)) throw new NotAMouseError(this.device.productName);
+      this.resolvedDeviceIndex = this.receiver.slot;
+      return;
+    }
     if (this.resolvedDeviceIndex !== null) return;
     const receiverAttached = KNOWN_RECEIVER_PRODUCT_IDS.has(this.device.productId);
     const candidates = hidppDeviceIndexCandidates(receiverAttached)
@@ -664,8 +732,8 @@ export class LogitechHidppClient {
       const outcome = await this.probeHidpp20Root();
       if (outcome !== "hidpp20") continue;
       if (!receiverAttached && !excluded) return;
-      answeredWithoutSensor = true;
       if (await this.hasDpiFeature()) return;
+      if (!receiverAttached || candidate !== DEVICE_INDEX_DIRECT) answeredWithoutSensor = true;
     }
     this.resolvedDeviceIndex = null;
     if (answeredWithoutSensor) {
@@ -811,6 +879,7 @@ export class LogitechHidppClient {
     // before it asks, or a Lightspeed receiver is handed the wired 1 kHz list.
     this.wiredConnection = isWiredHidppConnection(this.device.productId, identity.transportIds, this.isDirectConnect);
     this.usbTransportId = identity.transportIds.USB ?? null;
+    this.linkIdentityRead = true;
     const battery = batteryFeature.index
       // Ordered by how directly each reports charge: 0x1004 and 0x1000 give a
       // percentage outright, while the voltage features only allow an estimate.
@@ -853,6 +922,10 @@ export class LogitechHidppClient {
       ? await this.readAnalogButtonTuning(analogButtonsFeature.index)
       : undefined;
     const haptics = await this.readHapticConfig();
+    const forceButtons = await this.readForceButtons().catch(() => []);
+    const pointerSpeed = await this.readPointerSpeed().catch(() => null);
+    const standaloneAngleSnapping = await this.readAngleSnapping().catch(() => null);
+    const persistentButtonsFeature = await this.getFeature(FEATURE.persistentRemappableAction).catch(() => ({ index: 0, version: 0 }));
     const friendly = await this.readFriendlyName();
     const hosts = await this.readHostState();
     const wheel = await this.readWheelState();
@@ -869,8 +942,8 @@ export class LogitechHidppClient {
     this.profileFormatId = onboardProfileFormat?.id ?? null;
     this.lodCapabilities = capabilitiesForFormat(onboardProfileFormat?.id);
     if (dpiCapabilities.liftOff && ![7, 8].includes(onboardProfileFormat?.id ?? -1)) {
-      // Solaar's 0x2202 definition for G502 X-family firmware advertises LOD
-      // independently of profile format and numbers Low/Medium/High from zero.
+      // Solaar's 0x2202 definition advertises LOD independently of profile
+      // format and numbers Low/Medium/High from zero.
       this.lodCapabilities = {
         ...this.lodCapabilities,
         supportedLods: ["Low", "Medium", "High"],
@@ -950,6 +1023,10 @@ export class LogitechHidppClient {
       hapticIntensity: haptics?.intensity ?? null,
       hapticEnabled: haptics?.enabled ?? null,
       hapticBatterySaving: haptics?.batterySaving ?? null,
+      ...(persistentButtonsFeature.index ? { logitechPersistentButtonsSupported: true } : {}),
+      ...(forceButtons.length ? { logitechForceButtons: forceButtons } : {}),
+      ...(pointerSpeed !== null ? { logitechPointerSpeed: pointerSpeed } : {}),
+      ...(standaloneAngleSnapping !== null ? { angleSnapping: standaloneAngleSnapping } : {}),
       gamingSurfaceMode: modeStatus === null || !hasLiveLiftOffControl || isPowerOnlyModeStatus(identity.modelId)
         ? null
         : decodeModeStatus(modeStatus, MODE_STATUS.gamingSurface),
@@ -995,6 +1072,7 @@ export class LogitechHidppClient {
 
   async close(): Promise<void> {
     this.buttonListenerFeatureIndex = null;
+    this.reprogControlsFeatureIndex = null;
     if (this.rgbClaimed) {
       const rgb = await this.getFeature(FEATURE.rgbEffects).catch(() => ({ index: 0, version: 0 }));
       if (rgb.index) await this.request(rgb.index, 0x50, 0x01, 0x00, 0x00).catch(() => undefined);
@@ -1052,6 +1130,11 @@ export class LogitechHidppClient {
       return { ...lighting, mode: lighting.mode === "Off" ? "Off" : "Static", writeOnly: true };
     }
     const colorFeature = await this.getFeature(FEATURE.colorLedEffects);
+    // A client opened only for this write has not read the zones yet; without
+    // them the write fell through to 0x8071, which these mice don't have.
+    if (colorFeature.index && this.colorLedZones.length === 0 && !(await this.getFeature(FEATURE.rgbEffects)).index) {
+      await this.readColorLedLighting(colorFeature.index);
+    }
     const colorZone = this.colorLedZones.find((zone) => (logitechColorLedLighting(zone)?.zone) === lighting.zone);
     if (colorFeature.index && colorZone) {
       const payload = encodeLogitechColorLedEffect(colorZone, lighting);
@@ -1725,6 +1808,7 @@ export class LogitechHidppClient {
       const active = await this.request(feature.index, PROFILE_FN.getCurrentProfile);
       sector = ((active[3] ?? 0) << 8) | (active[4] ?? 0);
     }
+    if (!sector) throw new Error("The mouse reports no running profile.");
     const sectorSize = info.sectorSize > 0 && info.sectorSize <= 1024 ? info.sectorSize : 255;
 
     const profile = await this.readProfileSector(feature.index, sector, sectorSize);
@@ -1742,6 +1826,20 @@ export class LogitechHidppClient {
    * cycle each, and each write would be built from a read the previous one had
    * already invalidated.
    */
+  private async ensureProfileLinkContext(formatId: number): Promise<void> {
+    if (this.profileFormatId === null) {
+      this.profileFormatId = formatId;
+      if (this.dpiOptionsCache?.length === 0) this.dpiOptionsCache = null;
+    }
+    if (this.linkIdentityRead) return;
+    const firmware = await this.getFeature(FEATURE.firmware);
+    if (!firmware.index) return;
+    const identity = await this.readIdentity(firmware.index);
+    this.wiredConnection = isWiredHidppConnection(this.device.productId, identity.transportIds, this.isDirectConnect);
+    this.usbTransportId = identity.transportIds.USB ?? null;
+    this.linkIdentityRead = true;
+  }
+
   async writeActiveProfile(values: {
     bunnyHoppingMs?: number | null;
     dpiStages?: DpiStagePlan | null;
@@ -1749,7 +1847,7 @@ export class LogitechHidppClient {
     reportRateWiredHz?: number | null;
     name?: string | null;
     buttonAssignments?: Array<{ layer: "primary" | "g-shift"; button: number; binding: LogitechButtonAction | LogitechButtonBinding }>;
-    buttonMacros?: Array<{ layer: "primary" | "g-shift"; button: number; steps: LogitechMacroStep[] }>;
+    buttonMacros?: Array<{ layer: "primary" | "g-shift"; button: number; steps: LogitechMacroStep[] } & LogitechMacroShape>;
     analogButtons?: ReadonlyArray<{
       button: 0 | 1;
       actuation: number;
@@ -1761,50 +1859,87 @@ export class LogitechHidppClient {
     sector?: number;
   }): Promise<void> {
     const { featureIndex, sector, sectorSize, formatId, profile } = await this.openActiveProfile(values.sector);
+    const rateLayout = layoutForFormat(formatId);
+    if (
+      values.reportRateWirelessHz
+      && values.reportRateWiredHz
+      && values.reportRateWirelessHz !== values.reportRateWiredHz
+      && rateLayout.reportRateWireless === rateLayout.reportRateWired
+    ) {
+      throw new Error(`Profile format ${formatId} stores one report rate for both links, so the wireless and wired rates must match.`);
+    }
+    if (values.dpiStages || values.reportRateWirelessHz || values.reportRateWiredHz) {
+      await this.ensureProfileLinkContext(formatId);
+    }
+    if (values.buttonMacros?.length && !supportsOnboardMacros(formatId)) {
+      throw new Error(`Onboard macros have not been verified on profile format ${formatId}.`);
+    }
     let updated: Uint8Array = profile.slice();
-    const macroBackups: Array<{ sector: number; bytes: Uint8Array }> = [];
+    const macroWrites: Array<{ sector: number; bytes: Uint8Array; backup: Uint8Array }> = [];
 
     for (const macro of values.buttonMacros ?? []) {
       const info = parseProfilesInfo(await this.request(featureIndex, PROFILE_FN.getInfo));
       if (info.macroFormatId === 0) throw new Error("This mouse does not advertise onboard macro storage.");
       const directoryBytes = await this.readProfileSector(featureIndex, 0, Math.min(sectorSize, 64));
       const profileSectors = new Set(parseDirectory(directoryBytes).map((entry) => entry.sector));
-      const referenced = new Set<number>();
+      const references = new Map<string, number>();
       for (const profileSector of profileSectors) {
         const raw = await this.readProfileSector(featureIndex, profileSector, sectorSize);
         const decoded = decodeOnboardProfile(raw, formatId, { sector: profileSector, enabled: true }, false);
-        for (const assignment of [...decoded.buttonAssignments, ...decoded.gShiftAssignments]) {
-          if (assignment.raw[0] === 0x00 && assignment.raw[2] > 0) referenced.add(assignment.raw[2]);
+        for (const [layer, assignments] of [["primary", decoded.buttonAssignments], ["g-shift", decoded.gShiftAssignments]] as const) {
+          for (const assignment of assignments) {
+            const target = macroSectorOf(assignment.raw);
+            if (target) references.set(`${profileSector}:${layer}:${assignment.button}`, target);
+          }
         }
       }
+      const referenced = new Set(references.values());
       const currentAssignments = macro.layer === "primary"
         ? decodeOnboardProfile(updated, formatId, { sector, enabled: true }, false).buttonAssignments
         : decodeOnboardProfile(updated, formatId, { sector, enabled: true }, false).gShiftAssignments;
       const currentMacro = currentAssignments[macro.button]?.raw;
-      let macroSector = currentMacro?.[0] === 0x00 ? currentMacro[2] : undefined;
+      const ownSector = macroSectorOf(currentMacro);
+      const owner = `${sector}:${macro.layer}:${macro.button}`;
+      const shared = [...references].some(([key, target]) => target === ownSector && key !== owner);
+      let macroSector = ownSector && ownSector > info.profileCount && ownSector < info.sectorCount && currentMacro?.[3] === 0x00 && !shared && !profileSectors.has(ownSector) ? ownSector : undefined;
+      const rejected: string[] = [];
       if (!macroSector) {
+        const dead: number[] = [];
         for (let candidate = info.profileCount + 1; candidate < info.sectorCount; candidate += 1) {
-          if (profileSectors.has(candidate) || referenced.has(candidate)) continue;
+          const reason = profileSectors.has(candidate) ? "is a profile"
+            : referenced.has(candidate) ? "in use"
+              : macroWrites.some((write) => write.sector === candidate) ? "taken by this save" : null;
+          if (reason) {
+            rejected.push(`${candidate} ${reason}`);
+            continue;
+          }
           const bytes = await this.readProfileSector(featureIndex, candidate, sectorSize);
-          if (bytes.every((byte) => byte === 0xff) || bytes.every((byte, index) => byte === 0xff || (index === bytes.length - 1 && byte === 0x00))) {
+          if (isBlankSector(bytes)) {
             macroSector = candidate;
             break;
           }
+          if (macroJumpTargets(bytes)) dead.push(candidate);
+          rejected.push(`${candidate} holds data`);
         }
+        const inUse = new Set<number>();
+        const queue = [...referenced];
+        let readable = !macroSector && dead.length > 0;
+        while (readable && queue.length) {
+          const next = queue.pop()!;
+          if (inUse.has(next)) continue;
+          inUse.add(next);
+          if (next <= info.profileCount || next >= info.sectorCount || profileSectors.has(next)) continue;
+          const targets = macroJumpTargets(await this.readProfileSector(featureIndex, next, sectorSize));
+          if (targets) queue.push(...targets);
+          else readable = false;
+        }
+        if (readable) macroSector = dead.find((candidate) => !inUse.has(candidate));
       }
-      if (!macroSector) throw new Error("No free onboard macro sector is available.");
+      if (!macroSector) throw new Error(`No free onboard macro sector is available${rejected.length ? ` (${rejected.join(", ")})` : ""}.`);
       const backup = await this.readProfileSector(featureIndex, macroSector, sectorSize);
-      const encoded = encodeMacroSector(sectorSize, macro.steps);
-      try {
-        await this.writeProfileSector(featureIndex, macroSector, encoded);
-        const confirmed = await this.readProfileSector(featureIndex, macroSector, sectorSize);
-        if (!confirmed.every((byte, index) => byte === encoded[index])) throw new Error("The mouse did not store the macro as written.");
-        macroBackups.push({ sector: macroSector, bytes: backup });
-        updated = encodeMacroButtonAssignment(updated, formatId, macro.layer, macro.button, macroSector);
-      } catch (error) {
-        await this.writeProfileSector(featureIndex, macroSector, backup).catch(() => undefined);
-        throw error;
-      }
+      const encoded = encodeMacroSector(sectorSize, macro.steps, macro);
+      updated = encodeMacroButtonAssignment(updated, formatId, macro.layer, macro.button, macroSector);
+      macroWrites.push({ sector: macroSector, bytes: encoded, backup });
     }
 
     if (values.bunnyHoppingMs !== null && values.bunnyHoppingMs !== undefined) {
@@ -1826,7 +1961,8 @@ export class LogitechHidppClient {
       const invalid = validateDpiStagePlan(
         values.dpiStages,
         dpiCapabilities,
-        formatId < 6,
+        !isBaseV6(formatId),
+        layoutForFormat(formatId).dpiY !== null,
       );
       if (invalid) throw new Error(invalid);
       for (const [index, stage] of values.dpiStages.stages.entries()) {
@@ -1846,7 +1982,7 @@ export class LogitechHidppClient {
         "wireless",
         liveRates,
         this.wiredConnection ? "wired" : "wireless",
-        formatId < 6,
+        !isBaseV6(formatId),
       );
       if (!allowed.includes(values.reportRateWirelessHz)) {
         throw new Error("The connected mouse did not advertise that profile report rate.");
@@ -1866,7 +2002,7 @@ export class LogitechHidppClient {
         "wired",
         liveRates,
         this.wiredConnection ? "wired" : "wireless",
-        formatId < 6,
+        !isBaseV6(formatId),
       );
       if (!allowed.includes(values.reportRateWiredHz)) {
         throw new Error("The connected mouse did not advertise that profile report rate.");
@@ -1893,23 +2029,65 @@ export class LogitechHidppClient {
     applyCrc(updated);
     // Encoding is deterministic, so an identical result means nothing changed
     // and the write cycle can be skipped entirely.
-    if (updated.every((byte, index) => byte === profile[index])) return;
+    const profileChanged = !updated.every((byte, index) => byte === profile[index]);
+    const attempted: typeof macroWrites = [];
+    let profileAttempted = false;
 
     try {
-      await this.writeProfileSector(featureIndex, sector, updated);
-      const confirmed = await this.readProfileSector(featureIndex, sector, sectorSize);
-      if (!confirmed.every((byte, index) => byte === updated[index])) {
-        throw new Error("The mouse did not store the profile as written.");
+      for (const write of macroWrites) {
+        attempted.unshift(write);
+        await this.writeProfileSector(featureIndex, write.sector, write.bytes);
+        const stored = await this.readProfileSector(featureIndex, write.sector, sectorSize);
+        if (!stored.every((byte, index) => byte === write.bytes[index])) throw new Error("The mouse did not store the macro as written.");
+      }
+      if (profileChanged) {
+        profileAttempted = true;
+        await this.writeProfileSector(featureIndex, sector, updated);
+        const confirmed = await this.readProfileSector(featureIndex, sector, sectorSize);
+        if (!confirmed.every((byte, index) => byte === updated[index])) {
+          throw new Error("The mouse did not store the profile as written.");
+        }
       }
     } catch (error) {
       // The profile sector is the pointer to the macro. Restore it first so an
       // interrupted commit cannot leave a corrupt or half-linked assignment.
-      await this.writeProfileSector(featureIndex, sector, profile).catch(() => undefined);
-      for (const backup of macroBackups) {
-        await this.writeProfileSector(featureIndex, backup.sector, backup.bytes).catch(() => undefined);
+      if (profileAttempted) await this.writeProfileSector(featureIndex, sector, profile).catch(() => undefined);
+      for (const write of attempted) {
+        await this.writeProfileSector(featureIndex, write.sector, write.backup).catch(() => undefined);
       }
       throw error;
     }
+    if (values.dpiStages) await this.leaveRemovedDpiStage(featureIndex, sector, values.dpiStages);
+  }
+
+  /**
+   * The mouse keeps its stage index when a save removes that stage, then runs at a
+   * default DPI that is in no slot (800 on a G502 X PLUS). Moves it to the plan's
+   * default stage in that case. The profile is already saved at this point.
+   */
+  private async leaveRemovedDpiStage(featureIndex: number, sector: number, plan: DpiStagePlan): Promise<void> {
+    const current = await this.request(featureIndex, PROFILE_FN.getCurrentProfile).catch(() => null);
+    if (!current || (((current[3] ?? 0) << 8) | (current[4] ?? 0)) !== sector) return;
+    const reply = await this.request(featureIndex, PROFILE_FN.getCurrentDpiIndex).catch(() => null);
+    const index = reply?.[3];
+    if (index === undefined || index < plan.stages.length) return;
+    await this.request(featureIndex, PROFILE_FN.setCurrentDpiIndex, plan.defaultIndex).catch((cause: unknown) => {
+      throw new Error("The profile was saved, but the mouse is still on a DPI stage that no longer exists. Press its DPI button to leave it.", { cause });
+    });
+  }
+
+  async restoreButton(target: { sector: number; layer: "primary" | "g-shift"; button: number; raw: readonly number[] }): Promise<boolean> {
+    const { sector, layer, button, raw } = target;
+    const macro = macroSectorOf(raw);
+    if (macro) {
+      const { featureIndex, sectorSize } = await this.openActiveProfile(sector);
+      const directory = parseDirectory(await this.readProfileSector(featureIndex, 0x0000, Math.min(sectorSize, 64)));
+      if (directory.some((entry) => entry.sector === macro)) return false;
+      const bytes = await this.readProfileSector(featureIndex, macro, sectorSize);
+      if (isBlankSector(bytes) || !macroJumpTargets(bytes)) return false;
+    }
+    await this.writeActiveProfile({ sector, buttonAssignments: [{ layer, button, binding: { kind: "stored", raw } }] });
+    return true;
   }
 
   async setBunnyHoppingMs(milliseconds: number): Promise<void> {
@@ -2046,7 +2224,7 @@ export class LogitechHidppClient {
   }
 
   /**
-   * Reads and retains everything required to recover a legacy format-2/3/4 profile before
+   * Reads and retains everything required to recover a legacy format-2/3/4/5 profile before
    * the semantic write probe starts. The UI copies this object first.
    */
   async prepareProfileContentWriteProbe(): Promise<ProfileContentWriteProbeBackup> {
@@ -2055,7 +2233,7 @@ export class LogitechHidppClient {
     if (!feature.index) throw new Error("This mouse does not expose onboard-profile controls.");
     const info = parseProfilesInfo(await this.request(feature.index, PROFILE_FN.getInfo));
     if (!supportsProfileWriteProbe(info.profileFormatId)) {
-      throw new Error(`The guided content probe currently supports profile formats 2, 3, and 4, not ${info.profileFormatId}.`);
+      throw new Error(`The guided content probe currently supports profile formats 2, 3, 4, and 5, not ${info.profileFormatId}.`);
     }
     const sectorSize = info.sectorSize > 0 && info.sectorSize <= 1024 ? info.sectorSize : 255;
     const modeReply = await this.request(feature.index, PROFILE_FN.getMode);
@@ -2072,7 +2250,7 @@ export class LogitechHidppClient {
     const dpiFeature = await this.resolveDpiFeature();
     const rateFeature = await this.resolveReportRateFeature();
     if (!dpiFeature.index || !dpiFeature.legacy || !rateFeature.index || !rateFeature.legacy) {
-      throw new Error("Format-4 verification requires legacy DPI and report-rate features.");
+      throw new Error("This verification requires legacy DPI and report-rate features.");
     }
     return {
       formatId: info.profileFormatId,
@@ -2088,7 +2266,7 @@ export class LogitechHidppClient {
   }
 
   /**
-   * Applies temporary format-2/3/4 name, DPI and rate values, confirms each sector
+   * Applies temporary format-2/3/4/5 name, DPI and rate values, confirms each sector
    * read-back, confirms live DPI/rate, and restores the original after every
    * step. The caller must copy the backup before invoking this method.
    */
@@ -2097,7 +2275,7 @@ export class LogitechHidppClient {
   ): Promise<ProfileContentWriteProbeReport> {
     await this.open();
     if (!supportsProfileWriteProbe(backup.formatId)) {
-      throw new Error("Only profile formats 2, 3, and 4 are supported by this probe.");
+      throw new Error("Only profile formats 2, 3, 4, and 5 are supported by this probe.");
     }
     const feature = await this.getFeature(FEATURE.onboardProfiles);
     if (!feature.index) throw new Error("This mouse does not expose onboard-profile controls.");
@@ -2260,7 +2438,12 @@ export class LogitechHidppClient {
     const currentSector = ((active[3] ?? 0) << 8) | (active[4] ?? 0);
     const sectorSize = info.sectorSize > 0 && info.sectorSize <= 1024 ? info.sectorSize : 255;
 
-    const directory = parseDirectory(await this.readProfileSector(feature.index, 0x0000, Math.min(sectorSize, 64)));
+    const directoryBytes = await this.readProfileSector(feature.index, 0x0000, Math.min(sectorSize, 64)).catch((error: unknown) => {
+      if (error instanceof Error && error.message.startsWith(hidppErrorMessage(0x02))) return null;
+      throw error;
+    });
+    if (!directoryBytes) return [];
+    const directory = parseDirectory(directoryBytes);
     const profiles: OnboardProfile[] = [];
     for (const entry of directory) {
       const bytes = await this.readProfileSector(feature.index, entry.sector, sectorSize);
@@ -2536,6 +2719,12 @@ export class LogitechHidppClient {
 
       const stateReply = await this.request(wheel.index, LOGITECH_HIRES_WHEEL.ratchetState).catch(() => null);
       wheelRatchetEngaged = stateReply ? (stateReply[3] ?? 0) === 1 : null;
+    } else {
+      const legacyWheel = await this.getFeature(FEATURE.hiresScrollingLegacy);
+      if (legacyWheel.index) {
+        const reply = await this.request(legacyWheel.index, LOGITECH_HIRES_SCROLLING_LEGACY.get).catch(() => null);
+        hiResScroll = reply ? decodeLegacyHiresScrolling(reply.slice(3)) : null;
+      }
     }
 
     const thumb = await this.readThumbWheelState();
@@ -2637,9 +2826,19 @@ export class LogitechHidppClient {
   }
 
   async setHiResScroll(enabled: boolean): Promise<boolean> {
-    const mode = decodeHiresWheelMode(await this.writeWheelModeBit(LOGITECH_HIRES_WHEEL_BIT.hiRes, enabled));
-    if (mode.hiRes !== enabled) throw new Error("The mouse kept its previous scrolling mode.");
-    return mode.hiRes;
+    const wheel = await this.getFeature(FEATURE.hiresWheel);
+    if (wheel.index) {
+      const mode = decodeHiresWheelMode(await this.writeWheelModeBit(LOGITECH_HIRES_WHEEL_BIT.hiRes, enabled));
+      if (mode.hiRes !== enabled) throw new Error("The mouse kept its previous scrolling mode.");
+      return mode.hiRes;
+    }
+    const legacy = await this.getFeature(FEATURE.hiresScrollingLegacy);
+    if (!legacy.index) throw new Error("This mouse has no hi-resolution wheel feature.");
+    await this.request(legacy.index, LOGITECH_HIRES_SCROLLING_LEGACY.set, ...buildLegacyHiresScrollingWrite(enabled));
+    const reply = await this.request(legacy.index, LOGITECH_HIRES_SCROLLING_LEGACY.get);
+    const confirmed = decodeLegacyHiresScrolling(reply.slice(3));
+    if (confirmed !== enabled) throw new Error("The mouse kept its previous scrolling mode.");
+    return confirmed;
   }
 
   async setInvertScroll(inverted: boolean): Promise<boolean> {
@@ -2824,6 +3023,7 @@ export class LogitechHidppClient {
   async readButtons(): Promise<LogitechReprogrammableControl[]> {
     const feature = await this.getFeature(FEATURE.reprogControls);
     if (!feature.index) return [];
+    this.reprogControlsFeatureIndex = feature.index;
 
     if (this.controlInfoCache === undefined) {
       const count = (await this.request(feature.index, LOGITECH_REPROG_CONTROLS.count))[3] ?? 0;
@@ -2902,13 +3102,58 @@ export class LogitechHidppClient {
     return after;
   }
 
+  async divertButtons(controlIds: number[]): Promise<LogitechReprogrammableControl[]> {
+    const feature = await this.getFeature(FEATURE.reprogControls);
+    if (!feature.index) throw new Error("This mouse does not expose reprogrammable controls.");
+
+    const before = await this.readButtons();
+    const wanted = controlIds.map((controlId) => {
+      const control = before.find((candidate) => candidate.controlId === controlId);
+      if (!control || (control.flags & LOGITECH_KEY_FLAG.divertable) === 0) {
+        throw new Error(`${control?.name ?? logitechControlName(controlId)} cannot be taken over by OpenMouse.`);
+      }
+      return control;
+    });
+    this.reprogControlsFeatureIndex = feature.index;
+
+    const acquired: number[] = [];
+    try {
+      for (const control of wanted) {
+        if (control.diverted) continue;
+        acquired.push(control.controlId);
+        await this.requestLong(feature.index, LOGITECH_REPROG_CONTROLS.setReporting, buildControlDiversionSetWrite(control.controlId));
+      }
+
+      const after = await this.readButtons();
+      for (const control of wanted) {
+        const now = after.find((candidate) => candidate.controlId === control.controlId);
+        if (!now?.diverted) throw new Error(`The mouse did not hand ${control.name} over.`);
+      }
+      return after;
+    } catch (error) {
+      for (const controlId of acquired) {
+        await this.requestLong(feature.index, LOGITECH_REPROG_CONTROLS.setReporting, buildControlDiversionClearWrite(controlId)).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  async readOnboardMacroSupport(): Promise<{ sectorSize: number; buttonCount: number } | null> {
+    const feature = await this.getFeature(FEATURE.onboardProfiles);
+    if (!feature.index) return null;
+    const info = parseProfilesInfo(await this.request(feature.index, PROFILE_FN.getInfo));
+    if (info.macroFormatId === 0 || !supportsOnboardMacros(info.profileFormatId)) return null;
+    const sectorSize = info.sectorSize > 0 && info.sectorSize <= 1024 ? info.sectorSize : 255;
+    return { sectorSize, buttonCount: info.buttonCount };
+  }
+
   /**
    * Hands every diverted button back to the hardware.
    *
    * A diverted button sends HID++ notifications instead of acting, which is
    * how a vendor application implements behaviours of its own. Logi Options+
    * uses the temporary flag and the mouse clears that itself once Options+
-   * stops — but the persistent flag survives, so a button left that way stays
+   * stops - but the persistent flag survives, so a button left that way stays
    * dead until something clears it. That something has to exist somewhere.
    */
   async clearButtonDiversion(): Promise<LogitechReprogrammableControl[]> {
@@ -2940,6 +3185,245 @@ export class LogitechHidppClient {
       }
     }
     return after;
+  }
+
+  /**
+   * Sets temporary diversion (and optional raw-XY reporting) on a single 0x1B04
+   * control and confirms via read-back. Refuses persistent diversion unless
+   * explicitly allowed, matching `familiar` and OpenMouse safety rules.
+   */
+  async setButtonDiversion(
+    controlId: number,
+    options: { diverted: boolean; rawXy?: boolean },
+  ): Promise<LogitechReprogrammableControl[]> {
+    const feature = await this.getFeature(FEATURE.reprogControls);
+    if (!feature.index) throw new Error("This mouse does not expose reprogrammable controls.");
+    this.reprogControlsFeatureIndex = feature.index;
+
+    let setFlags = 0;
+    let clearFlags = 0;
+    if (options.diverted) setFlags |= LOGITECH_MAPPING_FLAG.diverted;
+    else clearFlags |= LOGITECH_MAPPING_FLAG.diverted;
+    if (options.rawXy === true) setFlags |= LOGITECH_MAPPING_FLAG.rawXy;
+    else if (options.rawXy === false) clearFlags |= LOGITECH_MAPPING_FLAG.rawXy;
+
+    await this.requestLong(
+      feature.index,
+      LOGITECH_REPROG_CONTROLS.setReporting,
+      buildControlReportingWrite(controlId, { setFlags, clearFlags }),
+    );
+    return this.readButtons();
+  }
+
+  /** Subscribes to 0x1B04 event 0 diverted-button notifications. */
+  onDivertedButtons(listener: (controlIds: number[]) => void): () => void {
+    this.divertedButtonsListeners.add(listener);
+    return () => {
+      this.divertedButtonsListeners.delete(listener);
+    };
+  }
+
+  /** Subscribes to 0x1B04 event 1 diverted raw-XY gesture movement notifications. */
+  onDivertedRawXy(listener: (delta: { dx: number; dy: number }) => void): () => void {
+    this.divertedRawXyListeners.add(listener);
+    return () => {
+      this.divertedRawXyListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Reads 0x1C00 PERSISTENT REMAPPABLE ACTION capabilities bitmask, or null
+   * when the device does not expose feature 0x1C00.
+   */
+  async readPersistentButtonCapabilities(): Promise<number | null> {
+    const feature = await this.getFeature(FEATURE.persistentRemappableAction);
+    if (!feature.index) return null;
+    const reply = await this.request(feature.index, LOGITECH_PERSISTENT_REMAP.capabilities);
+    return decodePersistentRemapCapabilities(reply.slice(3));
+  }
+
+  /**
+   * Reads every onboard persistent button/key mapping via 0x1C00
+   * PERSISTENT REMAPPABLE ACTION (used by Logi Options+ mice such as M720
+   * Triathlon, MX Vertical, Lift, Signature M650, Pop Mouse, etc.).
+   */
+  async readPersistentButtons(
+    host: number = LOGITECH_PERSISTENT_CURRENT_HOST,
+  ): Promise<LogitechPersistentRemapEntry[]> {
+    const feature = await this.getFeature(FEATURE.persistentRemappableAction);
+    if (!feature.index) return [];
+
+    const countReply = await this.request(feature.index, LOGITECH_PERSISTENT_REMAP.count);
+    const count = decodePersistentRemapCount(countReply.slice(3)) ?? 0;
+    const entries: LogitechPersistentRemapEntry[] = [];
+
+    for (let index = 0; index < count; index += 1) {
+      const cidReply = await this.requestLong(
+        feature.index,
+        LOGITECH_PERSISTENT_REMAP.controlId,
+        buildPersistentRemapControlIdRead(index, host),
+      );
+      const cid = decodePersistentRemapControlId(cidReply.slice(3));
+      if (cid === null) continue;
+      const actionReply = await this.requestLong(
+        feature.index,
+        LOGITECH_PERSISTENT_REMAP.getAction,
+        buildPersistentRemapActionRead(cid, host),
+      );
+      const entry = decodePersistentRemapAction(actionReply.slice(3), cid);
+      if (entry) entries.push(entry);
+    }
+    return entries;
+  }
+
+  /**
+   * Persistently remaps a button/key in onboard NVM via 0x1C00 and verifies
+   * the stored action by reading it back.
+   */
+  async setPersistentButtonAction(
+    controlId: number,
+    action: LogitechPersistentAction,
+    host: number = LOGITECH_PERSISTENT_CURRENT_HOST,
+  ): Promise<LogitechPersistentRemapEntry> {
+    const feature = await this.getFeature(FEATURE.persistentRemappableAction);
+    if (!feature.index) {
+      throw new Error("This mouse does not expose 0x1C00 persistent button remapping.");
+    }
+    await this.requestLong(
+      feature.index,
+      LOGITECH_PERSISTENT_REMAP.setAction,
+      buildPersistentRemapWrite(controlId, action, host),
+    );
+    const reply = await this.requestLong(
+      feature.index,
+      LOGITECH_PERSISTENT_REMAP.getAction,
+      buildPersistentRemapActionRead(controlId, host),
+    );
+    const confirmed = decodePersistentRemapAction(reply.slice(3), controlId);
+    if (!confirmed) {
+      throw new Error(`The mouse did not confirm the persistent remap for ${logitechControlName(controlId)}.`);
+    }
+    const [expectedActionId, expectedHi, expectedLo, expectedMods] = encodePersistentRemapActionBytes(action);
+    const expectedValue = (expectedHi << 8) | expectedLo;
+    if (
+      confirmed.actionId !== expectedActionId
+      || confirmed.value !== expectedValue
+      || confirmed.modifiers !== expectedMods
+    ) {
+      throw new Error(
+        `The mouse kept ${confirmed.label} for ${logitechControlName(controlId)} instead of the requested action.`,
+      );
+    }
+    return confirmed;
+  }
+
+  /**
+   * Resets a button/key's 0x1C00 persistent remap back to its factory default
+   * and returns the refreshed entry.
+   */
+  async resetPersistentButtonAction(
+    controlId: number,
+    host: number = LOGITECH_PERSISTENT_CURRENT_HOST,
+  ): Promise<LogitechPersistentRemapEntry | null> {
+    const feature = await this.getFeature(FEATURE.persistentRemappableAction);
+    if (!feature.index) {
+      throw new Error("This mouse does not expose 0x1C00 persistent button remapping.");
+    }
+    await this.requestLong(
+      feature.index,
+      LOGITECH_PERSISTENT_REMAP.resetAction,
+      buildPersistentRemapReset(controlId, host),
+    );
+    const reply = await this.requestLong(
+      feature.index,
+      LOGITECH_PERSISTENT_REMAP.getAction,
+      buildPersistentRemapActionRead(controlId, host),
+    );
+    return decodePersistentRemapAction(reply.slice(3), controlId);
+  }
+
+  /**
+   * Reads force-sensing buttons via 0x19C0 (e.g. MX Master 4 thumb panel
+   * actuation threshold), or an empty list when unsupported.
+   */
+  async readForceButtons(): Promise<LogitechForceButton[]> {
+    const feature = await this.getFeature(FEATURE.forceSensingButton);
+    if (!feature.index) return [];
+    const countReply = await this.request(feature.index, LOGITECH_FORCE_BUTTON.count);
+    const count = decodeForceButtonCount(countReply.slice(3)) ?? 0;
+    const buttons: LogitechForceButton[] = [];
+    for (let index = 0; index < count; index += 1) {
+      const infoReply = await this.request(feature.index, LOGITECH_FORCE_BUTTON.info, index);
+      const info = decodeForceButtonInfo(index, infoReply.slice(3));
+      if (!info) continue;
+      const valueReply = await this.request(feature.index, LOGITECH_FORCE_BUTTON.get, index);
+      const currentForce = decodeForceButtonValue(valueReply.slice(3));
+      if (currentForce === null) continue;
+      buttons.push({ ...info, currentForce });
+    }
+    return buttons;
+  }
+
+  /** Sets the press threshold on a 0x19C0 force-sensing button and reads it back. */
+  async setForceButton(index: number, force: number): Promise<number> {
+    const feature = await this.getFeature(FEATURE.forceSensingButton);
+    if (!feature.index) throw new Error("This mouse has no 0x19C0 force-sensing button feature.");
+    const buttons = await this.readForceButtons();
+    const target = buttons.find((candidate) => candidate.index === index);
+    if (!target) throw new Error(`Force-sensing button ${index} does not exist on this mouse.`);
+    if (!target.changeable) throw new Error(`Force-sensing button ${index} is not adjustable.`);
+    if (!Number.isInteger(force) || force < target.minForce || force > target.maxForce) {
+      throw new Error(`Force threshold must be between ${target.minForce} and ${target.maxForce}.`);
+    }
+    await this.request(feature.index, LOGITECH_FORCE_BUTTON.set, ...buildForceButtonWrite(index, force));
+    const reply = await this.request(feature.index, LOGITECH_FORCE_BUTTON.get, index);
+    const confirmed = decodeForceButtonValue(reply.slice(3));
+    if (confirmed !== force) {
+      throw new Error(`The mouse kept force threshold ${confirmed ?? "unknown"} instead of ${force}.`);
+    }
+    return confirmed;
+  }
+
+  /** Reads 0x2205 POINTER SPEED (256 = 1.0x), or null when unsupported. */
+  async readPointerSpeed(): Promise<number | null> {
+    const feature = await this.getFeature(FEATURE.pointerSpeed);
+    if (!feature.index) return null;
+    const reply = await this.request(feature.index, LOGITECH_POINTER_SPEED.get);
+    return decodePointerSpeed(reply.slice(3));
+  }
+
+  /** Sets 0x2205 POINTER SPEED and confirms via read-back. */
+  async setPointerSpeed(speed: number): Promise<number> {
+    const feature = await this.getFeature(FEATURE.pointerSpeed);
+    if (!feature.index) throw new Error("This mouse has no 0x2205 pointer-speed feature.");
+    await this.request(feature.index, LOGITECH_POINTER_SPEED.set, ...buildPointerSpeedWrite(speed));
+    const reply = await this.request(feature.index, LOGITECH_POINTER_SPEED.get);
+    const confirmed = decodePointerSpeed(reply.slice(3));
+    if (confirmed !== speed) {
+      throw new Error(`The mouse kept pointer speed ${confirmed ?? "unknown"} instead of ${speed}.`);
+    }
+    return confirmed;
+  }
+
+  /** Reads standalone 0x2230 ANGLE SNAPPING state, or null when unsupported. */
+  async readAngleSnapping(): Promise<boolean | null> {
+    const feature = await this.getFeature(FEATURE.angleSnapping);
+    if (!feature.index) return null;
+    const reply = await this.request(feature.index, LOGITECH_ANGLE_SNAPPING.get);
+    return decodeAngleSnapping(reply.slice(3));
+  }
+
+  /** Sets standalone 0x2230 ANGLE SNAPPING state and confirms via read-back. */
+  async setAngleSnapping(enabled: boolean): Promise<boolean> {
+    const feature = await this.getFeature(FEATURE.angleSnapping);
+    if (!feature.index) throw new Error("This mouse has no 0x2230 angle-snapping feature.");
+    await this.request(feature.index, LOGITECH_ANGLE_SNAPPING.set, ...buildAngleSnappingWrite(enabled));
+    const reply = await this.request(feature.index, LOGITECH_ANGLE_SNAPPING.get);
+    const confirmed = decodeAngleSnapping(reply.slice(3));
+    if (confirmed !== enabled) {
+      throw new Error(`The mouse kept angle snapping ${confirmed ? "on" : "off"}.`);
+    }
+    return confirmed;
   }
 
   /** Sets haptic strength, leaving the flag byte as the device reports it. */
@@ -3050,8 +3534,8 @@ export class LogitechHidppClient {
   }
 
   private async open(): Promise<void> {
-    await this.bindBoltIoDevice();
-    const devices = new Set<HIDDevice>([this.device, this.reportDevice]);
+    if (!this.receiver) await this.bindBoltIoDevice();
+    const devices = this.receiver ? [this.receiver] : new Set<HIDDevice>([this.device, this.reportDevice]);
     for (const device of devices) {
       if (!device.opened) {
         await device.open();
@@ -3646,7 +4130,10 @@ export class LogitechHidppClient {
     // on it fails before reaching the receiver. Lightspeed and wired mice with
     // the short collection keep the short form for the three-parameter path
     // they were verified with; longer payloads still go through requestLong.
-    if (this.isBoltReceiver || this.isBluetooth || !hasHidppShortCollection(this.reportDevice)) {
+    const shortAvailable = this.receiver
+      ? this.receiver.receiver.supportsReport(SHORT_REPORT_ID)
+      : hasHidppShortCollection(this.reportDevice);
+    if (this.isBoltReceiver || this.isBluetooth || !shortAvailable) {
       return this.requestLong(featureIndex, functionId, parameters, options.timeoutMs);
     }
     if (parameters.length > 3) {
@@ -3661,6 +4148,7 @@ export class LogitechHidppClient {
       parameters[1] ?? 0,
       parameters[2] ?? 0,
     ]);
+    if (this.receiver) return this.requestReceiver(SHORT_REPORT_ID, report, options.timeoutMs);
     const response = this.waitForResponse(featureIndex, functionId, options.timeoutMs);
     // Keep the timeout rejection observed even when sendReport itself fails
     // (for example, when a browser selected a protected mouse collection).
@@ -3684,10 +4172,24 @@ export class LogitechHidppClient {
     report[1] = featureIndex;
     report[2] = withSoftwareId(functionId);
     report.set(parameters, 3);
+    if (this.receiver) return this.requestReceiver(LONG_REPORT_ID, report, timeoutMs);
     const response = this.waitForResponse(featureIndex, functionId, timeoutMs);
     void response.catch(() => undefined);
     await this.reportDevice.sendReport(LONG_REPORT_ID, report);
     return await response;
+  }
+
+  private async requestReceiver(
+    reportId: number,
+    report: Uint8Array<ArrayBuffer>,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+  ): Promise<Uint8Array> {
+    try {
+      return await this.receiver!.request(reportId, report, timeoutMs);
+    } catch (error) {
+      if (error instanceof LogitechReceiverTimeoutError) throw new HidppTimeoutError(error.message);
+      throw error;
+    }
   }
 
   private waitForResponse(

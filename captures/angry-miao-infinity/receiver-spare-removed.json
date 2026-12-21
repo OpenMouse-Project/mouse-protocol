@@ -1,0 +1,25 @@
+{
+  "model": "Angry Miao Infinity .100 (AM30)",
+  "firmware": {
+    "mouseSoc": "0x0318 (vendor 1.1.1)",
+    "receiverUsb": "0x0008 (vendor 1.0.7)",
+    "receiverRf": "240 (vendor 1.0.8)",
+    "receiverLed": "0x0109 (vendor 1.0.5)"
+  },
+  "date": "2026-12-03",
+  "os": "macOS",
+  "transport": "2.4 GHz receiver",
+  "vendorId": 12625,
+  "productId": 20487,
+  "productName": "AM INFINITY 8K MOUSE",
+  "source": "OpenMouse with the Angry Miao driver, recorded with a passive WebHID logger on sendFeatureReport and receiveFeatureReport. The spare battery was taken out of the receiver dock first. Reads only.",
+  "notes": {
+    "status": "0xF7 replies, mouse online at 76 %. Byte 10 (the spare battery) read 0 in every reply. Byte 9 also read 0, where dongle-reads.json (spare in the dock at 99 %) has 1. The vendor app decodes only byte 10.",
+    "stale": "Some 0xF7 replies repeat bytes 11-63 of the previous relayed reply, as in dongle-reads.json. Only the clean replies are kept."
+  },
+  "status": {
+    "idle": "00004c01000102000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "busy": "00004c01000002000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "replyReady": "01004c01000102000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

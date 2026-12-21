@@ -39,27 +39,62 @@ Linux, one unit:
 - Brightness (`0`–`1000`, tenths of a percent; iCUE's steps are 0/33/66/100 %) and angle
   snapping (`0`/`1`) are stored across an unplug too.
 - `GET 4f` follows the mouse's own DPI button (stage 1 → 2 read 0 → 1 with DPI 800 → 1500)
-  and kept its value through a replug and through the polling-rate reset.
+  and kept its value through a replug and through the polling-rate reset. `SET 4f`
+  accepts `0`–`4` (status `00`) and rejects `5` (status `01`).
+- Lift-off distance (`06`): `SET 06` accepts `2` (Low), `3` (Medium), and `4` (High)
+  with read-back matching; `0`, `1`, `5`, and `6` return status `01` (invalid value).
+- Onboard profile resources (`0x0d` open handle, `0x09` probe size, `0x08` read,
+  `0x06`/`0x07` write/continue-write, `0x05` close handle): resource `0x000f` lists the
+  three onboard profiles (`0x0007`, `0x0008`, `0x0009`); each profile header holds its
+  name, settings resource id (magic `0xd43d`: enabled DPI stage mask `0x1f`, per-stage
+  X/Y DPI `0x23`–`0x2c`, stage RGB colours `0x2f`–`0x33` in `0x00RRGGBB`, Sniper stage
+  `0x2d`/`0x2e`/`0x34`), and hardware lighting list id (magic `0x6c69`, e.g. `0x6d99` →
+  layer `0x6d72`).
+- Hardware lighting layers (`0x6d72`):
+  - **Static** (magic `0x207e`): `7e 20 01 00 00 00 01 <opacity 0–100> <B> <G> <R> <zoneCount> <zoneIds...>`
+    — verified `B, G, R` byte order on hardware (`ff 00 00` = Blue, `00 ff 00` = Green,
+    `00 ff ff` = Yellow).
+  - **Spectrum / Rainbow** (magic `0xa402`): `02 a4 <speed 1–3> <dir 0x04> 00 00 00 <zoneCount> <zoneIds...>`.
+  - Writing the layer resource in place, verifying read-back, and toggling `mode` (`2 → 1`)
+    reloads the hardware lighting immediately while keeping the mouse in hardware mode.
+  - Zones `0` (Logo), `1` (Scroll wheel), and `2` (Front) follow the hardware layer
+    (`0x6d72`) live and persist across USB power cycles. Zone `3` (12-button Side
+    keypad) is **not** driven by `0x6d72` on `mode 2 → 1` or on cold boot: if
+    `0x0049` (`profileIndicatorColor`) is present in `0x6d9a`, firmware 1.2.21 forces
+    LED `3` to solid red regardless of value (even when set to pure green `0x0000ff00`
+    and cold-booted via USB unplug/replug). Once `0x0049` is stripped from `0x6d9a`,
+    LED `3` boots off on cold USB power-up instead of stuck red, and retains whatever
+    colour was last written to the direct framebuffer (`0x0001`, 15-byte planar
+    `RRRRR GGGGG BBBBB`) before returning to hardware mode. The driver strips `0x0049`
+    once and paints LED `3` via `0x0001` during `mode 2 → 1`, giving the 12-button
+    Side keypad independent Static/Off colour control in hardware mode.
 
 ## What the driver does with it
 
 It adds the mouse to the Bragi table and reads name, firmware, mode, DPI X/Y, polling
-rate, angle snapping, brightness and the active stage. It stays **read-only**: the
-SET encoders for DPI, polling rate, brightness and angle snapping are tested against
-the capture but the driver never sends them, and it never changes the mode.
+rate, lift-off distance, angle snapping, brightness, active stage, the active onboard
+profile's DPI stages and colours, and its hardware lighting layers. In hardware mode
+(`GET 03` = 1), it writes and verifies via read-back: live DPI X/Y, active DPI stage,
+lift-off distance, angle snapping, global lighting brightness (`0x02`), and onboard
+hardware lighting layers (`Off`, `Static` `#rrggbb`, `Spectrum` speed `1–3`, and
+per-zone enablement for Logo, Scroll wheel, and Front). The 12-button Side keypad
+(`0x0001` framebuffer) is write-only and retained in memory without colour read-back.
+Polling rate remains read-only (writing `0x01` re-enumerates USB).
 
 ## Not captured, or not understood
 
 - **Property `03`** (mode) is read as `1` = hardware, `2` = software like the IRONCLAW
   table says. iCUE writes `2`, `1`, `2` at connect; why is unknown.
-- **`14`** replies `00 01 04` and **`50`/`51`** reply `0`; their meaning is unknown and the
-  codec does not name them.
-- **Device Memory Mode / onboard profiles.** iCUE's profile slots are a separate
-  mechanism and are not in these fixtures. `08 01 6e` is what iCUE sends when a slot is
-  selected, but the mouse acks it with status `05` and `GET 6e` is also `05`, so it is not
-  shown to switch slots.
-- **Lighting.** Frames are `08 06 00 0f` followed by five red values, five green and five
-  blue; they are not in the fixtures and the codec does not implement them.
+- **`14`** replies `00 01 04` and **`50`/`51`** reply `3`/`1` (or `0` on another unit);
+  their meaning is unknown and the codec does not name them.
+- **Onboard profile / key-assignment writes.** Full DPI-stage edits, profile
+  switching, and 12-button side keypad key remaps (`0x6d70` / `0x6d62`–`0x6d6f`) are
+  not yet implemented (only removing `0x0049` from `0xd43d` and editing `0x6d72`
+  hardware lighting layers are written today).
+- **Direct software lighting streaming.** The driver uses one-shot `0x0001` direct
+  frames (`08 06 00 0f` followed by five R, five G, five B bytes) during `mode 2 → 1`
+  reloads to paint LED `3` in hardware mode, rather than continuous software-mode
+  RGB streaming.
 - **Other variants.** Only the wired `0x1be3` was exercised. The wireless SCIMITAR models
   and receivers are not covered.
 - Whether the same properties behave identically at other firmware versions.

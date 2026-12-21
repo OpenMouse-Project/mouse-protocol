@@ -5,6 +5,12 @@ export const VAXEE_USAGE = 0x01;
 export const VAXEE_REPORT_ID = 0x0e;
 export const VAXEE_REPORT_SIZE = 63;
 
+/** Four DPI stages, each 100–26,000 in 50-DPI steps. */
+export const VAXEE_DPI_STAGE_COUNT = 4;
+export const VAXEE_DPI_MIN = 100;
+export const VAXEE_DPI_MAX = 26000;
+export const VAXEE_DPI_STEP = 50;
+
 /** USB product IDs advertised by the official VAXEE Control Center. */
 export const VAXEE_PRODUCT_IDS = [
   0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1006, 0x1007, 0x1008,
@@ -44,21 +50,61 @@ export function vaxeeRequest(command: number, length: number, values: readonly n
   return bytes;
 }
 
-export function vaxeeReply(source: DataView | Uint8Array, command: number, minimumDataLength: number): Uint8Array {
-  const bytes = source instanceof Uint8Array
+function vaxeeBytes(source: DataView | Uint8Array): Uint8Array {
+  return source instanceof Uint8Array
     ? source
     : new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
-  // The response has a five-byte envelope; data starts at offset 5.
-  if (bytes.length < 5 + minimumDataLength || bytes[0] !== 0xa5 || bytes[1] !== command || bytes[2] !== 3 || bytes[3] !== 1) {
+}
+
+/**
+ * WebHID on Windows returns the report ID as the first byte of a feature
+ * report. Other platforms may omit it, so both layouts are accepted.
+ */
+function vaxeeReplyOffset(bytes: Uint8Array): number {
+  return bytes[0] === VAXEE_REPORT_ID ? 1 : 0;
+}
+
+/**
+ * Validates a VAXEE feature-report reply.
+ *
+ * Read replies carry `A5 <command> 01 <length> <data...>`.
+ * Write acknowledgements carry `A5 <command> 03 01 01 ...`; the written
+ * value is verified with a separate read-back.
+ */
+export function vaxeeReply(source: DataView | Uint8Array, command: number, minimumDataLength: number): Uint8Array {
+  const bytes = vaxeeBytes(source);
+  const offset = vaxeeReplyOffset(bytes);
+  if (bytes[offset] !== 0xa5 || bytes[offset + 1] !== command) {
     throw new Error(`Invalid VAXEE reply for command 0x${command.toString(16)}.`);
   }
-  if (bytes[4]! < minimumDataLength) throw new Error("Truncated VAXEE reply payload.");
+  const type = bytes[offset + 2];
+  if (type === 0x01) {
+    const length = bytes[offset + 3] ?? 0;
+    if (length < minimumDataLength || bytes.length < offset + 4 + length) {
+      throw new Error("Truncated VAXEE reply payload.");
+    }
+  } else if (type === 0x03) {
+    if (bytes.length < offset + 5) throw new Error("Truncated VAXEE reply payload.");
+  } else {
+    throw new Error(`Invalid VAXEE reply for command 0x${command.toString(16)}.`);
+  }
   return bytes;
 }
 
+/** Returns the payload of a read reply, excluding the report ID and envelope. */
+export function vaxeeReplyData(source: DataView | Uint8Array, command: number, minimumDataLength: number): Uint8Array {
+  const bytes = vaxeeReply(source, command, minimumDataLength);
+  const offset = vaxeeReplyOffset(bytes);
+  if (bytes[offset + 2] !== 0x01) {
+    throw new Error(`VAXEE command 0x${command.toString(16)} did not return a read reply.`);
+  }
+  const length = bytes[offset + 3]!;
+  return bytes.subarray(offset + 4, offset + 4 + length);
+}
+
 export function vaxeeDpi(reply: Uint8Array): number {
-  vaxeeReply(reply, VAXEE_COMMAND.dpiValue, 3);
-  return reply[6]! | (reply[7]! << 8);
+  const data = vaxeeReplyData(reply, VAXEE_COMMAND.dpiValue, 3);
+  return data[1]! | (data[2]! << 8);
 }
 
 export function vaxeePollingRate(code: number): number {

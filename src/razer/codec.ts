@@ -69,6 +69,13 @@ export interface RazerCommand {
   args?: readonly number[];
   /** Overrides the per-product transaction id for this command alone. See `RAZER_BUTTON_TRANSACTION_ID`. */
   transactionId?: number;
+  /**
+   * Treat `RAZER_STATUS.busy` (`0x01`) with a matching class/id and valid
+   * checksum as success, matching OpenRazer's `razer_send_payload`. Used by
+   * extended custom-frame writes (`0x0f/0x03`), which report `0x01` even after
+   * applying the RGB row.
+   */
+  acceptBusy?: boolean;
 }
 
 /**
@@ -88,6 +95,7 @@ export const RAZER_LED = {
   all: 0x00,
   scrollWheel: 0x01,
   logo: 0x04,
+  underglow: 0x0a,
 } as const;
 
 /** The underglow's led id on the single-zone Cobra and Viper Mini. */
@@ -112,7 +120,9 @@ export const RAZER_READ = {
    * several controls back to back and always getting that control's own data.
    * `layer` is not honored the same way: requesting Hypershift (`0x01`) for a
    * control whose Standard mapping was just read back returned the Standard
-   * value again. Only Standard-layer reads are trusted.
+   * value again. Only Standard-layer reads are trusted on the Viper models.
+   * The Naga V2 HyperSpeed is the exception: it answers the requested layer,
+   * though the layer byte its reply echoes is whichever layer was last written.
    */
   buttonMapping: { commandClass: 0x02, commandId: 0x8c, dataSize: 0x0a },
 } as const satisfies Record<string, RazerCommand>;
@@ -138,8 +148,10 @@ export const RAZER_WRITE = {
   lowPowerThreshold: { commandClass: 0x07, commandId: 0x01, dataSize: 0x02 },
   /**
    * Silently rejects `RAZER_TRANSACTION_ID` — see `RAZER_BUTTON_TRANSACTION_ID`.
-   * `razerSetButtonMappingCommand` and `razerSetToggleControlCommand` are the
-   * only places that should build this.
+   * `razerSetButtonMappingCommand`, `razerSetKeyboardMappingCommand`,
+   * `razerSetToggleControlCommand` and `razerSetNagaButtonCommand` are the only
+   * places that should build this. The Naga V2 HyperSpeed honours it on `0x1f`
+   * too, but takes this id as well, so the pin stays.
    *
    * **Stored in device memory, not volatile.** Confirmed on a Viper V3 Pro
    * (`0x00c1`): Mouse Button 4 was disabled, the host application closed, the
@@ -313,9 +325,10 @@ export function razerSetExtendedEffectCommand(
     color2?: string;
     speed?: RazerReactiveSpeed;
     led?: number;
+    storage?: number;
   } = {},
 ): RazerCommand {
-  const args: number[] = [RAZER_STORAGE, options.led ?? RAZER_LED_LOGO, RAZER_EFFECT[effect]];
+  const args: number[] = [options.storage ?? RAZER_STORAGE, options.led ?? RAZER_LED_LOGO, RAZER_EFFECT[effect]];
   switch (effect) {
     case "off":
     case "spectrum":
@@ -513,12 +526,16 @@ export function decodeBacklightBrightness(args: Uint8Array): number {
  * `razer_chroma_extended_matrix_get_brightness`; the level answers in the
  * third byte like the backlight pair above.
  */
-export function razerReadExtendedBrightnessCommand(led: number): RazerCommand {
-  return { commandClass: 0x0f, commandId: 0x84, dataSize: 0x03, args: [RAZER_STORAGE, led] };
+export function razerReadExtendedBrightnessCommand(led: number, storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x0f, commandId: 0x84, dataSize: 0x03, args: [storage, led] };
 }
 
 /** Extended-matrix brightness write (`0x0f`/`0x04`), same layout as the read. */
-export function razerSetExtendedBrightnessCommand(led: number, percent: number): RazerCommand {
+export function razerSetExtendedBrightnessCommand(
+  led: number,
+  percent: number,
+  storage: number = RAZER_STORAGE,
+): RazerCommand {
   if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
     throw new RazerProtocolError("Brightness must be a whole percentage from 0 to 100.");
   }
@@ -526,7 +543,90 @@ export function razerSetExtendedBrightnessCommand(led: number, percent: number):
     commandClass: 0x0f,
     commandId: 0x04,
     dataSize: 0x03,
-    args: [RAZER_STORAGE, led, Math.round((percent * BRIGHTNESS_SCALE) / 100)],
+    args: [storage, led, Math.round((percent * BRIGHTNESS_SCALE) / 100)],
+  };
+}
+
+/**
+ * Extended-matrix effect read (`0x0f`/`0x82`), supported on newer Razer
+ * firmware (confirmed on Basilisk V4 Pro `0x00e3`). Reply args:
+ * `[storage, led, effectId, param0, param1, colorCount, r, g, b, ...]`.
+ */
+export function razerReadExtendedEffectCommand(led: number, storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x0f, commandId: 0x82, dataSize: 0x0c, args: [storage, led] };
+}
+
+function formatHexColor(r: number, g: number, b: number): string {
+  return `#${[r, g, b].map((channel) => (channel & 0xff).toString(16).padStart(2, "0")).join("")}`;
+}
+
+export function decodeExtendedEffect(
+  args: Uint8Array | readonly number[],
+): { effect: RazerExtendedEffect; color: string | null } | null {
+  const effectId = args[2];
+  const colorCount = args[5] ?? 0;
+  const color = colorCount >= 1 && args.length >= 9
+    ? formatHexColor(args[6] ?? 0, args[7] ?? 0, args[8] ?? 0)
+    : null;
+  switch (effectId) {
+    case RAZER_EFFECT.off: return { effect: "off", color: null };
+    case RAZER_EFFECT.static: return { effect: "static", color };
+    case RAZER_EFFECT.spectrum: return { effect: "spectrum", color: null };
+    case RAZER_EFFECT.wave: return { effect: "wave", color: null };
+    case RAZER_EFFECT.reactive: return { effect: "reactive", color };
+    default: return null;
+  }
+}
+
+/**
+ * Extended-matrix custom frame upload (`0x0f`/`0x03`) matching OpenRazer's
+ * `razer_chroma_extended_matrix_set_custom_frame` (`packetLength = 0x47`).
+ * Confirmed on Basilisk V4 Pro (`1×7` LED matrix, `0x00e2`/`0x00e3`), where
+ * the mouse answers with status `0x01` (busy) even when the frame is applied.
+ */
+export function razerSetExtendedCustomFrameCommand(
+  startColumn: number,
+  colors: readonly string[],
+  row = 0,
+): RazerCommand {
+  if (!Number.isInteger(row) || row < 0 || row > 0xff) {
+    throw new RazerProtocolError(`Extended custom-frame row ${row} must be 0..255.`);
+  }
+  if (!Number.isInteger(startColumn) || startColumn < 0 || startColumn > 0xff) {
+    throw new RazerProtocolError(`Extended custom-frame start column ${startColumn} must be 0..255.`);
+  }
+  if (colors.length === 0) {
+    throw new RazerProtocolError("Extended custom frame needs at least one LED colour.");
+  }
+  const stopColumn = startColumn + colors.length - 1;
+  const maxCols = Math.floor((0x47 - 5) / 3);
+  if (stopColumn > 0xff || colors.length > maxCols) {
+    throw new RazerProtocolError(`Extended custom frame supports at most ${maxCols} LEDs per row.`);
+  }
+  const args: number[] = [0x00, 0x00, row, startColumn, stopColumn];
+  for (const hex of colors) {
+    args.push(...parseRazerColor(hex));
+  }
+  return {
+    commandClass: 0x0f,
+    commandId: 0x03,
+    dataSize: 0x47,
+    args,
+    acceptBusy: true,
+  };
+}
+
+/**
+ * Activates the extended-matrix custom frame (`0x0f`/`0x02`, effect `0x08`,
+ * `dataSize = 0x0c`), matching OpenRazer's
+ * `razer_chroma_extended_matrix_effect_custom_frame`.
+ */
+export function razerSetExtendedCustomEffectCommand(): RazerCommand {
+  return {
+    commandClass: 0x0f,
+    commandId: 0x02,
+    dataSize: 0x0c,
+    args: [0x00, 0x00, 0x08],
   };
 }
 
@@ -593,7 +693,7 @@ export function decodeRazerResponse(packet: Uint8Array, command: RazerCommand): 
   if (status === RAZER_STATUS.unsupported) {
     throw new RazerProtocolError(describe(command, "is not supported by this mouse"), status);
   }
-  if (status !== RAZER_STATUS.ok) {
+  if (status !== RAZER_STATUS.ok && !(command.acceptBusy && status === RAZER_STATUS.busy)) {
     throw new RazerProtocolError(describe(command, `returned status ${`0x${status.toString(16).padStart(2, "0")}`}`), status);
   }
   if (packet[6] !== command.commandClass || packet[7] !== command.commandId) {
@@ -883,34 +983,170 @@ export function decodeExtendedPollingRate(args: Uint8Array): number {
  * and Hypershift remain unshipped: Scroll Click's index is known but this
  * driver's own write to it has only been physically checked against the wrong
  * action, and Hypershift's read does not honour a requested layer at all.
+ *
+ * The union is shared by every model's control set, so which names a client
+ * accepts is per model: `RAZER_BUTTON_CONTROLS` on the shared client,
+ * `VIPER_MINI_BUTTON_CONTROLS` and `NAGA_V2_HYPERSPEED_BUTTON_CONTROLS` on
+ * theirs. Each client refuses a name outside its own list.
  */
-export type RazerButtonControl = "leftClick" | "rightClick" | "mouse4" | "mouse5";
+export type RazerButtonControl =
+  | "leftClick"
+  | "scrollClick"
+  | "rightClick"
+  | "mouse4"
+  | "mouse5"
+  | "dpiButton"
+  | RazerNagaButtonControl;
+
+/** The Naga V2 HyperSpeed's controls beyond the shared ones — see `NAGA_V2_HYPERSPEED_BUTTON_CONTROLS`. */
+export type RazerNagaButtonControl =
+  | "wheelUp"
+  | "wheelDown"
+  | "tiltLeft"
+  | "tiltRight"
+  | "topButton1"
+  | "topButton2"
+  | "side1" | "side2" | "side3" | "side4" | "side5" | "side6"
+  | "side7" | "side8" | "side9" | "side10" | "side11" | "side12";
+
+/** Layer argument of the class `0x02` commands: 0 is Standard, 1 is Hypershift. */
+export const RAZER_STANDARD_LAYER = 0x00;
+export const RAZER_HYPERSHIFT_LAYER = 0x01;
 
 export const RAZER_BUTTON_CONTROLS: readonly RazerButtonControl[] = ["leftClick", "rightClick", "mouse4", "mouse5"];
 
+/**
+ * The Viper Mini's whole button set, in the order the panel shows it. `dpiButton`
+ * is the button behind the scroll wheel, not an underside button: the V3 Pro's
+ * `sensitivityButton` sits underneath, and this model reuses the same index for a
+ * top-side control.
+ *
+ * Two of these are model-specific. `scrollClick` (`0x03`) is the wheel press:
+ * the index is known everywhere, but this driver's own write to it on the V3
+ * Pro was only ever physically checked against the wrong action, so it is not
+ * in the shared list. `dpiButton` (`0x60`) is the V3 Pro's two-state
+ * `sensitivityButton`, where this firmware instead keeps a plain keyboard
+ * action (`02 02 00 73`, F24) — an ordinary cross-assignable control here.
+ */
+export const VIPER_MINI_BUTTON_CONTROLS: readonly RazerButtonControl[] = [
+  "leftClick",
+  "scrollClick",
+  "rightClick",
+  "mouse4",
+  "mouse5",
+  "dpiButton",
+];
+
+/** The index a control occupies in the class `0x02` commands and the table. */
+export function razerButtonControlIndex(control: RazerButtonControl): number {
+  // A name from outside the union (a saved profile from another model, say)
+  // would otherwise encode as control byte 0x00 and still go out on the wire.
+  const index = RAZER_BUTTON_CONTROL_INDEX[control];
+  if (index === undefined) throw new RazerProtocolError(`"${String(control)}" is not a button control.`);
+  return index;
+}
+
 const RAZER_BUTTON_CONTROL_INDEX: Record<RazerButtonControl, number> = {
   leftClick: 0x01,
+  scrollClick: 0x03,
   rightClick: 0x02,
   mouse4: 0x04,
   mouse5: 0x05,
+  dpiButton: 0x60,
+  wheelUp: 0x09,
+  wheelDown: 0x0a,
+  topButton1: 0x0b,
+  topButton2: 0x0c,
+  tiltLeft: 0x34,
+  tiltRight: 0x35,
+  side1: 0x40,
+  side2: 0x41,
+  side3: 0x42,
+  side4: 0x43,
+  side5: 0x44,
+  side6: 0x45,
+  side7: 0x46,
+  side8: 0x47,
+  side9: 0x48,
+  side10: 0x49,
+  side11: 0x4a,
+  side12: 0x4b,
 };
 
 /** Every mapping the panel can offer: each control's own action, plus Disabled. */
 export const RAZER_BUTTON_MAPPINGS = ["Left Click", "Right Click", "Mouse Button 4", "Mouse Button 5", "Disabled"] as const;
-export type RazerButtonMapping = (typeof RAZER_BUTTON_MAPPINGS)[number];
+export type RazerButtonMapping =
+  | (typeof RAZER_BUTTON_MAPPINGS)[number]
+  | "Middle Click"
+  | "Hypershift"
+  | RazerNagaButtonMapping;
+
+/**
+ * The Viper Mini's option list. Two entries are here and nowhere else:
+ *
+ * - `Middle Click` (`01 01 03`) — the mouse's own wheel-press action, so the
+ *   encoding is read straight off the device even though no other control has
+ *   been assigned it yet.
+ * - `Hypershift` (`0c 01 01`) — checked on this firmware: the button behind the
+ *   scroll wheel
+ *   became the layer modifier and the other buttons changed what they send
+ *   while it was held.
+ */
+export const VIPER_MINI_BUTTON_MAPPINGS: readonly RazerButtonMapping[] = [
+  "Left Click",
+  "Middle Click",
+  "Right Click",
+  "Mouse Button 4",
+  "Mouse Button 5",
+  "Hypershift",
+  "Disabled",
+];
 
 // Each control's own label doubles as the mapping that plays its native
 // action, so the type carries that: "leftClick"'s label is also a valid
-// RazerButtonMapping, not just display text.
-export const RAZER_BUTTON_CONTROL_LABEL: Record<RazerButtonControl, RazerButtonMapping> = {
+// RazerButtonMapping, not just display text. `dpiButton` is display-only — its
+// factory action is a keyboard key, not one of the mouse mappings.
+export const RAZER_BUTTON_CONTROL_LABEL: Record<RazerButtonControl, string> = {
   leftClick: "Left Click",
+  scrollClick: "Middle Click",
+  rightClick: "Right Click",
+  mouse4: "Mouse Button 4",
+  mouse5: "Mouse Button 5",
+  dpiButton: "DPI Button",
+  wheelUp: "Wheel Up",
+  wheelDown: "Wheel Down",
+  tiltLeft: "Wheel Tilt Left",
+  tiltRight: "Wheel Tilt Right",
+  topButton1: "Top Button 1",
+  topButton2: "Top Button 2",
+  side1: "Side Button 1",
+  side2: "Side Button 2",
+  side3: "Side Button 3",
+  side4: "Side Button 4",
+  side5: "Side Button 5",
+  side6: "Side Button 6",
+  side7: "Side Button 7",
+  side8: "Side Button 8",
+  side9: "Side Button 9",
+  side10: "Side Button 10",
+  side11: "Side Button 11",
+  side12: "Side Button 12",
+};
+
+/**
+ * Control index -> the mapping that replays it. `dpiButton` is absent because
+ * its factory action is a keyboard key, and a key is not one of the mappings.
+ */
+const RAZER_CONTROL_MAPPING_LABEL: Partial<Record<RazerButtonControl, RazerButtonMapping>> = {
+  leftClick: "Left Click",
+  scrollClick: "Middle Click",
   rightClick: "Right Click",
   mouse4: "Mouse Button 4",
   mouse5: "Mouse Button 5",
 };
 
 const RAZER_MAPPING_CONTROL: Partial<Record<RazerButtonMapping, RazerButtonControl>> = Object.fromEntries(
-  RAZER_BUTTON_CONTROLS.map((control) => [RAZER_BUTTON_CONTROL_LABEL[control], control]),
+  Object.entries(RAZER_CONTROL_MAPPING_LABEL).map(([control, label]) => [label, control]),
 );
 
 /**
@@ -922,6 +1158,8 @@ const RAZER_MAPPING_CONTROL: Partial<Record<RazerButtonMapping, RazerButtonContr
  */
 function razerEncodeButtonMapping(mapping: RazerButtonMapping): readonly [number, number, number] {
   if (mapping === "Disabled") return [0x00, 0x00, 0x00];
+  // The layer modifier: `0c 01 01`, read off the Viper Mini's own firmware.
+  if (mapping === "Hypershift") return [0x0c, 0x01, 0x01];
   const control = RAZER_MAPPING_CONTROL[mapping];
   if (!control) throw new RazerProtocolError(`"${mapping}" is not a button mapping this driver can send.`);
   return [0x01, 0x01, RAZER_BUTTON_CONTROL_INDEX[control]];
@@ -935,16 +1173,87 @@ function razerEncodeButtonMapping(mapping: RazerButtonMapping): readonly [number
  */
 export function razerDecodeButtonMapping(args: Uint8Array): RazerButtonMapping | null {
   const type = args[3];
+  const len = args[4];
   const value = args[5];
   if (type === 0x00) return "Disabled";
+  if (type === 0x0c && len === 0x01 && value === 0x01) return "Hypershift";
   if (type !== 0x01) return null;
-  const control = RAZER_BUTTON_CONTROLS.find((candidate) => RAZER_BUTTON_CONTROL_INDEX[candidate] === value);
-  return control ? RAZER_BUTTON_CONTROL_LABEL[control] : null;
+  const entry = (Object.entries(RAZER_CONTROL_MAPPING_LABEL) as Array<[RazerButtonControl, RazerButtonMapping]>)
+    .find(([control]) => RAZER_BUTTON_CONTROL_INDEX[control] === value);
+  return entry ? entry[1] : null;
 }
 
-/** Only the Standard layer is trusted for reads — see `RAZER_READ.buttonMapping`. */
-export function razerReadButtonMappingCommand(control: RazerButtonControl): RazerCommand {
-  return { ...RAZER_READ.buttonMapping, args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00] };
+/**
+ * Class `0x02`/`0x8e` answers with one profile's whole keymap in a single reply:
+ * the three request arguments, six header bytes, one 8-byte record per control,
+ * and a trailer. Records are `[control, type, control, a, b, 0, 0, 0]` — the
+ * third byte repeats the control, which is what tells a reader this is the
+ * layout it thinks it is.
+ *
+ * Captured on a Viper Mini with every slot set to a distinct, known action, then
+ * re-read after a single slot changed; only that record's `a` byte moved. Types:
+ * `0x00` disabled, `0x01` mouse button (value in `a`), `0x02` keyboard key (mod
+ * in `a`, usage in `b`), `0x0c` Hypershift (value in `a`, length implied).
+ *
+ * Null when the reply does not match that shape, so a caller can fall back to
+ * reading each control on its own rather than misreading a table.
+ */
+export function razerReadKeymapTableCommand(
+  profile: number = RAZER_STORAGE,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
+  return { commandClass: 0x02, commandId: 0x8e, dataSize: 0x50, args: [profile, 0x00, layer] };
+}
+
+const KEYMAP_CONTROL_IDS: ReadonlySet<number> = new Set([0x01, 0x02, 0x03, 0x04, 0x05, 0x60, 0x09, 0x0a]);
+
+/**
+ * How far into the reply the records start, for the arguments this driver sends
+ * (`[profile, 0x00, layer]`). The preamble carries the echoed arguments plus
+ * padding the firmware sizes from those arguments, so it is not the same offset
+ * a different request gets — hence a parameter rather than a constant.
+ */
+export const RAZER_KEYMAP_TABLE_START = 11;
+
+export function razerDecodeKeymapTable(
+  args: Uint8Array,
+  profile: number = RAZER_STORAGE,
+  layer: number = RAZER_STANDARD_LAYER,
+  tableStart: number = RAZER_KEYMAP_TABLE_START,
+): Map<number, string> | null {
+  const RECORD_LENGTH = 8;
+  if (args.length < tableStart + RECORD_LENGTH) return null;
+  const table = new Map<number, string>();
+  let seen = 0;
+  for (let at = tableStart; at + RECORD_LENGTH <= args.length - 1; at += RECORD_LENGTH) {
+    const control = args[at]!;
+    const type = args[at + 1]!;
+    if (control === 0x00 && type === 0x00) break; // padding
+    if (!KEYMAP_CONTROL_IDS.has(control)) return null;
+    if (type !== 0x00 && type !== 0x01 && type !== 0x02 && type !== 0x06 && type !== 0x0c) return null;
+    const action = new Uint8Array(8);
+    action[0] = profile;
+    action[1] = control;
+    action[2] = layer;
+    action[3] = type;
+    action[4] = type === 0x02 ? 0x02 : 0x01;
+    action[5] = args[at + 3]!;
+    action[6] = args[at + 4]!;
+    const mapping = razerDecodeButtonMapping(action);
+    const key = mapping ? null : razerDecodeKeyboardMapping(action);
+    const label = mapping ?? (key ? razerKeyLabel(key) : razerDecodeDpiAction(action));
+    if (label && !table.has(control)) table.set(control, label);
+    seen += 1;
+  }
+  return seen >= 2 && table.size > 0 ? table : null;
+}
+
+/**
+ * Only the Standard layer is trusted for reads on the Viper — see
+ * `RAZER_READ.buttonMapping`. The Naga V2 HyperSpeed honours the layer.
+ */
+export function razerReadButtonMappingCommand(control: RazerButtonControl, layer: number = RAZER_STANDARD_LAYER): RazerCommand {
+  return { ...RAZER_READ.buttonMapping, args: [0x01, razerButtonControlIndex(control), layer] };
 }
 
 /**
@@ -956,7 +1265,11 @@ export function razerReadButtonMappingCommand(control: RazerButtonControl): Raze
  */
 export const RAZER_LOCKED_BUTTON_CONTROL: RazerButtonControl = "leftClick";
 
-export function razerSetButtonMappingCommand(control: RazerButtonControl, mapping: RazerButtonMapping): RazerCommand {
+export function razerSetButtonMappingCommand(
+  control: RazerButtonControl,
+  mapping: RazerButtonMapping,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
   if (control === RAZER_LOCKED_BUTTON_CONTROL && mapping !== RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]) {
     throw new RazerProtocolError(
       `${RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]} is fixed on the Standard layer and cannot be reassigned or disabled.`,
@@ -965,8 +1278,359 @@ export function razerSetButtonMappingCommand(control: RazerButtonControl, mappin
   const [type, len, value] = razerEncodeButtonMapping(mapping);
   return {
     ...RAZER_WRITE.buttonMapping,
-    args: [0x01, RAZER_BUTTON_CONTROL_INDEX[control], 0x00, type, len, value, 0x00, 0x00, 0x00, 0x00],
+    args: [0x01, razerButtonControlIndex(control), layer, type, len, value, 0x00, 0x00, 0x00, 0x00],
   };
+}
+
+/**
+ * A keyboard key a button sends instead of a mouse action.
+ *
+ * Verified on a Viper Mini (firmware v1.3) rather than inferred: its DPI button
+ * ships as `02 02 00 73` (F24), and writing the same shape to the side buttons
+ * on the Hypershift layer produced real F13/F14 key events, confirmed with
+ * `wev` and surviving a replug. The write layout mirrors the mouse actions —
+ * `[profile, control, layer, 0x02, 0x02, mods, usage]` — with the length byte
+ * counting the two bytes after it.
+ *
+ * `mods` is the same modifier bitfield the rest of the driver's keyboard
+ * payloads use; `usage` is a HID keyboard usage (0x04 = a, 0x68 = F13).
+ */
+export interface RazerKeyAction {
+  mods: number;
+  usage: number;
+}
+
+export const RAZER_KEY_MODIFIERS: Readonly<Record<string, number>> = {
+  ctrl: 0x01,
+  shift: 0x02,
+  alt: 0x04,
+  meta: 0x08,
+};
+
+const RAZER_KEY_NAMES: Readonly<Record<number, string>> = (() => {
+  const names: Record<number, string> = {};
+  for (let i = 0; i < 26; i += 1) names[0x04 + i] = String.fromCharCode(65 + i);
+  for (let i = 0; i < 10; i += 1) names[0x1e + i] = String((i + 1) % 10);
+  for (let i = 0; i < 12; i += 1) names[0x3a + i] = `F${i + 1}`;
+  for (let i = 0; i < 12; i += 1) names[0x68 + i] = `F${i + 13}`;
+  return Object.assign(names, {
+    // Modifier keys as keys, for a button that sends Ctrl / Shift / Alt on its
+    // own: the HID usage form, 02 02 00 e0, which `wev` confirmed sends a real
+    // Control_L press and release.
+    0xe0: "Ctrl",
+    0xe1: "Shift",
+    0xe2: "Alt",
+    0xe3: "Meta",
+    0xe4: "Right Ctrl",
+    0xe5: "Right Shift",
+    0xe6: "Right Alt",
+    0xe7: "Right Meta",
+    0x28: "Enter",
+    0x29: "Esc",
+    0x2a: "Backspace",
+    0x2b: "Tab",
+    0x2c: "Space",
+    0x2d: "Minus",
+    0x2e: "Equals",
+    0x2f: "[",
+    0x30: "]",
+    0x31: "\\",
+    0x33: ";",
+    0x34: "'",
+    0x35: "`",
+    0x36: ",",
+    0x37: ".",
+    0x38: "/",
+    0x39: "Caps Lock",
+    0x46: "Print Screen",
+    0x47: "Scroll Lock",
+    0x48: "Pause",
+    0x49: "Insert",
+    0x4a: "Home",
+    0x4b: "Page Up",
+    0x4c: "Delete",
+    0x4d: "End",
+    0x4e: "Page Down",
+    0x4f: "Right",
+    0x50: "Left",
+    0x51: "Down",
+    0x52: "Up",
+    0x53: "Num Lock",
+    0x54: "Numpad /",
+    0x55: "Numpad *",
+    0x56: "Numpad -",
+    0x57: "Numpad +",
+    0x58: "Numpad Enter",
+    0x62: "Numpad 0",
+    0x63: "Numpad .",
+  });
+})();
+
+/**
+ * How a key reads in the panel, e.g. `Ctrl+Shift+F13`. Used as the mapping
+ * label so a button carrying a key is not mistaken for one the driver cannot
+ * name, which is what a `null` decode would look like.
+ */
+export function razerKeyLabel(key: RazerKeyAction): string {
+  const parts: string[] = [];
+  if (key.mods & RAZER_KEY_MODIFIERS.ctrl!) parts.push("Ctrl");
+  if (key.mods & RAZER_KEY_MODIFIERS.shift!) parts.push("Shift");
+  if (key.mods & RAZER_KEY_MODIFIERS.alt!) parts.push("Alt");
+  if (key.mods & RAZER_KEY_MODIFIERS.meta!) parts.push("Meta");
+  const name = RAZER_KEY_NAMES[key.usage] ?? `0x${key.usage.toString(16).padStart(2, "0")}`;
+  parts.push(key.usage >= 0x59 && key.usage <= 0x61 ? `Numpad ${key.usage - 0x59 + 1}` : name);
+  return parts.join("+");
+}
+
+export function razerSetKeyboardMappingCommand(
+  control: RazerButtonControl,
+  key: RazerKeyAction,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
+  if (control === RAZER_LOCKED_BUTTON_CONTROL) {
+    throw new RazerProtocolError(
+      `${RAZER_BUTTON_CONTROL_LABEL[RAZER_LOCKED_BUTTON_CONTROL]} is fixed on the Standard layer and cannot be reassigned or disabled.`,
+    );
+  }
+  // One byte each on the wire: a larger usage would be truncated into a
+  // different key, and modifiers beyond the four left-hand bits have never been
+  // written by this driver.
+  if (!Number.isInteger(key.usage) || key.usage < 0x01 || key.usage > 0xff) {
+    throw new RazerProtocolError(`Key usage ${key.usage} is not a single HID keyboard usage.`);
+  }
+  if (!Number.isInteger(key.mods) || key.mods < 0 || key.mods > 0x0f) {
+    throw new RazerProtocolError(`Modifier mask ${key.mods} is outside Ctrl, Shift, Alt and Meta.`);
+  }
+  return {
+    ...RAZER_WRITE.buttonMapping,
+    args: [0x01, razerButtonControlIndex(control), layer, 0x02, 0x02, key.mods, key.usage, 0x00, 0x00, 0x00],
+  };
+}
+
+/**
+ * DPI actions, type `0x06`: the wheel-side button's factory job on most of these
+ * mice is to step or cycle the sensitivity, not to send a key. Sub-operation
+ * ids are the ones the class `0x04` commands use (`01` up, `02` down, `06`
+ * cycle up with wraparound, `07` cycle down).
+ */
+const RAZER_DPI_ACTION_LABELS: Readonly<Record<number, string>> = {
+  0x01: "DPI Up",
+  0x02: "DPI Down",
+  // `06` is the wraparound step — the Viper Mini's factory job for its bottom
+  // button — and `07` its downward twin.
+  0x06: "DPI Up Wrap",
+  0x07: "DPI Down Wrap",
+};
+
+export function razerDecodeDpiAction(args: Uint8Array): string | null {
+  if (args[3] !== 0x06) return null;
+  return RAZER_DPI_ACTION_LABELS[args[5] ?? -1] ?? null;
+}
+
+/**
+ * The keyboard action in a button-mapping reply, or null when the reply is not
+ * a keyboard action. `razerDecodeButtonMapping` deliberately returns null for
+ * this type; callers that can carry keys read them through this instead.
+ */
+export function razerDecodeKeyboardMapping(args: Uint8Array): RazerKeyAction | null {
+  if (args[3] !== 0x02) return null;
+  // The reply echoes the three request args, so the action starts at index 3:
+  // type, length, modifier, usage.
+  return { mods: args[5] ?? 0, usage: args[6] ?? 0 };
+}
+
+/**
+ * The Naga V2 HyperSpeed's (`0x00b4`) whole button set, in the order the panel
+ * shows it. Ids come from issue #263's notes (after Sidearm's MIT-licensed
+ * Naga catalog), and every one was read on both layers on firmware 1.1 over
+ * the stock receiver. Writes were pressed, not just read back: side buttons 1,
+ * 7–10 and 12, top button 1, wheel tilt left and wheel down each produced the
+ * written action, and every change survived a power cycle.
+ *
+ * No `mouse4`/`mouse5` here: this mouse has no dedicated back/forward
+ * controls, it maps those actions onto side buttons instead.
+ */
+export const NAGA_V2_HYPERSPEED_BUTTON_CONTROLS: readonly RazerButtonControl[] = [
+  "leftClick",
+  "scrollClick",
+  "rightClick",
+  "wheelUp",
+  "wheelDown",
+  "tiltLeft",
+  "tiltRight",
+  "topButton1",
+  "topButton2",
+  "side1",
+  "side2",
+  "side3",
+  "side4",
+  "side5",
+  "side6",
+  "side7",
+  "side8",
+  "side9",
+  "side10",
+  "side11",
+  "side12",
+];
+
+export type RazerNagaButtonMapping =
+  | "Scroll Up"
+  | "Scroll Down"
+  | "Tilt Left"
+  | "Tilt Right"
+  | "Volume Up"
+  | "Volume Down"
+  | "Mute"
+  | "Play/Pause"
+  | "Next Track"
+  | "Previous Track"
+  | "DPI Up"
+  | "DPI Down"
+  | "DPI Up Wrap";
+
+/**
+ * Every action the Naga panel offers, with the bytes it writes from the action
+ * type on. Each one is either a write that was pressed on hardware or a record
+ * the mouse itself held from Synapse and played in use:
+ *
+ * - `01 01 <index>` mouse buttons. Middle Click and Scroll Down were each
+ *   written to a side button, which then middle-clicked and scrolled down;
+ *   Back/Forward and Scroll Up are the factory records of side buttons and the
+ *   wheel.
+ * - `0e 01 <68|69> 00 14` wheel tilt. Captured verbatim from the tilt controls
+ *   and written back verbatim; Tilt Left written to a side button scrolled
+ *   sideways, repeating while held. Nothing else about this type is known, so
+ *   it is matched and written as an opaque record.
+ * - `0a 02 00 <usage>` HID consumer usages. Mute was written to a side button
+ *   and muted the host; the rest are the records Synapse left on the top and
+ *   side buttons.
+ * - `06 01 <op>` DPI steps, the same operation ids `razerDecodeDpiAction`
+ *   reads. DPI Up was written to a side button and moved the active stage up
+ *   one; DPI Down and DPI Up Wrap are Synapse's records.
+ * - `0c 01 01` Hypershift. Written to a side button: holding it switched another
+ *   button to its Hypershift-layer key, and releasing it switched back.
+ * - `00 00` Disabled. Written to a side button, which then sent nothing.
+ */
+const NAGA_ACTIONS: ReadonlyArray<readonly [RazerButtonMapping, readonly number[]]> = [
+  ["Left Click", [0x01, 0x01, 0x01]],
+  ["Right Click", [0x01, 0x01, 0x02]],
+  ["Middle Click", [0x01, 0x01, 0x03]],
+  ["Mouse Button 4", [0x01, 0x01, 0x04]],
+  ["Mouse Button 5", [0x01, 0x01, 0x05]],
+  ["Scroll Up", [0x01, 0x01, 0x09]],
+  ["Scroll Down", [0x01, 0x01, 0x0a]],
+  ["Tilt Left", [0x0e, 0x01, 0x68, 0x00, 0x14]],
+  ["Tilt Right", [0x0e, 0x01, 0x69, 0x00, 0x14]],
+  ["Volume Up", [0x0a, 0x02, 0x00, 0xe9]],
+  ["Volume Down", [0x0a, 0x02, 0x00, 0xea]],
+  ["Mute", [0x0a, 0x02, 0x00, 0xe2]],
+  ["Play/Pause", [0x0a, 0x02, 0x00, 0xcd]],
+  ["Next Track", [0x0a, 0x02, 0x00, 0xb5]],
+  ["Previous Track", [0x0a, 0x02, 0x00, 0xb6]],
+  ["DPI Up", [0x06, 0x01, 0x01]],
+  ["DPI Down", [0x06, 0x01, 0x02]],
+  ["DPI Up Wrap", [0x06, 0x01, 0x06]],
+  ["Hypershift", [0x0c, 0x01, 0x01]],
+  ["Disabled", [0x00, 0x00]],
+];
+
+const NAGA_ACTION_BYTES: ReadonlyMap<RazerButtonMapping, readonly number[]> = new Map(NAGA_ACTIONS);
+
+/** The Naga's option list, in display order. Keyboard keys are offered separately. */
+export const NAGA_V2_HYPERSPEED_BUTTON_MAPPINGS: readonly RazerButtonMapping[] = NAGA_ACTIONS.map(([label]) => label);
+
+/** Size of a button record's action, from the type byte to the end of the 10-byte record. */
+const BUTTON_ACTION_LENGTH = 7;
+const BUTTON_RECORD_LENGTH = 3 + BUTTON_ACTION_LENGTH;
+
+/**
+ * Whether a class `0x02`/`0x8c` reply is a whole record for `control`. The
+ * layer byte is deliberately not checked: the Naga echoes whichever layer was
+ * written last, not the one that was asked for.
+ */
+export function razerButtonRecordIsFor(record: Uint8Array, control: RazerButtonControl): boolean {
+  return record.length >= BUTTON_RECORD_LENGTH && record[0] === 0x01 && record[1] === razerButtonControlIndex(control);
+}
+
+/** Whether a record read back holds exactly the action a write command sent. */
+export function razerButtonActionMatches(command: RazerCommand, record: Uint8Array): boolean {
+  const sent = command.args ?? [];
+  for (let index = 3; index < BUTTON_RECORD_LENGTH; index += 1) {
+    if (record[index] !== (sent[index] ?? 0)) return false;
+  }
+  return true;
+}
+
+/**
+ * Decodes one Naga button record (`[profile, control, layer, ...action]`) to a
+ * label, or null when it is not one of the actions above or a keyboard key —
+ * a macro, say. A null is never rewritten by the driver.
+ *
+ * Matching is exact, trailing zeros included, so a variant of a known type
+ * with different bytes stays unknown instead of being relabelled.
+ *
+ * Keyboard records are accepted in the two forms seen on this mouse:
+ * `02 02 <mods> <usage>`, and `02 01 00 <usage>` — Synapse writes Hypershift
+ * keys with a declared length of 1, and they play. Modifier bits above the
+ * four left-hand ones (the right-hand Ctrl/Shift/Alt/Meta) are not decoded,
+ * because `razerKeyLabel` cannot name them and the key would read as unmodified.
+ */
+export function razerDecodeNagaButtonAction(args: Uint8Array): string | null {
+  if (args.length < BUTTON_RECORD_LENGTH) return null;
+  const action = args.subarray(3, BUTTON_RECORD_LENGTH);
+  if (action[0] === 0x02) {
+    const [, length, mods, usage] = action;
+    const shortForm = length === 0x01 && mods === 0x00;
+    const longForm = length === 0x02 && (mods! & 0xf0) === 0;
+    if (!(shortForm || longForm) || usage === 0 || !action.subarray(4).every((byte) => byte === 0)) return null;
+    return razerKeyLabel({ mods: mods!, usage: usage! });
+  }
+  for (const [label, bytes] of NAGA_ACTIONS) {
+    if (action.every((byte, index) => byte === (bytes[index] ?? 0))) return label;
+  }
+  return null;
+}
+
+function assertNagaControl(control: RazerButtonControl, layer: number): void {
+  if (!NAGA_V2_HYPERSPEED_BUTTON_CONTROLS.includes(control)) {
+    throw new RazerProtocolError(`The Naga V2 HyperSpeed has no ${RAZER_BUTTON_CONTROL_LABEL[control] ?? String(control)}.`);
+  }
+  if (layer !== RAZER_STANDARD_LAYER && layer !== RAZER_HYPERSHIFT_LAYER) {
+    throw new RazerProtocolError(`Layer ${layer} is neither Standard nor Hypershift.`);
+  }
+}
+
+/**
+ * Writes one of `NAGA_V2_HYPERSPEED_BUTTON_MAPPINGS` to a Naga control on
+ * either layer. Left Click can only be given its own action back, and only on
+ * the Standard layer: its Hypershift slot has never been written, so it is not
+ * offered at all.
+ */
+export function razerSetNagaButtonCommand(
+  control: RazerButtonControl,
+  mapping: RazerButtonMapping,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
+  assertNagaControl(control, layer);
+  if (control === RAZER_LOCKED_BUTTON_CONTROL && (mapping !== "Left Click" || layer !== RAZER_STANDARD_LAYER)) {
+    throw new RazerProtocolError("Left Click is fixed and cannot be reassigned or disabled.");
+  }
+  const action = NAGA_ACTION_BYTES.get(mapping);
+  if (!action) throw new RazerProtocolError(`"${mapping}" is not a button mapping this driver can send.`);
+  const args = [0x01, razerButtonControlIndex(control), layer, ...action];
+  while (args.length < BUTTON_RECORD_LENGTH) args.push(0x00);
+  return { ...RAZER_WRITE.buttonMapping, args };
+}
+
+/** A keyboard key on a Naga control: the shared key write, limited to this mouse's controls. */
+export function razerSetNagaKeyboardCommand(
+  control: RazerButtonControl,
+  key: RazerKeyAction,
+  layer: number = RAZER_STANDARD_LAYER,
+): RazerCommand {
+  assertNagaControl(control, layer);
+  return razerSetKeyboardMappingCommand(control, key, layer);
 }
 
 /**
@@ -1054,4 +1718,347 @@ export function razerSetToggleControlCommand(control: RazerToggleControl, label:
     ...RAZER_WRITE.buttonMapping,
     args: [0x01, info.index, 0x00, type, len, value, 0x00, 0x00, 0x00, 0x00],
   };
+}
+
+// ---------------------------------------------------------------------------
+// Sensor Rotation (Angle Tuning) — class 0x0b (`0x94` GET / `0x14` SET)
+// ---------------------------------------------------------------------------
+
+/** Hardware-verified rotation bounds on Razer Focus Pro Gen-2 (Basilisk V4 Pro). */
+export const RAZER_ANGLE_TUNING_MIN = -44;
+export const RAZER_ANGLE_TUNING_MAX = 44;
+
+export function razerReadAngleTuningCommand(storage: number = RAZER_STORAGE): RazerCommand {
+  return {
+    commandClass: 0x0b,
+    commandId: 0x94,
+    dataSize: 0x03,
+    args: [storage, 0x00, 0x00],
+  };
+}
+
+/**
+ * Sets onboard sensor rotation in whole degrees (`-44°..+44°`). Writing `0`
+ * disables rotation (`args[1] = 0x00`); any non-zero angle enables it and
+ * stores the signed 8-bit degree offset in `args[2]`.
+ */
+export function razerSetAngleTuningCommand(degrees: number, storage: number = RAZER_STORAGE): RazerCommand {
+  if (!Number.isInteger(degrees) || degrees < RAZER_ANGLE_TUNING_MIN || degrees > RAZER_ANGLE_TUNING_MAX) {
+    throw new RazerProtocolError(
+      `Sensor rotation must be a whole angle from ${RAZER_ANGLE_TUNING_MIN}° to +${RAZER_ANGLE_TUNING_MAX}°.`,
+    );
+  }
+  const enabled = degrees === 0 ? 0x00 : 0x01;
+  const signedByte = degrees & 0xff;
+  return {
+    commandClass: 0x0b,
+    commandId: 0x14,
+    dataSize: 0x03,
+    args: [storage, enabled, signedByte],
+  };
+}
+
+export function decodeAngleTuning(args: Uint8Array | readonly number[]): number {
+  if ((args[1] ?? 0) === 0) return 0;
+  const raw = (args[2] ?? 0) & 0xff;
+  return raw > 127 ? raw - 256 : raw;
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic Sensitivity (Onboard Acceleration) — class 0x0b
+//   `0x90`/`0x10` state (off/on)
+//   `0x91`/`0x11` mode (0=classic, 1=natural, 2=jump, 3=custom)
+//   `0x93`/`0x13` 250-point custom curve (8 little-endian f32 values per packet)
+// ---------------------------------------------------------------------------
+
+export type RazerDynamicSensitivityMode = "classic" | "natural" | "jump" | "custom";
+
+export interface RazerDynamicSensitivityPoint {
+  speed: number;
+  gain: number;
+}
+
+export const RAZER_DYNAMIC_SENSITIVITY_POINTS = 250;
+export const RAZER_DYNAMIC_SENSITIVITY_CHUNK = 8;
+export const RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN = 0.1;
+export const RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN = 1.5;
+export const RAZER_DYNAMIC_SENSITIVITY_MAX_SPEED = 105;
+export const RAZER_DYNAMIC_SENSITIVITY_MAX_CONTROL_POINTS = 8;
+
+const RAZER_DYNAMIC_SENSITIVITY_MODE_TO_BYTE: Record<RazerDynamicSensitivityMode, number> = {
+  classic: 0,
+  natural: 1,
+  jump: 2,
+  custom: 3,
+};
+
+const RAZER_DYNAMIC_SENSITIVITY_BYTE_TO_MODE: readonly RazerDynamicSensitivityMode[] = [
+  "classic",
+  "natural",
+  "jump",
+  "custom",
+];
+
+/** Synapse 4 preset curve control points (and default custom template). */
+export const RAZER_DYNAMIC_SENSITIVITY_TEMPLATES: Record<
+  RazerDynamicSensitivityMode,
+  readonly RazerDynamicSensitivityPoint[]
+> = {
+  classic: [
+    { speed: 0, gain: 1.0 },
+    { speed: 20, gain: 1.1 },
+    { speed: 40, gain: 1.2 },
+    { speed: 70, gain: 1.35 },
+    { speed: 100, gain: 1.5 },
+  ],
+  natural: [
+    { speed: 0, gain: 1.0 },
+    { speed: 11, gain: 1.45 },
+    { speed: 20, gain: 1.5 },
+    { speed: 35, gain: 1.5 },
+    { speed: 100, gain: 1.5 },
+  ],
+  jump: [
+    { speed: 0, gain: 1.0 },
+    { speed: 9, gain: 1.0 },
+    { speed: 21, gain: 1.5 },
+    { speed: 24, gain: 1.5 },
+    { speed: 100, gain: 1.5 },
+  ],
+  custom: [
+    { speed: 0, gain: 1.0 },
+    { speed: 20, gain: 1.1 },
+    { speed: 40, gain: 1.2 },
+    { speed: 70, gain: 1.35 },
+    { speed: 100, gain: 1.5 },
+  ],
+};
+
+export function razerReadDynamicSensitivityStateCommand(storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x0b, commandId: 0x90, dataSize: 0x02, args: [storage] };
+}
+
+export function razerSetDynamicSensitivityStateCommand(
+  enabled: boolean,
+  storage: number = RAZER_STORAGE,
+): RazerCommand {
+  return { commandClass: 0x0b, commandId: 0x10, dataSize: 0x02, args: [storage, enabled ? 0x01 : 0x00] };
+}
+
+export function decodeDynamicSensitivityState(args: Uint8Array | readonly number[]): boolean {
+  return (args[1] ?? 0) === 0x01;
+}
+
+export function razerReadDynamicSensitivityModeCommand(storage: number = RAZER_STORAGE): RazerCommand {
+  return { commandClass: 0x0b, commandId: 0x91, dataSize: 0x02, args: [storage] };
+}
+
+export function razerSetDynamicSensitivityModeCommand(
+  mode: RazerDynamicSensitivityMode,
+  storage: number = RAZER_STORAGE,
+): RazerCommand {
+  return {
+    commandClass: 0x0b,
+    commandId: 0x11,
+    dataSize: 0x02,
+    args: [storage, RAZER_DYNAMIC_SENSITIVITY_MODE_TO_BYTE[mode]],
+  };
+}
+
+export function decodeDynamicSensitivityMode(args: Uint8Array | readonly number[]): RazerDynamicSensitivityMode | null {
+  return RAZER_DYNAMIC_SENSITIVITY_BYTE_TO_MODE[args[1] ?? -1] ?? null;
+}
+
+export function razerReadDynamicSensitivityCurveChunkCommand(
+  offset: number,
+  count: number,
+  storage: number = RAZER_STORAGE,
+  mode: RazerDynamicSensitivityMode = "custom",
+): RazerCommand {
+  const clampedCount = Math.max(1, Math.min(RAZER_DYNAMIC_SENSITIVITY_CHUNK, Math.floor(count)));
+  return {
+    commandClass: 0x0b,
+    commandId: 0x93,
+    dataSize: 0x25,
+    args: [storage, RAZER_DYNAMIC_SENSITIVITY_MODE_TO_BYTE[mode], RAZER_DYNAMIC_SENSITIVITY_POINTS, offset, clampedCount],
+  };
+}
+
+export function razerSetDynamicSensitivityCurveChunkCommand(
+  offset: number,
+  values: readonly number[],
+  storage: number = RAZER_STORAGE,
+  mode: RazerDynamicSensitivityMode = "custom",
+): RazerCommand {
+  const count = Math.min(values.length, RAZER_DYNAMIC_SENSITIVITY_CHUNK);
+  if (count === 0) {
+    throw new RazerProtocolError("Dynamic sensitivity curve chunk must contain at least one value.");
+  }
+  const args: number[] = [
+    storage,
+    RAZER_DYNAMIC_SENSITIVITY_MODE_TO_BYTE[mode],
+    RAZER_DYNAMIC_SENSITIVITY_POINTS,
+    offset,
+    count,
+  ];
+  const floatBytes = new Uint8Array(4);
+  const view = new DataView(floatBytes.buffer);
+  for (let i = 0; i < count; i += 1) {
+    view.setFloat32(0, values[i]!, true);
+    args.push(floatBytes[0]!, floatBytes[1]!, floatBytes[2]!, floatBytes[3]!);
+  }
+  return {
+    commandClass: 0x0b,
+    commandId: 0x13,
+    dataSize: 0x25,
+    args,
+  };
+}
+
+export function decodeDynamicSensitivityCurveChunk(args: Uint8Array | readonly number[]): number[] {
+  const count = Math.min(args[4] ?? 0, RAZER_DYNAMIC_SENSITIVITY_CHUNK);
+  const bytes = new Uint8Array(count * 4);
+  for (let i = 0; i < bytes.length; i += 1) {
+    bytes[i] = args[5 + i] ?? 0;
+  }
+  const view = new DataView(bytes.buffer);
+  const out: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    out.push(view.getFloat32(i * 4, true));
+  }
+  return out;
+}
+
+export function validateRazerDynamicSensitivityPoints(points: readonly RazerDynamicSensitivityPoint[]): void {
+  if (points.length < 2) {
+    throw new RazerProtocolError("Dynamic sensitivity curve needs at least 2 control points.");
+  }
+  if (points.length > RAZER_DYNAMIC_SENSITIVITY_MAX_CONTROL_POINTS) {
+    throw new RazerProtocolError(
+      `Dynamic sensitivity curve supports at most ${RAZER_DYNAMIC_SENSITIVITY_MAX_CONTROL_POINTS} control points.`,
+    );
+  }
+  if (points[0]!.speed !== 0) {
+    throw new RazerProtocolError("The first control point must start at speed 0.");
+  }
+  for (let i = 1; i < points.length; i += 1) {
+    if (points[i]!.speed <= points[i - 1]!.speed) {
+      throw new RazerProtocolError("Control point speeds must strictly increase.");
+    }
+  }
+  for (const point of points) {
+    if (!Number.isInteger(point.speed) || point.speed < 0 || point.speed > RAZER_DYNAMIC_SENSITIVITY_MAX_SPEED) {
+      throw new RazerProtocolError(
+        `Control point speed must be a whole number from 0 to ${RAZER_DYNAMIC_SENSITIVITY_MAX_SPEED}.`,
+      );
+    }
+    if (
+      !Number.isFinite(point.gain)
+      || point.gain < RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN
+      || point.gain > RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN
+    ) {
+      throw new RazerProtocolError(
+        `Multiplier must be between ${RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN} and ${RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN}.`,
+      );
+    }
+  }
+}
+
+function fritschCarlsonEndSlope(h0: number, h1: number, d0: number, d1: number): number {
+  const s = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+  if (Math.sign(s) !== Math.sign(d0)) return 0;
+  if (Math.sign(d0) !== Math.sign(d1) && Math.abs(s) > 3 * Math.abs(d0)) return 3 * d0;
+  return s;
+}
+
+/**
+ * Samples a monotone cubic spline (Fritsch-Carlson slopes with Synapse's
+ * one-sided endpoint rule) through the given control points to produce the
+ * 250 `f32` speed multipliers (speeds `1..=250`) expected by Razer firmware.
+ */
+export function razerSampleDynamicSensitivityCurve(points: readonly RazerDynamicSensitivityPoint[]): number[] {
+  validateRazerDynamicSensitivityPoints(points);
+  const xs = points.map((p) => p.speed);
+  const ys = points.map((p) => p.gain);
+  const n = xs.length;
+  const d: number[] = [];
+  for (let i = 0; i < n - 1; i += 1) {
+    d.push((ys[i + 1]! - ys[i]!) / (xs[i + 1]! - xs[i]!));
+  }
+  const t = new Array<number>(n).fill(0);
+  if (n === 2) {
+    t[0] = d[0]!;
+    t[1] = d[0]!;
+  } else {
+    let hPrev = xs[1]! - xs[0]!;
+    let prevZero = Math.abs(d[0]!) < Number.EPSILON;
+    for (let i = 1; i < n - 1; i += 1) {
+      const hNext = xs[i + 1]! - xs[i]!;
+      const zero = Math.abs(d[i]!) < Number.EPSILON;
+      if (zero || prevZero || Math.sign(d[i]!) !== Math.sign(d[i - 1]!)) {
+        t[i] = 0;
+      } else {
+        const w1 = 2 * hNext + hPrev;
+        const w2 = hNext + 2 * hPrev;
+        t[i] = (w1 + w2) / (w1 / d[i - 1]! + w2 / d[i]!);
+      }
+      hPrev = hNext;
+      prevZero = zero;
+    }
+    t[0] = fritschCarlsonEndSlope(xs[1]! - xs[0]!, xs[2]! - xs[1]!, d[0]!, d[1]!);
+    t[n - 1] = fritschCarlsonEndSlope(xs[n - 1]! - xs[n - 2]!, xs[n - 2]! - xs[n - 3]!, d[n - 2]!, d[n - 3]!);
+  }
+  const c0: number[] = [];
+  const c1: number[] = [];
+  const c2: number[] = [];
+  const c3: number[] = [];
+  for (let i = 0; i < n - 1; i += 1) {
+    const h = xs[i + 1]! - xs[i]!;
+    c0.push(ys[i]!);
+    c1.push(t[i]!);
+    c2.push((3 * (ys[i + 1]! - ys[i]!) / h - 2 * t[i]! - t[i + 1]!) / h);
+    c3.push((2 * (ys[i]! - ys[i + 1]!) / h + t[i]! + t[i + 1]!) / (h * h));
+  }
+  const interpolate = (x: number): number => {
+    let seg = 0;
+    while (seg + 1 < c0.length && x >= xs[seg + 1]!) seg += 1;
+    const dx = x - xs[seg]!;
+    return c0[seg]! + dx * (c1[seg]! + dx * (c2[seg]! + dx * c3[seg]!));
+  };
+
+  const lastX = xs[n - 1]!;
+  const out = new Array<number>(RAZER_DYNAMIC_SENSITIVITY_POINTS);
+  for (let i = 0; i < RAZER_DYNAMIC_SENSITIVITY_POINTS; i += 1) {
+    const speed = i + 1;
+    const raw = speed >= lastX ? ys[n - 1]! : interpolate(speed);
+    const clamped = Math.min(RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN, Math.max(RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN, raw));
+    out[i] = Math.fround(clamped);
+  }
+  return out;
+}
+
+/**
+ * Extracts 5 representative control points from a stored 250-point firmware
+ * curve (speeds 1..250). When every sampled point is zero (an uninitialized
+ * factory table), returns the Classic preset template. Throws if a non-zero
+ * curve contains missing or invalid anchor samples rather than fabricating values.
+ */
+export function razerApproximateControlPointsFromCurve(samples: readonly number[]): RazerDynamicSensitivityPoint[] {
+  const anchorSpeeds = [0, 20, 40, 70, 100];
+  const anchorValues = anchorSpeeds.map((speed) => {
+    const index = speed === 0 ? 0 : speed - 1;
+    return samples[index];
+  });
+  const allZero = anchorValues.every((value) => value === 0);
+  if (allZero) {
+    return RAZER_DYNAMIC_SENSITIVITY_TEMPLATES.custom.map((point) => ({ ...point }));
+  }
+  return anchorSpeeds.map((speed, idx) => {
+    const raw = anchorValues[idx];
+    if (raw === undefined || !Number.isFinite(raw) || raw < RAZER_DYNAMIC_SENSITIVITY_MIN_GAIN) {
+      throw new RazerProtocolError(`The mouse reported an invalid custom curve sample at speed ${speed}.`);
+    }
+    const clamped = Math.min(RAZER_DYNAMIC_SENSITIVITY_MAX_GAIN, raw);
+    return { speed, gain: Math.round(clamped * 100) / 100 };
+  });
 }

@@ -3,9 +3,11 @@
 Reference notes for implementing onboard profile support. Everything here is
 recorded with its provenance so it can be re-derived rather than trusted.
 
-**Status: protocol recovered, unverified on hardware.** All eight profile format
-layouts and the checksum algorithm are documented below, read out of Logitech's
-native code. Nothing here has been confirmed against a real device. See
+**Status: protocol recovered; formats 2-8 verified on hardware.** All eight
+profile format layouts and the checksum algorithm are documented below, read
+out of Logitech's native code. Formats 2 to 8 have since been confirmed against
+CRC-valid dumps from real devices (`VERIFIED_FORMATS` in `onboard-profiles.ts`);
+format 1 decodes from one capture but is not marked verified. See
 [What is still unknown](#what-is-still-unknown) and
 [Verifying before writing](#verifying-before-writing).
 
@@ -295,10 +297,11 @@ A dispatcher (`FUN_1800e7810`) switches on a format byte and composes builders:
 | 1 | base v1 | |
 | 2, 3 | base v1 + x8070 lighting | |
 | 4 | base v1 + x8070 lighting + extras | |
-| 5 | base v1 + x8071 lighting + counters | |
+| 5 | base v1 + x8071 lighting + counters | G502 X PLUS; verified from a dump, writable on Solaar and libratbag evidence |
 | 6 | base v6 | |
 | 7 | base v6 + bunny hopping | |
 | 8 | base v6 + bunny hopping + analog buttons | HITS / Superstrike |
+| 10 | base v1 + x8071 lighting + Y DPI table at `0x56` | G502 X PLUS; DPI and report-rate writes read back over the cable |
 
 *Inferred:* the switch byte is the `profileFormatId` from
 `getOnboardProfilesInfo`. Note there are **8 cases but only 6 names** in the
@@ -396,9 +399,14 @@ named in the driver.
 
 | Format | LOD levels | Encoding | DPI slots | DPI range | Source |
 |---|---|---|---|---|---|
-| 7 | Low, Medium, High | 1, 2, 3 | 5 | 100–32000, step 50 | Captured from G HUB on a Pro X Superlight 2 |
-| 8 | Low, High | 0, 1, 2 | — | — | Observed on a PRO X 2 Superstrike |
-| everything else, and unknown | Medium, High | 0, 1, 2 | — | — | Prior driver default |
+| 1 | none | - | 5 | 252-4032, step 84 | Format 1 capture |
+| 2 | none | - | 5 | 100-25600, step 50 | G502 HERO capture |
+| 3 | none | - | 5 | 50-12000, step 50 | G703 capture |
+| 4 | none | - | 5 | 50-8000, step 50 | G102 LIGHTSYNC capture |
+| 5 | none | - | 5 | 100-25600, step 50 | G502 X PLUS 0x2201 list and 0x8060 rates |
+| 7 | Low, Medium, High | 1, 2, 3 | 5 | 100-32000, step 50 | Captured from G HUB on a Pro X Superlight 2 |
+| 8 | Low, Medium, High | 1, 2, 3 | 5 | 100-48000, step 50 | PRO X 2 and PRO X 3 Superstrike diagnostics |
+| 6, and unknown | Medium, High | 2, 3 | - | - | Prior driver default |
 
 Slot count and DPI range are properties of the mouse, not of the app: an older
 format can hold fewer slots over a much narrower range, and base v1 has no
@@ -460,6 +468,24 @@ The PRO X 2 (C0A8) keeps 1 kHz until it shows the same.
 | `0xe6` | `0x0b` | `0x10` | `lighting_x8071` cluster 0 passive |
 | `0xf1` | `0x0b` | `0x12` | `lighting_x8071` cluster 1 passive |
 | `0xfc` | 1 | `0x13` | `lighting_flag` |
+
+**Format 5 verified on hardware (G502 X PLUS).** A read-only dump over its
+Lightspeed receiver (`046d:c547`, BL1 42.00 / MPM 27.00) reported format 5,
+macro format 1, five profiles and 16 sectors of 255 bytes. The directory and
+all five profile sectors match their stored CRCs and decode on base v1: profile
+1 holds 800/1200/1600/2400/3200 DPI with 1200 as the default slot, a 1 ms
+interval (1000 Hz) and the name `PROFILE_NAME_DEFAULT`, and `0xfc` reads `0x03`
+on every profile. Profile 1 links button 4 and its G-Shift entry to a macro in
+sector 6. The dump is pinned in `onboard-profiles.test.ts`.
+
+Format 5 is writable on Solaar and libratbag evidence, not on an OpenMouse
+write: Solaar (formats up to 5 on this layout) and libratbag (G502 X PLUS DPI
+and button writes) write the same layout. OpenMouse writes only the rate, DPI,
+button, name and checksum bytes, never the lighting clusters, the lighting
+flag, the write counter or the timeouts. The guided content probe has not been
+run on a G502 X PLUS yet; if it does not pass, format 5 comes back out of
+`WRITABLE_FORMATS`. Onboard macros stay off on format 5 until a macro write is
+confirmed on this mouse.
 
 **Id 7** (`FUN_1800eab60`) — base v6 plus:
 
@@ -714,7 +740,9 @@ this feature a second question (function 2) that OpenMouse does not; the X3 answ
 
 Offsets are format-specific; never apply one format's layout to another. Only
 ship writes for devices tested on real hardware. Decoding and dumping other
-formats is safe; writing on inference is not.
+formats is safe; writing on inference is not. Format 5 is an exception:
+it is writable on Solaar and libratbag evidence until the guided content probe
+passes on a G502 X PLUS.
 
 ### HITS settings are stored in the profile (format 8)
 
@@ -748,3 +776,22 @@ whose directory lists no profiles (a mouse G HUB has never linked): the five
 sectors first, the directory last, then profile 1 selected, each read back. The
 write sequence is the one captured from a reset; it has not been run against a
 never-linked mouse, and G HUB's own first-link sequence was not captured.
+
+## Format 10 DPI (G502 X PLUS)
+
+Format 10 is not newer base v6: it keeps the base v1 fields and adds a second
+table of five little-endian DPI values at `0x56`-`0x5f` for the Y axis. The
+table at `0x03` is X only. Evidence, from a wired `046d:c095`:
+
+- With `1500` in the second X slot and `1200` in the second Y slot, the mouse
+  reported 1500 x 1200; on the first slot it reported X from `0x03` and Y from
+  `0x56` (`0x2202` `getSensorDpiParameters`).
+- After OpenMouse wrote both tables, X and Y both read back at the new value and
+  survived a replug.
+
+The mouse keeps its stage index when a save removes that stage, and then runs at
+800 DPI. A DPI save therefore moves it to the default stage in that case.
+
+Unexplained: once during testing the report-rate byte read `0xff` after a
+session of saves. Four further saves (rate, DPI, both together) changed only the
+intended bytes and the CRC.

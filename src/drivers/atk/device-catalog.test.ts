@@ -13,7 +13,7 @@ import { atkCatalogDevice } from "./products.ts";
 // shape and a few anchors so a regeneration that regresses is caught.
 
 test("catalog has the full mouse line, not the old 8-entry table", () => {
-  assert.ok(ATK_MOUSE_DEVICES.length >= 199, `only ${ATK_MOUSE_DEVICES.length} devices`);
+  assert.ok(ATK_MOUSE_DEVICES.length >= 261, `only ${ATK_MOUSE_DEVICES.length} devices`);
 });
 
 test("every entry has an identity and a sensor", () => {
@@ -68,4 +68,15 @@ test("receivers resolve paired mice by CID/MID when all matching catalog entries
   assert.equal(madRMajorPlus?.brand, "ATK");
   assert.equal(madRMajorPlus?.model, "MAD R MAJOR+");
   assert.equal(madRMajorPlus?.sensor, "PAW3950");
+});
+
+test("catalog includes new v3-hub.atk.store models across COMPX, BITMOUSE, and EVISION", () => {
+  assert.equal(atkDeviceForHid(0x373b, 0x1340)?.model, "ATK A9 MAG");
+  assert.equal(atkDeviceForHid(0x373b, 0x1340)?.sensor, "PAW3955Master");
+  assert.equal(atkDeviceForHid(0x373b, 0x1341)?.model, "ATK X1 MAG");
+  assert.equal(atkDeviceForHid(0x373b, 0x132a)?.model, "ATK F1 V3 PIKACHU Edition");
+  assert.equal(atkDeviceForHid(0x373b, 0x1331)?.model, "ATK ZERO + GENGAR EDITION");
+  assert.equal(atkDeviceForHid(0x373b, 0x1366)?.model, "VXE V3 Silent NK");
+  assert.equal(atkDeviceForHid(0x373b, 0x1366)?.brand, "VXE");
+  assert.equal(atkDeviceForHid(0x373b, 0x108b)?.model, "ATK X1 Nearlink 8k");
 });

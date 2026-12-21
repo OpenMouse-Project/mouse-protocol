@@ -123,7 +123,7 @@ export function steelseriesRival3EncodeDpiPresets(
     const byte = TRUEMOVE_CORE_DPI_TO_BYTE.get(dpi);
     if (byte === undefined) {
       throw new SteelSeriesProtocolError(
-        `SteelSeries Rival 3 DPI must be ${RIVAL3_DPI_MIN}–${RIVAL3_DPI_MAX.toLocaleString()} in ${RIVAL3_DPI_STEP} DPI steps.`,
+        `SteelSeries Rival 3 DPI must be ${RIVAL3_DPI_MIN}–${RIVAL3_DPI_MAX.toLocaleString("en-US")} in ${RIVAL3_DPI_STEP} DPI steps.`,
       );
     }
     return byte;

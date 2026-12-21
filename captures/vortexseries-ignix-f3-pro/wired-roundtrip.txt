@@ -1,0 +1,39 @@
+# Wired 1D57:211B (VortexSeries IGNIX F3 Pro) feature report read-back & safe round-trip log
+# Windows 11, MI_02&COL04 (UP=0x000B, FeatureReportByteLength=262), 2026-12-10 UTC.
+# Exact per-report buffer lengths used on SET_FEATURE and IOCTL_HID_GET_FEATURE
+# (using 262 bytes truncates GET_FEATURE to 262 & 0xff = 6 bytes).
+
+=== BASELINE READS (identical across two independent passes) ===
+0x0b (8B)  : 0b 08 bc 7b dd 87 51 00
+0x06 (9B)  : 06 09 01 44 bb 00 00 00 00
+0x04 (56B) : 04 38 01 00 00 3f 20 00 1f 2f 3f 6f 9f 8f 00 00 00 00 00 00 00 01 00 00 01 ff 00 00 00 ff 00 00 00 ff ff ff 00 00 ff ff ff 00 ff ff 40 00 ff ff ff 02 0f c0 00 00 00 00
+0x05 (15B) : 05 0f 01 00 03 a8 00 ff 00 01 04 01 af 00 00
+0x08 (59B) : 08 3b 01 02 00 00 03 00 00 04 00 00 01 00 00 01 00 00 01 00 00 05 00 00 06 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 09 00 00 0a 00 00 00 32
+0x0a (128B): 0a 80 01 44 bb 00 00 3f 20 00 1f 2f 3f 6f 9f 8f 00 00 00 00 00 00 00 01 00 00 01 ff 00 00 00 ff 00 00 00 ff ff ff 00 00 ff ff ff 00 ff ff 40 00 ff ff ff 02 00 c0 0f 00 03 a8 00 ff 00 01 04 af 01 02 00 00 03 00 00 04 00 00 01 00 00 01 00 00 01 00 00 05 00 00 06 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 09 00 00 0a 00 00 32 00 00 00 00 00 00 00 00
+
+=== ROUND-TRIP 1: POLLING RATE (0x06, 9B) ===
+WRITE 0x06 (500 Hz wired, keeping 1000 Hz wireless): ok=True tries=2
+READ  0x06: 06 09 01 43 bc 00 00 00 00 (match=True)
+RESTORE 0x06: ok=True tries=2
+VERIFY  0x06: 06 09 01 44 bb 00 00 00 00 (restored=True)
+
+=== ROUND-TRIP 2: DPI + >26K DOUBLE + SENSOR FLAGS + ACTIVE STAGE + COLOR (0x04, 52B write / 56B read) ===
+WRITE 0x04 (LOD=2mm, ripple=1, angleSnap=1, motionSync=1, stage2=2500, stage5=30000/double, active=2, stage2=#123456): ok=True tries=1
+READ  0x04: 04 38 01 11 11 3f 30 00 1f 31 3f 6f 2b 8f 00 00 00 00 00 00 01 01 00 00 02 ff 00 00 12 34 56 00 00 ff ff ff 00 00 ff ff ff 00 ff ff 40 00 ff ff ff 02 0f 1f 00 00 00 00 (match52=True)
+RESTORE 0x04: ok=True tries=1
+VERIFY  0x04: restored=True
+
+=== ROUND-TRIP 3: POWER / SLEEP / DEBOUNCE (0x05, 13B write / 15B read) ===
+WRITE 0x05 (deepSleep=15m, lightSleep=60s, debounce=10ms): ok=True tries=2
+READ  0x05: 05 0f 01 00 03 f8 00 ff 00 02 05 02 01 00 00 (match13=True)
+RESTORE 0x05: ok=True tries=2
+VERIFY  0x05: restored=True
+
+=== ROUND-TRIP 4: BUTTONS (0x08, 59B) ===
+WRITE 0x08 (slot 7 = 0x18 Play/Pause): ok=True tries=1
+READ  0x08: 08 3b 01 02 00 00 03 00 00 04 00 00 01 00 00 01 00 00 01 00 00 05 00 00 18 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 01 00 00 09 00 00 0a 00 00 00 44 (exactMatchNoPermutation=True)
+RESTORE 0x08: ok=True tries=1
+VERIFY  0x08: restored=True
+
+=== FINAL VERIFICATION ===
+poll=True dpi=True pwr=True btn=True

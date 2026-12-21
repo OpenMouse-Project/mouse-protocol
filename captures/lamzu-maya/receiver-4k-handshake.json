@@ -1,0 +1,22 @@
+{
+ "device": {
+  "vendorId": "0x3554",
+  "productId": "0xf510",
+  "product": "LAMZU 4K Receiver",
+  "release": "0x0128"
+ },
+ "capturedAt": "2026-11-30T23:58:31.680Z",
+ "exchanges": [
+  {
+   "label": "identity handshake (0x01)",
+   "request": "01 00 00 00 08 4f 4d 53 01 00 00 00 00 00 00 54",
+   "reply": "01 00 00 00 08 a7 f1 fa 53 0b 04 01 00 00 00 4f"
+  }
+ ],
+ "decoded": {
+  "status": 0,
+  "cid": 11,
+  "mid": 4,
+  "type": 1
+ }
+}

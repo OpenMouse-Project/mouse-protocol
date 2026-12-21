@@ -77,15 +77,19 @@ function hasConfigCollection(collections: readonly HIDCollectionInfo[]): boolean
 const hex = (bytes: ArrayLike<number>) => Array.from(bytes).map((byte) => byte.toString(16).padStart(2, "0")).join(" ");
 
 /**
- * Redragon Holtek mice (K1NG 1K M724 `04d9:fc7a`, Predator M612 `04d9:fc61`)
- * over WebHID.
+ * Redragon Holtek mice (K1NG 1K M724 `04d9:fc7a`, Predator M612 `04d9:fc61`,
+ * M901 Perdition `04d9:fc5e`, M908 Impact `04d9:fc4d`) over WebHID.
  *
- * Both keep their settings in one flat memory on the `0xFFA0:0x01`
+ * They keep their settings in one flat memory on the `0xFFA0:0x01`
  * collection (see `@openmouse/protocol/redragon`): every value shown is
  * read from the mouse with `F2`, and every write runs inside the vendor
  * bracket, is followed by the commit block, and is read back before it is
  * reported as done. DPI stages, polling, buttons, and (on the M724)
  * lighting live per onboard profile, so they follow the active profile.
+ * The M901 model leaves buttons and lighting unset because its physical
+ * button order and effect names are not verified yet; the shared client
+ * then omits them from the status. The M908 brings its own lighting effect
+ * table (`profileEffects`), keyed on the block's mode and kind bytes.
  */
 export class RedragonHidClient {
   readonly device: HIDDevice;
@@ -161,9 +165,14 @@ export class RedragonHidClient {
         supportedPollingRates: this.supportedPollingRates,
         activeProfile: settings.profile + 1,
         profileCount: REDRAGON_PROFILE_COUNT,
-        buttonMappings: await this.readButtonMappings(settings.profile),
-        buttonOptions: [...this.model.buttons.options],
-        lighting: this.model.lighting === "profile" ? await this.readProfileLighting(settings.profile) : await this.readEffectLighting(),
+        ...(this.model.buttons === undefined ? {} : {
+          buttonMappings: await this.readButtonMappings(settings.profile),
+          buttonOptions: [...this.model.buttons.options],
+        }),
+        ...(this.model.lighting === "profileEffects" ? { lighting: await this.readProfileEffectsLighting(settings.profile) }
+          : this.model.lighting === "profile" ? { lighting: await this.readProfileLighting(settings.profile) }
+          : this.model.lighting === "effect" ? { lighting: await this.readEffectLighting() }
+          : {}),
         connectionType: "Wired",
         liftOffDistance: liftOff,
         ...(this.model.liftOffAddress === undefined ? {} : { supportedLiftOffDistances: [...LIFT_OFF_LEVELS] }),
@@ -243,9 +252,11 @@ export class RedragonHidClient {
    * leave the mouse unable to click.
    */
   async setButtonMapping(button: string, action: string): Promise<void> {
-    const slot = this.model.buttons.names.indexOf(button);
+    const buttons = this.model.buttons;
+    if (buttons === undefined) throw new Error(`The Redragon ${this.model.model} has no captured button layout.`);
+    const slot = buttons.names.indexOf(button);
     if (slot < 0) throw new Error(`The Redragon ${this.model.model} has no button named "${button}".`);
-    const value = this.model.buttons.encode(action);
+    const value = buttons.encode(action);
     await this.run(async () => {
       await this.open();
       const profile = await this.readActiveProfile();
@@ -256,7 +267,7 @@ export class RedragonHidClient {
           throw new Error("Keep Left click on at least one button, or the mouse cannot click.");
         }
       }
-      await this.writeAndConfirm(REDRAGON_BUTTON_BASES[profile]! + this.model.buttons.offsets[slot]!, value);
+      await this.writeAndConfirm(REDRAGON_BUTTON_BASES[profile]! + buttons.offsets[slot]!, value);
     });
   }
 
@@ -283,6 +294,9 @@ export class RedragonHidClient {
    */
   async setLighting(lighting: MouseLighting): Promise<void> {
     const model = this.model.model;
+    if (this.model.lighting === undefined) {
+      throw new Error(`The Redragon ${model} has no captured lighting layout.`);
+    }
     if (lighting.speed != null && !SPEEDS.includes(lighting.speed)) {
       throw new Error(`Redragon ${model} lighting speed ${lighting.speed} is outside 1-${SPEEDS.length}.`);
     }
@@ -290,6 +304,23 @@ export class RedragonHidClient {
       throw new Error(`Redragon ${model} brightness ${lighting.brightness}% is not one of ${BRIGHTNESS.join(", ")}.`);
     }
     const rgb = lighting.color == null ? null : parseColor(lighting.color, model);
+    const table = this.model.profileEffects;
+    if (this.model.lighting === "profileEffects" && table) {
+      const info = table.effects.find((candidate) => candidate.name === lighting.mode);
+      if (!info) throw new Error(`The Redragon ${model} has no "${lighting.mode}" lighting effect.`);
+      await this.run(async () => {
+        await this.open();
+        const address = redragonM724LightingAddress(await this.readActiveProfile());
+        const block = [...await this.readBytes(address, REDRAGON_M724_LIGHTING_BLOCK_LENGTH)];
+        block[4] = info.mode;
+        block[6] = info.kind;
+        block[5] = info.animated ? (block[5] || table.defaultSpeed) : 0x00;
+        block[7] = table.fixedByte7;
+        if (info.color && rgb) block.splice(1, 3, ...rgb);
+        await this.writeAndConfirm(address, block);
+      });
+      return;
+    }
     if (this.model.lighting === "profile") {
       const info = REDRAGON_M724_EFFECTS.find((candidate) => candidate.name === lighting.mode);
       if (!info) throw new Error(`The Redragon ${model} has no "${lighting.mode}" lighting effect.`);
@@ -336,10 +367,30 @@ export class RedragonHidClient {
 
   /** Names every button of `profile` with its decoded action, from one ranged read. */
   private async readButtonMappings(profile: number): Promise<Record<string, string>> {
-    const { names, offsets, decode } = this.model.buttons;
+    // Callers only reach this with a model that defines the layout.
+    const { names, offsets, decode } = this.model.buttons!;
     const bytes = await this.readRange(REDRAGON_BUTTON_BASES[profile]!, offsets.at(-1)! + REDRAGON_BUTTON_LENGTH);
     return Object.fromEntries(names.map((name, slot) =>
       [name, decode(bytes.subarray(offsets[slot]!, offsets[slot]! + REDRAGON_BUTTON_LENGTH))]));
+  }
+
+  /** M908-style: the profile's block with the model's own effect table; no speed or brightness. */
+  private async readProfileEffectsLighting(profile: number): Promise<MouseLighting> {
+    const { effects } = this.model.profileEffects!;
+    const block = await this.readBytes(redragonM724LightingAddress(profile), REDRAGON_M724_LIGHTING_BLOCK_LENGTH);
+    const info = effects.find((effect) => effect.mode === block[4] && effect.kind === block[6]);
+    return {
+      zone: "Mouse",
+      modes: effects.map((effect) => effect.name),
+      mode: info?.name ?? null,
+      color: `#${hex(block.subarray(1, 4)).replaceAll(" ", "")}`,
+      color2: null,
+      colorModes: effects.filter((effect) => effect.color).map((effect) => effect.name),
+      dualColorModes: [],
+      reactiveModes: [],
+      speeds: [],
+      speed: null,
+    };
   }
 
   /** M724: the profile's block; brightness is hidden when the effect is Off. */
@@ -437,7 +488,7 @@ export class RedragonHidClient {
     await this.sendFrame(redragonEncodeRead(address, length));
     const view = await this.device.receiveFeatureReport(REDRAGON_REPORT_ID);
     const answer = new Uint8Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength));
-    return redragonDecodeRead(answer, address, length);
+    return redragonDecodeRead(answer, address, length, this.model.replyAddressBase);
   }
 
   /** One write inside the vendor bracket + commit block, then a read-back. */

@@ -275,3 +275,12 @@ test("setProfile rejects an index outside the mouse's range", async () => {
   await assert.rejects(() => client.setProfile(0), /1-4/);
   await assert.rejects(() => client.setProfile(5), /1-4/);
 });
+
+test("a Fantech Helios II Pro dongle on the shared 0xf523 receiver goes to the Pulsar client", async () => {
+  const { createSupportedClient } = await import("../registry.ts");
+  const { PulsarHidClient } = await import("../pulsar/pulsar-hid.ts");
+  const helios = { ...device(0xf523), productName: "Fantech Helios II PRO" } as HIDDevice;
+  assert.equal(TeevolutionHidClient.isSupported(helios), false);
+  assert.ok(createSupportedClient(helios) instanceof PulsarHidClient);
+  assert.ok(createSupportedClient(device(0xf523)) instanceof TeevolutionHidClient);
+});

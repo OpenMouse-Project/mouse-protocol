@@ -136,7 +136,7 @@ export function steelseriesAerox5EncodeDpiPresets(
     const byte = TRUEMOVE_AIR_DPI_TO_BYTE.get(dpi);
     if (byte === undefined) {
       throw new Aerox5ProtocolError(
-        `SteelSeries Aerox 5 DPI must be ${AEROX5_DPI_MIN}–${AEROX5_DPI_MAX.toLocaleString()} in ${AEROX5_DPI_STEP} DPI steps.`,
+        `SteelSeries Aerox 5 DPI must be ${AEROX5_DPI_MIN}–${AEROX5_DPI_MAX.toLocaleString("en-US")} in ${AEROX5_DPI_STEP} DPI steps.`,
       );
     }
     return byte;

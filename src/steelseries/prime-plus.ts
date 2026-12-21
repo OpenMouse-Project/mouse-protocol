@@ -136,7 +136,7 @@ export class PrimePlusProtocolError extends Error {}
 function dpiToWireValue(dpi: number): number {
   if (!Number.isInteger(dpi) || dpi < PRIME_PLUS_DPI_MIN || dpi > PRIME_PLUS_DPI_MAX || (dpi - PRIME_PLUS_DPI_MIN) % PRIME_PLUS_DPI_STEP !== 0) {
     throw new PrimePlusProtocolError(
-      `SteelSeries Prime+ DPI must be ${PRIME_PLUS_DPI_MIN}–${PRIME_PLUS_DPI_MAX.toLocaleString()} in ${PRIME_PLUS_DPI_STEP} DPI steps.`,
+      `SteelSeries Prime+ DPI must be ${PRIME_PLUS_DPI_MIN}–${PRIME_PLUS_DPI_MAX.toLocaleString("en-US")} in ${PRIME_PLUS_DPI_STEP} DPI steps.`,
     );
   }
   return (dpi - PRIME_PLUS_DPI_MIN) / PRIME_PLUS_DPI_STEP + 1;

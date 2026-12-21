@@ -29,7 +29,7 @@ import { GLORIOUS_CLASSIC_PRODUCTS, VENDOR_ID } from "../vendors.ts";
 
 /**
  * Driver for Glorious's pre-Pixart "classic" line (Model O / O-, Model D /
- * D-, Model I, Model O V2 — plus the newer "core2" 8000Hz-class mice, Model
+ * D-, Model O V2 — plus the newer "core2" 8000Hz-class mice, Model
  * O3 Wireless and Model D 2 PRO 4K/8KHz Edition, on a reduced feature set —
  * see the `generation` doc comment on `GLORIOUS_CLASSIC_PRODUCTS` in
  * vendors.ts for why). The config channel is a feature report, usually 64
@@ -110,7 +110,6 @@ export class GloriousClassicHidClient {
 
   static isSupported(device: HIDDevice): boolean {
     if (device.vendorId !== VENDOR_ID.gloriousClassic
-      && device.vendorId !== VENDOR_ID.gloriousClassicI
       && device.vendorId !== VENDOR_ID.gloriousClassicIWired
       && device.vendorId !== VENDOR_ID.gloriousO3) return false;
     if (!GLORIOUS_CLASSIC_PRODUCTS.has(device.productId)) return false;

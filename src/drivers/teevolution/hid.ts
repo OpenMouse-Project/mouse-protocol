@@ -1,5 +1,5 @@
 import type { MouseStatus } from "../mouse-types.ts";
-import { VENDOR_ID } from "../vendors.ts";
+import { isFantechCompxReceiver, VENDOR_ID } from "../vendors.ts";
 import {
   TEEVOLUTION_BUTTON_OPTIONS,
   TEEVOLUTION_COMMAND,
@@ -98,6 +98,7 @@ export class TeevolutionHidClient {
   static isSupported(device: HIDDevice): boolean {
     return device.vendorId === VENDOR_ID.teevolution
       && TEEVOLUTION_PRODUCT_IDS.has(device.productId)
+      && !isFantechCompxReceiver(device)
       && device.collections.some((collection) =>
         collection.inputReports.length === 1
         && collection.outputReports.length === 1
@@ -455,7 +456,7 @@ export class TeevolutionHidClient {
       connection: info.connection,
     });
     if (!ui.editable) {
-      throw new Error(`Sensor mode cannot be changed at ${pollingRateHz.toLocaleString()} Hz over ${info.connection.toLowerCase()}.`);
+      throw new Error(`Sensor mode cannot be changed at ${pollingRateHz.toLocaleString("en-US")} Hz over ${info.connection.toLowerCase()}.`);
     }
     return await this.withDeviceControl(async () => {
       const encoded = teevolutionEncodeSensorMode(mode);

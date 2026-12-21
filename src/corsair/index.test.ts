@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   CORSAIR_CONFIG_USAGE,
   CORSAIR_LIFT_LEVELS,
+  CORSAIR_IRONCLAW_PRODUCT_ID,
   CORSAIR_NIGHTSWORD_PRODUCT_ID,
   CORSAIR_PRODUCTS,
   CORSAIR_USAGE_PAGE,
@@ -65,6 +66,18 @@ test("catalog pins the NIGHTSWORD RGB on the usage-4 config collection", () => {
     stages: 6,
     verifiedFirmware: "3.41",
   });
+});
+
+test("decodes GET replies read from a wired IRONCLAW RGB on fw 3.24", () => {
+  const ident = decode.ident(reply("0e 01 00 00 01 01 00 01 24 03 05 03 1c 1b 5d 1b 01"));
+  assert.equal(ident.vendorId, CORSAIR_VENDOR_ID);
+  assert.equal(ident.productId, CORSAIR_IRONCLAW_PRODUCT_ID);
+  assert.equal(CORSAIR_PRODUCTS.get(CORSAIR_IRONCLAW_PRODUCT_ID)?.stages, 4);
+  assert.equal(ident.pollingRateHz, 1000);
+  assert.equal(corsairFormatVersion(ident.firmware), CORSAIR_PRODUCTS.get(CORSAIR_IRONCLAW_PRODUCT_ID)?.verifiedFirmware);
+  assert.deepEqual(corsairEnabledStages(decode.dpiMask(reply("0e 13 05 00 03"))), [0, 1]);
+  assert.deepEqual(decode.dpiStage(reply("0e 13 02 00 01 06 40 06 40")), { stage: 1, x: 1600, y: 1600 });
+  assert.deepEqual(decode.stage(reply("0e 13 d1 00 00 06 40 06 40 00 bf ff")), { x: 1600, y: 1600, rgb: [0x00, 0xbf, 0xff] });
 });
 
 test("GET requests are 64-byte packets addressing the live profile", () => {

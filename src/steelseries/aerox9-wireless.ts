@@ -201,7 +201,7 @@ export function steelseriesAerox9WirelessEncodeDpiPresets(
     const byte = TRUEMOVE_AIR_DPI_TO_BYTE.get(dpi);
     if (byte === undefined) {
       throw new Aerox9WirelessProtocolError(
-        `SteelSeries Aerox 9 Wireless DPI must be ${AEROX9_WIRELESS_DPI_MIN}–${AEROX9_WIRELESS_DPI_MAX.toLocaleString()} in ${AEROX9_WIRELESS_DPI_STEP} DPI steps.`,
+        `SteelSeries Aerox 9 Wireless DPI must be ${AEROX9_WIRELESS_DPI_MIN}–${AEROX9_WIRELESS_DPI_MAX.toLocaleString("en-US")} in ${AEROX9_WIRELESS_DPI_STEP} DPI steps.`,
       );
     }
     return byte;
@@ -366,6 +366,6 @@ export function steelseriesAerox9WirelessDecodeBattery(payload: Uint8Array): Aer
   }
   const statusByte = payload[1]!;
   const isCharging = (statusByte & BATTERY_CHARGING_FLAG) !== 0;
-  const level = ((statusByte & ~BATTERY_CHARGING_FLAG) - 1) * 5;
+  const level = Math.min(100, Math.max(0, ((statusByte & ~BATTERY_CHARGING_FLAG) - 1) * 5));
   return { level, isCharging };
 }

@@ -1,5 +1,7 @@
 import type { MouseLighting, MouseStatus } from "../mouse-types.ts";
 import {
+  AJAZZ_AJ139_V2_MC_BRAND,
+  AJAZZ_AJ139_V2_MC_MODEL,
   KSNAKE_BUTTON_ACTIONS,
   KSNAKE_BUTTON_NAMES,
   KSNAKE_BUTTON_WIRE_INDICES,
@@ -43,6 +45,7 @@ import {
   ksnakeFindButtonAction,
   ksnakeIsValidDpi,
   ksnakeKeysLookPlausible,
+  isAjazzAj139V2McDevice,
   isNoirM2NexDevice,
   type KsnakeConfig,
   type KsnakeKeyBinding,
@@ -256,7 +259,11 @@ export class KsnakeHidClient {
     const dpi = stages[activeStage] ?? 1600;
     const pollingRateHz = config ? (ksnakeDecodePollingRate(config.reportRate) ?? 1000) : 1000;
     const isNoirM2Nex = isNoirM2NexDevice(this.device);
-    const brand: MouseStatus["brand"] = isNoirM2Nex ? NOIR_M2_NEX_BRAND : "K-snake";
+    const isAj139V2Mc = isAjazzAj139V2McDevice(this.device);
+    const brand: MouseStatus["brand"] = isNoirM2Nex
+      ? NOIR_M2_NEX_BRAND
+      : isAj139V2Mc ? AJAZZ_AJ139_V2_MC_BRAND : "K-snake";
+    const firmwareModel = isNoirM2Nex ? NOIR_M2_NEX_MODEL : isAj139V2Mc ? AJAZZ_AJ139_V2_MC_MODEL : "X11";
     const model = this.device.productName || (isNoirM2Nex ? NOIR_M2_NEX_MODEL : "K-snake X11");
     const lightingMode = config ? ksnakeDecodeLightMode(config.lightMode) : null;
     const liftOffDistance = config ? ksnakeDecodeLiftOff(config.lodValue) : null;
@@ -329,7 +336,7 @@ export class KsnakeHidClient {
           )
         : undefined,
       buttonOptions: KSNAKE_BUTTON_ACTIONS.map((action) => action.label),
-      firmware: version ? [(isNoirM2Nex ? NOIR_M2_NEX_MODEL : "X11") + " " + version] : [model],
+      firmware: version ? [firmwareModel + " " + version] : [model],
     };
   }
 

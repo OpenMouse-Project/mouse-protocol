@@ -222,6 +222,8 @@ used directly when the mouse is on a cable:
 | A7 V2 Ultra | `0x4019` | 42000 | 0.7 mm, 1 mm, 2 mm |
 | A7 V2 Ultra+ | `0x4021` | 42000 | 0.7 mm, 1 mm, 2 mm |
 | L7 Pro+ | `0x4015` | 26000 | 1 mm, 2 mm (indices 1 and 2) |
+| L7 Ultra | `0x00b1` | 42000 | 0.7 mm, 1 mm, 2 mm |
+| L7 Ultra+ | `0x4016` | 42000 | 0.7 mm, 1 mm, 2 mm |
 
 MCHOSE's own firmware-version table cross-checks this: the Ultra reports
 `5.44.2.4` and the Ultra+ `5.46.2.4`. The test hardware reported `5.46.2.4`.
@@ -232,9 +234,16 @@ MCHOSE's own firmware-version table cross-checks this: the Ultra reports
 **A7 Ultra** units enumerate under it as `5253:1020`, product string "MCHOSE A7
 Ultra". The interface is identical to the A7 V2's — same five collections, same
 report ids and sizes, byte-identical `0xff01` report descriptor — and it speaks
-the same inverted feature-report protocol. `0x1011` is the same mouse on its
-cable, per a user report, and is taken to be its mouse id because a cable link
-enumerates as the mouse itself; it has not been exercised here.
+the same inverted feature-report protocol.
+
+The original **A7 Ultra** also enumerates as `5253:0011` over USB. Windows
+identified the connected mouse by name and listed its `ff01:0001` configuration
+collection. M HUB's `main-D9jQQxmj.js` model table in the supplied HAR assigns
+decimal PID 17 (`0x0011`) to the original A7 Ultra, with 42000 DPI and an 8000 Hz
+ceiling. The driver also accepts `5253:1011`, the previously reported wired ID.
+A live WebHID read on `5253:0011` reported mouse firmware `5.0.7.4`, onboard
+profile 1, 1600 DPI and 2000 Hz. The driver tests also cover a wired polling
+write that preserves the receiver's setting.
 
 The **L7 Pro** uses the same `5253:1020` receiver and reports mouse id `0x00b0`
 in `0x06`, with 26000 DPI, lift-off 1 mm / 2 mm and 8K on the receiver
@@ -261,7 +270,54 @@ Observed on an 8K receiver (macOS, `node-hid`):
   byte-identical config.
 
 Because other MCHOSE product lines share `0x5253`, the picker filter and the
-driver match it only together with these two PIDs.
+driver match it only together with these known PIDs.
+
+## L7 Ultra
+
+Firmware 5.14.5.0 uses wired ID `5253:00b1` and an 8K receiver at `5253:1020`.
+The feature report bodies are 20 bytes for `0x11` and 64 bytes for `0x12`.
+The receiver can answer `0x06` with zeros before reporting the mouse's ID
+and battery. Its connection flag is bit 3 of battery payload byte 8. An
+unidentified `5253:1020` receiver keeps trying identity, battery and config
+on later reads. A connected `0x03` reply that explicitly names the L7 Ultra
+can also complete discovery when battery telemetry is unavailable.
+
+Once identified, the L7 Ultra keeps its model through empty replies. Battery
+(`0x06`) and config (`0x67`) stay retryable on later reads so the mouse can
+recover after sleep. Identified legacy models retain empty-response suppression.
+
+The 63-byte `0x67` payload stores the X table at offsets 4–15, the enabled
+stage count at offset 16, and the Y table at offsets 51–62. The L7 Ultra
+uses `0x40` to apply both DPI tables, the stage count and the active indices.
+The packet carries the reserved byte at config offset 3 and the observed
+`diff` value of `0xff`. Post-cleanup physical testing was reported successful.
+The L7 Pro+ retains the previously hardware-tested `0x57` write path.
+
+## L7 Ultra+
+
+The **L7 Ultra+** uses the same protocol and the same `5253:1020` receiver, whose
+product string names it `MCHOSE L7 Ultra+`. On the test hardware, USB enumeration
+reported `3837:4016`, so the cable PID is the mouse's own id; the driver resolves
+the model from the USB id alone and reads battery on the wired link. Its `0x06`
+reply reports the mouse's own id `0x4016`, with the same low-nibble connection
+flags (bit 3 connected, bits 0–2 mode) and the same extended X/Y config layout
+as the L7 Ultra. `0x4016` is therefore a separate model entry; both ids share the
+L7 Ultra's 20-byte reports, extended DPI write and battery-retry paths. M HUB's
+L7 Ultra+ page confirms the catalog values: the DPI slider tops out at 42000,
+lift-off offers exactly 0.7/1/2 mm, polling offers
+125/500/1000/2000/4000/8000 Hz, six DPI levels are available and the separate
+X/Y DPI toggle is exposed.
+
+Both links were verified on retail hardware (firmware 5.34.5.0) through
+OpenMouse's hardware test: 14 OK / 0 failed / 1 skipped on 2.4 GHz and 13 OK /
+0 failed / 2 skipped over USB. On the 2.4 GHz link the test read back the DPI
+stages, 2000 Hz polling, Low lift-off, the receiver link state and the battery
+and firmware strings, and write round-trips for DPI, 4000 Hz polling and
+lift-off all passed and were restored. Over USB (`3837:4016`) the same config
+values, battery and firmware read back, and write round-trips for DPI, 2000 Hz
+polling and Medium lift-off also passed and were restored. This validates both
+config paths, including the wired half of the per-link byte pair. The skips are
+receiver-only checks on the wired link and polling-rate sampling on 2.4 GHz.
 
 ## L7 Pro+
 

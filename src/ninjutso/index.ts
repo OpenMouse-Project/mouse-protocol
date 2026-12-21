@@ -96,6 +96,20 @@ export function ninjutsoBuildRequest(command: number, profile = 0, args: readonl
   return payload;
 }
 
+/**
+ * A legacy (Sora V2) feature-report reply with its report id as byte 0.
+ * Browsers keep the id at the front of `receiveFeatureReport` replies, while
+ * native HID hosts (node-hid, used by OpenMouse Bridge) may strip it. Every
+ * legacy reply echoes its command right after the id, so a reply that starts
+ * with the command instead of the id has lost the id and gets it back.
+ */
+export function ninjutsoLegacyReply(response: DataView | Uint8Array, reportId: number, command: number): Uint8Array {
+  const bytes = response instanceof Uint8Array
+    ? response
+    : new Uint8Array(response.buffer, response.byteOffset, response.byteLength);
+  return bytes[0] !== reportId && bytes[0] === command ? Uint8Array.from([reportId, ...bytes]) : bytes;
+}
+
 export function ninjutsoResponseValue(response: DataView | Uint8Array, command: number): Uint8Array | null {
   const bytes = response instanceof Uint8Array
     ? response

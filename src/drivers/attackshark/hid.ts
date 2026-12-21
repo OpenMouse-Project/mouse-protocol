@@ -1,8 +1,13 @@
-import type { MouseStatus } from "../mouse-types.ts";
+import type { MouseLighting, MouseStatus } from "../mouse-types.ts";
 import { VENDOR_ID } from "../vendors.ts";
 import { LAMZU_PRODUCTS } from "@openmouse/protocol/lamzu";
 import { DELUX_M600_PRO_MODEL_ID, DELUX_UNBRANDED_PRODUCT_IDS } from "@openmouse/protocol/delux";
-import { REDRAGON_M719_PRO_PRODUCTS } from "@openmouse/protocol/redragon";
+import {
+  VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID,
+  VORTEXSERIES_UNBRANDED_PRODUCT_IDS,
+} from "@openmouse/protocol/vortexseries";
+import { bumpPaw3395ConfigEpoch, getPaw3395ConfigEpoch } from "../vortexseries/hid.ts";
+import { AQIRYS_POLARIS_PRODUCT_IDS, REDRAGON_M719_PRO_PRODUCTS, REDRAGON_M991_PRODUCTS } from "@openmouse/protocol/redragon";
 import {
   buildX11DpiReport,
   decodeX11DpiReport,
@@ -16,6 +21,81 @@ import {
   X11_DPI_STEP,
   X11_DPI_VALUES,
 } from "../../compx/x11-dpi.ts";
+import {
+  buildX11ButtonReport,
+  buildX11MacroReports,
+  buildX11PowerReport,
+  buildX11QueryRequest,
+  decodeX11ButtonReport,
+  decodeX11FirmwareVersion,
+  decodeX11PollingReport,
+  decodeX11PowerReport,
+  X11_BUTTON_REPORT_ID,
+  X11_BUTTON_SLOTS,
+  X11_DEBOUNCE_OPTIONS,
+  X11_LIGHT_BRIGHTNESS,
+  X11_LIGHT_MODES,
+  X11_LIGHT_SPEEDS,
+  X11_MACRO_REPORT_ID,
+  X11_POWER_REPORT_ID,
+  X11_QUERY_REPORT_ID,
+  X11_SLEEP_OPTIONS,
+  X11_VERSION_REPORT_ID,
+  type X11ButtonAction,
+  type X11MacroEvent,
+  type X11PowerSettings,
+  x11QueryReady,
+} from "../../compx/x11-config.ts";
+import {
+  buildPaw3395ButtonReport,
+  buildPaw3395DpiReport,
+  buildPaw3395PollingReport,
+  buildPaw3395QueryRequest,
+  decodePaw3395ButtonReport,
+  decodePaw3395DpiReport,
+  decodePaw3395PollingReport,
+  decodePaw3395VersionReport,
+  nearestPaw3395Dpi,
+  paw3395ActionLabel,
+  PAW3395_BUTTON_ACTIONS,
+  PAW3395_BUTTON_SLOTS,
+  PAW3395_DEFAULT_BUTTON_LABELS,
+  PAW3395_DPI_DEFAULT_ACTIVE,
+  PAW3395_DPI_DEFAULT_COLORS,
+  PAW3395_DPI_DEFAULT_STAGES,
+  PAW3395_DPI_MAX,
+  PAW3395_DPI_MIN,
+  PAW3395_DPI_REPORT_ID,
+  PAW3395_DPI_STAGE_COUNT,
+  PAW3395_DPI_STEP,
+  PAW3395_DPI_VALUES,
+  PAW3395_FACTORY_BUTTONS,
+  PAW3395_LOD_LEVELS,
+  PAW3395_POLLING_RATES_WIRED,
+  type Paw3395Lod,
+} from "../../compx/paw3395-config.ts";
+import {
+  buildX3Burst,
+  buildX3MacroChunks,
+  defaultX3Settings,
+  X3_BUTTON_OPTIONS,
+  X3_BUTTON_SLOT,
+  X3_FACTORY_BUTTONS,
+  X3_MACRO_GAP_MS,
+  x3ActionLabel,
+  x3ParseActionLabel,
+  type X3MacroEvent,
+  parseX3Battery,
+  X3_DPI_MAX,
+  X3_DPI_MIN,
+  X3_DPI_STEP,
+  X3_MAX_STAGES,
+  X3_RECEIVER_GAP_MS,
+  X3_WIRED_GAP_MS,
+  type X3PollingHz,
+  type X3Rgb,
+  type X3Settings,
+} from "../../compx/x3-config.ts";
 
 // Attack Shark mice ship from multiple OEMs with different VIDs and protocols:
 //
@@ -99,7 +179,7 @@ const X11_BATTERY_USAGE_PAGE = 0x0a;
 const X11_CONFIG_USAGE_PAGE = 0x0b;
 
 interface ReceiverModel {
-  brand: "Attack Shark" | "Delux";
+  brand: "Attack Shark" | "Delux" | "VortexSeries";
   name: string;
   battery?: "percent" | "tenths";
 }
@@ -133,6 +213,8 @@ const X11_RECEIVER_MODELS: ReadonlyMap<number, ReceiverModel> = new Map([
   [0xea, attackShark("V3")],
   // docs/delux-m600-pro-testing.md
   [DELUX_M600_PRO_MODEL_ID, { brand: "Delux", name: "Delux M600 Pro (Wireless)", battery: "percent" }],
+  // docs/vortexseries-ignix-f3-pro.md
+  [VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, { brand: "VortexSeries", name: "VortexSeries IGNIX F3 Pro (Wireless)", battery: "percent" }],
 ]);
 
 // ── 0x25a7 protocol (GearHub / MU class) ─────────────────────────────────
@@ -262,16 +344,48 @@ const X11_DPI_PIDS: ReadonlySet<number> = new Set([0xfa55, 0xfa60]);
 // (R1 0x10, X3 0x4d/0x4e, X6 0x85, …) stay read-only.
 const X11_REBUILT_CONFIG_MODELS: ReadonlySet<number> = new Set([DELUX_M600_PRO_MODEL_ID, X11_MODEL_ID]);
 
-// The firmware has no cheap "current DPI" command, so — exactly like the
-// reference driver — the last full six-stage table this process wrote (or
-// read back, when the read succeeds) is remembered here and re-sent whole on
-// every edit. Module-level because the desktop app opens a fresh short-lived
-// client per write and the table must survive between them.
+const X11_DEFAULT_BUTTONS: Readonly<Record<string, string>> = {
+  Left: "Left Click", Right: "Right Click", Middle: "Middle Click", Forward: "Forward", Back: "Backward",
+};
+const X11_BUTTON_ACTIONS: Readonly<Record<string, X11ButtonAction>> = {
+  Off: [0x01, 0, 0], "Left Click": [0x02, 0, 0], "Right Click": [0x03, 0, 0], "Middle Click": [0x04, 0, 0],
+  Backward: [0x05, 0, 0], Forward: [0x06, 0, 0], "Double Click": [0x07, 0, 0],
+  "Scroll Up": [0x09, 0, 0], "Scroll Down": [0x0a, 0, 0], "Tilt Left": [0x0b, 0, 0], "Tilt Right": [0x0c, 0, 0],
+  "DPI Cycle": [0x0d, 0, 0], "DPI Up": [0x0e, 0, 0], "DPI Down": [0x0f, 0, 0], "Easy Aim": [0x10, 0, 3],
+  "Media Player": [0x15, 0, 0], "Previous Track": [0x16, 0, 0], "Next Track": [0x17, 0, 0],
+  "Play/Pause": [0x18, 0, 0], Stop: [0x19, 0, 0], Mute: [0x1a, 0, 0],
+  "Volume Up": [0x1b, 0, 0], "Volume Down": [0x1c, 0, 0], Calculator: [0x1d, 0, 0], Email: [0x1e, 0, 0],
+  "Browser Forward": [0x20, 0, 0], "Browser Back": [0x21, 0, 0], "Browser Stop": [0x22, 0, 0],
+  "My Computer": [0x23, 0, 0], "Browser Refresh": [0x24, 0, 0], "Browser Home": [0x25, 0, 0], "Browser Search": [0x26, 0, 0],
+};
+
+const X11_FACTORY_BUTTON_ACTIONS = [
+  0x02, 0x03, 0x04, 0x01, 0x01, 0x0d, 0x06, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x09, 0x0a,
+].map((id): X11ButtonAction => [id, 0, 0]);
+
+function x11ActionLabel(action: X11ButtonAction): string {
+  const named = Object.entries(X11_BUTTON_ACTIONS).find(([, bytes]) => bytes.every((byte, i) => byte === action[i]));
+  return named?.[0] ?? x3ActionLabel(action) ?? "Custom";
+}
+
+// The firmware has no partial DPI update, so the whole six-stage table is
+// re-sent on every edit. Over a native adapter the live table is read back
+// first (the 0xa0 handshake, compx/x11-config.ts) and kept with its raw
+// report, so a write changes only what was edited: stage colours and disabled
+// stages survive. Without a read-back the last table this process wrote (or
+// the factory one) is used, like the reference driver. Module-level because
+// the desktop app opens a fresh short-lived client per write and the table
+// must survive between them.
 interface X11DpiState {
   stages: number[];
   activeStage: number;
   angleSnap: boolean;
   rippleControl: boolean;
+  motionSync?: boolean;
+  /** Stage-enabled bits (bit i = stage i + 1). */
+  enabledMask: number;
+  /** The last report read from or written to the mouse, when there is one. */
+  base?: Uint8Array;
 }
 
 const x11DpiStates = new Map<number, X11DpiState>();
@@ -284,10 +398,24 @@ function x11DpiStateFor(productId: number): X11DpiState {
       activeStage: X11_DPI_DEFAULT_ACTIVE,
       angleSnap: false,
       rippleControl: true,
+      enabledMask: 0x3f,
     };
     x11DpiStates.set(productId, state);
   }
   return state;
+}
+
+/**
+ * Hardware stages (0-based) the DPI button cycles through, in order. The
+ * shared UI lists and indexes only these, so a disabled stage is neither
+ * shown nor re-enabled by an edit.
+ */
+function x11EnabledStages(state: X11DpiState): number[] {
+  const enabled: number[] = [];
+  for (let i = 0; i < X11_DPI_STAGE_COUNT; i++) {
+    if ((state.enabledMask >> i) & 0x01) enabled.push(i);
+  }
+  return enabled.length > 0 ? enabled : [...Array(X11_DPI_STAGE_COUNT).keys()];
 }
 
 /** Test/diagnostic hook: forget cached X11 DPI state (defaults come back). */
@@ -295,24 +423,41 @@ export function resetAttackSharkX11DpiState(): void {
   x11DpiStates.clear();
 }
 
-// Battery and polling rate are both push/last-known rather than readable: the
-// receiver streams `03 55 40 01 <pct>` on interface 2 on its own, and the
-// firmware has no polling-rate read-back. This process keeps the last value it
-// saw per product id so a short-lived client can still report it. The X11's
-// reference driver and the web app's own X11 bridge both default the polling
-// rate to 1,000 Hz for the same reason.
+// Battery is push-only: the receiver streams `03 55 40 01 <pct>` on interface
+// 2 on its own. The polling rate is read back over a native adapter; elsewhere
+// this process keeps the last value it applied per product id so a
+// short-lived client can still report it, defaulting to 1,000 Hz like the
+// reference driver and the web app's own X11 bridge.
 const X11_DEFAULT_POLLING_HZ = 1000;
+/** An unanswered start needs a fresh A0 request, rather than more GETs of the same request. */
+const X11_RECEIVER_QUERY_ATTEMPTS = 3;
+// Polling A0 too early left the Windows receiver at 00. The vendor waits
+// 500 ms before the first GET on the receiver and 100 ms on the cable.
+const X11_RECEIVER_QUERY_WAIT_MS = 520;
+const X11_WIRED_QUERY_WAIT_MS = 100;
 /** How long a battery sample stays fresh enough to skip waiting for another. */
 const X11_BATTERY_TTL_MS = 30_000;
 /** Longest a status read waits for the receiver's next battery packet. */
 const X11_BATTERY_WAIT_MS = 2_500;
+const CACHED_BATTERY_MAX_AGE_MS = 10 * 60_000;
+
+function freshBattery(percent: number | null, at: number): number | null {
+  return Date.now() - at < CACHED_BATTERY_MAX_AGE_MS ? percent : null;
+}
 
 interface X11RuntimeState {
   pollingRateHz: number;
   batteryPercent: number | null;
+  batteryCharging: boolean;
   batteryAt: number;
   /** Model id from the last receiver message, when it names a known model. */
   modelId: number | null;
+  /** Firmware version read back from report 0x0b, e.g. 0x0107. */
+  firmwareVersion: number | null;
+  /** True once the 0xa0 read-back has worked over this transport. */
+  readBackWorks: boolean;
+  pollingRateKnown: boolean;
+  buttonRevision: number;
 }
 
 const x11RuntimeStates = new Map<number, X11RuntimeState>();
@@ -320,7 +465,17 @@ const x11RuntimeStates = new Map<number, X11RuntimeState>();
 function x11RuntimeFor(productId: number): X11RuntimeState {
   let state = x11RuntimeStates.get(productId);
   if (!state) {
-    state = { pollingRateHz: X11_DEFAULT_POLLING_HZ, batteryPercent: null, batteryAt: 0, modelId: null };
+    state = {
+      pollingRateHz: X11_DEFAULT_POLLING_HZ,
+      batteryPercent: null,
+      batteryCharging: false,
+      batteryAt: 0,
+      modelId: null,
+      firmwareVersion: null,
+      readBackWorks: false,
+      pollingRateKnown: false,
+      buttonRevision: 0,
+    };
     x11RuntimeStates.set(productId, state);
   }
   return state;
@@ -331,15 +486,113 @@ function x11RuntimeFor(productId: number): X11RuntimeState {
 // (Delux M600 Pro, docs/delux-m600-pro-testing.md). The receiver answers each
 // write within ~10 ms, so the gap is enforced from the last write rather than
 // waiting on that answer. Module-level for the same short-lived-client reason
-// as the state above.
+// as the state above. A read-back begins with a SET_FEATURE too. Both kinds
+// use the same receiver gap and lock, including requests from separate clients.
 const X11_RECEIVER_WRITE_GAP_MS = 1000;
-const x11LastReceiverWriteAt = new Map<number, number>();
+const X11_SETTINGS_SCAN_GAP_MS = 2000;
+const x11Receivers = new Map<number, { lastWriteAt: number; sending: Promise<unknown>; exchange: Promise<unknown> }>();
+
+function x11ReceiverQueue(productId: number) {
+  let receiver = x11Receivers.get(productId);
+  if (!receiver) {
+    receiver = { lastWriteAt: 0, sending: Promise.resolve(), exchange: Promise.resolve() };
+    x11Receivers.set(productId, receiver);
+  }
+  return receiver;
+}
 
 /** Test/diagnostic hook: forget cached X11 battery/polling state. */
 export function resetAttackSharkX11RuntimeState(): void {
   x11RuntimeStates.clear();
-  x11LastReceiverWriteAt.clear();
+  x11Receivers.clear();
+  x3States.clear();
 }
+
+const PAW3395_WIRELESS_QUERY_WAIT_MS = 320;
+const PAW3395_WIRELESS_QUERY_ATTEMPTS = 3;
+
+interface Paw3395WirelessState {
+  stages: number[];
+  stageColors: string[];
+  activeStage: number;
+  lod: Paw3395Lod;
+  rippleControl: boolean;
+  angleSnap: boolean;
+  motionSync: boolean;
+  enabledMask: number;
+  dpiBase?: Uint8Array;
+  pollingRateHz: number;
+  pollingRawByte: number;
+  pollingKnown: boolean;
+  power: ReturnType<typeof decodeX11PowerReport>;
+  buttons: X11ButtonAction[] | null;
+  firmwareVersion: string | null;
+  loaded: boolean;
+  needsReconcile: boolean;
+  activityAt: number;
+  lastLoadAttemptAt: number;
+  configEpoch: number;
+}
+
+function createPaw3395WirelessState(): Paw3395WirelessState {
+  return {
+    stages: [...PAW3395_DPI_DEFAULT_STAGES],
+    stageColors: [...PAW3395_DPI_DEFAULT_COLORS],
+    activeStage: PAW3395_DPI_DEFAULT_ACTIVE,
+    lod: "Low",
+    rippleControl: false,
+    angleSnap: false,
+    motionSync: false,
+    enabledMask: 0x3f,
+    pollingRateHz: 1000,
+    pollingRawByte: 0x44,
+    pollingKnown: false,
+    power: null,
+    buttons: null,
+    firmwareVersion: null,
+    loaded: false,
+    needsReconcile: false,
+    activityAt: 0,
+    lastLoadAttemptAt: 0,
+    configEpoch: getPaw3395ConfigEpoch(),
+  };
+}
+
+function paw3395EnabledStages(state: Paw3395WirelessState): number[] {
+  const enabled: number[] = [];
+  for (let i = 0; i < PAW3395_DPI_STAGE_COUNT; i++) {
+    if ((state.enabledMask >> i) & 0x01) enabled.push(i);
+  }
+  return enabled.length > 0 ? enabled : Array.from({ length: PAW3395_DPI_STAGE_COUNT }, (_, i) => i);
+}
+
+const X3_MODEL_ID = 0x4d;
+const X3_PIDS: ReadonlySet<number> = new Set([0xfa60, 0xfa61]);
+const X3_POLLING_RATES: X3PollingHz[] = [125, 250, 500, 1000];
+const X3_SLEEP_STEP_S = 30;
+const X3_LOD = ["Low", "High"] as const;
+
+interface X3State {
+  settings: X3Settings;
+  battery: { percent: number; voltageMv: number; charging: boolean; at: number } | null;
+}
+
+const x3States = new Map<number, X3State>();
+
+function x3StateFor(productId: number): X3State {
+  let state = x3States.get(productId);
+  if (!state) {
+    state = { settings: defaultX3Settings(), battery: null };
+    x3States.set(productId, state);
+  }
+  return state;
+}
+
+export function resetAttackSharkX3State(): void {
+  x3States.clear();
+}
+
+const rgbToHex = (c: X3Rgb): string => `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
 
 /**
  * If the granted devices include an X11-family unit that no driver could
@@ -369,7 +622,8 @@ type ProtocolFamily = "1d57" | "1d57-x11" | "25a7" | "373e" | null;
 function detectFamily(device: HIDDevice): ProtocolFamily {
   if (device.vendorId === VID_1D57) {
     if (/delux/i.test(device.productName || "")
-      || DELUX_UNBRANDED_PRODUCT_IDS.has(device.productId)) return null;
+      || DELUX_UNBRANDED_PRODUCT_IDS.has(device.productId)
+      || VORTEXSERIES_UNBRANDED_PRODUCT_IDS.has(device.productId)) return null;
     // Native HID adapters (Tauri's TauriHidDevice, the Node/Bridge adapter)
     // cannot parse the report descriptor and report no collections at all,
     // so every collection-based gate below would refuse these units. On that
@@ -410,7 +664,8 @@ function detectFamily(device: HIDDevice): ProtocolFamily {
     // Same native-adapter reasoning as VID_1D57 above: with no report
     // descriptor to inspect, the vendor id alone identifies the GearHub
     // family.
-    if (REDRAGON_M719_PRO_PRODUCTS.has(device.productId)) return null;
+    if (REDRAGON_M719_PRO_PRODUCTS.has(device.productId) || REDRAGON_M991_PRODUCTS.has(device.productId)
+      || AQIRYS_POLARIS_PRODUCT_IDS.includes(device.productId)) return null;
     if (device.collections.length === 0) return "25a7";
     return device.collections.some(hasVendorControl) ? "25a7" : null;
   }
@@ -459,16 +714,36 @@ export class AttackSharkHidClient {
   private readonly family: ProtocolFamily;
   private readonly batteryWaitMs: number;
   private readonly receiverWriteGapMs: number;
+  private readonly x11ScanGapMs: number;
+  private readonly x11QueryWaitMs?: number;
+  private x11Ack: { modelId: number; reportId: number; finish: (result: number) => void } | null = null;
+  private x11LastPower: ReturnType<typeof decodeX11PowerReport> = null;
+  private x11LastButtons: X11ButtonAction[] | null = null;
+  private x11ButtonRevision: number | null = null;
+  private paw3395State: Paw3395WirelessState = createPaw3395WirelessState();
+  private paw3395SessionId = 0;
+  private x11EditSession: number | undefined;
   private lastStatus: MouseStatus | null = null;
   private queue: Promise<unknown> = Promise.resolve();
+  private exclusiveQueue: Promise<unknown> = Promise.resolve();
   private batteryPercent: number | null = null;
+  private batteryCharging = false;
+  private batteryAt = 0;
   private listening = false;
 
-  constructor(device: HIDDevice, options: { batteryWaitMs?: number; receiverWriteGapMs?: number } = {}) {
+  private readonly x3BurstGapMs: number | undefined;
+
+  constructor(
+    device: HIDDevice,
+    options: { batteryWaitMs?: number; receiverWriteGapMs?: number; x3BurstGapMs?: number; x11QueryWaitMs?: number } = {},
+  ) {
+    this.x3BurstGapMs = options.x3BurstGapMs;
     this.device = device;
     this.family = detectFamily(device);
     this.batteryWaitMs = options.batteryWaitMs ?? X11_BATTERY_WAIT_MS;
     this.receiverWriteGapMs = options.receiverWriteGapMs ?? X11_RECEIVER_WRITE_GAP_MS;
+    this.x11ScanGapMs = options.receiverWriteGapMs ?? X11_SETTINGS_SCAN_GAP_MS;
+    this.x11QueryWaitMs = options.x11QueryWaitMs;
   }
 
   /**
@@ -488,9 +763,25 @@ export class AttackSharkHidClient {
    * through a rebuilt config collection once a checked model is named.
    */
   private get x11ConfigReachable(): boolean {
+    // IGNIX F3 Pro uses linear PAW3395 DPI and dual-nibble polling codes,
+    // handled through paw3395Active rather than the X11 sparse-table path.
+    if (this.receiverModelId === VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID) return false;
     return this.nativeConfig
       || x11ConfigReportBytes(this.device) !== null
       || (this.x11RebuiltConfig && X11_REBUILT_CONFIG_MODELS.has(this.receiverModelId ?? -1));
+  }
+
+  /**
+   * True when the shared 0xfa60 receiver has identified a paired VortexSeries
+   * IGNIX F3 Pro (model 0xbc) and the 0x0b config channel is reachable.
+   */
+  private get paw3395Active(): boolean {
+    return this.family === "1d57-x11"
+      && this.device.productId === X11_WIRELESS_PID
+      && this.receiverModelId === VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID
+      && (this.nativeConfig
+        || x11ConfigReportBytes(this.device) !== null
+        || x11RebuiltConfigCollection(this.device));
   }
 
   /** True for an X11 DPI unit whose config collection was rebuilt without reports. */
@@ -500,11 +791,29 @@ export class AttackSharkHidClient {
       && x11RebuiltConfigCollection(this.device);
   }
 
+  /**
+   * Try the query handshake on a confirmed X11 when the native adapter or
+   * a complete receiver descriptor offers the config channel. A valid
+   * reply is needed before editing the power and mapping blocks.
+   */
+  private get x11ReadBack(): boolean {
+    return this.x11DpiSupported && this.receiverModelId === X11_MODEL_ID;
+  }
+
   /** True when this unit's DPI report 0x04 can be driven. */
   private get x11DpiSupported(): boolean {
     return this.family === "1d57-x11"
       && this.x11ConfigReachable
       && X11_DPI_PIDS.has(this.device.productId);
+  }
+
+  private get x3Active(): boolean {
+    return this.family === "1d57-x11"
+      && X3_PIDS.has(this.device.productId)
+      && this.receiverModelId === X3_MODEL_ID
+      && (this.nativeConfig
+        || x11ConfigReportBytes(this.device) !== null
+        || x11RebuiltConfigCollection(this.device));
   }
 
   static isSupported(device: HIDDevice): boolean {
@@ -517,6 +826,8 @@ export class AttackSharkHidClient {
   // descriptor (Bridge on Windows) reads the battery collection as unnumbered,
   // so the whole packet arrives as report 0, id byte included; the length
   // keeps the boot mouse's and keyboards' unnumbered reports out.
+  private x11ActivityAt: number | null = null;
+
   private readonly onInputReport = (event: HIDInputReportEvent): void => {
     const data = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
     let packet: Uint8Array;
@@ -527,17 +838,86 @@ export class AttackSharkHidClient {
       packet[0] = event.reportId;
       packet.set(data, 1);
     }
-    if (packet[0] === BATTERY_REPORT_ID && X11_RECEIVER_MODELS.has(packet[1])) {
-      x11RuntimeFor(this.device.productId).modelId = packet[1];
+    if (packet[0] === BATTERY_REPORT_ID && packet[1] === 0x10 && this.x3Active) {
+      const battery = parseX3Battery(packet);
+      if (battery) {
+        const entry = { percent: battery.percent, voltageMv: Math.round(battery.voltage * 1000), charging: battery.charging, at: Date.now() };
+        x3StateFor(this.device.productId).battery = entry;
+        if (this.lastStatus) {
+          this.lastStatus = {
+            ...this.lastStatus,
+            batteryPercent: entry.percent,
+            batteryVoltageMv: entry.voltageMv,
+            batteryState: entry.charging ? "Charging" : "Discharging",
+          };
+        }
+      }
+      return;
     }
+    if (packet[0] === BATTERY_REPORT_ID && X11_RECEIVER_MODELS.has(packet[1])) {
+      const runtime = x11RuntimeFor(this.device.productId);
+      // A different mouse behind the same PID: its table is not the cached one.
+      if (runtime.modelId !== null && runtime.modelId !== packet[1]) {
+        x11DpiStates.delete(this.device.productId);
+        this.paw3395SessionId += 1;
+        this.paw3395State = createPaw3395WirelessState();
+        runtime.readBackWorks = false;
+        runtime.firmwareVersion = null;
+        runtime.pollingRateKnown = false;
+        runtime.buttonRevision++;
+        this.x11LastPower = null;
+        this.x11LastButtons = null;
+        this.x11ButtonRevision = null;
+      }
+      runtime.modelId = packet[1];
+      if (packet[1] === VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID && (packet[2] === 0x10 || packet[2] === 0x40)) {
+        const paw = this.paw3395WirelessState();
+        paw.activityAt = Date.now();
+        if (packet[2] === 0x10) {
+          const stage = packet[3];
+          if (stage >= 1 && stage <= PAW3395_DPI_STAGE_COUNT && ((paw.enabledMask >> (stage - 1)) & 0x01)) {
+            paw.activeStage = stage;
+            if (this.lastStatus && this.paw3395Active) {
+              const enabled = paw3395EnabledStages(paw);
+              this.lastStatus = {
+                ...this.lastStatus,
+                dpi: paw.stages[stage - 1] ?? this.lastStatus.dpi,
+                activeDpiStage: Math.max(0, enabled.indexOf(stage - 1)),
+              };
+            }
+          }
+        }
+      }
+      if (packet[1] === X11_MODEL_ID && (packet[2] === 0x10 || packet[2] === 0x40)) {
+        this.x11ActivityAt = Date.now();
+      }
+      if (packet[1] === X11_MODEL_ID && packet[2] === 0x10) {
+        const dpi = x11DpiStates.get(this.device.productId);
+        const stage = packet[3];
+        if (dpi?.base && stage >= 1 && stage <= X11_DPI_STAGE_COUNT && (dpi.enabledMask & (1 << (stage - 1)))) {
+          dpi.activeStage = stage;
+        }
+      }
+    }
+    const ack = this.x11Ack;
+    if (ack && packet[0] === BATTERY_REPORT_ID && packet[1] === ack.modelId
+      && packet[2] === 0x50 && packet[4] === ack.reportId) ack.finish(packet[3]);
     const percent = AttackSharkHidClient.parseBatteryReport(packet);
     if (percent !== null) {
+      const charging = packet[3] === 0x03;
       this.batteryPercent = percent;
+      this.batteryCharging = charging;
+      this.batteryAt = Date.now();
       const runtime = x11RuntimeFor(this.device.productId);
       runtime.batteryPercent = percent;
+      runtime.batteryCharging = charging;
       runtime.batteryAt = Date.now();
       if (this.lastStatus) {
-        this.lastStatus = { ...this.lastStatus, batteryPercent: percent, batteryState: "Discharging" };
+        this.lastStatus = {
+          ...this.lastStatus,
+          batteryPercent: percent,
+          batteryState: charging ? "Charging" : "Discharging",
+        };
       }
     }
   };
@@ -552,6 +932,9 @@ export class AttackSharkHidClient {
 
   async close(): Promise<void> {
     this.lastStatus = null;
+    this.x11ActivityAt = null;
+    this.paw3395SessionId += 1;
+    this.paw3395State = createPaw3395WirelessState();
     if (this.listening) {
       this.device.removeEventListener("inputreport", this.onInputReport);
       this.listening = false;
@@ -592,7 +975,7 @@ export class AttackSharkHidClient {
     return /^attack\s*shark/i.test(name) ? name : `Attack Shark ${name}`;
   }
 
-  deviceBrand(): "Attack Shark" | "Delux" {
+  deviceBrand(): "Attack Shark" | "Delux" | "VortexSeries" {
     return this.receiverModel?.brand ?? "Attack Shark";
   }
 
@@ -604,6 +987,8 @@ export class AttackSharkHidClient {
   }
 
   getSupportedPollingRates(): number[] {
+    if (this.paw3395Active) return [...PAW3395_POLLING_RATES_WIRED];
+    if (this.x3Active) return [...X3_POLLING_RATES];
     if (this.family === "1d57") return POLLING_RATES_1D57.map(([, hz]) => hz);
     if (this.family === "25a7") return [...POLLING_CODES_25A7.keys()];
     // Native transport: the X11 exposes the same 0x06 polling command the
@@ -613,9 +998,13 @@ export class AttackSharkHidClient {
   }
 
   getDpiOptions(): number[] {
+    if (this.paw3395Active) return [...PAW3395_DPI_VALUES];
     // 25a7 devices expose up to 8 DPI slots per profile.
     // The actual values are read dynamically in readStatus(); we return a
     // standard set of supported DPI steps so the UI can offer them.
+    if (this.x3Active) {
+      return Array.from({ length: (X3_DPI_MAX - X3_DPI_MIN) / X3_DPI_STEP + 1 }, (_, i) => X3_DPI_MIN + i * X3_DPI_STEP);
+    }
     if (this.family === "25a7") {
       return [400, 800, 1200, 1600, 2400, 3200, 6400, 12000, 26000];
     }
@@ -625,8 +1014,63 @@ export class AttackSharkHidClient {
     return [];
   }
 
-  async readStatus(): Promise<MouseStatus> {
+  async readX11Configuration(): Promise<MouseStatus> {
     await this.open();
+    if (!this.x11ReadBack && this.family === "1d57-x11" && this.isWireless()) {
+      await this.waitForX11Battery(x11RuntimeFor(this.device.productId));
+    }
+    if (!this.x11ReadBack) throw new Error("Wake the X11 to load its settings.");
+    return this.readStatus(true);
+  }
+
+  serializeX11Settings(): string | null {
+    if (!this.x11ReadBack || !this.x11LastPower || !this.x11LastButtons) return null;
+    const dpi = x11DpiStateFor(this.device.productId).base;
+    if (!dpi) return null;
+    const runtime = x11RuntimeFor(this.device.productId);
+    return JSON.stringify({
+      dpi: Array.from(dpi), power: Array.from(this.x11LastPower.base),
+      buttons: Array.from(buildX11ButtonReport(this.x11LastButtons)),
+      polling: runtime.pollingRateKnown ? runtime.pollingRateHz : 0, firmware: runtime.firmwareVersion,
+    });
+  }
+
+  restoreX11Settings(snapshot: string): boolean {
+    if (!this.x11ReadBack || this.x11LastPower || this.x11LastButtons) return false;
+    try {
+      const { dpi, power, buttons, polling, firmware } = JSON.parse(snapshot);
+      const rawDpi = decodeX11DpiReport(Uint8Array.from(dpi));
+      const rawPower = decodeX11PowerReport(Uint8Array.from(power));
+      const rawButtons = decodeX11ButtonReport(Uint8Array.from(buttons));
+      if (!rawDpi || !rawPower || !rawButtons) return false;
+      const state = x11DpiStateFor(this.device.productId);
+      if (!state.base) Object.assign(state, rawDpi);
+      this.x11LastPower = rawPower;
+      this.x11LastButtons = rawButtons;
+      const runtime = x11RuntimeFor(this.device.productId);
+      // Display cached DPI, but require a live read before rewriting the table.
+      runtime.readBackWorks = true;
+      if ([125, 250, 500, 1000].includes(polling) && !runtime.pollingRateKnown) {
+        runtime.pollingRateHz = polling;
+        runtime.pollingRateKnown = true;
+      }
+      if (Number.isInteger(firmware) && firmware > 0 && firmware <= 0xffff) runtime.firmwareVersion ??= firmware;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async readStatus(readX11Configuration = false): Promise<MouseStatus> {
+    const paw3395Session = this.paw3395SessionId;
+    await this.open();
+    if (this.x3Active) {
+      const state = x3StateFor(this.device.productId);
+      if (this.isWireless() && this.lastStatus === null && state.battery) {
+        await this.waitForFreshBattery(() => state.battery?.at ?? 0);
+      }
+      return this.readX3Status();
+    }
 
     let pollingRateHz = 0;
     let dpi = 0;
@@ -646,31 +1090,49 @@ export class AttackSharkHidClient {
 
     // A rebuilt config collection is writable only for a named model, and only
     // a receiver message names it: wait for one before deciding.
-    if (this.x11RebuiltConfig && this.isWireless()) {
+    if (this.family === "1d57-x11" && this.isWireless() && this.lastStatus === null) {
       await this.waitForX11Battery(x11RuntimeFor(this.device.productId));
     }
+    if (this.paw3395Active) return this.readPaw3395Status(paw3395Session);
 
-    const dpiState = this.x11DpiSupported ? x11DpiStateFor(this.device.productId) : null;
-    // Only native adapters try the read: over WebHID every GET_FEATURE on
-    // this firmware timed out (about 5 s each) on the measured hardware.
-    if (dpiState && this.nativeConfig) {
-      await this.readX11DpiState();
+    // The wireless receiver pushes battery on its own; give it a bounded
+    // moment to arrive. Its message also names the model, which decides
+    // whether the config read-back below is tried.
+    const x11Runtime = this.family === "1d57-x11" && this.x11ConfigReachable
+      ? x11RuntimeFor(this.device.productId)
+      : null;
+    const confirmedX11 = this.x11ReadBack;
+    if (confirmedX11 && readX11Configuration && x11Runtime) {
+      await this.exclusive(async () => {
+        const dpi = this.device.productId === 0xfa55 || await this.readX11DpiState(true);
+        if (!dpi || !await this.readX11Runtime(x11Runtime) || !await this.readX11Power(true) || !await this.readX11Buttons(true)) {
+          throw new Error("The X11 stopped replying. Wake it and use Load X11 settings to try again.");
+        }
+      });
     }
+    const cachedDpi = this.x11DpiSupported ? x11DpiStateFor(this.device.productId) : null;
+    const dpiState = confirmedX11 && !cachedDpi?.base ? null : cachedDpi;
     if (dpiState) {
       dpi = dpiState.stages[dpiState.activeStage - 1] ?? 0;
     }
 
-    // Native X11: polling rate has no read-back (report the last value this
-    // process applied, defaulting to 1,000 Hz), and the wireless receiver
-    // pushes battery on its own — give it a bounded moment to arrive.
-    const x11Runtime = this.family === "1d57-x11" && this.x11ConfigReachable
-      ? x11RuntimeFor(this.device.productId)
-      : null;
+    // X11 polling rate: read back when possible, otherwise the last value
+    // this process applied (defaulting to 1,000 Hz).
     if (x11Runtime) {
-      if (this.isWireless()) await this.waitForX11Battery(x11Runtime);
-      pollingRateHz = x11Runtime.pollingRateHz;
+      pollingRateHz = !confirmedX11 || x11Runtime.pollingRateKnown ? x11Runtime.pollingRateHz : 0;
+      if (x11Runtime.firmwareVersion !== null) {
+        const version = x11Runtime.firmwareVersion;
+        firmware = [`Firmware ${version >> 8}.${(version & 0xff).toString(16).padStart(2, "0")}`];
+      }
     }
-    const batteryPercent = x11Runtime ? x11Runtime.batteryPercent : this.batteryPercent;
+    const power = confirmedX11 ? this.x11LastPower : null;
+    const buttons = confirmedX11 ? this.x11LastButtons : null;
+    const x11Processing = this.receiverModelId === X11_MODEL_ID && dpiState?.base !== undefined;
+    const enabledStages = dpiState ? x11EnabledStages(dpiState) : [];
+    const batteryPercent = x11Runtime
+      ? freshBattery(x11Runtime.batteryPercent, x11Runtime.batteryAt)
+      : freshBattery(this.batteryPercent, this.batteryAt);
+    const batteryCharging = x11Runtime ? x11Runtime.batteryCharging : this.batteryCharging;
 
     return this.lastStatus = {
       brand: this.deviceBrand(),
@@ -681,7 +1143,14 @@ export class AttackSharkHidClient {
           || this.family === "25a7"
           || (this.family === "1d57-x11" && this.x11ConfigReachable),
         hideUnsupportedPollingRates: true,
-        hideProcessingCard: true,
+        hideProcessingCard: !x11Processing,
+        showAdvancedSection: x11Processing || power !== null,
+        hideSleepCard: power === null,
+        hideAdvancedLighting: power !== null,
+        x11MacroBindings: this.x11ReadBack,
+        x11ConfigurationAvailable: confirmedX11,
+        x11AutoReadReady: confirmedX11 && (!this.isWireless()
+          || (this.x11ActivityAt !== null && Date.now() - this.x11ActivityAt < X11_BATTERY_TTL_MS)),
         // Wireless X11-family units push battery on their own. WebHID only
         // shows the column when the browser can see the battery input report
         // (usually hidden under the protected system-control collection); a
@@ -701,7 +1170,7 @@ export class AttackSharkHidClient {
           ? {
             dpiStageEditor: {
               maxStages: X11_DPI_STAGE_COUNT,
-              countEditable: false,
+              countEditable: confirmedX11 && this.isWireless(),
               minDpi: X11_DPI_MIN,
               maxDpi: X11_DPI_MAX,
               stepDpi: X11_DPI_STEP,
@@ -710,17 +1179,33 @@ export class AttackSharkHidClient {
           : {}),
       },
       batteryPercent,
-      batteryState: batteryPercent !== null ? "Discharging" : "Unknown",
+      batteryState: batteryPercent !== null ? (batteryCharging ? "Charging" : "Discharging") : "Unknown",
       dpi,
       ...(dpiState
         ? {
-          dpiStages: [...dpiState.stages],
-          activeDpiStage: dpiState.activeStage - 1,
+          dpiStages: enabledStages.map((index) => dpiState.stages[index]),
+          ...(dpiState.base && this.x11ReadBack ? {
+            dpiStageColors: enabledStages.map((index) => {
+              const offset = 25 + index * 3;
+              return rgbToHex([dpiState.base![offset], dpiState.base![offset + 1], dpiState.base![offset + 2]]);
+            }),
+          } : {}),
+          activeDpiStage: Math.max(0, enabledStages.indexOf(dpiState.activeStage - 1)),
           angleSnapping: dpiState.angleSnap,
           rippleControl: dpiState.rippleControl,
+          ...(dpiState.base && this.x11ReadBack ? { motionSync: (dpiState.base[4] & 0x10) !== 0 } : {}),
         }
         : {}),
       pollingRateHz,
+      ...(power ? { sleepTimeout: power.sleepSeconds, debounceMs: power.debounceMs,
+        deepSleepMinutes: power.deepSleepMinutes, lighting: this.x11Lighting(power) } : {}),
+      ...(this.x11ReadBack ? {
+        buttonMappings: Object.fromEntries(Object.entries(X11_BUTTON_SLOTS).map(([name, slot]) => [
+          name, buttons ? x11ActionLabel(buttons[slot]) : "Unknown",
+        ])),
+        buttonOptions: Object.keys(X11_BUTTON_ACTIONS),
+        defaultButtonMappings: { ...X11_DEFAULT_BUTTONS },
+      } : {}),
       supportedPollingRates: this.getSupportedPollingRates(),
       activeProfile: null,
       connectionType: this.isWireless() ? "Wireless" : "Wired",
@@ -730,6 +1215,57 @@ export class AttackSharkHidClient {
   }
 
   async setPollingRate(pollingRateHz: number): Promise<number> {
+    if (this.paw3395Active) {
+      const session = this.paw3395SessionId;
+      if (!PAW3395_POLLING_RATES_WIRED.includes(pollingRateHz)) {
+        throw new Error(`This mouse does not support ${pollingRateHz} Hz.`);
+      }
+      await this.open();
+      this.assertPaw3395Session(session);
+      return this.exclusive(async () => {
+        this.assertPaw3395Session(session);
+        const state = this.paw3395WirelessState();
+        if (!state.pollingKnown) {
+          const live = await this.queryPaw3395Report(POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport, undefined, session);
+          this.assertPaw3395Session(session);
+          if (!live) {
+            throw new Error("The mouse did not return its polling rate. Wake it and try again.");
+          }
+          state.pollingRateHz = live.wirelessHz;
+          state.pollingRawByte = live.rawByte;
+          state.pollingKnown = true;
+        }
+        const report = buildPaw3395PollingReport({
+          wirelessHz: pollingRateHz,
+          baseRawByte: state.pollingRawByte,
+        });
+        try {
+          await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, session);
+        } catch (error) {
+          if (this.paw3395SessionId === session) {
+            state.pollingKnown = false;
+            state.loaded = false;
+            state.needsReconcile = true;
+            this.commitPaw3395WriteEpoch(state);
+          }
+          throw error;
+        }
+        this.assertPaw3395Session(session);
+        state.pollingRateHz = pollingRateHz;
+        state.pollingRawByte = report[3];
+        state.pollingKnown = true;
+        this.commitPaw3395WriteEpoch(state, "polling");
+        if (this.lastStatus) this.buildPaw3395Status();
+        return pollingRateHz;
+      });
+    }
+    if (this.x3Active) {
+      if (!X3_POLLING_RATES.includes(pollingRateHz as X3PollingHz)) {
+        throw new Error(`This mouse does not support ${pollingRateHz} Hz.`);
+      }
+      await this.applyX3((s) => { s.pollingHz = pollingRateHz as X3PollingHz; });
+      return pollingRateHz;
+    }
     if (this.family === "1d57-x11") {
       if (!this.x11ConfigReachable) {
         throw new Error(
@@ -737,13 +1273,12 @@ export class AttackSharkHidClient {
           + "changing settings needs the OpenMouse Bridge or the desktop app.",
         );
       }
-      // Native transport: the same 0x06 feature report the 0x1d57 (R1) path
-      // uses. This firmware exposes no read-back command, so trust the write
-      // and cache the value rather than confirming it.
       const entry = POLLING_RATES_1D57.find(([, hz]) => hz === pollingRateHz);
       if (!entry) throw new Error(`This mouse does not support ${pollingRateHz} Hz.`);
-      await this.write1d57PollingRate(entry[0]);
-      x11RuntimeFor(this.device.productId).pollingRateHz = pollingRateHz;
+      await this.exclusive(() => this.write1d57PollingRate(entry[0], this.x11ReadBack));
+      const runtime = x11RuntimeFor(this.device.productId);
+      runtime.pollingRateHz = pollingRateHz;
+      runtime.pollingRateKnown = true;
       if (this.lastStatus) this.lastStatus = { ...this.lastStatus, pollingRateHz };
       return pollingRateHz;
     }
@@ -783,24 +1318,27 @@ export class AttackSharkHidClient {
   }
 
   /**
-   * Re-send the full six-stage table. The firmware has no partial update and
-   * no reliable read-back, so every edit carries the whole table — the same
-   * approach the reference driver takes.
+   * Re-send the full six-stage table. The firmware has no partial update, so
+   * every edit carries the whole table, built on the last read-back report
+   * when there is one so bytes the edit does not touch are kept.
    */
   private async writeX11Dpi(): Promise<void> {
+    const session = this.x11EditSession ?? this.paw3395SessionId;
+    this.assertPaw3395Session(session);
     const state = x11DpiStateFor(this.device.productId);
     const report = buildX11DpiReport({
       stages: state.stages,
       activeStage: state.activeStage,
       angleSnap: state.angleSnap,
       rippleControl: state.rippleControl,
+      motionSync: state.motionSync,
       wired: this.x11UsesShortDpiReport(),
+      enabledMask: state.enabledMask,
+      base: state.base,
     });
-    // The buffer's leading byte is the report id; WebHID/Tauri take it
-    // separately. Copy so the payload is a plain ArrayBuffer-backed view.
-    const payload = new Uint8Array(report.length - 1);
-    payload.set(report.subarray(1));
-    await this.sendConfigReport(X11_DPI_REPORT_ID, payload);
+    if (this.x11ReadBack) await this.sendX11Confirmed(report, undefined, undefined, session);
+    else await this.sendConfigReport(X11_DPI_REPORT_ID, report.subarray(1), undefined, undefined, session);
+    state.base = report.slice();
     await this.delay(CMD_DELAY_MS);
   }
 
@@ -820,26 +1358,201 @@ export class AttackSharkHidClient {
   }
 
   /**
-   * Best-effort read of the live table. The reference driver only documents
-   * this for the wireless receiver (a GET on report 0x04); the wired unit
-   * returns nothing. A failure leaves the cached table untouched rather than
-   * aborting the status read.
+   * Best-effort read of the live table through the 0xa0 handshake (verified
+   * on the wireless receiver; the wired unit is untested and skipped). A
+   * failure leaves the cached table untouched rather than aborting the
+   * status read. True when the live table was read.
    */
-  private async readX11DpiState(): Promise<void> {
-    if (this.device.productId === 0xfa55) return;
+  private async readX11DpiState(scan = false): Promise<boolean> {
+    if (this.device.productId === 0xfa55) return false;
     const state = x11DpiStateFor(this.device.productId);
     try {
-      const view = await this.run(() => this.device.receiveFeatureReport(X11_DPI_REPORT_ID));
-      const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-      const decoded = decodeX11DpiReport(bytes);
-      if (!decoded) return;
+      const bytes = await this.queryX11Report(X11_DPI_REPORT_ID, undefined, scan);
+      const decoded = bytes && decodeX11DpiReport(bytes);
+      if (!decoded) return false;
       state.stages = [...decoded.stages];
       state.activeStage = decoded.activeStage;
       state.angleSnap = decoded.angleSnap;
       state.rippleControl = decoded.rippleControl;
+      state.motionSync = decoded.motionSync;
+      state.enabledMask = decoded.enabledMask;
+      state.base = decoded.base;
+      x11RuntimeFor(this.device.productId).readBackWorks = true;
+      return true;
     } catch {
       // No read-back on this firmware/transport; keep the cached table.
+      return false;
     }
+  }
+
+  /** Best-effort read of the polling rate (0x06) and firmware version (0x0b). */
+  private async readX11Runtime(runtime: X11RuntimeState): Promise<boolean> {
+    if (this.device.productId === 0xfa55) return true;
+    try {
+      const polling = await this.queryX11Report(POLLING_REPORT_ID, undefined, true);
+      const hz = polling && decodeX11PollingReport(polling);
+      if (!hz) return false;
+      runtime.pollingRateHz = hz;
+      runtime.pollingRateKnown = true;
+      // The vendor app stages the version report with flag 0.
+      const version = await this.queryX11Report(X11_VERSION_REPORT_ID, 0x00, true);
+      const decoded = version && decodeX11FirmwareVersion(version);
+      if (!decoded) return false;
+      runtime.firmwareVersion = decoded;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async readX11Power(scan = false): Promise<ReturnType<typeof decodeX11PowerReport>> {
+    try {
+      const report = await this.queryX11Report(X11_POWER_REPORT_ID, undefined, scan);
+      const decoded = report && decodeX11PowerReport(report);
+      if (decoded) this.x11LastPower = decoded;
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  private x11Lighting(power: X11PowerSettings): MouseLighting {
+    const mode = X11_LIGHT_MODES[power.lightMode] ?? null;
+    return {
+      zone: "Mouse", modes: X11_LIGHT_MODES, mode, color: power.color, color2: null,
+      colorModes: ["Static", "Breathing single"], dualColorModes: [],
+      reactiveModes: ["Breathing single", "Neon", "Breathing random", "Breathing DPI"],
+      speeds: X11_LIGHT_SPEEDS, speed: X11_LIGHT_SPEEDS.find((speed) => speed === power.lightSpeed) ?? null,
+      brightness: X11_LIGHT_BRIGHTNESS[power.brightness - 1] ?? null,
+      brightnessLevels: X11_LIGHT_BRIGHTNESS, brightnessModes: ["Static", "Static DPI"],
+    };
+  }
+
+  async setLighting(lighting: Pick<MouseLighting, "mode" | "color" | "brightness" | "speed">): Promise<void> {
+    if (!this.x11ReadBack) throw new Error("This mouse does not support X11 lighting.");
+    const lightMode = X11_LIGHT_MODES.findIndex((mode) => mode === lighting.mode);
+    const brightness = X11_LIGHT_BRIGHTNESS.findIndex((level) => level === lighting.brightness) + 1;
+    await this.editX11Power({ lightMode, color: lighting.color ?? undefined, lightSpeed: lighting.speed ?? undefined,
+      brightness: lightMode === 1 || lightMode === 5 ? brightness || undefined : undefined });
+  }
+
+  private async editX11Power(changes: Partial<X11PowerSettings>): Promise<void> {
+    await this.exclusive(async () => {
+      const session = this.paw3395SessionId;
+      const current = await this.readX11Power();
+      if (!current) throw new Error("The mouse did not return its power settings. Wake it and try again.");
+      const report = buildX11PowerReport(current.base, changes, !this.isWireless());
+      await this.sendX11Confirmed(report, undefined, undefined, session);
+      this.x11LastPower = decodeX11PowerReport(report);
+    });
+  }
+
+  private async readX11Buttons(scan = false): Promise<X11ButtonAction[] | null> {
+    const runtime = x11RuntimeFor(this.device.productId);
+    const revision = runtime.buttonRevision;
+    try {
+      const report = await this.queryX11Report(X11_BUTTON_REPORT_ID, undefined, scan);
+      const decoded = report && decodeX11ButtonReport(report);
+      if (!decoded || runtime.buttonRevision !== revision) return null;
+      this.x11LastButtons = decoded;
+      this.x11ButtonRevision = revision;
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  private async editX11Buttons(change: (actions: X11ButtonAction[]) => void, upload?: () => Promise<void>): Promise<void> {
+    await this.exclusive(async () => {
+      const session = this.paw3395SessionId;
+      const runtime = x11RuntimeFor(this.device.productId);
+      const current = await this.readX11Buttons()
+        ?? (this.x11ButtonRevision === runtime.buttonRevision ? this.x11LastButtons : null);
+      if (!current) throw new Error("Wake the mouse to read its button map, or use Reset to default.");
+      const actions = [...current];
+      change(actions);
+      if (!Object.values(X11_BUTTON_SLOTS).some((slot) => actions[slot][0] === 0x02)) {
+        throw new Error("Keep Left Click assigned to at least one mouse button.");
+      }
+      if (upload) await upload();
+      await this.writeX11Buttons(actions, session);
+    });
+  }
+
+  private async writeX11Buttons(actions: X11ButtonAction[], session?: number): Promise<void> {
+    const runtime = x11RuntimeFor(this.device.productId);
+    // Invalidate previous live maps even if the receiver applies a write
+    // without acknowledging it. A snapshot never has a live revision.
+    const revision = ++runtime.buttonRevision;
+    await this.sendX11Confirmed(buildX11ButtonReport(actions), undefined, undefined, session);
+    this.x11LastButtons = actions;
+    this.x11ButtonRevision = revision;
+  }
+
+  async assignX11Macro(button: string, events: readonly X11MacroEvent[], playback = 0, repeats = 1, name = ""): Promise<void> {
+    const slot = X11_BUTTON_SLOTS[button];
+    if (!this.x11ReadBack || slot === undefined) throw new Error("This mouse button does not support an X11 macro.");
+    const pages = buildX11MacroReports(slot + 1, events, playback, repeats, name);
+    await this.editX11Buttons((actions) => {
+      actions[slot] = [0x12, 0, slot + 1];
+    }, async () => {
+      for (const page of pages.slice(0, -1)) await this.sendConfigReport(X11_MACRO_REPORT_ID, page.subarray(1));
+      await this.sendX11Confirmed(pages[pages.length - 1], 1);
+    });
+  }
+
+  private async sendX11Confirmed(
+    report: Uint8Array<ArrayBuffer>,
+    attempts = 3,
+    modelId = X11_MODEL_ID,
+    session?: number,
+  ): Promise<void> {
+    const [reportId] = report;
+    if (!this.isWireless()) {
+      await this.sendConfigReport(reportId, report.subarray(1), undefined, undefined, session);
+      return;
+    }
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (session !== undefined) this.assertPaw3395Session(session);
+      let result: Promise<number> | undefined;
+      try {
+        await this.sendConfigReport(reportId, report.subarray(1), () => {
+          result = new Promise((finish) => { this.x11Ack = { modelId, reportId, finish }; });
+        }, undefined, session);
+        const status = await Promise.race([result!, this.delay(600).then(() => null)]);
+        if (status === 0) return;
+      } finally {
+        this.x11Ack = null;
+      }
+    }
+    throw new Error(
+      modelId === X11_MODEL_ID
+        ? "The X11 did not confirm the change. Wake the mouse and try again."
+        : "The mouse did not confirm the change. Wake the mouse and try again.",
+    );
+  }
+
+  /**
+   * Read one config report: stage it with a 0xa0 request, then wait for the
+   * receiver before checking readiness. A bare GET without the request
+   * returns stale buffer contents. Null when the mouse never gets ready
+   * (asleep or out of range).
+   */
+  private async queryX11Report(reportId: number, flag?: number, scan = false): Promise<Uint8Array | null> {
+    const request = buildX11QueryRequest(reportId, flag);
+    const wireless = this.isWireless();
+    const attempts = !scan && wireless && this.x11QueryWaitMs === undefined ? X11_RECEIVER_QUERY_ATTEMPTS : 1;
+    const wait = this.x11QueryWaitMs ?? (wireless ? X11_RECEIVER_QUERY_WAIT_MS : X11_WIRED_QUERY_WAIT_MS);
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (scan && !this.x11ReadBack) return null;
+      await this.sendConfigReport(X11_QUERY_REPORT_ID, request, undefined, scan ? this.x11ScanGapMs : undefined);
+      await this.delay(wait);
+      const ready = this.copyView(await this.run(() => this.device.receiveFeatureReport(X11_QUERY_REPORT_ID)));
+      if (x11QueryReady(ready)) {
+        return this.copyView(await this.run(() => this.device.receiveFeatureReport(reportId)));
+      }
+    }
+    return null;
   }
 
   /**
@@ -848,6 +1561,12 @@ export class AttackSharkHidClient {
    * the last sample is still fresh — the desktop app re-reads every few
    * seconds and should not pay this each time.
    */
+  private async waitForFreshBattery(sampledAt: () => number): Promise<void> {
+    const start = Date.now();
+    if (start - sampledAt() < X11_BATTERY_TTL_MS) return;
+    for (let waited = 0; waited < this.batteryWaitMs && sampledAt() < start; waited += 100) await this.delay(100);
+  }
+
   private async waitForX11Battery(runtime: X11RuntimeState): Promise<void> {
     if (runtime.batteryPercent !== null && Date.now() - runtime.batteryAt < X11_BATTERY_TTL_MS) return;
     // A named model whose battery scale is unchecked never yields a reading.
@@ -860,64 +1579,911 @@ export class AttackSharkHidClient {
     }
   }
 
+  /**
+   * The table an edit starts from. When it can be read back, the live one is
+   * read before every edit: the DPI button changes the active stage behind
+   * this process's back, and a cached or factory table would undo that or
+   * reset what the mouse holds (stage colours, disabled stages). Once the
+   * read-back has worked over this transport, a failed read means the mouse
+   * is asleep or out of range and the edit is refused rather than written
+   * from a guess. Before that (a transport where the handshake was never
+   * seen working), the cached table is used as before.
+   */
+  private async x11DpiForEdit(): Promise<X11DpiState> {
+    this.requireX11Dpi();
+    if (this.x11ReadBack && !(await this.readX11DpiState())
+      && x11RuntimeFor(this.device.productId).readBackWorks) {
+      throw new Error("The mouse did not answer; move it to wake it up and try again.");
+    }
+    return x11DpiStateFor(this.device.productId);
+  }
+
+  /** Hardware stage behind a 0-based index into the enabled stages the UI shows. */
+  private x11HardwareStage(state: X11DpiState, stage: number): number {
+    const enabled = x11EnabledStages(state);
+    if (!Number.isInteger(stage) || stage < 0 || stage >= enabled.length) {
+      throw new RangeError(`This mouse has no DPI stage ${stage + 1}.`);
+    }
+    return enabled[stage];
+  }
+
+  /**
+   * Run one edit start to finish: read the live table, change it, write it
+   * back. Held exclusively so no other read or edit slips its own request in
+   * between and so no read lands between this edit's read and its write.
+   */
+  private editX11<T>(apply: (state: X11DpiState) => Promise<T>): Promise<T> {
+    return this.exclusive(async () => {
+      this.x11EditSession = this.paw3395SessionId;
+      try {
+        const state = await this.x11DpiForEdit();
+        const previous = { ...state, stages: [...state.stages] };
+        try {
+          return await apply(state);
+        } catch (error) {
+          Object.assign(state, previous, { motionSync: previous.motionSync });
+          throw error;
+        }
+      } finally {
+        this.x11EditSession = undefined;
+      }
+    });
+  }
+
   /** Sets the active stage's DPI, preserving the other five. */
   async setDpi(dpi: number, _dpiY?: number): Promise<number> {
-    this.requireX11Dpi();
-    const state = x11DpiStateFor(this.device.productId);
-    const value = nearestX11Dpi(dpi);
-    state.stages[state.activeStage - 1] = value;
-    await this.writeX11Dpi();
-    if (this.lastStatus) this.lastStatus = { ...this.lastStatus, dpi: value };
-    return value;
+    if (this.paw3395Active) {
+      const value = nearestPaw3395Dpi(dpi);
+      return this.editPaw3395Dpi((draft) => {
+        draft.stages[draft.activeStage - 1] = value;
+        return value;
+      });
+    }
+    if (this.x3Active) return this.setDpiStageValue(x3StateFor(this.device.productId).settings.activeStage, dpi);
+    return this.editX11(async (state) => {
+      const value = nearestX11Dpi(dpi);
+      state.stages[state.activeStage - 1] = value;
+      await this.writeX11Dpi();
+      if (this.lastStatus) this.lastStatus = { ...this.lastStatus, dpi: value };
+      return value;
+    });
   }
 
   /** Edits one stage's DPI. `stage` is 0-based, matching the shared UI contract. */
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    this.requireX11Dpi();
-    if (!Number.isInteger(stage) || stage < 0 || stage >= X11_DPI_STAGE_COUNT) {
-      throw new RangeError(`This mouse has no DPI stage ${stage + 1}.`);
+    if (this.paw3395Active) {
+      const value = nearestPaw3395Dpi(dpi);
+      return this.editPaw3395Dpi((draft) => {
+        const hw = this.paw3395HardwareStage(draft, stage);
+        draft.stages[hw] = value;
+        return value;
+      });
     }
-    const state = x11DpiStateFor(this.device.productId);
-    const value = nearestX11Dpi(dpi);
-    state.stages[stage] = value;
-    await this.writeX11Dpi();
-    if (this.lastStatus) this.lastStatus = { ...this.lastStatus, dpiStages: [...state.stages] };
-    return value;
+    if (this.x3Active) {
+      await this.applyX3((s) => {
+        this.requireX3Stage(s, stage);
+        s.dpiStages[stage] = dpi;
+      });
+      return dpi;
+    }
+    return this.editX11(async (state) => {
+      const hardware = this.x11HardwareStage(state, stage);
+      const value = nearestX11Dpi(dpi);
+      state.stages[hardware] = value;
+      await this.writeX11Dpi();
+      if (this.lastStatus) {
+        this.lastStatus = {
+          ...this.lastStatus,
+          dpiStages: x11EnabledStages(state).map((index) => state.stages[index]),
+        };
+      }
+      return value;
+    });
   }
 
   /** Selects the active stage. `stage` is 0-based, matching the shared UI contract. */
   async setActiveDpiStage(stage: number): Promise<number> {
-    this.requireX11Dpi();
-    if (!Number.isInteger(stage) || stage < 0 || stage >= X11_DPI_STAGE_COUNT) {
-      throw new RangeError(`This mouse has no DPI stage ${stage + 1}.`);
+    if (this.paw3395Active) {
+      return this.editPaw3395Dpi((draft) => {
+        const hw = this.paw3395HardwareStage(draft, stage);
+        draft.activeStage = hw + 1;
+        return stage;
+      });
     }
-    const state = x11DpiStateFor(this.device.productId);
-    state.activeStage = stage + 1;
-    await this.writeX11Dpi();
-    if (this.lastStatus) {
-      this.lastStatus = {
-        ...this.lastStatus,
-        dpi: state.stages[stage] ?? this.lastStatus.dpi,
-        activeDpiStage: stage,
-      };
+    if (this.x3Active) {
+      await this.applyX3((s) => {
+        this.requireX3Stage(s, stage);
+        s.activeStage = stage;
+      });
+      return stage;
     }
-    return stage;
+    return this.editX11(async (state) => {
+      const hardware = this.x11HardwareStage(state, stage);
+      state.activeStage = hardware + 1;
+      await this.writeX11Dpi();
+      if (this.lastStatus) {
+        this.lastStatus = {
+          ...this.lastStatus,
+          dpi: state.stages[hardware] ?? this.lastStatus.dpi,
+          activeDpiStage: stage,
+        };
+      }
+      return stage;
+    });
   }
 
   async setAngleSnapping(enabled: boolean): Promise<boolean> {
-    this.requireX11Dpi();
-    x11DpiStateFor(this.device.productId).angleSnap = enabled;
-    await this.writeX11Dpi();
-    if (this.lastStatus) this.lastStatus = { ...this.lastStatus, angleSnapping: enabled };
-    return enabled;
+    if (this.paw3395Active) {
+      return this.editPaw3395Dpi((draft) => {
+        draft.angleSnap = enabled;
+        return enabled;
+      });
+    }
+    if (this.x3Active) {
+      await this.applyX3((s) => { s.angleSnap = enabled; });
+      return enabled;
+    }
+    return this.editX11(async (state) => {
+      if (this.receiverModelId === X11_MODEL_ID && !state.base) throw new Error("The mouse did not return its DPI table.");
+      state.angleSnap = enabled;
+      await this.writeX11Dpi();
+      if (this.lastStatus) this.lastStatus = { ...this.lastStatus, angleSnapping: enabled };
+      return enabled;
+    });
   }
 
   async setRippleControl(enabled: boolean): Promise<boolean> {
-    this.requireX11Dpi();
-    x11DpiStateFor(this.device.productId).rippleControl = enabled;
-    await this.writeX11Dpi();
-    if (this.lastStatus) this.lastStatus = { ...this.lastStatus, rippleControl: enabled };
+    if (this.paw3395Active) {
+      return this.editPaw3395Dpi((draft) => {
+        draft.rippleControl = enabled;
+        return enabled;
+      });
+    }
+    if (this.x3Active) {
+      await this.applyX3((s) => { s.ripple = enabled; });
+      return enabled;
+    }
+    return this.editX11(async (state) => {
+      if (this.receiverModelId === X11_MODEL_ID && !state.base) throw new Error("The mouse did not return its DPI table.");
+      state.rippleControl = enabled;
+      await this.writeX11Dpi();
+      if (this.lastStatus) this.lastStatus = { ...this.lastStatus, rippleControl: enabled };
+      return enabled;
+    });
+  }
+
+  private requireX3(): void {
+    if (!this.x3Active) throw new Error("This setting is only available on the Attack Shark X3.");
+  }
+
+  private requireX3Stage(s: X3Settings, stage: number): void {
+    if (!Number.isInteger(stage) || stage < 0 || stage >= s.dpiStages.length) {
+      throw new RangeError(`This mouse has no DPI stage ${stage + 1}.`);
+    }
+  }
+
+  private async applyX3(change: (settings: X3Settings) => void): Promise<void> {
+    const state = x3StateFor(this.device.productId);
+    const next = structuredClone(state.settings);
+    change(next);
+    const burst = buildX3Burst(next);
+    const gap = this.x3BurstGapMs ?? (this.isWireless() ? X3_RECEIVER_GAP_MS : X3_WIRED_GAP_MS);
+    await this.run(async () => {
+      for (const report of burst) {
+        const payload = new Uint8Array(report.length - 1);
+        payload.set(report.subarray(1));
+        await this.device.sendFeatureReport(report[0], payload);
+        await this.delay(gap);
+      }
+    });
+    state.settings = next;
+    if (this.lastStatus) this.lastStatus = { ...this.lastStatus, ...this.x3Fields(next) };
+  }
+
+  private x3Fields(s: X3Settings): Partial<MouseStatus> {
+    const count = Math.min(s.dpiStages.length, X3_MAX_STAGES);
+    return {
+      dpi: s.dpiStages[s.activeStage] ?? 0,
+      dpiStages: [...s.dpiStages],
+      dpiStageColors: s.stageColors.slice(0, count).map(rgbToHex),
+      activeDpiStage: s.activeStage,
+      pollingRateHz: s.pollingHz,
+      liftOffDistance: X3_LOD[s.lod],
+      rippleControl: s.ripple,
+      angleSnapping: s.angleSnap,
+      motionSync: s.motionSync,
+      sleepTimeout: s.sleepMinutes * 60,
+      debounceMs: s.debounceMs,
+      ...this.x3Buttons(s),
+    };
+  }
+
+  private x3Buttons(s: X3Settings): Partial<MouseStatus> {
+    const buttonMappings: Record<string, string> = {};
+    const fixedButtons: string[] = [];
+    for (const [name, slot] of Object.entries(X3_BUTTON_SLOT)) {
+      const label = x3ActionLabel(s.buttons[slot]);
+      buttonMappings[name] = label ?? "Custom (read-only)";
+      if (!label) fixedButtons.push(name);
+    }
+    return { buttonMappings, buttonOptions: [...X3_BUTTON_OPTIONS], fixedButtons };
+  }
+
+  private readX3Status(): MouseStatus {
+    const state = x3StateFor(this.device.productId);
+    const battery = state.battery && freshBattery(state.battery.percent, state.battery.at) !== null ? state.battery : null;
+    return this.lastStatus = {
+      brand: this.deviceBrand(),
+      name: this.displayName(),
+      ui: {
+        family: "attackshark",
+        settingsReady: true,
+        hideUnsupportedPollingRates: true,
+        hideProcessingCard: false,
+        showAdvancedSection: true,
+        forceShowBattery: this.isWireless(),
+        dpiStageEditor: {
+          maxStages: X3_MAX_STAGES,
+          countEditable: true,
+          minDpi: X3_DPI_MIN,
+          maxDpi: X3_DPI_MAX,
+          stepDpi: X3_DPI_STEP,
+        },
+      },
+      batteryPercent: battery?.percent ?? null,
+      batteryVoltageMv: battery?.voltageMv ?? null,
+      batteryState: battery ? (battery.charging ? "Charging" : "Discharging") : "Unknown",
+      ...this.x3Fields(state.settings),
+      supportedPollingRates: [...X3_POLLING_RATES],
+      supportedLiftOffDistances: [...X3_LOD],
+      activeProfile: null,
+      connectionType: this.isWireless() ? "Wireless" : "Wired",
+      firmware: [],
+    } as MouseStatus;
+  }
+
+  getButtonOptions(): string[] {
+    if (this.paw3395Active) return Object.keys(PAW3395_BUTTON_ACTIONS);
+    if (this.x11ReadBack) return Object.keys(X11_BUTTON_ACTIONS);
+    return [...X3_BUTTON_OPTIONS];
+  }
+
+  async setButtonMapping(button: string, action: string): Promise<void> {
+    if (this.paw3395Active) {
+      const session = this.paw3395SessionId;
+      const slot = PAW3395_BUTTON_SLOTS[button];
+      const mapping = Object.hasOwn(PAW3395_BUTTON_ACTIONS, action) ? PAW3395_BUTTON_ACTIONS[action] : null;
+      if (slot === undefined || !mapping) throw new RangeError(`Unsupported button "${button}" or action "${action}".`);
+      await this.open();
+      this.assertPaw3395Session(session);
+      await this.exclusive(async () => {
+        this.assertPaw3395Session(session);
+        const state = this.paw3395WirelessState();
+        const current = state.buttons
+          ?? await this.queryPaw3395Report(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport, undefined, session);
+        this.assertPaw3395Session(session);
+        if (!current) throw new Error("Wake the mouse to read its button map, or use Reset to default.");
+        const next = current.map((entry): X11ButtonAction => [entry[0], entry[1], entry[2]]);
+        next[slot] = mapping;
+        if (!Object.values(PAW3395_BUTTON_SLOTS).some((idx) => next[idx][0] === 0x02)) {
+          throw new Error("Keep Left Click assigned to at least one mouse button.");
+        }
+        try {
+          await this.sendX11Confirmed(buildPaw3395ButtonReport(next), 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, session);
+        } catch (error) {
+          if (this.paw3395SessionId === session) {
+            state.buttons = null;
+            state.loaded = false;
+            state.needsReconcile = true;
+            this.commitPaw3395WriteEpoch(state);
+          }
+          throw error;
+        }
+        this.assertPaw3395Session(session);
+        state.buttons = next;
+        this.commitPaw3395WriteEpoch(state, "buttons");
+        if (this.lastStatus) this.buildPaw3395Status();
+      });
+      return;
+    }
+    if (this.x11ReadBack) {
+      const slot = X11_BUTTON_SLOTS[button];
+      const mapping = Object.hasOwn(X11_BUTTON_ACTIONS, action) ? X11_BUTTON_ACTIONS[action] : null;
+      if (slot === undefined || !mapping) throw new RangeError("Unsupported X11 button or action.");
+      await this.editX11Buttons((actions) => { actions[slot] = mapping; });
+      return;
+    }
+    this.requireX3();
+    const index = X3_BUTTON_SLOT[button];
+    if (index === undefined) throw new RangeError(`Unknown X3 button: ${button}`);
+    const slot = x3ParseActionLabel(action);
+    if (!slot) throw new RangeError(`${action} is not an X3 button action.`);
+    await this.applyX3((s) => { s.buttons[index] = slot; });
+  }
+
+  async setX11KeyboardShortcut(button: string, modifiers: number, usage: number): Promise<void> {
+    const slot = X11_BUTTON_SLOTS[button];
+    if (!this.x11ReadBack || slot === undefined || !Number.isInteger(usage) || usage < 4 || usage > 0xe7
+      || !Number.isInteger(modifiers) || modifiers < 0 || modifiers > 15) {
+      throw new RangeError("Invalid X11 button or keyboard shortcut.");
+    }
+    await this.editX11Buttons((actions) => { actions[slot] = [0x11, modifiers, usage]; });
+  }
+
+  async resetButtonMappings(): Promise<void> {
+    if (this.paw3395Active) {
+      const session = this.paw3395SessionId;
+      await this.open();
+      this.assertPaw3395Session(session);
+      await this.exclusive(async () => {
+        this.assertPaw3395Session(session);
+        const state = this.paw3395WirelessState();
+        const factory = PAW3395_FACTORY_BUTTONS.map((entry): X11ButtonAction => [entry[0], entry[1], entry[2]]);
+        try {
+          await this.sendX11Confirmed(buildPaw3395ButtonReport(factory), 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, session);
+        } catch (error) {
+          if (this.paw3395SessionId === session) {
+            state.buttons = null;
+            state.loaded = false;
+            state.needsReconcile = true;
+            this.commitPaw3395WriteEpoch(state);
+          }
+          throw error;
+        }
+        this.assertPaw3395Session(session);
+        state.buttons = factory;
+        this.commitPaw3395WriteEpoch(state, "buttons");
+        if (this.lastStatus) this.buildPaw3395Status();
+      });
+      return;
+    }
+    if (this.x11ReadBack) {
+      await this.exclusive(() => this.writeX11Buttons([...X11_FACTORY_BUTTON_ACTIONS]));
+      return;
+    }
+    this.requireX3();
+    await this.applyX3((s) => { s.buttons = X3_FACTORY_BUTTONS.map((b) => [...b] as unknown as X3Settings["buttons"][number]); });
+  }
+
+  async uploadMacro(macro: { slot?: number; events: readonly X3MacroEvent[] }): Promise<void> {
+    this.requireX3();
+    const chunks = buildX3MacroChunks(macro.events, macro.slot ?? 2);
+    await this.run(async () => {
+      for (const chunk of chunks) {
+        await this.device.sendFeatureReport(chunk[0], chunk.slice(1));
+        await this.delay(this.x3BurstGapMs ?? X3_MACRO_GAP_MS);
+      }
+    });
+  }
+
+  async setDpiStageCount(count: number): Promise<number> {
+    if (this.paw3395Active) {
+      if (!Number.isInteger(count) || count < 1 || count > PAW3395_DPI_STAGE_COUNT) {
+        throw new RangeError(`This mouse has 1 to ${PAW3395_DPI_STAGE_COUNT} DPI stages.`);
+      }
+      return this.editPaw3395Dpi((draft) => {
+        const enabled = paw3395EnabledStages(draft);
+        const disabled = Array.from({ length: PAW3395_DPI_STAGE_COUNT }, (_, i) => i)
+          .filter((index) => !enabled.includes(index));
+        const next = [...enabled, ...disabled].slice(0, count);
+        for (const index of next) {
+          if (!draft.stages[index]) draft.stages[index] = PAW3395_DPI_DEFAULT_STAGES[index] ?? 1600;
+        }
+        const stageBits = (1 << PAW3395_DPI_STAGE_COUNT) - 1;
+        draft.enabledMask = next.reduce((mask, index) => mask | (1 << index), draft.enabledMask & ~stageBits);
+        if (!next.includes(draft.activeStage - 1)) draft.activeStage = next[next.length - 1] + 1;
+        return count;
+      });
+    }
+    if (this.x11ReadBack && this.isWireless()) {
+      if (!Number.isInteger(count) || count < 1 || count > X11_DPI_STAGE_COUNT) {
+        throw new RangeError(`This mouse has 1 to ${X11_DPI_STAGE_COUNT} DPI stages.`);
+      }
+      return this.editX11(async (state) => {
+        if (!state.base) throw new Error("The mouse did not return its DPI table.");
+        const enabled = x11EnabledStages(state);
+        const disabled = state.stages.map((_, index) => index).filter((index) => !enabled.includes(index));
+        const next = [...enabled, ...disabled].slice(0, count);
+        for (const index of next) {
+          if (state.stages[index] === 0) state.stages[index] = X11_DPI_DEFAULT_STAGES[index];
+        }
+        const stageMask = (1 << X11_DPI_STAGE_COUNT) - 1;
+        state.enabledMask = next.reduce((mask, index) => mask | (1 << index), state.enabledMask & ~stageMask);
+        if (!next.includes(state.activeStage - 1)) state.activeStage = next.at(-1)! + 1;
+        await this.writeX11Dpi();
+        return count;
+      });
+    }
+    this.requireX3();
+    await this.applyX3((s) => {
+      if (!Number.isInteger(count) || count < 1 || count > X3_MAX_STAGES) {
+        throw new RangeError(`This mouse has 1 to ${X3_MAX_STAGES} DPI stages.`);
+      }
+      const last = s.dpiStages[s.dpiStages.length - 1] ?? 800;
+      s.dpiStages = Array.from({ length: count }, (_, i) => s.dpiStages[i] ?? last);
+      s.activeStage = Math.min(s.activeStage, count - 1);
+    });
+    return count;
+  }
+
+  async setDpiStageColor(stage: number, color: string): Promise<string> {
+    const match = /^#([0-9a-f]{6})$/i.exec(color);
+    if (!match) throw new TypeError("DPI stage colour must be #rrggbb.");
+    if (this.paw3395Active) {
+      const normalized = color.toLowerCase();
+      return this.editPaw3395Dpi((draft) => {
+        const hw = this.paw3395HardwareStage(draft, stage);
+        draft.stageColors[hw] = normalized;
+        return normalized;
+      });
+    }
+    const rgb = [0, 2, 4].map((i) => parseInt(match[1].slice(i, i + 2), 16)) as unknown as X3Rgb;
+    if (this.x11ReadBack) {
+      return this.editX11(async (state) => {
+        if (!state.base) throw new Error("The mouse did not return its DPI table.");
+        const index = this.x11HardwareStage(state, stage);
+        state.base = state.base.slice();
+        state.base.set(rgb, 25 + index * 3);
+        await this.writeX11Dpi();
+        return color.toLowerCase();
+      });
+    }
+    this.requireX3();
+    await this.applyX3((s) => {
+      this.requireX3Stage(s, stage);
+      s.stageColors[stage] = rgb;
+    });
+    return color.toLowerCase();
+  }
+
+  getSleepOptions(): number[] {
+    if (this.paw3395Active) return [...X11_SLEEP_OPTIONS];
+    if (this.x11ReadBack) return this.lastStatus?.sleepTimeout != null ? [...X11_SLEEP_OPTIONS] : [];
+    return Array.from({ length: 60 }, (_, i) => (i + 1) * X3_SLEEP_STEP_S);
+  }
+
+  async setSleepTimeout(seconds: number): Promise<number> {
+    if (this.paw3395Active) {
+      await this.editPaw3395Power({ sleepSeconds: seconds });
+      return seconds;
+    }
+    if (this.x11ReadBack) {
+      await this.editX11Power({ sleepSeconds: seconds });
+      return seconds;
+    }
+    this.requireX3();
+    if (!Number.isInteger(seconds) || seconds % X3_SLEEP_STEP_S !== 0) {
+      throw new RangeError("Sleep time must be a multiple of 30 seconds.");
+    }
+    await this.applyX3((s) => { s.sleepMinutes = seconds / 60; });
+    return seconds;
+  }
+
+  async setDeepSleepTimeout(minutes: number): Promise<number> {
+    if (this.paw3395Active) {
+      await this.editPaw3395Power({ deepSleepMinutes: minutes });
+      return minutes;
+    }
+    if (this.x11ReadBack) {
+      await this.editX11Power({ deepSleepMinutes: minutes });
+      return minutes;
+    }
+    this.requireX3();
+    await this.applyX3((s) => { s.deepSleepMinutes = minutes; });
+    return minutes;
+  }
+
+  getDeepSleepTimeout(): number {
+    if (this.paw3395Active) {
+      return this.paw3395WirelessState().power?.deepSleepMinutes ?? 10;
+    }
+    if (this.x11ReadBack) {
+      if (!this.x11LastPower) throw new Error("Load X11 settings to read its deep sleep timeout.");
+      return this.x11LastPower.deepSleepMinutes;
+    }
+    return x3StateFor(this.device.productId).settings.deepSleepMinutes;
+  }
+
+  getDebounceMaxMs(): number {
+    return 50;
+  }
+
+  getDebounceOptions(): number[] {
+    if (this.paw3395Active) return [...X11_DEBOUNCE_OPTIONS];
+    if (this.x11ReadBack) return [...X11_DEBOUNCE_OPTIONS];
+    return Array.from({ length: 25 }, (_, i) => (i + 1) * 2);
+  }
+
+  async setDebounceTime(ms: number): Promise<number> {
+    if (this.paw3395Active) {
+      await this.editPaw3395Power({ debounceMs: ms });
+      return ms;
+    }
+    if (this.x11ReadBack) {
+      await this.editX11Power({ debounceMs: ms });
+      return ms;
+    }
+    this.requireX3();
+    if (!Number.isInteger(ms) || ms < 2 || ms > 50 || ms % 2 !== 0) {
+      throw new RangeError("Debounce time must be an even 2 to 50 ms.");
+    }
+    await this.applyX3((s) => { s.debounceMs = ms; });
+    return ms;
+  }
+
+  async setLiftOffDistance(lod: NonNullable<MouseStatus["liftOffDistance"]>): Promise<string> {
+    if (this.paw3395Active) {
+      if (lod !== "Low" && lod !== "High") {
+        throw new RangeError("Lift-off distance must be Low (1 mm) or High (2 mm).");
+      }
+      return this.editPaw3395Dpi((draft) => {
+        draft.lod = lod;
+        return lod;
+      });
+    }
+    this.requireX3();
+    const index = (X3_LOD as readonly string[]).indexOf(lod);
+    if (index < 0) throw new RangeError("Lift-off distance must be Low (1 mm) or High (2 mm).");
+    await this.applyX3((s) => { s.lod = index as 0 | 1; });
+    return lod;
+  }
+
+  async setMotionSync(enabled: boolean): Promise<boolean> {
+    if (this.paw3395Active) {
+      return this.editPaw3395Dpi((draft) => {
+        draft.motionSync = enabled;
+        return enabled;
+      });
+    }
+    if (this.x11ReadBack) {
+      return this.editX11(async (state) => {
+        if (!state.base) throw new Error("The mouse did not return its DPI table.");
+        state.motionSync = enabled;
+        await this.writeX11Dpi();
+        if (this.lastStatus) this.lastStatus = { ...this.lastStatus, motionSync: enabled };
+        return enabled;
+      });
+    }
+    this.requireX3();
+    await this.applyX3((s) => { s.motionSync = enabled; });
     return enabled;
+  }
+
+  // ── 0x1d57 PAW3395 wireless (VortexSeries IGNIX F3 Pro, model 0xbc) ───
+
+  private assertPaw3395Session(session: number): void {
+    if (this.paw3395SessionId !== session) {
+      throw new Error("Device closed.");
+    }
+  }
+
+  private async queryPaw3395Report<T>(
+    reportId: number,
+    flag: number,
+    decode: (bytes: Uint8Array) => T | null,
+    maxAttempts?: number,
+    session?: number,
+  ): Promise<T | null> {
+    const request = buildPaw3395QueryRequest(reportId, flag);
+    const wait = this.x11QueryWaitMs ?? PAW3395_WIRELESS_QUERY_WAIT_MS;
+    const attempts = maxAttempts ?? (this.x11QueryWaitMs === undefined ? PAW3395_WIRELESS_QUERY_ATTEMPTS : 2);
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (session !== undefined) this.assertPaw3395Session(session);
+      try {
+        await this.sendConfigReport(X11_QUERY_REPORT_ID, request, undefined, this.receiverWriteGapMs, session);
+        await this.delay(wait);
+        if (session !== undefined) this.assertPaw3395Session(session);
+        const ready = this.copyView(await this.run(() => {
+          if (session !== undefined) this.assertPaw3395Session(session);
+          return this.device.receiveFeatureReport(X11_QUERY_REPORT_ID);
+        }));
+        if (!x11QueryReady(ready)) continue;
+        if (session !== undefined) this.assertPaw3395Session(session);
+        const data = this.copyView(await this.run(() => {
+          if (session !== undefined) this.assertPaw3395Session(session);
+          return this.device.receiveFeatureReport(reportId);
+        }));
+        const decoded = decode(data);
+        if (decoded !== null) return decoded;
+      } catch (error) {
+        if (session !== undefined && this.paw3395SessionId !== session) throw error;
+        return null;
+      }
+    }
+    return null;
+  }
+
+  private applyPaw3395DpiReadBack(
+    state: Paw3395WirelessState,
+    dpi: NonNullable<ReturnType<typeof decodePaw3395DpiReport>>,
+  ): void {
+    state.stages = [...dpi.stages];
+    state.stageColors = [...dpi.stageColors];
+    state.activeStage = dpi.activeStage;
+    state.lod = dpi.lod;
+    state.rippleControl = dpi.rippleControl;
+    state.angleSnap = dpi.angleSnap;
+    state.motionSync = dpi.motionSync;
+    state.enabledMask = dpi.enabledMask;
+    state.dpiBase = dpi.base;
+  }
+
+  private invalidatePaw3395Blocks(
+    state: Paw3395WirelessState,
+    keep?: "dpi" | "polling" | "power" | "buttons",
+  ): void {
+    if (keep !== "dpi") state.dpiBase = undefined;
+    if (keep !== "polling") state.pollingKnown = false;
+    if (keep !== "power") state.power = null;
+    if (keep !== "buttons") state.buttons = null;
+    state.loaded = Boolean(state.dpiBase && state.pollingKnown && state.power && state.buttons);
+  }
+
+  private paw3395WirelessState(): Paw3395WirelessState {
+    const epoch = getPaw3395ConfigEpoch();
+    if (this.paw3395State.configEpoch !== epoch) {
+      this.invalidatePaw3395Blocks(this.paw3395State);
+      this.paw3395State.lastLoadAttemptAt = 0;
+      this.paw3395State.configEpoch = epoch;
+    }
+    return this.paw3395State;
+  }
+
+  private commitPaw3395WriteEpoch(
+    state: Paw3395WirelessState,
+    keep?: "dpi" | "polling" | "power" | "buttons",
+  ): void {
+    if (state.configEpoch !== getPaw3395ConfigEpoch()) {
+      this.invalidatePaw3395Blocks(state, keep);
+      state.lastLoadAttemptAt = 0;
+    }
+    state.configEpoch = bumpPaw3395ConfigEpoch();
+  }
+
+  private shouldLoadPaw3395(state: Paw3395WirelessState): boolean {
+    return !state.loaded
+      && (state.needsReconcile || state.lastLoadAttemptAt === 0 || state.activityAt > state.lastLoadAttemptAt);
+  }
+
+  private async loadPaw3395WirelessState(session: number): Promise<void> {
+    this.assertPaw3395Session(session);
+    const state = this.paw3395WirelessState();
+    if (!this.shouldLoadPaw3395(state)) return;
+    const retryProbe = state.lastLoadAttemptAt > 0 && !state.needsReconcile;
+    state.needsReconcile = false;
+    state.lastLoadAttemptAt = Math.max(Date.now(), state.activityAt);
+
+    // Probe 0x04 first: if the mouse is asleep in 2.4 GHz light sleep, stop
+    // immediately instead of burning ~15 s querying the remaining blocks.
+    if (!state.dpiBase) {
+      const probeAttempts = retryProbe ? 1 : 2;
+      const dpi = await this.queryPaw3395Report(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport, probeAttempts, session);
+      this.assertPaw3395Session(session);
+      if (!dpi) return;
+      this.applyPaw3395DpiReadBack(state, dpi);
+    }
+    if (!state.pollingKnown) {
+      const polling = await this.queryPaw3395Report(POLLING_REPORT_ID, 0x01, decodePaw3395PollingReport, undefined, session);
+      this.assertPaw3395Session(session);
+      if (polling) {
+        state.pollingRateHz = polling.wirelessHz;
+        state.pollingRawByte = polling.rawByte;
+        state.pollingKnown = true;
+      }
+    }
+    if (!state.power) {
+      const power = await this.queryPaw3395Report(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport, undefined, session);
+      this.assertPaw3395Session(session);
+      if (power) state.power = power;
+    }
+    if (!state.buttons) {
+      const buttons = await this.queryPaw3395Report(X11_BUTTON_REPORT_ID, 0x01, decodePaw3395ButtonReport, undefined, session);
+      this.assertPaw3395Session(session);
+      if (buttons) state.buttons = buttons;
+    }
+    if (!state.firmwareVersion) {
+      const version = await this.queryPaw3395Report(X11_VERSION_REPORT_ID, 0x00, decodePaw3395VersionReport, undefined, session);
+      this.assertPaw3395Session(session);
+      if (version) state.firmwareVersion = `Firmware 0x${version.versionHex}`;
+    }
+
+    state.loaded = Boolean(state.dpiBase && state.pollingKnown && state.power && state.buttons);
+  }
+
+  private buildPaw3395Status(): MouseStatus {
+    const state = this.paw3395WirelessState();
+    const runtime = x11RuntimeFor(this.device.productId);
+    const enabled = paw3395EnabledStages(state);
+    const activeHwIndex = state.activeStage - 1;
+    const activeUiIndex = Math.max(0, enabled.indexOf(activeHwIndex));
+    const dpiStages = enabled.map((index) => state.stages[index] ?? PAW3395_DPI_DEFAULT_STAGES[index] ?? 1600);
+    const dpiStageColors = enabled.map((index) => state.stageColors[index] ?? PAW3395_DPI_DEFAULT_COLORS[index] ?? "#ff0000");
+    const dpi = dpiStages[activeUiIndex] ?? dpiStages[0] ?? 1600;
+    const valuesVerified = Boolean(state.dpiBase && state.pollingKnown);
+
+    let buttonMappings: Record<string, string> | undefined;
+    let fixedButtons: string[] | undefined;
+    if (state.buttons) {
+      buttonMappings = {};
+      fixedButtons = [];
+      for (const [name, slot] of Object.entries(PAW3395_BUTTON_SLOTS)) {
+        const label = paw3395ActionLabel(state.buttons[slot]);
+        buttonMappings[name] = label;
+        if (label === "Custom") fixedButtons.push(name);
+      }
+    }
+
+    const cached = freshBattery(runtime.batteryPercent, runtime.batteryAt);
+    const batteryPercent = cached ?? freshBattery(this.batteryPercent, this.batteryAt);
+    const batteryCharging = cached !== null ? runtime.batteryCharging : this.batteryCharging;
+
+    return this.lastStatus = {
+      brand: "VortexSeries",
+      name: this.displayName(),
+      ui: {
+        family: "vortexseries",
+        settingsReady: true,
+        valuesVerified,
+        hideUnsupportedPollingRates: true,
+        hideProcessingCard: false,
+        showAdvancedSection: true,
+        forceShowBattery: true,
+        statusNote: !valuesVerified
+          ? "Wake the mouse to load its wireless settings."
+          : undefined,
+        dpiStageEditor: {
+          maxStages: PAW3395_DPI_STAGE_COUNT,
+          countEditable: true,
+          minDpi: PAW3395_DPI_MIN,
+          maxDpi: PAW3395_DPI_MAX,
+          stepDpi: PAW3395_DPI_STEP,
+          dpiValues: PAW3395_DPI_VALUES,
+        },
+      },
+      batteryPercent,
+      batteryState: batteryPercent !== null ? (batteryCharging ? "Charging" : "Discharging") : "Unknown",
+      dpi,
+      dpiStages,
+      dpiStoredStages: [...state.stages],
+      dpiStageColors,
+      activeDpiStage: activeUiIndex,
+      pollingRateHz: state.pollingRateHz,
+      supportedPollingRates: [...PAW3395_POLLING_RATES_WIRED],
+      liftOffDistance: state.lod,
+      supportedLiftOffDistances: [...PAW3395_LOD_LEVELS],
+      motionSync: state.motionSync,
+      angleSnapping: state.angleSnap,
+      rippleControl: state.rippleControl,
+      sleepTimeout: state.power?.sleepSeconds ?? null,
+      deepSleepMinutes: state.power?.deepSleepMinutes,
+      debounceMs: state.power?.debounceMs ?? null,
+      buttonMappings,
+      buttonOptions: buttonMappings ? Object.keys(PAW3395_BUTTON_ACTIONS) : undefined,
+      defaultButtonMappings: buttonMappings ? { ...PAW3395_DEFAULT_BUTTON_LABELS } : undefined,
+      fixedButtons: fixedButtons && fixedButtons.length > 0 ? fixedButtons : undefined,
+      activeProfile: 1,
+      connectionType: "Wireless",
+      firmware: state.firmwareVersion ? [state.firmwareVersion] : [],
+    };
+  }
+
+  private async readPaw3395Status(session: number): Promise<MouseStatus> {
+    this.assertPaw3395Session(session);
+    const state = this.paw3395WirelessState();
+    if (this.shouldLoadPaw3395(state)) {
+      await this.exclusive(async () => {
+        this.assertPaw3395Session(session);
+        await this.loadPaw3395WirelessState(session);
+      });
+    }
+    this.assertPaw3395Session(session);
+    return this.buildPaw3395Status();
+  }
+
+  private paw3395HardwareStage(state: Paw3395WirelessState, uiStage: number): number {
+    const enabled = paw3395EnabledStages(state);
+    if (!Number.isInteger(uiStage) || uiStage < 0 || uiStage >= enabled.length) {
+      throw new RangeError(`This mouse has no DPI stage ${uiStage + 1}.`);
+    }
+    return enabled[uiStage];
+  }
+
+  private async writePaw3395Dpi(
+    draft: Paw3395WirelessState,
+    state: Paw3395WirelessState,
+    session: number,
+  ): Promise<Uint8Array> {
+    const report = buildPaw3395DpiReport({
+      stages: draft.stages,
+      stageColors: draft.stageColors,
+      activeStage: draft.activeStage,
+      lod: draft.lod,
+      rippleControl: draft.rippleControl,
+      angleSnap: draft.angleSnap,
+      motionSync: draft.motionSync,
+      enabledMask: draft.enabledMask,
+      wired: false,
+      base: draft.dpiBase,
+    });
+    try {
+      await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, session);
+    } catch (error) {
+      if (this.paw3395SessionId === session) {
+        state.dpiBase = undefined;
+        state.loaded = false;
+        state.needsReconcile = true;
+        this.commitPaw3395WriteEpoch(state);
+      }
+      throw error;
+    }
+    this.assertPaw3395Session(session);
+    return report.slice();
+  }
+
+  private async editPaw3395Dpi<T>(mutate: (draft: Paw3395WirelessState) => T): Promise<T> {
+    const session = this.paw3395SessionId;
+    await this.open();
+    this.assertPaw3395Session(session);
+    return this.exclusive(async () => {
+      this.assertPaw3395Session(session);
+      const state = this.paw3395WirelessState();
+      if (!state.dpiBase) {
+        const live = await this.queryPaw3395Report(PAW3395_DPI_REPORT_ID, 0x01, decodePaw3395DpiReport, undefined, session);
+        this.assertPaw3395Session(session);
+        if (!live) throw new Error("The mouse did not answer; move it to wake it up and try again.");
+        this.applyPaw3395DpiReadBack(state, live);
+      }
+      const draft: Paw3395WirelessState = {
+        ...state,
+        stages: [...state.stages],
+        stageColors: [...state.stageColors],
+        dpiBase: state.dpiBase?.slice(),
+      };
+      const result = mutate(draft);
+      const nextBase = await this.writePaw3395Dpi(draft, state, session);
+      state.stages = draft.stages;
+      state.stageColors = draft.stageColors;
+      state.activeStage = draft.activeStage;
+      state.lod = draft.lod;
+      state.rippleControl = draft.rippleControl;
+      state.angleSnap = draft.angleSnap;
+      state.motionSync = draft.motionSync;
+      state.enabledMask = draft.enabledMask;
+      state.dpiBase = nextBase;
+      this.commitPaw3395WriteEpoch(state, "dpi");
+      if (this.lastStatus) this.buildPaw3395Status();
+      return result;
+    });
+  }
+
+  private async editPaw3395Power(changes: Partial<X11PowerSettings>): Promise<void> {
+    const session = this.paw3395SessionId;
+    await this.open();
+    this.assertPaw3395Session(session);
+    await this.exclusive(async () => {
+      this.assertPaw3395Session(session);
+      const state = this.paw3395WirelessState();
+      const current = state.power
+        ?? await this.queryPaw3395Report(X11_POWER_REPORT_ID, 0x01, decodeX11PowerReport, undefined, session);
+      this.assertPaw3395Session(session);
+      if (!current) throw new Error("The mouse did not return its power settings. Wake it and try again.");
+      const report = buildX11PowerReport(current.base, changes, false);
+      try {
+        await this.sendX11Confirmed(report, 3, VORTEXSERIES_IGNIX_F3_PRO_MODEL_ID, session);
+      } catch (error) {
+        if (this.paw3395SessionId === session) {
+          state.power = null;
+          state.loaded = false;
+          state.needsReconcile = true;
+          this.commitPaw3395WriteEpoch(state);
+        }
+        throw error;
+      }
+      this.assertPaw3395Session(session);
+      state.power = decodeX11PowerReport(report);
+      this.commitPaw3395WriteEpoch(state, "power");
+      if (this.lastStatus) this.buildPaw3395Status();
+    });
   }
 
   // ── 0x25a7 low-level ──────────────────────────────────────────────────
@@ -996,12 +2562,11 @@ export class AttackSharkHidClient {
 
   // ── 0x1d57 low-level ──────────────────────────────────────────────────
 
-  private async write1d57PollingRate(rateByte: number): Promise<void> {
+  private async write1d57PollingRate(rateByte: number, confirm = false): Promise<void> {
     await this.open();
-    // 8 data bytes — browser prepends report ID 0x06.
-    // Structure: [0x09, 0x01, rate, checksum, 0, 0, 0, 0]
-    const data = new Uint8Array([0x09, 0x01, rateByte, (0xff - rateByte) & 0xff, 0, 0, 0, 0]);
-    await this.sendConfigReport(POLLING_REPORT_ID, data);
+    const report = new Uint8Array([POLLING_REPORT_ID, 0x09, 0x01, rateByte, 0xff - rateByte, 0, 0, 0, 0]);
+    if (confirm) await this.sendX11Confirmed(report);
+    else await this.sendConfigReport(POLLING_REPORT_ID, report.subarray(1));
     await this.delay(CMD_DELAY_MS);
   }
 
@@ -1020,29 +2585,58 @@ export class AttackSharkHidClient {
 
   // ── shared helpers ────────────────────────────────────────────────────
 
-  /**
-   * Send one config report, holding it back until the receiver gap since the
-   * previous write has passed. Runs inside the command queue so overlapping
-   * callers are spaced too.
-   */
-  private sendConfigReport(reportId: number, data: Uint8Array<ArrayBuffer>): Promise<void> {
-    return this.run(async () => {
-      const paced = this.family === "1d57-x11" && this.isWireless();
-      if (paced) {
-        const wait = (x11LastReceiverWriteAt.get(this.device.productId) ?? 0) + this.receiverWriteGapMs - Date.now();
-        if (wait > 0) await this.delay(wait);
+  /** Space all configuration writes and read requests across receiver clients. */
+  private sendConfigReport(
+    reportId: number,
+    data: Uint8Array<ArrayBuffer>,
+    beforeSend?: () => void,
+    gapMs = this.receiverWriteGapMs,
+    session?: number,
+  ): Promise<void> {
+    const receiver = this.family === "1d57-x11" && this.isWireless() ? x11ReceiverQueue(this.device.productId) : null;
+    const send = () => this.run(async () => {
+      // A timer can fire a millisecond early by the wall clock, so wait
+      // again until the whole gap has really passed.
+      for (let wait = receiver ? receiver.lastWriteAt + gapMs - Date.now() : 0; wait > 0; wait = receiver!.lastWriteAt + gapMs - Date.now()) {
+        if (session !== undefined) this.assertPaw3395Session(session);
+        await this.delay(wait);
       }
+      if (session !== undefined) this.assertPaw3395Session(session);
       try {
+        beforeSend?.();
         await this.device.sendFeatureReport(reportId, data);
       } finally {
-        if (paced) x11LastReceiverWriteAt.set(this.device.productId, Date.now());
+        if (receiver) receiver.lastWriteAt = Date.now();
       }
     });
+    if (!receiver) return send();
+    const next = receiver.sending.then(send, send);
+    receiver.sending = next.catch(() => undefined);
+    return next;
   }
 
   private run<T>(task: () => Promise<T>): Promise<T> {
     const next = this.queue.then(task, task);
     this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  /**
+   * Run a multi-step exchange with the receiver without letting another one
+   * start in the middle. `run` only orders single transfers; a read handshake
+   * (stage, wait, fetch) and an edit (read, write) span several, and a second
+   * request staged in between replaces the first. Never call this from inside
+   * a task already running here.
+   */
+  private exclusive<T>(task: () => Promise<T>): Promise<T> {
+    if (this.family === "1d57-x11" && this.isWireless()) {
+      const receiver = x11ReceiverQueue(this.device.productId);
+      const next = receiver.exchange.then(task, task);
+      receiver.exchange = next.catch(() => undefined);
+      return next;
+    }
+    const next = this.exclusiveQueue.then(task, task);
+    this.exclusiveQueue = next.catch(() => undefined);
     return next;
   }
 
@@ -1054,12 +2648,12 @@ export class AttackSharkHidClient {
     return new Uint8Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength));
   }
 
-  /** Check if an input report matches the battery signature. */
+  /** Check if an input report matches the battery signature (0x01 discharging, 0x03 charging). */
   static isBatteryReport(data: Uint8Array): boolean {
     return data[0] === BATTERY_REPORT_ID
       && X11_RECEIVER_MODELS.get(data[1])?.battery !== undefined
       && data[2] === 0x40
-      && data[3] === 0x01;
+      && (data[3] === 0x01 || data[3] === 0x03);
   }
 
   /** Extract battery percentage from a battery input report. */

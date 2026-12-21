@@ -162,7 +162,7 @@ function encodeDpiByte(dpi: number): number {
     (dpi - RIVAL310_DPI_MIN) % RIVAL310_DPI_STEP !== 0
   ) {
     throw new SteelSeriesRival310ProtocolError(
-      `SteelSeries Rival 310 DPI must be ${RIVAL310_DPI_MIN}–${RIVAL310_DPI_MAX.toLocaleString()} in ${RIVAL310_DPI_STEP} DPI steps.`,
+      `SteelSeries Rival 310 DPI must be ${RIVAL310_DPI_MIN}–${RIVAL310_DPI_MAX.toLocaleString("en-US")} in ${RIVAL310_DPI_STEP} DPI steps.`,
     );
   }
   return (dpi - RIVAL310_DPI_MIN) / RIVAL310_DPI_STEP;

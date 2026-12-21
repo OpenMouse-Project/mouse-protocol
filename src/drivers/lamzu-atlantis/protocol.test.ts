@@ -208,7 +208,8 @@ test("the F510 product selects the captured 2K write packet and the 4K byte", ()
   assert.equal(lamzuAtlantisDecodePollingRate(0x10, receiver.rateFamily), 2000);
   assert.equal(lamzuAtlantisEncodePollingRate(4000, receiver.rateFamily), 0x20);
   assert.equal(lamzuAtlantisDecodePollingRate(0x20, receiver.rateFamily), 4000);
-  assert.equal(receiver.verified, false);
+  // Verified with a Maya behind this receiver id (docs/lamzu-maya-testing.md).
+  assert.equal(receiver.verified, true);
 });
 
 test("a DPI stage decodes both axes, including one Lamzu set separately", () => {

@@ -89,7 +89,7 @@ function encodeDpiByte(dpi: number): number {
     (dpi - SENSEI310_DPI_MIN) % SENSEI310_DPI_STEP !== 0
   ) {
     throw new Sensei310ProtocolError(
-      `SteelSeries Sensei 310 DPI must be ${SENSEI310_DPI_MIN}–${SENSEI310_DPI_MAX.toLocaleString()} in ${SENSEI310_DPI_STEP} DPI steps.`,
+      `SteelSeries Sensei 310 DPI must be ${SENSEI310_DPI_MIN}–${SENSEI310_DPI_MAX.toLocaleString("en-US")} in ${SENSEI310_DPI_STEP} DPI steps.`,
     );
   }
   return (dpi - SENSEI310_DPI_MIN) / SENSEI310_DPI_STEP;

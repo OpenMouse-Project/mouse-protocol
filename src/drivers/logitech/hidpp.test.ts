@@ -25,7 +25,7 @@ import {
   isWiredHidppConnection,
   supportsLiveLiftOffControl,
 } from "./hidpp.ts";
-import { factoryDirectoryForFormat, factoryProfileForFormat } from "./onboard-profiles.ts";
+import { applyCrc, encodeButtonAssignment, encodeMacroButtonAssignment, encodeMacroSector, factoryDirectoryForFormat, factoryProfileForFormat, profileCrc, storedCrc } from "./onboard-profiles.ts";
 
 const G402 = 0xc07e;
 const G403_HERO = 0xc08f;
@@ -448,6 +448,13 @@ test("a receiver holding only a keyboard is reported as not a mouse", async () =
   assert.match((error as Error).message, /not a mouse/);
 });
 
+test("a sleeping mouse behind a receiver that answers by itself is reported as no answer", async () => {
+  const { client } = harness(0xc547, { 0xff: "keyboard" });
+  const error = await resolveIndex(client).catch((reason) => reason);
+  assert.notEqual((error as Error).name, "NotAMouseError");
+  assert.match((error as Error).message, /did not answer on any HID\+\+ device index/);
+});
+
 test("a direct-connect mouse is latched on its own index without a sensor probe", async () => {
   const { client, device } = harness(G402, { 0xff: "mouse" });
   assert.equal(await resolveIndex(client), 0xff);
@@ -660,19 +667,19 @@ test("HITS press stream start replays G HUB's captured arm sequence, stop clears
 });
 
 /**
- * A format 8 mouse whose onboard memory is a map of 255-byte sectors, driven by
- * the same HID++ 0x8100 functions the driver uses: info, mode, current profile,
- * memory read, and the address/data/end write sequence. Starts blank (every
- * sector erased) like a mouse G HUB has never linked.
+ * By default a format 8 mouse whose onboard memory is a map of 255-byte
+ * sectors, driven by the same HID++ 0x8100 functions the driver uses: info,
+ * mode, current profile, memory read, and the address/data/end write sequence.
+ * Starts blank (every sector erased) like a mouse G HUB has never linked.
  */
-function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: number; preload?: Record<number, Uint8Array> } = {}) {
+function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: number; macroFormatId?: number; preload?: Record<number, Uint8Array>; info?: number[]; unwritten?: Uint8Array; rejectUnwritten?: number | "timeout" } = {}) {
   const FEATURE_INDEX = 0x21;
   const memory = new Map<number, Uint8Array>(Object.entries(options.preload ?? {}).map(([sector, bytes]) => [Number(sector), bytes.slice()]));
-  const state = { mode: 0x01, current: 0x0001, writes: 0 };
+  const state = { mode: 0x01, current: 0x0001, dpiIndex: 0, writes: 0, sectors: [] as number[] };
   let pending: { sector: number; length: number; bytes: number[] } | null = null;
   const { client, device } = harness(0xc54d, { 1: "mouse" });
   const base = hidppResponder({ 1: "mouse" });
-  const sectorBytes = (sector: number) => memory.get(sector) ?? new Uint8Array(255).fill(0xff);
+  const sectorBytes = (sector: number) => memory.get(sector) ?? options.unwritten ?? new Uint8Array(255).fill(0xff);
   device.onRequest = (request) => {
     const deviceIndex = request[0];
     const featureId = (request[3] << 8) | request[4];
@@ -680,14 +687,19 @@ function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: nu
     if (request[1] !== FEATURE_INDEX) return base(request);
     const fn = request[2] >> 4;
     const params = Array.from(request.slice(3));
-    if (fn === 0) return successReply(deviceIndex, FEATURE_INDEX, 0x00, [0x01, 0x08, 0x00, options.profileCount ?? 0x05, 0x00, 0x06, 0x05, 0x00, 0xff]);
+    if (fn === 0) return successReply(deviceIndex, FEATURE_INDEX, 0x00, options.info ?? [0x01, 0x08, options.macroFormatId ?? 0x00, options.profileCount ?? 0x05, 0x00, 0x06, 0x10, 0x00, 0xff]);
     if (fn === 1) { state.mode = params[0]; return successReply(deviceIndex, FEATURE_INDEX, 0x10); }
     if (fn === 2) return successReply(deviceIndex, FEATURE_INDEX, 0x20, [state.mode]);
     if (fn === 3) { state.current = (params[0] << 8) | params[1]; return successReply(deviceIndex, FEATURE_INDEX, 0x30); }
     if (fn === 4) return successReply(deviceIndex, FEATURE_INDEX, 0x40, [state.current >> 8, state.current & 0xff]);
+    if (fn === 11) return successReply(deviceIndex, FEATURE_INDEX, 0xb0, [state.dpiIndex]);
+    if (fn === 12) { state.dpiIndex = params[0]; return successReply(deviceIndex, FEATURE_INDEX, 0xc0); }
     if (fn === 5) {
       const sector = (params[0] << 8) | params[1];
       const offset = (params[2] << 8) | params[3];
+      if (options.rejectUnwritten !== undefined && !memory.has(sector)) {
+        return options.rejectUnwritten === "timeout" ? null : new Uint8Array([deviceIndex, 0xff, FEATURE_INDEX, request[2], options.rejectUnwritten, 0, 0]);
+      }
       return successReply(deviceIndex, FEATURE_INDEX, 0x50, Array.from(sectorBytes(sector).slice(offset, offset + 16)));
     }
     if (fn === 6) {
@@ -698,12 +710,13 @@ function onboardMemoryMouse(options: { ignoreWrites?: boolean; profileCount?: nu
     if (fn === 8 && pending) {
       if (!options.ignoreWrites) memory.set(pending.sector, Uint8Array.from(pending.bytes.slice(0, pending.length)));
       state.writes += 1;
+      state.sectors.push(pending.sector);
       pending = null;
       return successReply(deviceIndex, FEATURE_INDEX, 0x80);
     }
     return null;
   };
-  return { client, memory, state };
+  return { client, device, memory, state };
 }
 
 test("initialising a blank format 8 mouse writes the factory sectors, then the directory, then selects profile 1", async () => {
@@ -719,6 +732,264 @@ test("initialising a blank format 8 mouse writes the factory sectors, then the d
   assert.equal(state.current, 0x0001);
   assert.equal(state.mode, 0x01, "left in onboard mode");
   assert.equal(state.writes, 6);
+});
+
+function mouseWithStoredMacro() {
+  const factory = factoryProfileForFormat(8, 255)!;
+  const profile = encodeMacroButtonAssignment(factory, 8, "primary", 3, 6);
+  const macro = encodeMacroSector(255, [{ key: 0x04, modifiers: 0, delayMs: 0 }]);
+  const mouse = onboardMemoryMouse({
+    macroFormatId: 1,
+    preload: { 0: factoryDirectoryForFormat(8, 255)!, 1: profile, ...Object.fromEntries([2, 3, 4, 5].map((sector) => [sector, factory])), 6: macro },
+  });
+  return { ...mouse, profile, macro };
+}
+
+const NEW_MACRO = { layer: "primary" as const, button: 3, steps: [{ key: 0x05, modifiers: 0, delayMs: 0 }] };
+
+test("a replaced macro is written to the sector its button already uses", async () => {
+  const { client, memory, state, profile } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  await client.writeActiveProfile({ buttonMacros: [NEW_MACRO] });
+  assert.deepEqual([...memory.get(6)!], [...encodeMacroSector(255, NEW_MACRO.steps)]);
+  assert.deepEqual([...memory.get(1)!], [...profile]);
+  assert.equal(state.writes, 1);
+});
+
+test("a button gets its macro back in the profile it came from after another command replaced it", async () => {
+  const { client, memory, state, profile } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  const [stored] = await client.readOnboardProfiles();
+  const { raw } = stored!.buttonAssignments[3]!;
+  await client.writeActiveProfile({ buttonAssignments: [{ layer: "primary", button: 3, binding: "Back" }] });
+  assert.notDeepEqual([...memory.get(1)!], [...profile]);
+  state.current = 2;
+  const other = [...memory.get(2)!];
+  assert.equal(await client.restoreButton({ sector: 1, layer: "primary", button: 3, raw }), true);
+  assert.deepEqual([...memory.get(1)!], [...profile]);
+  assert.deepEqual([...memory.get(2)!], other);
+});
+
+test("a button keeps its command when the macro it had is gone from the mouse", async () => {
+  for (const gone of [new Uint8Array(255).fill(0xff), new Uint8Array(255), new Uint8Array(255).fill(0x90)]) {
+    const { client, memory, state } = mouseWithStoredMacro();
+    await resolveIndex(client);
+    memory.set(6, gone);
+    assert.equal(await client.restoreButton({ sector: 1, layer: "primary", button: 4, raw: [0, 6, 0, 0] }), false);
+    assert.equal(await client.restoreButton({ sector: 1, layer: "primary", button: 4, raw: [0, 2, 0, 0] }), false);
+    assert.equal(state.writes, 0);
+  }
+});
+
+test("a button record of the wrong size is refused", async () => {
+  const { client, state } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  for (const raw of [[], [0x80, 0x01, 0x00], [0x80, 0x01, 0x00, 0x100]]) {
+    await assert.rejects(client.restoreButton({ sector: 1, layer: "primary", button: 4, raw }), /button record/);
+  }
+  assert.equal(state.writes, 0);
+});
+
+test("a mouse that reports no running profile is never written to", async () => {
+  const { client, state } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  state.current = 0;
+  await assert.rejects(client.writeActiveProfile({ buttonAssignments: [{ layer: "primary", button: 3, binding: "Back" }] }), /no running profile/);
+  assert.equal(state.writes, 0);
+});
+
+test("a new macro takes the first erased sector", async () => {
+  const { client, memory, state, profile } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  await client.writeActiveProfile({ buttonMacros: [{ ...NEW_MACRO, button: 4 }] });
+  assert.deepEqual(state.sectors, [7, 1]);
+  assert.deepEqual([...memory.get(7)!], [...encodeMacroSector(255, NEW_MACRO.steps)]);
+  assert.deepEqual([...memory.get(1)!], [...encodeMacroButtonAssignment(profile, 8, "primary", 4, 7)]);
+});
+
+test("a replaced macro whose sector another profile or the G-Shift layer also links goes to a new sector", async () => {
+  for (const [sector, layer] of [[2, "primary"], [1, "g-shift"]] as const) {
+    const { client, memory, state, macro } = mouseWithStoredMacro();
+    memory.set(sector, encodeMacroButtonAssignment(memory.get(sector)!, 8, layer, 3, 6));
+    await resolveIndex(client);
+    await client.writeActiveProfile({ buttonMacros: [NEW_MACRO] });
+    assert.deepEqual(state.sectors, [7, 1], `sector 6 also linked from profile ${sector} ${layer}`);
+    assert.deepEqual([...memory.get(6)!], [...macro]);
+  }
+});
+
+test("a save refused for another setting leaves the stored macro alone", async () => {
+  const { client, memory, state, macro } = mouseWithStoredMacro();
+  for (let sector = 7; sector < 16; sector += 1) memory.set(sector, new Uint8Array(255).fill(0x90));
+  await resolveIndex(client);
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO], bunnyHoppingMs: -1 }));
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO, { ...NEW_MACRO, button: 4 }] }), /^Error: No free onboard macro sector is available \(6 in use, 7 holds data, .*, 15 holds data\)\.$/);
+  assert.deepEqual([...memory.get(6)!], [...macro]);
+  assert.equal(state.writes, 0);
+});
+
+test("with no blank sector left, a macro takes a sector that no button and no macro in use reaches", async () => {
+  const { client, memory, state, macro } = mouseWithStoredMacro();
+  const linked = macro.slice();
+  linked.set([0x60, 0x00, 0x07, 0x00, 0x00], 200);
+  memory.set(6, applyCrc(linked));
+  for (let sector = 7; sector < 16; sector += 1) memory.set(sector, macro.slice());
+  await resolveIndex(client);
+  await client.writeActiveProfile({ buttonMacros: [{ ...NEW_MACRO, button: 4 }] });
+  assert.deepEqual(state.sectors, [8, 1]);
+  assert.deepEqual([...memory.get(8)!], [...encodeMacroSector(255, NEW_MACRO.steps)]);
+  assert.deepEqual([...memory.get(7)!], [...macro]);
+});
+
+test("no sector is reclaimed while a macro in use cannot be read", async () => {
+  const { client, memory, state, macro } = mouseWithStoredMacro();
+  memory.set(6, new Uint8Array(255).fill(0x90));
+  for (let sector = 7; sector < 16; sector += 1) memory.set(sector, macro.slice());
+  await resolveIndex(client);
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [{ ...NEW_MACRO, button: 4 }] }), /No free onboard macro sector/);
+  assert.equal(state.writes, 0);
+});
+
+test("a macro is put back when the profile write after it fails", async () => {
+  const { client, memory, macro, profile } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  const internals = client as unknown as { writeProfileSector(index: number, sector: number, bytes: Uint8Array): Promise<void> };
+  const write = internals.writeProfileSector.bind(client);
+  let failed = false;
+  internals.writeProfileSector = async (index, sector, bytes) => {
+    if (sector === 1 && !failed) {
+      failed = true;
+      throw new Error("unplugged");
+    }
+    await write(index, sector, bytes);
+  };
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO], name: "Renamed" }), /unplugged/);
+  assert.deepEqual([...memory.get(6)!], [...macro]);
+  assert.deepEqual([...memory.get(1)!], [...profile]);
+});
+
+test("every macro is put back when a later macro write fails", async () => {
+  const { client, memory, macro, profile } = mouseWithStoredMacro();
+  memory.set(1, encodeMacroButtonAssignment(profile, 8, "primary", 4, 7));
+  memory.set(7, macro.slice());
+  await resolveIndex(client);
+  const internals = client as unknown as { writeProfileSector(index: number, sector: number, bytes: Uint8Array): Promise<void> };
+  const write = internals.writeProfileSector.bind(client);
+  const sectors: number[] = [];
+  internals.writeProfileSector = async (index, sector, bytes) => {
+    sectors.push(sector);
+    if (sector === 7 && sectors.filter((s) => s === 7).length === 1) throw new Error("unplugged");
+    await write(index, sector, bytes);
+  };
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO, { ...NEW_MACRO, button: 4 }] }), /unplugged/);
+  assert.deepEqual([...memory.get(6)!], [...macro]);
+  assert.deepEqual([...memory.get(7)!], [...macro]);
+  assert.deepEqual(sectors, [6, 7, 7, 6], "the profile sector is never touched");
+});
+
+const G502_HERO_INFO = [0x01, 0x02, 0x01, 0x05, 0x05, 0x0b, 0x10, 0x01, 0x00, 0x0a, 0x01];
+const G502_HERO_PROFILE = encodeButtonAssignment(new Uint8Array(256).fill(0xff), 2, "primary", 9, { kind: "keyboard", key: 0x2d, modifiers: 0 });
+const ZOOM_OUT = { layer: "primary" as const, button: 9, kind: "hold" as const, steps: [{ key: 0x2d, modifiers: 0, delayMs: 0 }], release: [] };
+
+function g502HeroMouse(sectors: Record<number, Uint8Array> = {}, profiles = [1, 2, 3, 4, 5]) {
+  const directory = new Uint8Array(256).fill(0xff);
+  profiles.forEach((sector, index) => directory.set([0x00, sector, index === 0 ? 0x01 : 0x00, 0x00], index * 4));
+  return onboardMemoryMouse({
+    info: G502_HERO_INFO,
+    unwritten: new Uint8Array(256),
+    preload: { 0: applyCrc(directory), ...Object.fromEntries([1, 2, 3, 4, 5].map((sector) => [sector, G502_HERO_PROFILE])), ...sectors },
+  });
+}
+
+function gHubMacroSector(): Uint8Array {
+  const sector = new Uint8Array(256).fill(0xff);
+  sector.set([0x43, 0x01, 0xe0, 0x40, 0x00, 0x32, 0x44, 0x01, 0xe0, 0xff]);
+  return sector;
+}
+
+test("a G502 HERO stores a new macro in its first unwritten sector, which reads back as zeros", async () => {
+  const { client, memory, state } = g502HeroMouse();
+  await resolveIndex(client);
+  await client.writeActiveProfile({ buttonMacros: [ZOOM_OUT] });
+  assert.deepEqual(state.sectors, [6, 1]);
+  assert.deepEqual([...memory.get(6)!], [...encodeMacroSector(256, ZOOM_OUT.steps, { kind: "hold" })]);
+  assert.deepEqual([...memory.get(1)!.slice(0x20 + 9 * 4, 0x20 + 10 * 4)], [0x00, 0x06, 0x00, 0x00]);
+});
+
+test("a G502 HERO keeps a G HUB macro and takes the next unwritten sector", async () => {
+  const { client, memory, state } = g502HeroMouse({ 6: gHubMacroSector() });
+  await resolveIndex(client);
+  await client.writeActiveProfile({ buttonMacros: [ZOOM_OUT] });
+  assert.deepEqual(state.sectors, [7, 1]);
+  assert.deepEqual([...memory.get(6)!], [...gHubMacroSector()]);
+});
+
+test("a G502 HERO with no blank candidate refuses the macro, says why for each sector and writes nothing", async () => {
+  const first = gHubMacroSector();
+  first.set([0x60, 0x00, 0x07, 0x00, 0x00], 251);
+  const { client, state } = g502HeroMouse({
+    2: encodeMacroButtonAssignment(G502_HERO_PROFILE, 2, "primary", 5, 6),
+    6: first,
+    7: gHubMacroSector(),
+    ...Object.fromEntries([8, 9, 10, 11, 12, 13, 14, 15].map((sector) => [sector, new Uint8Array(256).fill(0x90)])),
+  });
+  await resolveIndex(client);
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [ZOOM_OUT] }), {
+    message: "No free onboard macro sector is available (6 in use, 7 holds data, 8 holds data, 9 holds data, 10 holds data, 11 holds data, 12 holds data, 13 holds data, 14 holds data, 15 holds data).",
+  });
+  assert.equal(state.writes, 0);
+});
+
+test("a G502 HERO refusal names the listed profile sectors and the sectors this save already took", async () => {
+  const { client, state } = g502HeroMouse({
+    7: G502_HERO_PROFILE,
+    ...Object.fromEntries([8, 9, 10, 11, 12, 13, 14, 15].map((sector) => [sector, new Uint8Array(256).fill(0x90)])),
+  }, [1, 2, 3, 4, 5, 7]);
+  await resolveIndex(client);
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [ZOOM_OUT, { ...ZOOM_OUT, button: 8 }] }), {
+    message: "No free onboard macro sector is available (6 taken by this save, 7 is a profile, 8 holds data, 9 holds data, 10 holds data, 11 holds data, 12 holds data, 13 holds data, 14 holds data, 15 holds data).",
+  });
+  assert.equal(state.writes, 0);
+});
+
+test("a G502 HERO never takes a sector that reads 0x00 at the start but holds data further in", async () => {
+  const late = new Uint8Array(256);
+  late.set([0x43, 0x00, 0x05, 0x44, 0x00, 0x05, 0xff], 0x84);
+  const last = new Uint8Array(256);
+  last[255] = 0x01;
+  const { client, state } = g502HeroMouse({ 6: late, 7: last });
+  await resolveIndex(client);
+  await client.writeActiveProfile({ buttonMacros: [ZOOM_OUT] });
+  assert.deepEqual(state.sectors, [8, 1]);
+});
+
+test("a G502 HERO macro never overwrites a sector G HUB shares between buttons or continues into", async () => {
+  const shared = gHubMacroSector();
+  shared.set([0x60, 0x00, 0x07, 0x00, 0x00], 251);
+  const continued = new Uint8Array(256).fill(0xff);
+  continued.set([0x44, 0x01, 0xe0, 0xff]);
+  continued.set([0x43, 0x00, 0x05, 0x44, 0x00, 0x05, 0xff], 0x84);
+  const profile = G502_HERO_PROFILE.slice();
+  profile.set([0x00, 0x06, 0x00, 0x00], 0x20 + 5 * 4);
+  profile.set([0x00, 0x06, 0x00, 0x22], 0x20 + 6 * 4);
+  profile.set([0x00, 0x07, 0x00, 0x84], 0x20 + 9 * 4);
+  const { client, memory, state } = g502HeroMouse({ 1: applyCrc(profile), 6: shared, 7: continued });
+  await resolveIndex(client);
+  await client.writeActiveProfile({ buttonMacros: [6, 5, 9].map((button) => ({ ...ZOOM_OUT, button })) });
+  assert.deepEqual(state.sectors, [8, 9, 10, 1]);
+  assert.deepEqual([...memory.get(6)!], [...shared]);
+  assert.deepEqual([...memory.get(7)!], [...continued]);
+});
+
+test("a G502 HERO button whose record points at a profile sector or past the last sector gets a fresh macro sector", async () => {
+  for (const target of [2, 7, 0x20]) {
+    const profile = G502_HERO_PROFILE.slice();
+    profile.set([0x00, target, 0x00, 0x00], 0x20 + 9 * 4);
+    const { client, state } = g502HeroMouse({ 1: applyCrc(profile), 7: G502_HERO_PROFILE }, [1, 7]);
+    await resolveIndex(client);
+    await client.writeActiveProfile({ buttonMacros: [ZOOM_OUT] });
+    assert.deepEqual(state.sectors, [6, 1], `record pointing at sector ${target}`);
+  }
 });
 
 test("initialising refuses a mouse that already has profiles and writes nothing", async () => {
@@ -744,6 +1015,41 @@ test("initialising refuses a mouse that reports fewer profiles than the captured
   await assert.rejects(client.initializeBlankOnboardProfiles(), /reports 3 profiles/);
   assert.equal(state.writes, 0);
   assert.equal(state.mode, 0x01);
+});
+
+const G305_INFO = [0x01, 0x03, 0x01, 0x01, 0x01, 0x06, 0x06, 0x00, 0xff];
+
+test("a G305 that rejects reading its never-written directory has no onboard profiles", async () => {
+  const { client, state } = onboardMemoryMouse({ info: G305_INFO, rejectUnwritten: 0x02 });
+  await resolveIndex(client);
+  assert.deepEqual(await client.readOnboardProfiles(), []);
+  assert.equal(state.writes, 0);
+});
+
+test("a G305 with no onboard profiles refuses initialising and profile writes and writes nothing", async () => {
+  const { client, state } = onboardMemoryMouse({ info: G305_INFO, rejectUnwritten: 0x02 });
+  await resolveIndex(client);
+  await assert.rejects(client.initializeBlankOnboardProfiles(), /not been captured for profile format 3/);
+  await assert.rejects(client.writeActiveProfile({ sector: 1, name: "G305" }), /invalid argument/);
+  assert.equal(state.writes, 0);
+});
+
+test("a directory read that fails any other way still fails the onboard profile read", async () => {
+  for (const [rejectUnwritten, error] of [[0x05, /Logitech internal error/], [0x08, /device busy/], ["timeout", /did not answer/]] as const) {
+    const { client, state } = onboardMemoryMouse({ info: G305_INFO, rejectUnwritten });
+    await resolveIndex(client);
+    await assert.rejects(client.readOnboardProfiles(), error, String(rejectUnwritten));
+    assert.equal(state.writes, 0);
+  }
+});
+
+test("a listed profile sector that rejects its read still fails the onboard profile read", async () => {
+  const directory = new Uint8Array(255).fill(0xff);
+  directory.set([0x00, 0x01, 0x01, 0x00]);
+  const { client, state } = onboardMemoryMouse({ info: G305_INFO, rejectUnwritten: 0x02, preload: { 0: directory } });
+  await resolveIndex(client);
+  await assert.rejects(client.readOnboardProfiles(), /invalid argument/);
+  assert.equal(state.writes, 0);
 });
 
 test("LightForce switch mode is refused on a HITS mouse and nothing is sent to Mode Status", async () => {
@@ -852,4 +1158,215 @@ test("receiver firmware register rejects the HID++ error promptly", async () => 
   device.onRequest = () => new Uint8Array([0xff, 0x8f, 0x81, 0xf1, 0x03, 0]);
   const client = new LogitechHidppClient(device as unknown as HIDDevice);
   await assert.rejects(client.readReceiverFirmware(), /HID\+\+ error 0x3/);
+});
+
+test("a profile write on a fresh client reads the link identity once and keeps the profile format", async () => {
+  const client = new LogitechHidppClient({ productId: 0xc54f, collections: [] } as unknown as HIDDevice);
+  const inner = client as unknown as {
+    getFeature(id: number): Promise<{ index: number }>;
+    readIdentity(index: number): Promise<{ transportIds: Record<string, string> }>;
+    ensureProfileLinkContext(formatId: number): Promise<void>;
+    profileFormatId: number | null;
+    usbTransportId: string | null;
+  };
+  let reads = 0;
+  inner.getFeature = async () => ({ index: 3 });
+  inner.readIdentity = async () => {
+    reads += 1;
+    return { transportIds: { USB: "c0a9" } };
+  };
+  await inner.ensureProfileLinkContext(8);
+  await inner.ensureProfileLinkContext(8);
+  assert.equal(inner.profileFormatId, 8);
+  assert.equal(inner.usbTransportId, "c0a9");
+  assert.equal(reads, 1);
+});
+
+test("a mouse without onboard macro storage reports no macro support", async () => {
+  const { client } = onboardMemoryMouse();
+  await resolveIndex(client);
+  assert.equal(await client.readOnboardMacroSupport(), null);
+});
+
+test("a mouse with onboard macro storage reports its sector size and button count", async () => {
+  const { client } = onboardMemoryMouse({ macroFormatId: 1 });
+  await resolveIndex(client);
+  assert.deepEqual(await client.readOnboardMacroSupport(), { sectorSize: 255, buttonCount: 6 });
+});
+
+const G502_X_PLUS_INFO = [0x01, 0x05, 0x01, 0x05, 0x02, 0x0b, 0x10, 0x00, 0xff, 0x0a, 0x04];
+const G502_X_PLUS_PROFILE_1 = Uint8Array.from(`
+  01 01 00 20 03 b0 04 40 06 60 09 80 0c ff ff ff
+  ff 00 ff ff ff ff ff ff ff ff ff ff 3c 00 ff ff
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  00 06 00 00 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0c 00 00 90 03 00 00 90 04 00 00 90 10 00 00
+  90 11 00 00 ff ff ff ff ff ff ff ff ff ff ff ff
+  80 01 00 01 80 01 00 02 80 01 00 04 80 01 00 08
+  00 06 00 16 80 01 00 10 90 01 00 00 90 02 00 00
+  90 0c 00 00 90 03 00 00 90 04 00 00 90 10 00 00
+  90 11 00 00 ff ff ff ff ff ff ff ff ff ff ff ff
+  50 00 52 00 4f 00 46 00 49 00 4c 00 45 00 5f 00
+  4e 00 41 00 4d 00 45 00 5f 00 44 00 45 00 46 00
+  41 00 55 00 4c 00 54 00 00 00 00 00 00 00 00 00
+  04 00 00 00 00 00 00 88 01 64 13 00 00 00 00 00
+  00 00 00 00 00 00 10 00 00 00 00 00 00 20 64 00
+  00 00 00 00 00 00 00 00 00 00 00 00 03 bb 1d
+`.trim().split(/\s+/), (byte) => parseInt(byte, 16));
+
+async function g502XPlusMouse() {
+  const directory = new Uint8Array(255).fill(0xff);
+  [1, 2, 3, 4, 5].forEach((sector, index) => directory.set([0x00, sector, index === 0 ? 0x01 : 0x00, 0xff], index * 4));
+  const mouse = onboardMemoryMouse({ info: G502_X_PLUS_INFO, preload: { 0: applyCrc(directory), 1: G502_X_PLUS_PROFILE_1 } });
+  await resolveIndex(mouse.client);
+  const onboard = mouse.device.onRequest;
+  mouse.device.onRequest = (request) => {
+    const featureId = (request[3] << 8) | request[4];
+    if (request[1] === 0x00 && featureId === 0x0003) return successReply(request[0], 0x00, 0x00, [0x00]);
+    if (request[1] === 0x00 && featureId === 0x2202) return successReply(request[0], 0x00, 0x00, [0x00]);
+    if (request[1] === 0x00 && featureId === 0x2201) return successReply(request[0], 0x00, 0x00, [0x07]);
+    if (request[1] === 0x07) return successReply(request[0], 0x07, 0x10, [0x00, 0x00, 0x64, 0xe0, 0x32, 0x64, 0x00]);
+    return onboard(request);
+  };
+  return mouse;
+}
+
+test("a G502 X PLUS DPI slot write stores a CRC-valid format-5 sector that differs only in that slot", async () => {
+  const { client, memory, state } = await g502XPlusMouse();
+  await client.setProfileDpiStages({
+    stages: [800, 1200, 1600, 2000, 3200].map((dpi) => ({ x: dpi, y: dpi, lod: 0 })),
+    defaultIndex: 1,
+  });
+  const stored = memory.get(1)!;
+  const changed = [...stored].flatMap((byte, index) => (byte === G502_X_PLUS_PROFILE_1[index] ? [] : [index]));
+  assert.deepEqual(changed, [0x09, 0x0a, 0xfd, 0xfe]);
+  assert.deepEqual([...stored.slice(0x09, 0x0b)], [0xd0, 0x07]);
+  assert.equal(profileCrc(stored), storedCrc(stored));
+  assert.deepEqual(state.sectors, [1]);
+});
+
+test("a G502 X PLUS reports no onboard macro support and refuses a macro save without writing", async () => {
+  const { client, state } = await g502XPlusMouse();
+  assert.equal(await client.readOnboardMacroSupport(), null);
+  await assert.rejects(client.writeActiveProfile({ buttonMacros: [NEW_MACRO] }), /not been verified on profile format 5/);
+  assert.equal(state.writes, 0);
+});
+
+function withLiveRates<T extends { client: LogitechHidppClient }>(mouse: T): T {
+  Object.assign(mouse.client, { linkIdentityRead: true, supportedPollingRatesCache: [125, 250, 500, 1000] });
+  return mouse;
+}
+
+test("a shared-interval profile refuses unequal wireless and wired rates and writes nothing", async () => {
+  const hero = g502HeroMouse();
+  await resolveIndex(hero.client);
+  for (const { client, state } of [withLiveRates(await g502XPlusMouse()), withLiveRates(hero)]) {
+    await assert.rejects(
+      client.writeActiveProfile({ reportRateWirelessHz: 500, reportRateWiredHz: 1000 }),
+      /stores one report rate for both links/,
+    );
+    assert.equal(state.writes, 0);
+  }
+});
+
+test("a shared-interval profile still writes an equal rate pair or a single rate", async () => {
+  const hero = g502HeroMouse();
+  await resolveIndex(hero.client);
+  for (const { client, memory } of [withLiveRates(await g502XPlusMouse()), withLiveRates(hero)]) {
+    await client.writeActiveProfile({ reportRateWirelessHz: 500, reportRateWiredHz: 500 });
+    assert.equal(memory.get(1)![0], 2);
+    await client.writeActiveProfile({ reportRateWiredHz: 250 });
+    assert.equal(memory.get(1)![0], 4);
+    await client.writeActiveProfile({ reportRateWirelessHz: 125 });
+    assert.equal(memory.get(1)![0], 8);
+  }
+});
+
+test("a format 8 profile stores unequal wireless and wired rates in their own bytes", async () => {
+  const { client, memory } = withLiveRates(onboardMemoryMouse({ preload: { 0: factoryDirectoryForFormat(8, 255)!, 1: factoryProfileForFormat(8, 255)! } }));
+  await resolveIndex(client);
+  await client.writeActiveProfile({ reportRateWirelessHz: 500, reportRateWiredHz: 250 });
+  assert.deepEqual([...memory.get(1)!.slice(0, 2)], [2, 1]);
+});
+
+test("a client opened just to write lighting reads Color LED Effects zones first", async () => {
+  // A G502 HERO has 0x8070 (Primary + Logo) and no 0x8071. Apps that open a
+  // client per write call setLighting before any readStatus; the zone must
+  // still resolve instead of falling through to "no RGB Effects controls".
+  const { client } = harness(LIGHTSPEED_RECEIVER, { 1: "mouse" });
+  const driver = client as unknown as {
+    getFeature(featureId: number): Promise<{ index: number; version: number }>;
+    request(featureIndex: number, functionId: number, ...parameters: number[]): Promise<Uint8Array>;
+    requestLong(featureIndex: number, functionId: number, parameters: number[]): Promise<Uint8Array>;
+  };
+  driver.getFeature = async (featureId) => ({ index: featureId === 0x8070 ? 0x09 : 0, version: featureId === 0x8070 ? 1 : 0 });
+  driver.request = async (_featureIndex, functionId, ...parameters) => {
+    const reply = (...data: number[]) => new Uint8Array([0x01, 0x09, functionId, ...data]);
+    if (functionId === 0x00) return reply(2, 0, 3, 0, 0, 0, 0); // two zones, not readable
+    if (functionId === 0x10) return reply(parameters[0], 0x00, parameters[0] + 1, 2); // location 1 / 2, two effects
+    if (functionId === 0x20) return reply(parameters[0], parameters[1], 0x00, parameters[1]); // Off, Static
+    throw new Error(`unexpected 0x8070 function 0x${functionId.toString(16)}`);
+  };
+  const writes: Array<{ functionId: number; parameters: number[] }> = [];
+  driver.requestLong = async (_featureIndex, functionId, parameters) => {
+    writes.push({ functionId, parameters });
+    return new Uint8Array();
+  };
+
+  await client.setLighting({
+    zone: "Logo",
+    modes: ["Off", "Static"],
+    mode: "Static",
+    color: "#ff0000",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: [],
+    speeds: [],
+    speed: null,
+    writeOnly: true,
+  } as unknown as Parameters<typeof client.setLighting>[0]);
+
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].functionId, 0x30);
+  assert.deepEqual(writes[0].parameters.slice(0, 5), [0x01, 0x01, 0xff, 0x00, 0x00]); // Logo zone, Static, red
+});
+
+test("a lighting write leaves Color LED Effects alone on a mouse that also has RGB Effects", async () => {
+  const { client } = harness(LIGHTSPEED_RECEIVER, { 1: "mouse" });
+  const driver = client as unknown as {
+    getFeature(featureId: number): Promise<{ index: number; version: number }>;
+    request(featureIndex: number, ...rest: number[]): Promise<Uint8Array>;
+    requestLong(featureIndex: number, ...rest: unknown[]): Promise<Uint8Array>;
+  };
+  const indexes: Record<number, number> = { 0x8070: 0x09, 0x8071: 0x0a };
+  driver.getFeature = async (featureId) => ({ index: indexes[featureId] ?? 0, version: 1 });
+  const used: number[] = [];
+  driver.request = driver.requestLong = async (featureIndex) => {
+    used.push(featureIndex);
+    throw new Error("no reply");
+  };
+
+  await assert.rejects(client.setLighting({ zone: "Logo", mode: "Static", color: "#ff0000" } as unknown as Parameters<typeof client.setLighting>[0]));
+
+  assert.ok(used.includes(0x0a));
+  assert.ok(!used.includes(0x09));
+});
+
+test("a save that removes the running DPI stage moves the mouse to the default stage", async () => {
+  const plan = { stages: [{ x: 1500, y: 1500, lod: 0 }], defaultIndex: 0 };
+  const { client, state } = await g502XPlusMouse();
+  state.dpiIndex = 1;
+  await client.setProfileDpiStages(plan);
+  assert.equal(state.dpiIndex, 0);
+
+  const kept = await g502XPlusMouse();
+  kept.state.dpiIndex = 1;
+  await kept.client.setProfileDpiStages({ stages: [...plan.stages, ...plan.stages], defaultIndex: 0 });
+  assert.equal(kept.state.dpiIndex, 1);
+
+  // Saving the same plan again writes nothing to flash but still moves the mouse.
+  state.dpiIndex = 1;
+  await client.setProfileDpiStages(plan);
+  assert.equal(state.dpiIndex, 0);
 });
