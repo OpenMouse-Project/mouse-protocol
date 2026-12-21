@@ -548,7 +548,7 @@ export class RedragonM690ProHidClient {
         this.modelName = "M910-KS";
         this.dpiLabels = REDRAGON_M910_KS_DPI_LABELS;
       }
-      if (idReply) this.identified = true;
+      if (idReply || this.shortAnswers === false) this.identified = true;
     } else {
       this.identified = true;
     }
@@ -679,15 +679,20 @@ export class RedragonM690ProHidClient {
    */
   private async shortCommand(command: number): Promise<Uint8Array | null> {
     if (this.shortAnswers === false) return null;
+    let reply: Uint8Array;
     try {
       await this.device.sendFeatureReport(REDRAGON_M690_PRO_COMMAND_REPORT_ID, redragonM690ProEncodeCommand(command).slice(1).buffer as ArrayBuffer);
       await sleep(COMMAND_DELAY_MS);
-      const reply = await this.receive(REDRAGON_M690_PRO_COMMAND_REPORT_ID);
+      reply = await this.receive(REDRAGON_M690_PRO_COMMAND_REPORT_ID);
+    } catch {
+      if (this.shortAnswers === null) this.shortAnswers = false;
+      return null;
+    }
+    try {
       redragonM690ProCheckCommandReply(reply, command);
       this.shortAnswers = true;
       return reply;
     } catch {
-      if (this.shortAnswers === null) this.shortAnswers = false;
       return null;
     }
   }

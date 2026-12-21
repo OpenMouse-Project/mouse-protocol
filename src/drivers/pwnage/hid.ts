@@ -50,13 +50,20 @@ const SENDS = 5;
 export class PwnageHidClient {
   readonly device: HIDDevice;
   private opQueue: Promise<unknown> = Promise.resolve();
+  private closed = false;
 
   constructor(device: HIDDevice) {
     this.device = device;
   }
 
   private serialize<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.opQueue.then(fn, fn);
+    const next = this.opQueue.then(() => {
+      if (this.closed) throw new Error("Device closed.");
+      return fn();
+    }, () => {
+      if (this.closed) throw new Error("Device closed.");
+      return fn();
+    });
     this.opQueue = next.then(() => undefined, () => undefined);
     return next;
   }
@@ -101,10 +108,13 @@ export class PwnageHidClient {
   }
 
   async open(): Promise<void> {
+    this.closed = false;
     if (!this.device.opened) await this.device.open();
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    await this.opQueue;
     if (this.device.opened) await this.device.close();
   }
 
@@ -278,9 +288,11 @@ export class PwnageHidClient {
   }
 
   private async optional<T>(read: () => Promise<T>): Promise<T | null> {
+    if (this.closed) throw new Error("Device closed.");
     try {
       return await read();
-    } catch {
+    } catch (error) {
+      if (this.closed) throw error;
       return null;
     }
   }
@@ -343,11 +355,15 @@ export class PwnageHidClient {
   }
 
   private async transact(request: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+    if (this.closed) throw new Error("Device closed.");
     await this.open();
     for (let send = 0; send < SENDS; send += 1) {
+      if (this.closed) throw new Error("Device closed.");
       await this.device.sendFeatureReport(PWNAGE_REPORT_ID, request);
       for (let poll = 0; poll < POLLS_PER_SEND; poll += 1) {
+        if (this.closed) throw new Error("Device closed.");
         await new Promise((resolve) => globalThis.setTimeout(resolve, POLL_DELAY_MS));
+        if (this.closed) throw new Error("Device closed.");
         const view = await this.device.receiveFeatureReport(PWNAGE_REPORT_ID);
         const reply = pwnageNormalizeReply(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
         if (reply[4] !== request[4] || reply[5] !== request[5]) continue;
