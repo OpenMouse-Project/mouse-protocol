@@ -215,64 +215,74 @@ export class PwnageHidClient {
   }
 
   async setActiveDpiStage(stage: number): Promise<number> {
-    const { stages } = await this.readDpiStages();
-    if (!Number.isInteger(stage) || stage < 0 || stage >= stages.length) {
-      throw new Error(`This mouse does not have a DPI stage ${stage + 1}.`);
-    }
-    await this.transact(pwnageSetActiveDpiRequest(stage));
-    const confirmed = ((await this.transact(pwnageGetActiveDpiRequest()))[7] ?? 1) - 1;
-    if (confirmed !== stage) {
-      throw new Error(`The ${this.product.model} kept DPI stage ${confirmed + 1} active instead of stage ${stage + 1}.`);
-    }
-    return confirmed;
+    return this.serialize(async () => {
+      const { stages } = await this.readDpiStages();
+      if (!Number.isInteger(stage) || stage < 0 || stage >= stages.length) {
+        throw new Error(`This mouse does not have a DPI stage ${stage + 1}.`);
+      }
+      await this.transact(pwnageSetActiveDpiRequest(stage));
+      const confirmed = ((await this.transact(pwnageGetActiveDpiRequest()))[7] ?? 1) - 1;
+      if (confirmed !== stage) {
+        throw new Error(`The ${this.product.model} kept DPI stage ${confirmed + 1} active instead of stage ${stage + 1}.`);
+      }
+      return confirmed;
+    });
   }
 
   async setPollingRate(rate: number): Promise<number> {
     if (!PWNAGE_POLLING_RATES.includes(rate)) {
       throw new Error(`The ${this.product.model} does not support ${rate} Hz.`);
     }
-    await this.transact(pwnageSetPollingRequest(rate));
-    const confirmed = await this.readPollingRate();
-    if (confirmed !== rate) {
-      throw new Error(`The ${this.product.model} kept ${confirmed} Hz instead of ${rate} Hz.`);
-    }
-    return confirmed;
+    return this.serialize(async () => {
+      await this.transact(pwnageSetPollingRequest(rate));
+      const confirmed = await this.readPollingRate();
+      if (confirmed !== rate) {
+        throw new Error(`The ${this.product.model} kept ${confirmed} Hz instead of ${rate} Hz.`);
+      }
+      return confirmed;
+    });
   }
 
   async setLiftOffDistance(value: NonNullable<MouseStatus["liftOffDistance"]>): Promise<NonNullable<MouseStatus["liftOffDistance"]>> {
     if (!PWNAGE_LOD_LEVELS.includes(value as PwnageLodLevel)) {
       throw new Error(`The ${this.product.model} offers only Low, Medium, and High lift-off distances.`);
     }
-    await this.transact(pwnageSetLodRequest(value as PwnageLodLevel));
-    const confirmed = await this.readLiftOffDistance();
-    if (confirmed !== value) {
-      throw new Error(`The ${this.product.model} kept ${confirmed ?? "an unknown"} LOD instead of ${value}.`);
-    }
-    return confirmed;
+    return this.serialize(async () => {
+      await this.transact(pwnageSetLodRequest(value as PwnageLodLevel));
+      const confirmed = await this.readLiftOffDistance();
+      if (confirmed !== value) {
+        throw new Error(`The ${this.product.model} kept ${confirmed ?? "an unknown"} LOD instead of ${value}.`);
+      }
+      return confirmed;
+    });
   }
 
   async setSleepTimeout(seconds: number): Promise<number> {
     if (!Number.isInteger(seconds) || seconds < PWNAGE_SLEEP_MIN_S || seconds > PWNAGE_SLEEP_MAX_S) {
       throw new Error(`The ${this.product.model} sleeps after ${PWNAGE_SLEEP_MIN_S}-${PWNAGE_SLEEP_MAX_S} seconds.`);
     }
-    await this.transact(pwnageSetSleepRequest(seconds));
-    const confirmed = await this.readSleep();
-    if (confirmed !== seconds) {
-      throw new Error(`The ${this.product.model} kept ${confirmed ?? "no"} sleep timeout instead of ${seconds} s.`);
-    }
-    return confirmed;
+    return this.serialize(async () => {
+      await this.transact(pwnageSetSleepRequest(seconds));
+      const confirmed = await this.readSleep();
+      if (confirmed !== seconds) {
+        throw new Error(`The ${this.product.model} kept ${confirmed ?? "no"} sleep timeout instead of ${seconds} s.`);
+      }
+      return confirmed;
+    });
   }
 
   async setDebounceTime(milliseconds: number): Promise<number> {
     if (!Number.isInteger(milliseconds) || milliseconds < 0 || milliseconds > PWNAGE_DEBOUNCE_MAX_MS) {
       throw new Error(`The ${this.product.model} takes 0-${PWNAGE_DEBOUNCE_MAX_MS} ms of debounce.`);
     }
-    await this.transact(pwnageSetDebounceRequest(milliseconds));
-    const confirmed = await this.readDebounce();
-    if (confirmed !== milliseconds) {
-      throw new Error(`The ${this.product.model} kept ${confirmed} ms debounce instead of ${milliseconds} ms.`);
-    }
-    return confirmed;
+    return this.serialize(async () => {
+      await this.transact(pwnageSetDebounceRequest(milliseconds));
+      const confirmed = await this.readDebounce();
+      if (confirmed !== milliseconds) {
+        throw new Error(`The ${this.product.model} kept ${confirmed} ms debounce instead of ${milliseconds} ms.`);
+      }
+      return confirmed;
+    });
   }
 
   async setMotionSync(enabled: boolean): Promise<boolean> {
@@ -346,12 +356,14 @@ export class PwnageHidClient {
     enabled: boolean,
     label: string,
   ): Promise<boolean> {
-    await this.transact(pwnageSetFlagRequest(setCommand, enabled));
-    const confirmed = await this.readFlag(getCommand);
-    if (confirmed !== enabled) {
-      throw new Error(`The ${this.product.model} kept ${label} ${confirmed ? "on" : "off"}.`);
-    }
-    return confirmed;
+    return this.serialize(async () => {
+      await this.transact(pwnageSetFlagRequest(setCommand, enabled));
+      const confirmed = await this.readFlag(getCommand);
+      if (confirmed !== enabled) {
+        throw new Error(`The ${this.product.model} kept ${label} ${confirmed ? "on" : "off"}.`);
+      }
+      return confirmed;
+    });
   }
 
   private async transact(request: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
