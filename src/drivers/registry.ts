@@ -101,6 +101,7 @@ import { AulaSc380ProHidClient } from "./aula/hid.ts";
 import { AulaSc590ProHidClient } from "./aula/sc590-pro-hid.js";
 import { RedragonM690ProHidClient } from "./redragon/m690-pro-hid.ts";
 import { RedragonM719ProHidClient } from "./redragon/m719-pro-hid.ts";
+import { RedragonCompxHidClient } from "./redragon/m933-ult-hid.ts";
 import { FaterHidClient } from "./fater/hid.ts";
 import { ThermaltakeHidClient, thermaltakeChannel } from "./thermaltake/hid.ts";
 import { IncottHidClient } from "./incott/hid.ts";
@@ -206,6 +207,8 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   { brand: "Scyrox", supports: (device) => ScyroxHidClient.isSupported(device), create: (device) => new ScyroxHidClient(device), score: () => 6 },
   // Zaopin likewise: its ids are Zaopin-only and excluded from Pulsar's claim.
   { brand: "Zaopin", supports: (device) => ZaopinHidClient.isSupported(device), create: (device) => new ZaopinHidClient(device), score: () => 6 },
+  // Redragon M933-ULT (CompX 0x3554:0xfb35 / 0xfb36): disjoint and excluded from Pulsar's claim.
+  { brand: "Redragon", supports: (device) => RedragonCompxHidClient.isSupported(device), create: (device) => new RedragonCompxHidClient(device), score: () => 6 },
   { brand: "moddoMOUSE", supports: (device) => ModdoHidClient.isSupported(device), create: (device) => new ModdoHidClient(device), score: () => 5 },
   { brand: "Ninjutso", supports: (device) => NinjutsoHidClient.isSupported(device), create: (device) => new NinjutsoHidClient(device), score: () => 7 },
   { brand: "Orbital", supports: (device) => OrbitalHidClient.isSupported(device), create: (device) => new OrbitalHidClient(device), score: () => 6 },

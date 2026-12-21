@@ -151,7 +151,7 @@ export type LamzuAtlantisRateFamily = "wired" | "receiver" | "pulsar";
  * four-byte fields at `dpiValues`, or the six-byte records at
  * `sensor3955DpiValues` that CompX's 3955-sensor firmware moved them to.
  */
-export type LamzuAtlantisDpiLayout = "legacy" | "sensor3955";
+export type LamzuAtlantisDpiLayout = "legacy" | "sensor3955" | "om76";
 
 export interface LamzuAtlantisProduct {
   model: string;
@@ -465,6 +465,79 @@ export function lamzuAtlantisEncodeDpiStage3955(dpiX: number, dpiY: number = dpi
     (y.value >> 8) & 0xff,
     flags & 0xff,
   ]);
+}
+
+/**
+ * OM76 optical sensor DPI encoding in the legacy four-byte flash records
+ * (`[xLow, yLow, flags, checksum]`).
+ *
+ * Verified against the vendor `Config.ini` and live Redragon M933-ULT
+ * (`3554:fb35`) flash write/read-back round-trips:
+ * - 10..10,000 DPI (step 10): `dpiEx = 0x00`, `raw = dpi / 10 - 1`
+ * - 10,100..30,000 DPI (step 100): `dpiEx = 0x22`, `raw = dpi / 100`
+ * - 30,200..45,000 DPI (step 200): `dpiEx = 0x33`, `raw = dpi / 200`
+ */
+export function lamzuAtlantisDecodeDpiStageOm76(field: Uint8Array): LamzuAtlantisDpiStage | null {
+  if (field.length < LAMZU_ATLANTIS_STAGE_STRIDE || !lamzuAtlantisFieldIsIntact(field)) return null;
+  const flags = field[2] ?? 0;
+  const decodeAxis = (low: number, extraBits: number, band: number): number | null => {
+    const raw = ((extraBits & 0x03) << 8) | low;
+    if (band === 0x00) return (raw + 1) * 10;
+    if (band === 0x02) return raw * 100;
+    if (band === 0x03) return raw * 200;
+    return null;
+  };
+  const x = decodeAxis(field[0] ?? 0, flags >> 2, flags & 0x03);
+  const y = decodeAxis(field[1] ?? 0, flags >> 6, (flags >> 4) & 0x03);
+  if (x === null || y === null) return null;
+  return { x, y };
+}
+
+/**
+ * Encodes one or two DPI axes as an OM76 four-byte sealed flash record.
+ */
+export function lamzuAtlantisEncodeDpiStageOm76(dpiX: number, dpiY: number = dpiX): number[] {
+  const encodeAxis = (dpi: number): { low: number; nibble: number } => {
+    let raw: number;
+    let dpiExNibble: number;
+    if (Number.isInteger(dpi) && dpi >= 10 && dpi <= 10000 && dpi % 10 === 0) {
+      raw = dpi / 10 - 1;
+      dpiExNibble = 0x00;
+    } else if (Number.isInteger(dpi) && dpi >= 10100 && dpi <= 30000 && dpi % 100 === 0) {
+      raw = dpi / 100;
+      dpiExNibble = 0x02;
+    } else if (Number.isInteger(dpi) && dpi >= 30200 && dpi <= 45000 && dpi % 200 === 0) {
+      raw = dpi / 200;
+      dpiExNibble = 0x03;
+    } else {
+      throw new Error(
+        "OM76 DPI must be 10–10,000 (step 10), 10,100–30,000 (step 100), or 30,200–45,000 (step 200).",
+      );
+    }
+    const high = (raw >> 8) & 0x03;
+    return {
+      low: raw & 0xff,
+      nibble: (high << 2) | dpiExNibble,
+    };
+  };
+  const x = encodeAxis(dpiX);
+  const y = encodeAxis(dpiY);
+  const flags = (x.nibble & 0x0f) | ((y.nibble & 0x0f) << 4);
+  return lamzuAtlantisSealField([x.low, y.low, flags]);
+}
+
+/**
+ * Valid OM76 DPI values between `minDpi` and `maxDpi` across all three step bands.
+ */
+export function lamzuAtlantisOm76DpiOptions(minDpi = 10, maxDpi = 45000): number[] {
+  const options: number[] = [];
+  const lowEnd = Math.min(maxDpi, 10000);
+  for (let dpi = Math.max(10, minDpi); dpi <= lowEnd; dpi += 10) options.push(dpi);
+  const midEnd = Math.min(maxDpi, 30000);
+  for (let dpi = Math.max(10100, minDpi); dpi <= midEnd; dpi += 100) options.push(dpi);
+  const highEnd = Math.min(maxDpi, 45000);
+  for (let dpi = Math.max(30200, minDpi); dpi <= highEnd; dpi += 200) options.push(dpi);
+  return options;
 }
 
 export function lamzuAtlantisDecodePollingRate(

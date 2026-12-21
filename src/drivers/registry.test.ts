@@ -24,6 +24,7 @@ import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "./vendors.ts";
 import { LAMZU_ATLANTIS_PRODUCTS, LAMZU_PRODUCTS } from "@openmouse/protocol/lamzu";
 import { SCYROX_PRODUCTS } from "@openmouse/protocol/scyrox";
 import { ZAOPIN_PRODUCTS } from "@openmouse/protocol/zaopin";
+import { REDRAGON_COMPX_PRODUCTS } from "@openmouse/protocol/redragon";
 import { HITSCAN_PRODUCTS, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
 import { ORBITAL_DEVICES } from "@openmouse/protocol/orbital";
 import {
@@ -281,6 +282,7 @@ function candidateProductIds(): number[] {
     // source scan below would not find them.
     ...SCYROX_PRODUCTS.keys(),
     ...ZAOPIN_PRODUCTS.keys(),
+    ...REDRAGON_COMPX_PRODUCTS.keys(),
     // Likewise defined in src/hitscan/.
     ...HITSCAN_PRODUCTS.keys(),
     ...HITSCAN_XVI_PRODUCTS.keys(),

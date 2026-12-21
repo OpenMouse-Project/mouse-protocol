@@ -22,6 +22,7 @@ import {
   lamzuAtlantisDecodeBattery,
   lamzuAtlantisDecodeDpiStage,
   lamzuAtlantisDecodeDpiStage3955,
+  lamzuAtlantisDecodeDpiStageOm76,
   lamzuAtlantisDecodeFirmware,
   lamzuAtlantisDecodeLiftOffDistance,
   lamzuAtlantisDecodePollingRate,
@@ -29,6 +30,7 @@ import {
   lamzuAtlantisEncodeAngleTuning,
   lamzuAtlantisEncodeDpiStage,
   lamzuAtlantisEncodeDpiStage3955,
+  lamzuAtlantisEncodeDpiStageOm76,
   lamzuAtlantisEncodeLiftOffDistance,
   lamzuAtlantisEncodePollingRate,
   lamzuAtlantisEncodeRequest,
@@ -36,6 +38,7 @@ import {
   lamzuAtlantisLiftOffScale,
   lamzuAtlantisModelFromProductName,
   lamzuAtlantisNearestLiftOffStop,
+  lamzuAtlantisOm76DpiOptions,
   lamzuAtlantisProduct,
   lamzuAtlantisSealField,
   LAMZU_ATLANTIS_CID,
@@ -162,6 +165,10 @@ export class LamzuAtlantisHidClient {
     return this.dpiLayout() === "sensor3955";
   }
 
+  private isOm76(): boolean {
+    return this.dpiLayout() === "om76";
+  }
+
   private dpiStageAddress(stage: number): number {
     return this.isSensor3955()
       ? FLASH.sensor3955DpiValues + stage * SENSOR3955_STAGE_STRIDE
@@ -173,9 +180,15 @@ export class LamzuAtlantisHidClient {
   }
 
   private decodeDpiStage(field: Uint8Array): LamzuAtlantisDpiStage | null {
-    return this.isSensor3955()
-      ? lamzuAtlantisDecodeDpiStage3955(field)
-      : lamzuAtlantisDecodeDpiStage(field);
+    if (this.isSensor3955()) return lamzuAtlantisDecodeDpiStage3955(field);
+    if (this.isOm76()) return lamzuAtlantisDecodeDpiStageOm76(field);
+    return lamzuAtlantisDecodeDpiStage(field);
+  }
+
+  private encodeDpiStage(dpiX: number, dpiY: number = dpiX): number[] {
+    if (this.isSensor3955()) return lamzuAtlantisEncodeDpiStage3955(dpiX, dpiY);
+    if (this.isOm76()) return lamzuAtlantisEncodeDpiStageOm76(dpiX, dpiY);
+    return lamzuAtlantisEncodeDpiStage(dpiX);
   }
 
   /**
@@ -392,6 +405,7 @@ export class LamzuAtlantisHidClient {
   }
 
   getDpiOptions(): number[] {
+    if (this.isOm76()) return lamzuAtlantisOm76DpiOptions(this.minimumDpi(), this.maximumDpi());
     const options: number[] = [];
     for (let dpi = this.minimumDpi(); dpi <= this.maximumDpi(); dpi += this.dpiStep()) options.push(dpi);
     return options;
@@ -880,9 +894,7 @@ export class LamzuAtlantisHidClient {
         }
       }
       const address = this.dpiStageAddress(stage);
-      const record = this.isSensor3955()
-        ? lamzuAtlantisEncodeDpiStage3955(dpiX, dpiY)
-        : lamzuAtlantisEncodeDpiStage(dpiX);
+      const record = this.encodeDpiStage(dpiX, dpiY);
       try {
         await this.write(address, record);
         const stored = this.decodeDpiStage(await this.readRaw(address, this.dpiStageStride()));
@@ -925,9 +937,7 @@ export class LamzuAtlantisHidClient {
     // value to both axes, so a stage the vendor app had set to separate x and
     // y is flattened here; asymmetric writes are not attempted without
     // hardware to confirm the flags layout for them.
-    const record = this.isSensor3955()
-      ? lamzuAtlantisEncodeDpiStage3955(dpi)
-      : lamzuAtlantisEncodeDpiStage(dpi);
+    const record = this.encodeDpiStage(dpi);
     try {
       await this.write(address, record);
       const stored = this.decodeDpiStage(await this.readRaw(address, this.dpiStageStride()));
