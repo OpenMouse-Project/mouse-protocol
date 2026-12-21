@@ -343,3 +343,37 @@ test("closing the V2 Air client clears cached longRangeState", async () => {
   assert.equal(client.getCachedStateForTest().longRangeState, undefined);
 });
 
+test("V2 Air reads and writes 3-LED wireless receiver modes via commands 0x2d and 0x2c", async () => {
+  const wired = new MockV2AirClient(device(0xf515, "V2 Air"));
+  await assert.rejects(wired.setReceiverLedModes([1, 2, 3]), /does not expose wireless receiver LED modes/);
+
+  const receiver = new MockV2AirClient(device(0xf517, "ATTACK SHARK Mouse"));
+  receiver.setCachedStatusForTest({ receiverLedModes: [1, 2, 3] }, []);
+  const saved = await receiver.setReceiverLedModes([0, 2, 3]);
+  assert.deepEqual(saved, [0, 2, 3]);
+  assert.deepEqual(receiver.getCachedStateForTest().lastStatus?.receiverLedModes, [0, 2, 3]);
+  assert.deepEqual(receiver.requests.at(-1), {
+    command: 0x2c,
+    address: 0,
+    payload: [0, 2, 3, 0, 0, 0, 0, 0, 0, 0],
+  });
+
+  await assert.rejects(receiver.setReceiverLedModes([0, 4, 1]), /three integers from 0 to 3/);
+});
+
+test("V2 Air reads and writes DPI Lighting Effect (Off/Always On/Breathing, brightness, speed)", async () => {
+  const client = new MockV2AirClient(device(0xf517, "ATTACK SHARK Mouse"));
+  const saved = await client.setDpiLighting(1, 6, 4);
+  assert.deepEqual(saved, { mode: 1, brightness: 6, speed: 4 });
+  assert.deepEqual(client.writes, [
+    { address: 0x4c, data: [1] },
+    { address: 0x4e, data: [0x96] },
+    { address: 0x50, data: [4] },
+    { address: 0x52, data: [1] },
+  ]);
+
+  client.writes.length = 0;
+  await client.setDpiLighting(0, 5, 3);
+  assert.deepEqual(client.writes, [{ address: 0x52, data: [0] }]);
+});
+

@@ -474,6 +474,11 @@ export interface MouseStatus {
   /** Physical button which sends the primary/left-click action. */
   primaryButton?: "Left" | "Right";
   dongleLedEnabled?: boolean | null;
+  /**
+   * Per-LED status indication modes on a 3-LED wireless receiver (e.g. Attack
+   * Shark V2 Air): 0 = Off, 1 = Connection Quality, 2 = Battery, 3 = Report Rate.
+   */
+  receiverLedModes?: [number, number, number] | null;
   finalmouseDongleLedMode?: number | null;
   finalmouseTournamentScrollMode?: number | null;
   finalmouseTournamentScrollTimeoutMs?: number | null;
