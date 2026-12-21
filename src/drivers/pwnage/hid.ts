@@ -49,9 +49,16 @@ const SENDS = 5;
 
 export class PwnageHidClient {
   readonly device: HIDDevice;
+  private opQueue: Promise<unknown> = Promise.resolve();
 
   constructor(device: HIDDevice) {
     this.device = device;
+  }
+
+  private serialize<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.opQueue.then(fn, fn);
+    this.opQueue = next.then(() => undefined, () => undefined);
+    return next;
   }
 
   static isSupported(device: HIDDevice): boolean {
@@ -102,6 +109,10 @@ export class PwnageHidClient {
   }
 
   async readStatus(): Promise<MouseStatus> {
+    return this.serialize(() => this.readStatusLocked());
+  }
+
+  private async readStatusLocked(): Promise<MouseStatus> {
     const { model, wireless } = this.product;
     const firmware = await this.optional(() => this.readFirmware());
     const batteryReply = await this.transact(pwnageGetBatteryRequest());
@@ -139,6 +150,7 @@ export class PwnageHidClient {
       activeDpiStage: active - 1,
       ui: {
         family: "pwnage-xvi",
+        showAdvancedSection: true,
         hideUnsupportedPollingRates: true,
         hideRippleControl: false,
         forceShowBattery: false,
@@ -158,34 +170,38 @@ export class PwnageHidClient {
     if (!this.getDpiOptions().includes(dpi)) {
       throw new Error(`The ${this.product.model} takes ${PWNAGE_DPI_MIN}-${PWNAGE_DPI_MAX} DPI in steps of ${PWNAGE_DPI_STEP}.`);
     }
-    const { stages, active } = await this.readDpiStages();
-    if (stages.length === 0) throw new Error(`The ${this.product.model} reported no DPI stages.`);
-    stages[active - 1] = [dpi, dpi];
-    await this.transact(pwnageSetDpiStagesRequest(stages));
-    const confirmed = (await this.readDpiStages()).stages[active - 1]?.[0];
-    if (confirmed !== dpi) {
-      throw new Error(`The ${this.product.model} kept ${confirmed ?? "an unknown"} DPI instead of ${dpi} DPI.`);
-    }
-    return confirmed;
+    return this.serialize(async () => {
+      const { stages, active } = await this.readDpiStages();
+      if (stages.length === 0) throw new Error(`The ${this.product.model} reported no DPI stages.`);
+      stages[active - 1] = [dpi, dpi];
+      await this.transact(pwnageSetDpiStagesRequest(stages));
+      const confirmed = (await this.readDpiStages()).stages[active - 1]?.[0];
+      if (confirmed !== dpi) {
+        throw new Error(`The ${this.product.model} kept ${confirmed ?? "an unknown"} DPI instead of ${dpi} DPI.`);
+      }
+      return confirmed;
+    });
   }
 
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
     if (!Number.isInteger(dpi) || dpi < PWNAGE_DPI_MIN || dpi > PWNAGE_DPI_MAX || dpi % PWNAGE_DPI_STEP !== 0) {
       throw new Error(`The ${this.product.model} takes ${PWNAGE_DPI_MIN}-${PWNAGE_DPI_MAX} DPI in steps of ${PWNAGE_DPI_STEP}.`);
     }
-    const { stages } = await this.readDpiStages();
-    if (stage < 0 || stage >= stages.length) {
-      throw new Error(`This mouse does not have a DPI stage ${stage + 1}.`);
-    }
-    const nextStages = stages.map(([x, y], idx): [number, number] =>
-      idx === stage ? [dpi, y === x ? dpi : y] : [x, y],
-    );
-    await this.transact(pwnageSetDpiStagesRequest(nextStages));
-    const confirmed = (await this.readDpiStages()).stages[stage]?.[0];
-    if (confirmed !== dpi) {
-      throw new Error(`The ${this.product.model} kept ${confirmed ?? "an unknown"} DPI on stage ${stage + 1} instead of ${dpi} DPI.`);
-    }
-    return confirmed;
+    return this.serialize(async () => {
+      const { stages } = await this.readDpiStages();
+      if (stage < 0 || stage >= stages.length) {
+        throw new Error(`This mouse does not have a DPI stage ${stage + 1}.`);
+      }
+      const nextStages = stages.map(([x, y], idx): [number, number] =>
+        idx === stage ? [dpi, y === x ? dpi : y] : [x, y],
+      );
+      await this.transact(pwnageSetDpiStagesRequest(nextStages));
+      const confirmed = (await this.readDpiStages()).stages[stage]?.[0];
+      if (confirmed !== dpi) {
+        throw new Error(`The ${this.product.model} kept ${confirmed ?? "an unknown"} DPI on stage ${stage + 1} instead of ${dpi} DPI.`);
+      }
+      return confirmed;
+    });
   }
 
   async setActiveDpiStage(stage: number): Promise<number> {

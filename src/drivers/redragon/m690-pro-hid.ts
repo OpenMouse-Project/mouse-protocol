@@ -386,10 +386,13 @@ export class RedragonM690ProHidClient {
 
   /** Snaps to the nearest vendor DPI value, writes it, and returns that value. */
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    const label = redragonM690ProNearestDpi(dpi, this.dpiLabels);
+    let label = dpi;
     const kilonovaDpi = Math.min(16000, Math.max(400, Math.round(dpi / 100) * 100));
     await this.writeConfig(
-      (block) => redragonM690ProWithStageDpi(block, stage, label, this.dpiLabels),
+      (block) => {
+        label = redragonM690ProNearestDpi(dpi, this.dpiLabels);
+        return redragonM690ProWithStageDpi(block, stage, label, this.dpiLabels);
+      },
       (block) => sinowealthWithKilonovaStageDpi(block, stage, kilonovaDpi),
     );
     return this.kilonova ? kilonovaDpi : label;
@@ -545,8 +548,10 @@ export class RedragonM690ProHidClient {
         this.modelName = "M910-KS";
         this.dpiLabels = REDRAGON_M910_KS_DPI_LABELS;
       }
+      if (idReply) this.identified = true;
+    } else {
+      this.identified = true;
     }
-    this.identified = true;
     return block;
   }
 
