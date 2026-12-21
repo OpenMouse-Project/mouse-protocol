@@ -24,6 +24,7 @@ import { ATK_COMPX_PRODUCT_IDS } from "../atk/products.ts";
 import { GRAVASTAR_PRODUCT_IDS } from "../gravastar/products.ts";
 import { LAMZU_ATLANTIS_PRODUCTS } from "@openmouse/protocol/lamzu";
 import { SCYROX_PRODUCT_IDS } from "@openmouse/protocol/scyrox";
+import { FANTECH_COMPX_PRODUCT_IDS } from "@openmouse/protocol/fantech";
 
 // The Pulsar 4K Wireless Receiver is sold as a Pulsar product but enumerates
 // under the shared Teevolution/VGN vendor id (0x3554) and speaks the same
@@ -39,6 +40,7 @@ const CLAIMED_VGN_PRODUCT_IDS: ReadonlySet<number> = new Set([
   ...LAMZU_ATLANTIS_PRODUCTS.keys(), // Lamzu Atlantis generation
   ...GRAVASTAR_PRODUCT_IDS, // GravaStarHidClient, a subclass of this client
   ...SCYROX_PRODUCT_IDS, // Scyrox V8S, its Turbo 8K dongle and the V8's 8K dongle
+  ...FANTECH_COMPX_PRODUCT_IDS, // FantechCompxHidClient (Helios II Pro)
 ]);
 const PULSAR_POLLING_RATES = [125, 250, 500, 1000, 2000, 4000, 8000];
 

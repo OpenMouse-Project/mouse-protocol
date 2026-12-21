@@ -18,6 +18,8 @@ import {
   DELUX_OEM_VENDOR_ID,
 } from "@openmouse/protocol/delux";
 import { COOLERMASTER_PRODUCT_IDS } from "@openmouse/protocol/coolermaster";
+import { FANTECH_COMPX_PRODUCT_IDS } from "@openmouse/protocol/fantech";
+import { PWNAGE_PRODUCT_IDS } from "@openmouse/protocol/pwnage";
 import {
   REDGEAR_X13_VENDOR_ID,
   REDGEAR_X13_PRODUCT_ID,
@@ -145,6 +147,8 @@ function candidateProductIds(): number[] {
     // product id (0x0101) is defined in src/coolermaster/ and appears as no
     // literal under src/drivers/, so the source scan below would not find it.
     ...COOLERMASTER_PRODUCT_IDS,
+    ...FANTECH_COMPX_PRODUCT_IDS,
+    ...PWNAGE_PRODUCT_IDS,
     // Claimed by id alone and defined outside src/drivers, so the source
     // scan below would not find it.
     DELUX_M600_PRO_WIRED_PID,

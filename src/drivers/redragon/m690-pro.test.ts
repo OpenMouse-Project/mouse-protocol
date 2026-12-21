@@ -239,6 +239,7 @@ class FakeM690Pro {
     { usagePage: 0xff01, usage: 0x01, featureReports: [{ reportId: 6 }], children: [] },
   ] as unknown as HIDCollectionInfo[];
   linked = true;
+  deviceId = "2945";
   banks = new Map<number, Uint8Array>();
   readonly blockWrites: Uint8Array[] = [];
   /** Fail this many reads with Chrome's error, as a transport that could not complete them. */
@@ -298,6 +299,9 @@ class FakeM690Pro {
     if (this.chromeReads) throw new Error("Failed to receive the feature report.");
     const reply = new Uint8Array(8);
     reply.set([REDRAGON_M690_PRO_COMMAND_REPORT_ID, this.lastCommand]);
+    if (this.lastCommand === 0x01) {
+      reply.set(Array.from(this.deviceId, (ch) => ch.charCodeAt(0)), 2);
+    }
     if (this.lastCommand === 0x80) reply.set([this.linked ? 0x01 : 0x00, 0x01], 2);
     if (this.lastCommand === 0x90) {
       reply.set(this.productId === REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID ? [0x11, 0x64] : [0x10, 0x01], 2);
@@ -392,7 +396,7 @@ test("works where report-5 answers cannot be read, and stops asking", async () =
   assert.equal(status.ui?.statusNote, "Charging status needs OpenMouse Bridge.");
   await mouse.readStatus();
   assert.equal(await mouse.setPollingRate(500), 500);
-  assert.deepEqual(fake.shortReads, [0x90], "one failed report-5 read, then none");
+  assert.deepEqual(fake.shortReads, [0x01], "one failed report-5 read, then none");
 });
 
 test("through the receiver, an unreadable link check does not block writes", async () => {
@@ -467,4 +471,18 @@ test("re-requests a block read that failed", async () => {
   assert.match(status.ui?.statusNote ?? "", /did not answer command 0x11 on report 8 \(Failed to receive the feature report\.\)/);
   await assert.rejects(client(stuck).setPollingRate(500), /did not answer command 0x11/);
   assert.equal(stuck.blockWrites.length, 0);
+});
+
+test("identifies Redragon M910-KS (2876) and uses its DPI table", async () => {
+  const fake = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID);
+  fake.deviceId = "2876";
+  const mouse = client(fake);
+  const status = await mouse.readStatus();
+  assert.equal(status.name, "Redragon M910-KS");
+  assert.equal(mouse.getDpiOptions()[2], 750);
+  assert.equal(mouse.getDpiOptions()[12], 3250);
+  await mouse.setDpiStageValue(0, 750);
+  const after = await mouse.readStatus();
+  assert.equal(after.dpiStages?.[0], 750);
+  assert.equal(fake.banks.get(0x21)![0x0d], 3);
 });

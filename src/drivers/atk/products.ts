@@ -54,7 +54,11 @@ export function atkCatalogDevice(
   const byUsbId = atkDeviceForHid(vendorId, productId, cidMid);
   if (byUsbId || !cidMid || atkDevicesForHid(vendorId, productId).length > 0) return byUsbId;
   const byCidMid = atkDevicesForCidMid(cidMid);
-  return byCidMid.length === 1 ? byCidMid[0] : undefined;
+  if (byCidMid.length === 0) return undefined;
+  const [first] = byCidMid;
+  return byCidMid.every(
+    (entry) => entry.brand === first.brand && entry.model === first.model && entry.sensor === first.sensor,
+  ) ? first : undefined;
 }
 
 /**

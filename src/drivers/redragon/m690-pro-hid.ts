@@ -4,11 +4,14 @@ import {
   REDRAGON_M690_PRO_BUTTON_OPTIONS,
   REDRAGON_M690_PRO_BUTTONS_LENGTH,
   REDRAGON_M690_PRO_BUTTONS_TRAILER,
+  REDRAGON_M690_PRO_CMD_IDENTIFY,
   REDRAGON_M690_PRO_CMD_LINK,
   REDRAGON_M690_PRO_CMD_STATUS,
   REDRAGON_M690_PRO_COMMAND_REPORT_ID,
   REDRAGON_M690_PRO_CONFIG_LENGTH,
   REDRAGON_M690_PRO_DPI_LABELS,
+  REDRAGON_M910_KS_DEVICE_ID,
+  REDRAGON_M910_KS_DPI_LABELS,
   REDRAGON_M690_PRO_EFFECT_BREATHING,
   REDRAGON_M690_PRO_EFFECT_STEADY,
   REDRAGON_M690_PRO_EFFECT_STREAMING,
@@ -22,6 +25,7 @@ import {
   redragonM690ProCheckCommandReply,
   redragonM690ProDecodeButtons,
   redragonM690ProDecodeConfig,
+  redragonM690ProDecodeIdentity,
   redragonM690ProDecodeLink,
   redragonM690ProDecodeStatus,
   redragonM690ProEncodeBlockWrite,
@@ -135,6 +139,9 @@ export class RedragonM690ProHidClient {
   readonly device: HIDDevice;
   private queue: Promise<unknown> = Promise.resolve();
   private identified = false;
+  /** Detected model override when report-5 identify (`05 01`) is readable (e.g. "M910-KS"). */
+  private modelName: string | null = null;
+  private dpiLabels: readonly number[] = REDRAGON_M690_PRO_DPI_LABELS;
   /** Whether report-5 answers can be read here: null until the first try. */
   private shortAnswers: boolean | null = null;
 
@@ -154,7 +161,7 @@ export class RedragonM690ProHidClient {
   }
 
   getDpiOptions(): number[] {
-    return [...REDRAGON_M690_PRO_DPI_LABELS];
+    return [...this.dpiLabels];
   }
 
   async open(): Promise<void> {
@@ -187,12 +194,12 @@ export class RedragonM690ProHidClient {
     const product = this.product();
     const wireless = product.connection === "Wireless";
     const linked = wireless ? await this.readLink() : true;
-    const config = redragonM690ProDecodeConfig(block);
+    const config = redragonM690ProDecodeConfig(block, this.dpiLabels);
     const buttons = redragonM690ProDecodeButtons(await this.readButtons());
     const statusReply = await this.shortCommand(REDRAGON_M690_PRO_CMD_STATUS);
     const status = statusReply ? redragonM690ProDecodeStatus(statusReply) : null;
     const stages = config.stages.map((dpi) => dpi ?? 0);
-    const name = `Redragon ${product.name}`;
+    const name = `Redragon ${this.modelName ?? product.name}`;
     return {
       brand: "Redragon",
       name,
@@ -205,8 +212,8 @@ export class RedragonM690ProHidClient {
         dpiStageEditor: {
           maxStages: REDRAGON_M690_PRO_STAGE_COUNT,
           countEditable: false,
-          minDpi: REDRAGON_M690_PRO_DPI_LABELS[0]!,
-          maxDpi: REDRAGON_M690_PRO_DPI_LABELS[REDRAGON_M690_PRO_DPI_LABELS.length - 1]!,
+          minDpi: this.dpiLabels[0]!,
+          maxDpi: this.dpiLabels[this.dpiLabels.length - 1]!,
           stepDpi: 50,
         },
         defaultDisplayName: name,
@@ -246,8 +253,8 @@ export class RedragonM690ProHidClient {
 
   /** Snaps to the nearest vendor DPI value, writes it, and returns that value. */
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    const label = redragonM690ProNearestDpi(dpi);
-    await this.writeConfig((block) => redragonM690ProWithStageDpi(block, stage, label));
+    const label = redragonM690ProNearestDpi(dpi, this.dpiLabels);
+    await this.writeConfig((block) => redragonM690ProWithStageDpi(block, stage, label, this.dpiLabels));
     return label;
   }
 
@@ -385,6 +392,11 @@ export class RedragonM690ProHidClient {
     if (this.identified) return null;
     const block = await this.readConfig();
     if (!redragonM690ProIsModelBlock(block)) throw new NotM690ProError();
+    const idReply = await this.shortCommand(REDRAGON_M690_PRO_CMD_IDENTIFY);
+    if (idReply && redragonM690ProDecodeIdentity(idReply) === REDRAGON_M910_KS_DEVICE_ID) {
+      this.modelName = "M910-KS";
+      this.dpiLabels = REDRAGON_M910_KS_DPI_LABELS;
+    }
     this.identified = true;
     return block;
   }

@@ -7,6 +7,7 @@ import {
   atkDevicesForCidMid,
   atkDevicesForHid,
 } from "./device-catalog.generated.ts";
+import { atkCatalogDevice } from "./products.ts";
 
 // The catalog is generated from the ATK HUB web bundle; these tests pin the
 // shape and a few anchors so a regeneration that regresses is caught.
@@ -52,4 +53,19 @@ test("per-device feature flags are present where the vendor sets them", () => {
   const plain = atkDeviceForHid(0x373b, 0x1017);
   assert.ok(plain);
   assert.equal(plain?.features.noDpiRGB, undefined);
+});
+
+test("receivers resolve paired mice by CID/MID when all matching catalog entries are the same model", () => {
+  // VXE R1 SE+ (HyperCore Revision) behind NearLink NANO dongle 0x373b:0x133f
+  const r1SePlus = atkCatalogDevice(0x373b, 0x133f, "2,22");
+  assert.equal(r1SePlus?.brand, "VXE");
+  assert.equal(r1SePlus?.model, "VXE R1 SE+");
+  assert.equal(r1SePlus?.sensor, "CORE26K");
+  assert.equal(r1SePlus?.features.isNearlink, true);
+
+  // ATK MAD R MAJOR+ behind MAD 8K Dongle 0x373b:0x1040
+  const madRMajorPlus = atkCatalogDevice(0x373b, 0x1040, "2,55");
+  assert.equal(madRMajorPlus?.brand, "ATK");
+  assert.equal(madRMajorPlus?.model, "MAD R MAJOR+");
+  assert.equal(madRMajorPlus?.sensor, "PAW3950");
 });

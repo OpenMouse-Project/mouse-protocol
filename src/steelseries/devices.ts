@@ -161,6 +161,14 @@ export const STEELSERIES_PRODUCTS: ReadonlyMap<number, SteelSeriesProduct> = new
   // remappable buttons 0x31, save 0x09, firmware 0x10. Shared by the Rival
   // 300 and every edition, plus the original Rival Dota 2 — see
   // ./rival-300.ts. Distinct from the Rival 100/110 command sets.
+  [0x1384, {
+    model: "Rival Optical",
+    family: "rival-300",
+    wireless: false,
+    settingsReadable: false,
+    hasFirmwareQuery: true,
+    verified: false,
+  }],
   [0x1710, {
     model: "Rival 300",
     family: "rival-300",

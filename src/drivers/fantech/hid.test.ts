@@ -6,6 +6,8 @@ import {
   REPORT_RATE_DECODE,
   REPORT_RATE_ENCODE,
 } from "./hid.ts";
+import { FantechCompxHidClient } from "./compx-hid.ts";
+import { PulsarHidClient } from "../pulsar/pulsar-hid.ts";
 
 function fakeDevice(overrides?: Partial<HIDDevice>): HIDDevice {
   return {
@@ -175,5 +177,25 @@ describe("FantechHidClient", () => {
     assert.equal(u16(write, 24), 1600);  // slot 0 Y updated
     assert.equal(u16(write, 10), 3200);  // slot 1 X carried over
     assert.equal(u16(write, 26), 3200);  // slot 1 Y carried over
+  });
+});
+
+describe("FantechCompxHidClient", () => {
+  it("claims Fantech Helios II Pro (0x3554:0xf521) and excludes it from PulsarHidClient", () => {
+    const helios = {
+      vendorId: 0x3554,
+      productId: 0xf521,
+      productName: "Helios II Pro",
+      collections: [
+        {
+          usagePage: 0xff02,
+          usage: 0x02,
+          inputReports: [{ reportId: 8, items: [] }],
+          outputReports: [{ reportId: 8, items: [] }],
+        },
+      ],
+    } as unknown as HIDDevice;
+    assert.equal(FantechCompxHidClient.isSupported(helios), true);
+    assert.equal(PulsarHidClient.isSupported(helios), false);
   });
 });
