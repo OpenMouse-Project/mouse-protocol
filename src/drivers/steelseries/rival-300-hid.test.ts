@@ -39,7 +39,7 @@ function fakeDevice(options: { productId?: number; firmware?: number[]; activePr
 
 test("claims the Rival 300 family product ids and nothing else", () => {
   const { device } = fakeDevice();
-  for (const productId of [0x1710, 0x1392, 0x1394, 0x1712, 0x1714, 0x1716, 0x1718, 0x171a, 0x171c]) {
+  for (const productId of [0x1384, 0x1710, 0x1392, 0x1394, 0x1712, 0x1714, 0x1716, 0x1718, 0x171a, 0x171c]) {
     assert.equal(
       SteelSeriesRival300HidClient.isSupported({ ...device, productId } as HIDDevice),
       true,

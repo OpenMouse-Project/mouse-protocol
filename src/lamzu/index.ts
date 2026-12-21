@@ -9,7 +9,7 @@ export interface LamzuProduct {
   model: string;
   wireless: boolean;
   pollingRates: readonly number[];
-  brand?: "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "RAWM" | "Vancer";
+  brand?: "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "RAWM" | "Vancer" | "Unius";
   /** Left and right buttons are magnetic switches (Leviathan V4 GT). */
   magnetic?: boolean;
   /**
@@ -50,6 +50,15 @@ export const ATTACKSHARK_PRODUCT_IDS = [0x0046, 0x0047, 0x0021, 0x0022, 0x003a, 
 // Arbiter Studio's original Akitsu 3395 (cable 0x0009, 8K receiver 0x000a) comes
 // from the same Web HUB table: DPIMax 26000, LOD 1/2 mm, same CompX flags.
 export const VANCER_PRODUCT_IDS = [0x0066, 0x0067, 0x0009, 0x000a] as const;
+// Unius Black Lotus, cable (0x003c) and 8K receiver (0x003d). Ids, rates and
+// flags come from the Unius Web HUB device table
+// (xvalleyinno.top/BlackLotus/Config/env-models.json, inspected 2026-12-21):
+// IsNewProtocol: 1, DPIMax: 26000, DPIMaxStageNum: 5, DPIXYEnable: 0,
+// HyperModeEnable: 0.
+export const UNIUS_PRODUCT_IDS = [0x003c, 0x003d] as const;
+const UNIUS_BLACK_LOTUS: Partial<LamzuProduct> = {
+  brand: "Unius", model: "Black Lotus", maxDpi: 26000, maxDpiStages: 5, separateDpiAxes: false, hyperMode: false,
+};
 const RATES_VANCER_WIRED = [500, 1000] as const;
 const RATES_VANCER_8K = [500, 1000, 2000, 4000, 8000] as const;
 // Whole minutes from 1 to 30, the range of the Web HUB's sleep slider.
@@ -130,6 +139,8 @@ export const LAMZU_PRODUCTS: ReadonlyMap<number, LamzuProduct> = new Map([
   }],
   [0x0066, { ...VANCER, model: "Akitsu Medium 3950", wireless: false, pollingRates: RATES_VANCER_WIRED }],
   [0x0067, { ...VANCER, model: "Akitsu Medium 3950", wireless: true, pollingRates: RATES_VANCER_8K }],
+  [0x003c, { ...UNIUS_BLACK_LOTUS, model: "Black Lotus", wireless: false, pollingRates: RATES_VANCER_WIRED }],
+  [0x003d, { ...UNIUS_BLACK_LOTUS, model: "Black Lotus", wireless: true, pollingRates: RATES_VANCER_8K }],
   [0x0009, { ...AKITSU_3395, wireless: false, pollingRates: RATES_VANCER_WIRED }],
   [0x000a, { ...AKITSU_3395, wireless: true, pollingRates: RATES_VANCER_8K }],
 ]);

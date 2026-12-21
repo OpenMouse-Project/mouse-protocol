@@ -46,6 +46,8 @@ import {
   VORTEXSERIES_OEM_VENDOR_ID,
 } from "@openmouse/protocol/vortexseries";
 import { COOLERMASTER_PRODUCT_IDS } from "@openmouse/protocol/coolermaster";
+import { FANTECH_COMPX_PRODUCT_IDS } from "@openmouse/protocol/fantech";
+import { PWNAGE_PRODUCT_IDS } from "@openmouse/protocol/pwnage";
 import { BLOODY_PRODUCT_IDS } from "../bloody/index.ts";
 import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
 import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
@@ -299,6 +301,8 @@ function candidateProductIds(): number[] {
     // product id (0x0101) is defined in src/coolermaster/ and appears as no
     // literal under src/drivers/, so the source scan below would not find it.
     ...COOLERMASTER_PRODUCT_IDS,
+    ...FANTECH_COMPX_PRODUCT_IDS,
+    ...PWNAGE_PRODUCT_IDS,
     // Claimed by id alone and defined outside src/drivers, so the source
     // scan below would not find it.
     DELUX_M600_PRO_WIRED_PID,

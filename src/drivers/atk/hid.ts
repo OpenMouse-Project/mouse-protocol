@@ -87,9 +87,16 @@ const VXE_R1_PRO_MAX_RECEIVER_PID = 0xf58a;
 const VXE_R1_PRO_MAX_MOUSE_PID = 0xf58c;
 const VXE_R1_COMPX_RECEIVER_PID = 0xf58e;
 const VXE_R1_COMPX_MOUSE_PID = 0xf58f;
-// ATK HUB's generic "NK Mouse Dongle". Its product string changed from
-// "Nearlink Mouse Dongle" to "NK mouse NANO dongle" with a receiver update.
-const NEARLINK_RECEIVER_PID = 0x10c9;
+// ATK HUB's generic "NK Mouse Dongle" / "NK mouse NANO dongle" NearLink
+// receivers (0x10c9 and 0x133f, used by A9 NearLink and VXE R1 SE+ HyperCore).
+const NEARLINK_RECEIVER_PIDS: ReadonlySet<number> = new Set([0x10c9, 0x133f]);
+// Known ATK receivers under VID 0x373b: VXE R1 1K dongle (0x1085),
+// MAD 8K Dongle (0x1040, paired with MAD R / MAD R Major+), and NearLink dongles.
+const ATK_RECEIVER_PIDS: ReadonlySet<number> = new Set([
+  VXE_R1_RECEIVER_PID,
+  0x1040,
+  ...NEARLINK_RECEIVER_PIDS,
+]);
 const R1_SETTINGS_LENGTH = 4;
 
 // Byte addresses in the mouse's configuration EEPROM.
@@ -253,7 +260,7 @@ export class AtkHidClient {
    * mouse's own "ATK A9 PLUS 2.0 NK".
    */
   isWireless(): boolean {
-    return this.device.productId === VXE_R1_RECEIVER_PID
+    return (this.device.vendorId === VENDOR_ID.atk && ATK_RECEIVER_PIDS.has(this.device.productId))
       || (this.device.vendorId === VENDOR_ID.vgn
         && (this.device.productId === VXE_R1_PRO_MAX_RECEIVER_PID
           || this.device.productId === VXE_R1_COMPX_RECEIVER_PID))
@@ -263,7 +270,7 @@ export class AtkHidClient {
   /** NearLink dongles: catalog-flagged models, HUB's generic NK receiver, or a product string naming the radio. */
   private receiverDetail(): string {
     const nearlink = this.features().isNearlink === true
-      || (this.device.vendorId === VENDOR_ID.atk && this.device.productId === NEARLINK_RECEIVER_PID)
+      || (this.device.vendorId === VENDOR_ID.atk && NEARLINK_RECEIVER_PIDS.has(this.device.productId))
       || /\b(?:nearlink|nk)\b/i.test(this.device.productName || "");
     return nearlink ? "NearLink receiver" : "2.4 GHz receiver";
   }
@@ -2340,7 +2347,7 @@ export class AtkHidClient {
   private usesNearlinkLink(): boolean {
     if (this.isR1()) return false;
     return this.features().isNearlink === true
-      || (this.device.vendorId === VENDOR_ID.atk && this.device.productId === NEARLINK_RECEIVER_PID);
+      || (this.device.vendorId === VENDOR_ID.atk && NEARLINK_RECEIVER_PIDS.has(this.device.productId));
   }
 
   /**

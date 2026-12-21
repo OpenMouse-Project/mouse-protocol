@@ -4,6 +4,7 @@ import {
   REDGEAR_X13_USAGE_PAGE,
   REDGEAR_X13_USAGE,
 } from "../redgear/index.ts";
+import { PWNAGE_PRODUCT_IDS, PWNAGE_VENDOR_ID } from "../pwnage/index.ts";
 import {
   ASUS_OMNI_PRODUCT_ID,
   ASUS_OMNI_USAGE_PAGE,
@@ -274,6 +275,8 @@ export const VENDOR_ID = {
   lamzu: 0x373e,
   lunafury: 0x373e,
   vancer: 0x373e,
+  unius: 0x373e,
+  pwnage: PWNAGE_VENDOR_ID,
   leobog: LEOBOG_GM3_VENDOR_ID,
   bytech: 0x372e,
   lamzuInca: LAMZU_INCA_VENDOR_ID,
@@ -1396,6 +1399,8 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   // 64-byte feature report 0 for control.hitscan.com).
   ...[...new Set([...HITSCAN_PRODUCTS.keys(), ...HITSCAN_XVI_PRODUCTS.keys()])]
     .map((productId) => ({ vendorId: VENDOR_ID.hitscan, productId })),
+  // Pwnage XVI mice expose a 64-byte feature report on report ID 0.
+  ...PWNAGE_PRODUCT_IDS.map((productId) => ({ vendorId: PWNAGE_VENDOR_ID, productId })),
   ...BLOODY_HID_FILTERS,
   ...XIAOMI_HID_FILTERS,
   ...HUAWEI_HID_FILTERS,

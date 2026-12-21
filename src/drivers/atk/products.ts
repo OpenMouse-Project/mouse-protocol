@@ -57,7 +57,11 @@ export function atkCatalogDevice(
   // VXE R1 Pro while ATK (0x373b) "2,8" is the VXE R1 NK, a different sensor.
   // A CID/MID-only match is trusted only within the connected vendor.
   const byCidMid = atkDevicesForCidMid(cidMid).filter((device) => device.vendorId === vendorId);
-  return byCidMid.length === 1 ? byCidMid[0] : undefined;
+  if (byCidMid.length === 0) return undefined;
+  const [first] = byCidMid;
+  return byCidMid.every(
+    (entry) => entry.brand === first.brand && entry.model === first.model && entry.sensor === first.sensor,
+  ) ? first : undefined;
 }
 
 /**

@@ -79,6 +79,8 @@ export const REDRAGON_M690_PRO_CMD_STATUS = 0x90;
 
 /** ASCII model id the identify command answers on both firmware revisions seen (2.95, 2.97). */
 export const REDRAGON_M690_PRO_DEVICE_ID = "2945";
+/** ASCII model id the identify command answers on the Redragon M910-KS (same VID/PID & block layout). */
+export const REDRAGON_M910_KS_DEVICE_ID = "2876";
 
 /**
  * Byte 9 of every settings block captured (every unit and firmware
@@ -118,6 +120,15 @@ export const REDRAGON_M690_PRO_STEADY_COLOR_SLOTS = 7;
 export const REDRAGON_M690_PRO_DPI_LABELS: readonly number[] = [
   250, 500, 800, 1000, 1200, 1500, 1750, 2000, 2250, 2400, 2750, 3000,
   3200, 3500, 3750, 4000, 4500, 5000, 5500, 6000, 6500, 7000, 7500, 8000,
+];
+
+/**
+ * Redragon M910-KS Cfg.ini `DPISET` (24 entries, 1-based): index 3 is 750
+ * (vs 800 on M690 PRO) and index 13 is 3250 (vs 3200).
+ */
+export const REDRAGON_M910_KS_DPI_LABELS: readonly number[] = [
+  250, 500, 750, 1000, 1200, 1500, 1750, 2000, 2250, 2400, 2750, 3000,
+  3250, 3500, 3750, 4000, 4500, 5000, 5500, 6000, 6500, 7000, 7500, 8000,
 ];
 
 /**
@@ -252,13 +263,16 @@ function rgbAt(block: Uint8Array, offset: number): RedragonM690ProRgb {
 }
 
 /** Decodes a settings block (report id first, at least 154 bytes). */
-export function redragonM690ProDecodeConfig(block: Uint8Array): RedragonM690ProConfig {
+export function redragonM690ProDecodeConfig(
+  block: Uint8Array,
+  dpiLabels: readonly number[] = REDRAGON_M690_PRO_DPI_LABELS,
+): RedragonM690ProConfig {
   const pollingCode = block[OFFSET_POLLING]! & 0x0f;
   const pollingHz = REDRAGON_M690_PRO_POLLING_RATES.find((hz) => REDRAGON_M690_PRO_POLLING_CODES[hz] === pollingCode) ?? null;
   const stageCount = block[OFFSET_STAGES]! & 0x0f;
   const activeStage = (block[OFFSET_STAGES]! >> 4) - 1;
   const stages = Array.from({ length: REDRAGON_M690_PRO_STAGE_COUNT }, (_, stage) =>
-    REDRAGON_M690_PRO_DPI_LABELS[block[OFFSET_STAGE_DPI + 2 * stage]! - 1] ?? null);
+    dpiLabels[block[OFFSET_STAGE_DPI + 2 * stage]! - 1] ?? null);
   const stageColors = Array.from({ length: REDRAGON_M690_PRO_STAGE_COUNT }, (_, stage) =>
     rgbAt(block, OFFSET_STAGE_COLORS + 3 * stage));
   const nibbles = (byte: number) => ({ brightness: byte >> 4, low: byte & 0x0f });
@@ -300,9 +314,12 @@ function checkNibble(name: string, value: number, max: number): void {
 }
 
 /** The DPI label nearest to `dpi`, as the vendor slider would land. */
-export function redragonM690ProNearestDpi(dpi: number): number {
+export function redragonM690ProNearestDpi(
+  dpi: number,
+  dpiLabels: readonly number[] = REDRAGON_M690_PRO_DPI_LABELS,
+): number {
   if (!Number.isFinite(dpi)) throw new Error(`Redragon M690 PRO DPI ${dpi} is not a number.`);
-  return REDRAGON_M690_PRO_DPI_LABELS.reduce((best, label) =>
+  return dpiLabels.reduce((best, label) =>
     Math.abs(label - dpi) < Math.abs(best - dpi) ? label : best);
 }
 
@@ -318,9 +335,14 @@ export function redragonM690ProWithPollingRate(block: Uint8Array, hz: number): U
 }
 
 /** Returns a copy of `block` with one stage set to a vendor DPI label; the byte after it is kept. */
-export function redragonM690ProWithStageDpi(block: Uint8Array, stage: number, dpi: number): Uint8Array {
+export function redragonM690ProWithStageDpi(
+  block: Uint8Array,
+  stage: number,
+  dpi: number,
+  dpiLabels: readonly number[] = REDRAGON_M690_PRO_DPI_LABELS,
+): Uint8Array {
   checkStage(stage);
-  const index = REDRAGON_M690_PRO_DPI_LABELS.indexOf(dpi);
+  const index = dpiLabels.indexOf(dpi);
   if (index < 0) throw new Error(`Redragon M690 PRO DPI ${dpi} is not one of the vendor app's values.`);
   const next = editable(block, REDRAGON_M690_PRO_CONFIG_LENGTH);
   next[OFFSET_STAGE_DPI + 2 * stage] = index + 1;

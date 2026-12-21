@@ -36,6 +36,10 @@
       "types": "./dist/redgear/index.d.ts",
       "import": "./dist/redgear/index.js"
     },
+    "./pwnage": {
+      "types": "./dist/pwnage/index.d.ts",
+      "import": "./dist/pwnage/index.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
