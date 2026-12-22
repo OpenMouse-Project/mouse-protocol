@@ -337,7 +337,7 @@ test("scalar DPI writes update dpiStagesY and verification failure invalidates c
   assert.deepEqual(afterScalar.stagesY, [800, 3200]);
 
   client.failNextReadRaw = true;
-  await assert.rejects(client.setDpiStageAxes(0, 1200, 2400), /verification read timeout/);
+  await assert.rejects(client.setDpiStageAxes!(0, 1200, 2400), /verification read timeout/);
   const afterFail = client.getCachedStateForTest();
   assert.equal(afterFail.lastStatus, null);
   assert.deepEqual(afterFail.stagesY, []);

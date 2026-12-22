@@ -138,3 +138,14 @@ test("a receiver identifies the V8 before the first DPI write picks a flash regi
   await client.setDpiStageValue(0, 800);
   assert.deepEqual(fake.writes, [FLASH.dpiValues]);
 });
+
+test("only models with separate DPI axes expose the axes setter", async () => {
+  // OpenMouse sends every stage edit through this setter whenever it is callable.
+  for (const ids of [[0xf515, "V8"], RECEIVER] as const) {
+    const client = new AttackSharkCompxHidClient(hid(new FakeV8(...ids)));
+    await client.readStatus();
+    assert.equal(client.setDpiStageAxes, undefined, ids[1]);
+  }
+  assert.equal(new AttackSharkCompxHidClient(hid(new FakeV8(0xf515, "RS3 ULTRA"))).setDpiStageAxes, undefined);
+  assert.equal(typeof new AttackSharkCompxHidClient(hid(new FakeV8(0xf515, "V2 Air"))).setDpiStageAxes, "function");
+});

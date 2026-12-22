@@ -257,12 +257,13 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     return await super.setDpiStageValue(stage, dpi);
   }
 
-  async setDpiStageAxes(stage: number, x: number, y: number): Promise<{ x: number; y: number }> {
-    await this.ensureReceiverIdentified();
-    if (!this.supportsSeparateDpiAxes()) {
-      throw new Error("This mouse does not support separate X/Y DPI axes.");
-    }
-    return await this.writeStageAxes(stage, x, y);
+  /** Undefined without separate axes: OpenMouse routes every stage edit here when it is callable. */
+  get setDpiStageAxes(): ((stage: number, x: number, y: number) => Promise<{ x: number; y: number }>) | undefined {
+    if (!this.supportsSeparateDpiAxes()) return undefined;
+    return async (stage, x, y) => {
+      await this.ensureReceiverIdentified();
+      return await this.writeStageAxes(stage, x, y);
+    };
   }
 
   static override isSupported(device: HIDDevice): boolean {
