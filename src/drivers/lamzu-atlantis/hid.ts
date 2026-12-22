@@ -70,6 +70,8 @@ const FLASH_DPI_LED_MODE = 0x4c;
 const FLASH_DPI_LED_BRIGHTNESS = 0x4e;
 const FLASH_DPI_LED_SPEED = 0x50;
 const FLASH_DPI_LED_ENABLED = 0x52;
+const RECEIVER_LED_CONFIRM_ATTEMPTS = 3;
+const RECEIVER_LED_SETTLE_MS = 50;
 
 type LiftOffDistance = NonNullable<MouseStatus["liftOffDistance"]>;
 
@@ -879,7 +881,7 @@ export class LamzuAtlantisHidClient {
   private async readReceiverLedModes(): Promise<[number, number, number] | undefined> {
     if (Date.now() < this.nextReceiverLedReadAt) return undefined;
     const modes = await this.requestReceiverLedModes().catch(() => undefined);
-    if (!modes) this.nextReceiverLedReadAt = Date.now() + IDENTIFY_RETRY_MS;
+    if (!modes && !this.closed) this.nextReceiverLedReadAt = Date.now() + IDENTIFY_RETRY_MS;
     return modes;
   }
 
@@ -900,10 +902,15 @@ export class LamzuAtlantisHidClient {
     return await this.transaction(async () => {
       try {
         await this.request(0x2c, 0, [snapshot[0], snapshot[1], snapshot[2], 0, 0, 0, 0, 0, 0, 0]);
-        const stored = await this.requestReceiverLedModes();
+        let stored = await this.requestReceiverLedModes();
+        for (let attempt = 1; attempt < RECEIVER_LED_CONFIRM_ATTEMPTS && stored?.join() !== snapshot.join(); attempt += 1) {
+          await new Promise((resolve) => globalThis.setTimeout(resolve, RECEIVER_LED_SETTLE_MS));
+          stored = await this.requestReceiverLedModes();
+        }
         if (stored?.join() !== snapshot.join()) {
           throw new Error(`The receiver kept LED modes ${stored?.join(", ") ?? "unknown"} instead of ${snapshot.join(", ")}.`);
         }
+        this.nextReceiverLedReadAt = 0;
         this.patch({ receiverLedModes: snapshot });
         return snapshot;
       } catch (error) {

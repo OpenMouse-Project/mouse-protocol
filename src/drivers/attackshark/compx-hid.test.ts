@@ -413,6 +413,8 @@ class FakeV2Air extends EventTarget {
   leds = [1, 2, 3];
   ledsStuck = false;
   ledsSilent = false;
+  staleLedReads = 0;
+  onLedQuery: (() => void) | null = null;
   commands: number[] = [];
 
   constructor(readonly productId = 0xf517, readonly productName = "ATTACK SHARK Mouse") {
@@ -437,6 +439,7 @@ class FakeV2Air extends EventTarget {
     const command = body[0]!;
     const address = (body[2]! << 8) | body[3]!;
     this.commands.push(command);
+    if (command === 0x2d) this.onLedQuery?.();
     if (command === 0x2d && this.ledsSilent) return;
     const reply = new Uint8Array(16);
     reply.set(body.subarray(0, 5));
@@ -446,7 +449,7 @@ class FakeV2Air extends EventTarget {
     else if (command === COMMAND.batteryLevel) reply.set([60, 0, 0x0f, 0x61], 5);
     else if (command === COMMAND.readVersionId) reply.set([5, 0x22], 5);
     else if (command === 0x2c && !this.ledsStuck) this.leds = [...body.subarray(5, 8)];
-    else if (command === 0x2d) reply.set([...this.leds], 5);
+    else if (command === 0x2d) reply.set(this.staleLedReads-- > 0 ? [1, 2, 3] : [...this.leds], 5);
     reply[15] = (0x55 - reply.reduce((sum, byte) => sum + byte, 8)) & 0xff;
     queueMicrotask(() => this.dispatchEvent(
       Object.assign(new Event("inputreport"), { reportId: 8, data: new DataView(reply.buffer) }),
@@ -522,6 +525,37 @@ test("a receiver that never answers the LED query is not asked again on every po
   assert.equal(fake.commands.filter((command) => command === 0x2d).length, asked);
 
   await client.close();
+  fake.ledsSilent = false;
+  assert.deepEqual((await client.readStatus()).receiverLedModes, [1, 2, 3]);
+});
+
+test("a receiver that applies new LED modes a moment later is still confirmed", async () => {
+  const fake = new FakeV2Air();
+  const client = clientFor(fake);
+  await client.readStatus();
+  fake.staleLedReads = 2;
+  assert.deepEqual(await client.setReceiverLedModes([0, 0, 1]), [0, 0, 1]);
+});
+
+test("a confirmed LED write ends the pause after an unanswered LED query", async () => {
+  const fake = new FakeV2Air();
+  fake.ledsSilent = true;
+  const client = clientFor(fake);
+  await client.readStatus();
+  fake.ledsSilent = false;
+  await client.setReceiverLedModes([3, 3, 3]);
+  assert.deepEqual((await client.readStatus()).receiverLedModes, [3, 3, 3]);
+});
+
+test("closing during an LED query does not pause the query after reopening", async () => {
+  const fake = new FakeV2Air();
+  fake.ledsSilent = true;
+  const client = clientFor(fake);
+  const queried = new Promise<void>((resolve) => { fake.onLedQuery = resolve; });
+  const reading = client.readStatus();
+  await queried;
+  await client.close();
+  await assert.rejects(reading, /connection to the mouse was closed/);
   fake.ledsSilent = false;
   assert.deepEqual((await client.readStatus()).receiverLedModes, [1, 2, 3]);
 });
