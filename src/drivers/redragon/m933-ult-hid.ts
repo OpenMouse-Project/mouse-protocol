@@ -36,22 +36,26 @@ export class RedragonCompxHidClient extends LamzuAtlantisHidClient {
       this.identitySettled = true;
       return;
     }
-    try {
-      const reply = await this.request(
-        HANDSHAKE_COMMAND,
-        0,
-        scyroxEncodeHandshake(SCYROX_HANDSHAKE_KEY),
-      );
-      const identity = scyroxDecodeHandshake(reply);
-      if (!identity || (identity.cid === 0 && identity.mid === 0)) {
-        this.nextIdentifyAt = Date.now() + this.identifyRetryMs;
-        return;
-      }
-      this.identitySettled = true;
-      void (identity.cid === REDRAGON_COMPX_CID && identity.mid === REDRAGON_M933_ULT_MID);
-    } catch {
+    const reply = await this.request(
+      HANDSHAKE_COMMAND,
+      0,
+      scyroxEncodeHandshake(SCYROX_HANDSHAKE_KEY),
+    ).catch(() => null);
+    const identity = reply && scyroxDecodeHandshake(reply);
+    if (!identity || (identity.cid === 0 && identity.mid === 0)) {
       this.nextIdentifyAt = Date.now() + this.identifyRetryMs;
+      return;
     }
+    if (identity.cid !== REDRAGON_COMPX_CID || identity.mid !== REDRAGON_M933_ULT_MID) {
+      throw new Error(`The paired mouse (CID ${identity.cid}, MID ${identity.mid}) is not a Redragon M933-ULT.`);
+    }
+    this.identitySettled = true;
+  }
+
+  override async close(): Promise<void> {
+    await super.close();
+    this.identitySettled = false;
+    this.nextIdentifyAt = 0;
   }
 
   override displayName(): string {

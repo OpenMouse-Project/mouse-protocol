@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  LAMZU_ATLANTIS_COMMAND as COMMAND,
+  LAMZU_ATLANTIS_FLASH as FLASH,
   lamzuAtlantisDecodeDpiStageOm76,
   lamzuAtlantisEncodeDpiStageOm76,
   lamzuAtlantisOm76DpiOptions,
+  lamzuAtlantisSealField,
 } from "@openmouse/protocol/lamzu";
 import {
   REDRAGON_COMPX_CID,
@@ -113,4 +116,109 @@ test("Redragon M933-ULT routes uniquely to RedragonCompxHidClient", () => {
     assert.equal(deviceBrand(client), "Redragon");
     assert.equal(client.displayName(), "Redragon M933-ULT");
   }
+});
+
+class FakeM933 extends EventTarget {
+  readonly vendorId = REDRAGON_COMPX_VENDOR_ID;
+  readonly productName = "2.4G Wireless 8K Receiver";
+  readonly collections: HIDCollectionInfo[];
+  opened = false;
+  flash = new Uint8Array(256);
+  cid = REDRAGON_COMPX_CID;
+  mid = REDRAGON_M933_ULT_MID;
+  commands: number[] = [];
+
+  constructor(readonly productId = REDRAGON_M933_ULT_WIRELESS_PID) {
+    super();
+    this.collections = [...makeDevice(productId).collections];
+    const fields: Array<[number, number]> = [
+      [FLASH.reportRate, 1], [FLASH.dpiStageCount, 5], [FLASH.currentDpi, 2], [FLASH.liftOffDistance, 1],
+      [FLASH.debounceTime, 8], [FLASH.sleepTime, 18], [FLASH.motionSync, 1], [FLASH.angleSnapping, 0],
+      [FLASH.rippleControl, 0], [FLASH.performanceState, 0], [FLASH.highPerformance, 1],
+    ];
+    for (const [address, value] of fields) this.flash.set(lamzuAtlantisSealField([value]), address);
+    [400, 800, 1600, 2400, 3200].forEach((dpi, stage) => {
+      this.flash.set(lamzuAtlantisEncodeDpiStageOm76(dpi), FLASH.dpiValues + stage * 4);
+      this.flash.set(lamzuAtlantisSealField([255, 0, stage]), FLASH.dpiStageColors + stage * 4);
+    });
+  }
+
+  async open(): Promise<void> { this.opened = true; }
+  async close(): Promise<void> { this.opened = false; }
+
+  async sendReport(_reportId: number, data: BufferSource): Promise<void> {
+    const body = new Uint8Array(data as ArrayBuffer);
+    const command = body[0]!;
+    const address = (body[2]! << 8) | body[3]!;
+    this.commands.push(command);
+    const reply = new Uint8Array(16);
+    reply.set(body.subarray(0, 5));
+    if (command === COMMAND.readFlashData) reply.set(this.flash.subarray(address, address + body[4]!), 5);
+    else if (command === COMMAND.writeFlashData) this.flash.set(body.subarray(5, 5 + body[4]!), address);
+    else if (command === 0x01) reply.set([0x17, 0x2f, 0, 0, this.cid, this.mid, 0x05], 5);
+    else if (command === COMMAND.batteryLevel) reply.set([60, 0, 0x0f, 0x61], 5);
+    else if (command === COMMAND.readVersionId) reply.set([2, 0x11], 5);
+    reply[15] = (0x55 - reply.reduce((sum, byte) => sum + byte, 8)) & 0xff;
+    queueMicrotask(() => this.dispatchEvent(
+      Object.assign(new Event("inputreport"), { reportId: 8, data: new DataView(reply.buffer) }),
+    ));
+  }
+}
+
+const clientFor = (fake: FakeM933) => new RedragonCompxHidClient(fake as unknown as HIDDevice);
+
+test("M933-ULT status decodes the OM76 stages on the receiver and on the cable", async () => {
+  const receiver = new FakeM933();
+  const status = await clientFor(receiver).readStatus();
+  assert.equal(status.name, "Redragon M933-ULT");
+  assert.deepEqual(status.dpiStages, [400, 800, 1600, 2400, 3200]);
+  assert.equal(status.dpi, 1600);
+  assert.equal(status.pollingRateHz, 1000);
+  assert.equal(status.supportedPollingRates?.includes(8000), true);
+  assert.equal(receiver.commands.includes(0x01), true);
+
+  const cable = new FakeM933(REDRAGON_M933_ULT_WIRED_PID);
+  const wired = await clientFor(cable).readStatus();
+  assert.deepEqual(wired.dpiStages, [400, 800, 1600, 2400, 3200]);
+  assert.deepEqual(wired.supportedPollingRates, [125, 250, 500, 1000]);
+  assert.equal(cable.commands.includes(0x01), false);
+});
+
+test("M933-ULT writes DPI stages in the OM76 encoding", async () => {
+  const fake = new FakeM933();
+  const client = clientFor(fake);
+  await client.readStatus();
+  await client.setDpiStageValue(4, 26000);
+  assert.deepEqual([...fake.flash.subarray(28, 32)], [0x04, 0x04, 0x66, 0xe7]);
+  await assert.rejects(client.setDpiStageValue(4, 30100));
+  assert.deepEqual([...fake.flash.subarray(28, 32)], [0x04, 0x04, 0x66, 0xe7]);
+});
+
+test("another mouse behind the M933-ULT receiver is refused before anything else is read", async () => {
+  const fake = new FakeM933();
+  fake.cid = 0x3e;
+  fake.mid = 1;
+  const client = clientFor(fake);
+  await assert.rejects(client.readStatus(), /paired mouse \(CID 62, MID 1\) is not a Redragon M933-ULT/);
+  assert.deepEqual(fake.commands, [0x01]);
+
+  fake.cid = REDRAGON_COMPX_CID;
+  fake.mid = REDRAGON_M933_ULT_MID;
+  assert.equal((await client.readStatus()).dpi, 1600);
+
+  await client.close();
+  fake.mid = 1;
+  await assert.rejects(client.readStatus(), /is not a Redragon M933-ULT/);
+});
+
+test("M933-ULT offers its two known lift-off heights and recovers from code 3", async () => {
+  const fake = new FakeM933();
+  fake.flash.set(lamzuAtlantisSealField([3]), FLASH.liftOffDistance);
+  const client = clientFor(fake);
+  const status = await client.readStatus();
+  assert.equal(status.liftOffDistance, null);
+  assert.deepEqual(status.supportedLiftOffDistances, ["Low", "Medium"]);
+  assert.equal(await client.setLiftOffDistance("Medium"), "Medium");
+  assert.equal(fake.flash[FLASH.liftOffDistance], 2);
+  await assert.rejects(client.setLiftOffDistance("High"), /does not support a high lift-off distance/);
 });

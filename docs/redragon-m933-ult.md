@@ -14,6 +14,8 @@ Command `0x01` handshake on `3554:fb35`:
 
 - Reply: `08 01 00 00 00 08 17 2f 00 00 17 2f 05 00 00 00 b3`
 - CID: `0x17` (23), MID: `0x2f` (47), type: `0x05` (wireless 8K receiver)
+- Any other CID/MID is refused: another mouse behind the receiver may use a
+  different DPI encoding.
 
 ## Firmware and Telemetry (observed on `3554:fb35`)
 
@@ -54,3 +56,5 @@ confirm the change, and restored to its exact original bytes:
 ## Not Exposed
 
 - **Angle tuning / factory reset:** not exercised on hardware and left disabled.
+- **Lift-off code `0x03`:** the mouse stores it, but its height is unknown, so only
+  1 mm (`0x01`) and 2 mm (`0x02`) are offered.
