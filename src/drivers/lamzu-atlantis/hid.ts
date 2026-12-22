@@ -48,6 +48,9 @@ import {
 import {
   TEEVOLUTION_SHARED_BUTTON_OPTIONS,
   teevolutionDecodeButtonMappings,
+  teevolutionDecodeDpiLightBrightness,
+  teevolutionDecodeDpiLightMode,
+  teevolutionEncodeDpiLightBrightness,
   teevolutionReadKeyTable,
   teevolutionRemapButton,
 } from "@openmouse/protocol/teevolution";
@@ -67,20 +70,6 @@ const FLASH_DPI_LED_MODE = 0x4c;
 const FLASH_DPI_LED_BRIGHTNESS = 0x4e;
 const FLASH_DPI_LED_SPEED = 0x50;
 const FLASH_DPI_LED_ENABLED = 0x52;
-const DPI_LED_BRIGHTNESS_BYTES = [26, 51, 77, 102, 128, 150, 179, 204, 230, 255] as const;
-
-function decodeDpiLedBrightness(raw: number): number {
-  let bestIndex = 0;
-  let bestDiff = Math.abs(raw - DPI_LED_BRIGHTNESS_BYTES[0]);
-  for (let i = 1; i < DPI_LED_BRIGHTNESS_BYTES.length; i += 1) {
-    const diff = Math.abs(raw - DPI_LED_BRIGHTNESS_BYTES[i]!);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      bestIndex = i;
-    }
-  }
-  return bestIndex + 1;
-}
 
 type LiftOffDistance = NonNullable<MouseStatus["liftOffDistance"]>;
 
@@ -130,6 +119,7 @@ export class LamzuAtlantisHidClient {
   private midSettled = false;
   private nextMidQueryAt = 0;
   private longRangeState: boolean | undefined;
+  private nextReceiverLedReadAt = 0;
   /** Exposed so a test can retry without waiting. */
   protected midRetryMs = IDENTIFY_RETRY_MS;
 
@@ -353,6 +343,7 @@ export class LamzuAtlantisHidClient {
     this.midSettled = false;
     this.handshakeModel = undefined;
     this.nextMidQueryAt = 0;
+    this.nextReceiverLedReadAt = 0;
     this.pending = null;
     const abort = this.abortPending;
     this.abortPending = null;
@@ -817,15 +808,21 @@ export class LamzuAtlantisHidClient {
     });
   }
 
-  private async readDpiLighting(): Promise<{ dpiLedMode: number; dpiLedBrightness: number; dpiLedSpeed: number }> {
-    const enabled = (await this.readField(FLASH_DPI_LED_ENABLED, 1))[0] ?? 0;
-    const rawMode = (await this.readField(FLASH_DPI_LED_MODE, 1))[0] ?? 1;
-    const rawBrightness = (await this.readField(FLASH_DPI_LED_BRIGHTNESS, 1))[0] ?? 128;
-    const rawSpeed = (await this.readField(FLASH_DPI_LED_SPEED, 1))[0] ?? 3;
+  private async readDpiLighting(): Promise<
+    { dpiLedMode: number; dpiLedBrightness: number; dpiLedSpeed: number } | undefined
+  > {
+    const fields = await this.readRaw(FLASH_DPI_LED_MODE, FLASH_DPI_LED_ENABLED - FLASH_DPI_LED_MODE + 2);
+    const values: number[] = [];
+    for (let offset = 0; offset < fields.length; offset += 2) {
+      const field = fields.subarray(offset, offset + 2);
+      if (!lamzuAtlantisFieldIsIntact(field)) return undefined;
+      values.push(field[0] ?? 0);
+    }
+    const [mode = 1, brightness = 0, speed = 0, enabled = 0] = values;
     return {
-      dpiLedMode: enabled === 0 ? 0 : (rawMode === 2 ? 2 : 1),
-      dpiLedBrightness: decodeDpiLedBrightness(rawBrightness),
-      dpiLedSpeed: Math.min(5, Math.max(1, rawSpeed || 3)),
+      dpiLedMode: teevolutionDecodeDpiLightMode(mode, enabled),
+      dpiLedBrightness: teevolutionDecodeDpiLightBrightness(brightness),
+      dpiLedSpeed: Math.min(5, Math.max(1, speed || 3)),
     };
   }
 
@@ -857,22 +854,15 @@ export class LamzuAtlantisHidClient {
       try {
         if (mode === 0) {
           await this.writeVerifiedByte(FLASH_DPI_LED_ENABLED, 0, "DPI LED enable");
-          const storedBrightness = this.lastStatus?.dpiLedBrightness;
-          const storedSpeed = this.lastStatus?.dpiLedSpeed;
-          const persisted = storedBrightness != null && storedSpeed != null
-            ? { dpiLedBrightness: storedBrightness, dpiLedSpeed: storedSpeed }
-            : await this.readDpiLighting();
-          this.patch({
-            dpiLedMode: 0,
-            dpiLedBrightness: persisted.dpiLedBrightness,
-            dpiLedSpeed: persisted.dpiLedSpeed,
-          });
-          return { mode: 0, brightness: persisted.dpiLedBrightness, speed: persisted.dpiLedSpeed };
+          const stored = await this.readDpiLighting();
+          if (!stored) throw new Error("The mouse returned corrupt DPI LED settings.");
+          this.patch(stored);
+          return { mode: stored.dpiLedMode, brightness: stored.dpiLedBrightness, speed: stored.dpiLedSpeed };
         }
         await this.writeVerifiedByte(FLASH_DPI_LED_MODE, mode, "DPI LED mode");
         await this.writeVerifiedByte(
           FLASH_DPI_LED_BRIGHTNESS,
-          DPI_LED_BRIGHTNESS_BYTES[brightness - 1]!,
+          teevolutionEncodeDpiLightBrightness(brightness),
           "DPI LED brightness",
         );
         await this.writeVerifiedByte(FLASH_DPI_LED_SPEED, speed, "DPI LED speed");
@@ -887,14 +877,16 @@ export class LamzuAtlantisHidClient {
   }
 
   private async readReceiverLedModes(): Promise<[number, number, number] | undefined> {
-    try {
-      const reply = await this.request(0x2d, 0, []);
-      if (reply.length < 3) return undefined;
-      const modes: [number, number, number] = [reply[0]!, reply[1]!, reply[2]!];
-      return modes.every((mode) => mode >= 0 && mode <= 3) ? modes : undefined;
-    } catch {
-      return undefined;
-    }
+    if (Date.now() < this.nextReceiverLedReadAt) return undefined;
+    const modes = await this.requestReceiverLedModes().catch(() => undefined);
+    if (!modes) this.nextReceiverLedReadAt = Date.now() + IDENTIFY_RETRY_MS;
+    return modes;
+  }
+
+  private async requestReceiverLedModes(): Promise<[number, number, number] | undefined> {
+    const [first = 0, second = 0, third = 0] = await this.request(0x2d, 0, []);
+    const modes: [number, number, number] = [first, second, third];
+    return modes.every((mode) => mode <= 3) ? modes : undefined;
   }
 
   async setReceiverLedModes(modes: readonly [number, number, number]): Promise<[number, number, number]> {
@@ -908,6 +900,10 @@ export class LamzuAtlantisHidClient {
     return await this.transaction(async () => {
       try {
         await this.request(0x2c, 0, [snapshot[0], snapshot[1], snapshot[2], 0, 0, 0, 0, 0, 0, 0]);
+        const stored = await this.requestReceiverLedModes();
+        if (stored?.join() !== snapshot.join()) {
+          throw new Error(`The receiver kept LED modes ${stored?.join(", ") ?? "unknown"} instead of ${snapshot.join(", ")}.`);
+        }
         this.patch({ receiverLedModes: snapshot });
         return snapshot;
       } catch (error) {
