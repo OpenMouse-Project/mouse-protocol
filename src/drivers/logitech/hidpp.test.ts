@@ -592,6 +592,24 @@ test("a HITS write that does not name the rapid trigger state keeps the current 
   assert.equal(wire[0][1], 0x10, "sensitivity changed, switch still off");
 });
 
+test("a HITS feature that reports no buttons does not fail the connection", async () => {
+  // Issue #385: a G502 X resolved 0x1B0C but answered with empty capabilities.
+  const HITS_INDEX = 0x16;
+  const { client, device } = harness(0xc099, { 0xff: "mouse" });
+  const base = hidppResponder({ 0xff: "mouse" });
+  device.onRequest = (request) => {
+    const featureId = (request[3] << 8) | request[4];
+    if (request[1] !== 0x00) return successReply(request[0], request[1], request[2] & 0xf0, []);
+    if (featureId === 0x1b0c) return successReply(request[0], 0x00, 0x00, [HITS_INDEX]);
+    if (featureId === 0x0003 || featureId === 0x2202) return base(request);
+    return successReply(request[0], 0x00, 0x00, [0x00]);
+  };
+
+  const status = await client.readStatus();
+  assert.equal(status.analogButtonTuning, undefined);
+  assert.ok(device.probed.some(({ data }) => data[1] === HITS_INDEX), "the capabilities were asked for");
+});
+
 test("connection wording follows the product id, not the 0xFF43 usage page alone", () => {
   const base = { wired: false, directConnect: false, bluetoothPage: false, knownUsbProduct: false, boltReceiver: false };
 

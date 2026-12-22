@@ -925,7 +925,7 @@ export class LogitechHidppClient {
     this.rgbOriginalMode = profileState.deviceMode;
     const firmware = await this.readFirmware(firmwareFeature.index);
     const analogButtonTuning = analogButtonsFeature.index
-      ? await this.readAnalogButtonTuning(analogButtonsFeature.index)
+      ? await this.readAnalogButtonTuning(analogButtonsFeature.index).catch(() => undefined)
       : undefined;
     const haptics = await this.readHapticConfig();
     const forceButtons = await this.readForceButtons().catch(() => []);
