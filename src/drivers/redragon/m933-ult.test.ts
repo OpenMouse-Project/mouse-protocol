@@ -126,6 +126,7 @@ class FakeM933 extends EventTarget {
   flash = new Uint8Array(256);
   cid = REDRAGON_COMPX_CID;
   mid = REDRAGON_M933_ULT_MID;
+  handshakeSilent = false;
   commands: number[] = [];
 
   constructor(readonly productId = REDRAGON_M933_ULT_WIRELESS_PID) {
@@ -151,6 +152,7 @@ class FakeM933 extends EventTarget {
     const command = body[0]!;
     const address = (body[2]! << 8) | body[3]!;
     this.commands.push(command);
+    if (command === 0x01 && this.handshakeSilent) return;
     const reply = new Uint8Array(16);
     reply.set(body.subarray(0, 5));
     if (command === COMMAND.readFlashData) reply.set(this.flash.subarray(address, address + body[4]!), 5);
@@ -234,4 +236,26 @@ test("a write on a fresh connection checks the paired mouse first", async () => 
   await assert.rejects(clientFor(fake).setPollingRate(500), /is not a Redragon M933-ULT/);
   assert.deepEqual([...fake.flash.subarray(12, 16)], lamzuAtlantisEncodeDpiStageOm76(800));
   assert.equal(fake.flash[FLASH.reportRate], 1);
+});
+
+test("nothing is read or written until the receiver has named the paired mouse", async () => {
+  const fake = new FakeM933();
+  const before = fake.flash.slice();
+  const client = clientFor(fake);
+
+  fake.handshakeSilent = true;
+  await assert.rejects(client.setDpiStageValue(0, 1600), /asleep or out of range/);
+  await assert.rejects(client.readStatus(), /asleep or out of range/);
+
+  fake.handshakeSilent = false;
+  fake.cid = 0;
+  fake.mid = 0;
+  await assert.rejects(client.setPollingRate(500), /did not say which mouse is paired/);
+  assert.deepEqual(fake.flash, before);
+  assert.deepEqual([...new Set(fake.commands)], [0x01]);
+
+  fake.cid = REDRAGON_COMPX_CID;
+  fake.mid = REDRAGON_M933_ULT_MID;
+  await client.setDpiStageValue(0, 1600);
+  assert.equal((await client.readStatus()).dpiStages?.[0], 1600);
 });

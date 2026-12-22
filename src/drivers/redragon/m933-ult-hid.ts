@@ -11,7 +11,6 @@ import {
 } from "@openmouse/protocol/scyrox";
 
 const HANDSHAKE_COMMAND = 0x01;
-const IDENTIFY_RETRY_MS = 30_000;
 
 /**
  * Redragon M933-ULT (CompX report-8 stack on shared VID 0x3554):
@@ -23,28 +22,24 @@ const IDENTIFY_RETRY_MS = 30_000;
  */
 export class RedragonCompxHidClient extends LamzuAtlantisHidClient {
   private identitySettled = false;
-  private nextIdentifyAt = 0;
-  protected identifyRetryMs = IDENTIFY_RETRY_MS;
 
   constructor(device: HIDDevice) {
     super(device, redragonCompxProduct(device.vendorId, device.productId) ?? null);
   }
 
   protected override async identify(): Promise<void> {
-    if (this.identitySettled || Date.now() < this.nextIdentifyAt) return;
+    if (this.identitySettled) return;
     if (!this.isWireless()) {
       this.identitySettled = true;
       return;
     }
-    const reply = await this.request(
+    const identity = scyroxDecodeHandshake(await this.request(
       HANDSHAKE_COMMAND,
       0,
       scyroxEncodeHandshake(SCYROX_HANDSHAKE_KEY),
-    ).catch(() => null);
-    const identity = reply && scyroxDecodeHandshake(reply);
+    ));
     if (!identity || (identity.cid === 0 && identity.mid === 0)) {
-      this.nextIdentifyAt = Date.now() + this.identifyRetryMs;
-      return;
+      throw new Error("The receiver did not say which mouse is paired. The mouse may be asleep or out of range.");
     }
     if (identity.cid !== REDRAGON_COMPX_CID || identity.mid !== REDRAGON_M933_ULT_MID) {
       throw new Error(`The paired mouse (CID ${identity.cid}, MID ${identity.mid}) is not a Redragon M933-ULT.`);
@@ -62,7 +57,6 @@ export class RedragonCompxHidClient extends LamzuAtlantisHidClient {
   override async close(): Promise<void> {
     await super.close();
     this.identitySettled = false;
-    this.nextIdentifyAt = 0;
   }
 
   override displayName(): string {
