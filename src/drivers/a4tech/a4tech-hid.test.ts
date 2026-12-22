@@ -588,3 +588,10 @@ test("A4techHidClient rejects incomplete config page reads instead of flashing z
   const client = new A4techHidClient(device as unknown as HIDDevice);
   await assert.rejects(() => client.setDpi(800), /Unexpected A4Tech memory reply/i);
 });
+
+test("A4techHidClient setDpi rejects corrupted config page checksums before flashing", async () => {
+  const { device, page1f } = fakeR90PlusDevice({ dpiCode: 0x73, pollingCode: 0x02 });
+  page1f[31] ^= 0x0001;
+  const client = new A4techHidClient(device as unknown as HIDDevice);
+  await assert.rejects(() => client.setDpi(800), /checksum mismatch/i);
+});

@@ -432,3 +432,13 @@ test("a4techOscarDecodeImage preserves macros longer than 1024 words", () => {
   assert.ok(roundTripped);
   assert.equal(roundTripped.events.length, 550);
 });
+
+test("a4techR90PlusParseConfigPage rejects invalid header marker and checksum mismatch", () => {
+  const badHeader = capturedPage1fWords();
+  badHeader[0] = 0xffff;
+  assert.throws(() => a4techR90PlusParseConfigPage(badHeader), /config page header/i);
+
+  const badChecksum = capturedPage1fWords();
+  badChecksum[31] = (badChecksum[31]! ^ 0x0001) & 0xffff;
+  assert.throws(() => a4techR90PlusParseConfigPage(badChecksum), /checksum mismatch/i);
+});

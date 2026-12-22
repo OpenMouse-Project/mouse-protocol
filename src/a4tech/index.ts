@@ -445,6 +445,13 @@ export function a4techR90PlusParseConfigPage(words: readonly number[]): A4TechR9
   if (words.length < 32) {
     throw new RangeError("Bloody R90 Plus config page needs at least 32 words.");
   }
+  if ((words[0]! & 0xffff) !== 0xa4a4) {
+    throw new Error("Unexpected Bloody R90 Plus config page header.");
+  }
+  const { sum, weighted } = a4techBlockChecksums(words);
+  if (sum !== (words[2]! & 0xffff) || weighted !== (words[3]! & 0xffff)) {
+    throw new Error("Bloody R90 Plus config page checksum mismatch.");
+  }
   const mode = words[4]!;
   const activeSlot = words[5]!;
   if (activeSlot > 4) {
