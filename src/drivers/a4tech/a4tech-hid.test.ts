@@ -3,11 +3,26 @@ import test from "node:test";
 
 import {
   A4TECH_COMMAND,
+  A4TECH_LEGACY_REPORT_LENGTH,
+  A4TECH_LEGACY_USAGE_PAGE,
+  A4TECH_R36_ULTRA_FAMILY,
+  A4TECH_R90_PLUS_CONFIG_PAGE,
+  A4TECH_R90_PLUS_FAMILY,
+  A4TECH_R90_PLUS_PAGE_WORDS,
+  A4TECH_R90_PLUS_PROFILE_PAGE,
+  A4TECH_OSCAR_MAGIC,
+  A4TECH_OSCAR_OP,
+  A4TECH_R90_PLUS_BUTTONS,
+  A4TECH_R90_PLUS_DEFAULT_MAX_WORDS,
+  A4TECH_R90_PLUS_PROFILE_WORDS,
+  a4techOscarActionFromLabel,
+  a4techOscarEncodeImage,
+  A4TECH_R90_PLUS_PRODUCT_ID,
   A4TECH_REPORT_ID,
   A4TECH_REPORT_LENGTH,
-  A4TECH_R36_ULTRA_FAMILY,
   A4TECH_USAGE_PAGE,
   A4TECH_VENDOR_ID,
+  a4techBlockChecksums,
 } from "@openmouse/protocol/a4tech";
 import { A4techHidClient } from "./a4tech-hid.ts";
 
@@ -19,10 +34,10 @@ function report(reportId: number): HIDReportInfo {
   return { reportId, items: [] } as unknown as HIDReportInfo;
 }
 
-function configCollection(): HIDCollectionInfo {
+function configCollection(usagePage = A4TECH_USAGE_PAGE, usage = PROFILE): HIDCollectionInfo {
   return {
-    usagePage: A4TECH_USAGE_PAGE,
-    usage: PROFILE,
+    usagePage,
+    usage,
     type: 1,
     children: [],
     featureReports: [report(A4TECH_REPORT_ID)],
@@ -35,11 +50,6 @@ function toView(bytes: Uint8Array): DataView {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
-/**
- * A fake of the R36 Ultra's vendor collection. The feature reply only echoes
- * the request; live settings arrive as a `07 01` input report after `0x09`
- * has switched status reporting on and `0x06` has asked for one.
- */
 function fakeDevice(options: { code?: number; pollingCode?: number; family?: number } = {}) {
   const listeners: Array<(event: HIDInputReportEvent) => void> = [];
   const sent: Uint8Array[] = [];
@@ -48,7 +58,6 @@ function fakeDevice(options: { code?: number; pollingCode?: number; family?: num
     pollingCode: options.pollingCode ?? 0x01,
     reporting: false,
   };
-  // Set to true to answer with the unrelated bytes the hardware streams.
   let streamMode = false;
 
   const device = {
@@ -100,7 +109,6 @@ function fakeDevice(options: { code?: number; pollingCode?: number; family?: num
       reply.set(request.slice(1));
       if (request[1] === A4TECH_COMMAND.info) {
         reply[0] = A4TECH_COMMAND.info;
-        // Codec offsets are frame offsets: id at 0, opcode at 1, family at 10.
         const family = options.family ?? PROFILE;
         const frame = new Uint8Array(17);
         frame.set([A4TECH_REPORT_ID, A4TECH_COMMAND.info, 0, 0, 0, 0, 0, 0, 0, 0x22, family & 0xff, family >> 8, 0x15, 0, 1, 0, 0x0f]);
@@ -117,21 +125,181 @@ function fakeDevice(options: { code?: number; pollingCode?: number; family?: num
   };
 }
 
+function fakeR90PlusDevice(options: { dpiCode?: number; pollingCode?: number; family?: number; debounceMs?: number; oscar?: boolean } = {}) {
+  const sent: Uint8Array[] = [];
+  const page1f = new Array<number>(A4TECH_R90_PLUS_PAGE_WORDS).fill(0);
+  page1f[0] = 0xa4a4;
+  page1f[1] = 0xffff;
+  page1f[4] = 0x0000;
+  page1f[5] = 0x0000;
+  page1f[6] = options.dpiCode ?? 0x73;
+  page1f[7] = options.dpiCode ?? 0x73;
+  page1f[9] = 0x68;
+  page1f[10] = 0x68;
+  page1f[12] = 0x24;
+  page1f[13] = 0x24;
+  page1f[15] = 0x2e;
+  page1f[16] = 0x2e;
+  page1f[18] = 0x73;
+  page1f[19] = 0x73;
+  page1f[30] = options.pollingCode ?? 0x02;
+  page1f[31] = 0x0043;
+  const { sum, weighted } = a4techBlockChecksums(page1f);
+  page1f[2] = sum;
+  page1f[3] = weighted;
+
+  const page20 = new Array<number>(options.oscar ? A4TECH_R90_PLUS_DEFAULT_MAX_WORDS : A4TECH_R90_PLUS_PROFILE_WORDS).fill(0);
+  if (options.oscar) {
+    const buttons = Array.from({ length: 24 }, () => ({ press: [] as number[], release: [] as number[] }));
+    for (const def of A4TECH_R90_PLUS_BUTTONS) {
+      buttons[def.index] = a4techOscarActionFromLabel(def.defaultAction)!;
+    }
+    const img = a4techOscarEncodeImage({
+      profileCount: 1,
+      activeProfile: 0,
+      options: 0x0040,
+      debounceMs: options.debounceMs ?? 1,
+      shootTable22: new Array(22).fill(A4TECH_OSCAR_OP.NULL),
+      profiles: [{
+        buttons,
+        wheelDown: [A4TECH_OSCAR_OP.WHEEL_DOWN],
+        wheelUp: [A4TECH_OSCAR_OP.WHEEL_UP],
+        backlight: [0, 0],
+      }],
+    });
+    img[0] = A4TECH_OSCAR_MAGIC;
+    for (let i = 0; i < img.length; i += 1) page20[i] = img[i]!;
+  } else {
+    page20[0] = 0xa4a4;
+    page20[1] = 0xffff;
+    page20[5] = 0x0040;
+    page20[6] = options.debounceMs ?? 1;
+    page20[589] = 0x0239;
+    const sums20 = a4techBlockChecksums(page20);
+    page20[2] = sums20.sum;
+    page20[3] = sums20.weighted;
+  }
+
+  const listeners: Array<(event: HIDInputReportEvent) => void> = [];
+  let unlocked = false;
+  let flashUnlocked = false;
+
+  const device = {
+    vendorId: A4TECH_VENDOR_ID,
+    productId: A4TECH_R90_PLUS_PRODUCT_ID,
+    productName: "USB Device ",
+    opened: false,
+    collections: [configCollection(A4TECH_LEGACY_USAGE_PAGE, A4TECH_R90_PLUS_FAMILY)],
+    addEventListener(type: string, listener: (event: HIDInputReportEvent) => void) {
+      if (type === "inputreport") listeners.push(listener);
+    },
+    async open() {
+      this.opened = true;
+    },
+    async close() {
+      this.opened = false;
+    },
+    async sendFeatureReport(_reportId: number, data: BufferSource) {
+      const view = ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : new Uint8Array(data as ArrayBuffer);
+      const frame = Uint8Array.of(A4TECH_REPORT_ID, ...view);
+      sent.push(frame);
+      const opcode = frame[1]!;
+      if (opcode === A4TECH_COMMAND.unlock) {
+        unlocked = true;
+      } else if (opcode === A4TECH_COMMAND.flashLock) {
+        flashUnlocked = frame[7] === 0x01;
+      } else if (opcode === A4TECH_COMMAND.configBlock && frame[2] === 0x79 && frame[3] === A4TECH_R90_PLUS_CONFIG_PAGE && flashUnlocked) {
+        const wordOff = frame[4]!;
+        for (let i = 0; i < 16; i += 1) {
+          page1f[wordOff + i] = frame[8 + i * 2]! | (frame[8 + i * 2 + 1]! << 8);
+        }
+      } else if (opcode === A4TECH_COMMAND.configBlock && frame[2] === 0x01 && frame[3] === A4TECH_R90_PLUS_CONFIG_PAGE && flashUnlocked) {
+        page1f[0] = frame[8]! | (frame[9]! << 8);
+      } else if (opcode === A4TECH_COMMAND.configBlock && frame[2] === 0x79 && frame[3]! >= A4TECH_R90_PLUS_PROFILE_PAGE && frame[3]! <= A4TECH_R90_PLUS_PROFILE_PAGE + 6 && flashUnlocked) {
+        const wordOff = ((frame[3]! - A4TECH_R90_PLUS_PROFILE_PAGE) << 8) | frame[4]!;
+        for (let i = 0; i < 16; i += 1) {
+          if (wordOff + i < page20.length) {
+            page20[wordOff + i] = frame[8 + i * 2]! | (frame[8 + i * 2 + 1]! << 8);
+          }
+        }
+      } else if (opcode === A4TECH_COMMAND.configBlock && frame[2] === 0x01 && frame[3] === A4TECH_R90_PLUS_PROFILE_PAGE && flashUnlocked) {
+        page20[0] = frame[8]! | (frame[9]! << 8);
+      }
+    },
+    async receiveFeatureReport(_reportId: number) {
+      const request = sent.at(-1)!;
+      const reply = new Uint8Array(A4TECH_LEGACY_REPORT_LENGTH - 1);
+      reply.set(request.slice(1));
+      if (request[1] === A4TECH_COMMAND.oscarInfo) {
+        const frame = new Uint8Array(A4TECH_LEGACY_REPORT_LENGTH);
+        frame.set([
+          A4TECH_REPORT_ID, A4TECH_COMMAND.oscarInfo, 0, 0, 0, 0, 0, 0,
+          0x01, 0x00, 0xe8, 0x03, 0x00, 0x1f, 0x00, 0x20, 0x00, 0x27,
+        ]);
+        reply.set(frame.slice(1));
+      } else if (request[1] === A4TECH_COMMAND.info) {
+        const family = options.family ?? A4TECH_R90_PLUS_FAMILY;
+        const frame = new Uint8Array(A4TECH_LEGACY_REPORT_LENGTH);
+        frame.set([A4TECH_REPORT_ID, A4TECH_COMMAND.info, 0, 0, 0, 0, 0, 0, 0, 0x22, family & 0xff, family >> 8, 0xd1, 0, 0, 0, 0x0f]);
+        reply.set(frame.slice(1));
+      } else if (request[1] === A4TECH_COMMAND.memoryRead && unlocked && request[3] === A4TECH_R90_PLUS_CONFIG_PAGE) {
+        const wordOff = request[4]!;
+        const frame = new Uint8Array(A4TECH_LEGACY_REPORT_LENGTH);
+        frame.set([A4TECH_REPORT_ID, A4TECH_COMMAND.memoryRead, 0x00, A4TECH_R90_PLUS_CONFIG_PAGE, (wordOff + 32) & 0xff, 0x1c, 0x00, 0x00]);
+        for (let i = 0; i < 32; i += 1) {
+          const w = page1f[wordOff + i] ?? 0;
+          frame[8 + i * 2] = w & 0xff;
+          frame[8 + i * 2 + 1] = (w >> 8) & 0xff;
+        }
+        reply.set(frame.slice(1));
+      } else if (request[1] === A4TECH_COMMAND.memoryRead && unlocked && request[3]! >= A4TECH_R90_PLUS_PROFILE_PAGE && request[3]! <= A4TECH_R90_PLUS_PROFILE_PAGE + 6) {
+        const wordOff = ((request[3]! - A4TECH_R90_PLUS_PROFILE_PAGE) << 8) | request[4]!;
+        const nextAddr = (A4TECH_R90_PLUS_PROFILE_PAGE << 8) + wordOff + 32;
+        const frame = new Uint8Array(A4TECH_LEGACY_REPORT_LENGTH);
+        frame.set([A4TECH_REPORT_ID, A4TECH_COMMAND.memoryRead, 0x00, (nextAddr >> 8) & 0xff, nextAddr & 0xff, 0x1c, 0x00, 0x00]);
+        for (let i = 0; i < 32; i += 1) {
+          const w = page20[wordOff + i] ?? 0;
+          frame[8 + i * 2] = w & 0xff;
+          frame[8 + i * 2 + 1] = (w >> 8) & 0xff;
+        }
+        reply.set(frame.slice(1));
+      }
+      return toView(reply);
+    },
+  };
+  const emitInput = (payload: Uint8Array) => {
+    const event = { reportId: A4TECH_REPORT_ID, data: toView(payload) } as unknown as HIDInputReportEvent;
+    for (const listener of listeners) listener(event);
+  };
+  return { device, sent, page1f, page20, emitInput };
+}
+
 function clientOf(options: { code?: number; pollingCode?: number; family?: number } = {}) {
   const fake = fakeDevice(options);
   const client = new A4techHidClient(fake.device as unknown as HIDDevice);
   return { ...fake, client };
 }
 
-test("only the R36 Ultra vendor collection is claimed", () => {
+function r90PlusClientOf(options: { dpiCode?: number; pollingCode?: number; family?: number; debounceMs?: number; oscar?: boolean } = {}) {
+  const fake = fakeR90PlusDevice(options);
+  const client = new A4techHidClient(fake.device as unknown as HIDDevice);
+  return { ...fake, client };
+}
+
+test("only verified A4Tech vendor collections are claimed", () => {
   const { device } = fakeDevice();
   assert.equal(A4techHidClient.isSupported(device as unknown as HIDDevice), true);
+
+  const { device: r90 } = fakeR90PlusDevice();
+  assert.equal(A4techHidClient.isSupported(r90 as unknown as HIDDevice), true);
 
   const noCollection = { ...device, collections: [] };
   assert.equal(A4techHidClient.isSupported(noCollection as unknown as HIDDevice), false);
 });
 
-test("readStatus reports the active preset and rate the mouse pushed", async () => {
+test("readStatus reports the active preset and rate the R36 Ultra pushed", async () => {
   const { client, sent } = clientOf({ code: 0x48, pollingCode: 0x11 });
   const status = await client.readStatus();
   assert.equal(status.brand, "A4Tech");
@@ -139,7 +307,6 @@ test("readStatus reports the active preset and rate the mouse pushed", async () 
   assert.equal(status.pollingRateHz, 2000);
   assert.equal(status.firmware[0], "15");
   assert.equal(status.activeProfile, LEVEL);
-  // Status reporting is switched on and off around the request.
   assert.deepEqual([...sent.at(-1)!].slice(0, 9), [A4TECH_REPORT_ID, A4TECH_COMMAND.statusReporting, 0, 0, 0, 0, 0, 0, 0]);
 });
 
@@ -151,11 +318,8 @@ test("readStatus refuses a configuration family it has not measured", async () =
 test("setDpi writes a sensitivity frame and confirms it through the status report", async () => {
   const { client, sent } = clientOf({ code: 0x16, pollingCode: 0x01 });
   const confirmed = await client.setDpi(3200);
-  // The mouse stores the 44-CPI bucket that holds 3200; the panel shows the
-  // middle of that bucket, the same value the vendor slider displays.
   assert.equal(confirmed, 3190);
   const sensitivity = sent.filter((frame) => frame[1] === A4TECH_COMMAND.sensitivity).at(-1)!;
-  // 07 0d <6 zero bytes> <count as reported> <level> <x> <y> <code> <rate>
   assert.deepEqual([...sensitivity.slice(0, 14)], [
     A4TECH_REPORT_ID, A4TECH_COMMAND.sensitivity, 0, 0, 0, 0, 0, 0, LEVEL_COUNT, LEVEL - 1, 0x40, 0x40, 0x48, 0x01,
   ]);
@@ -172,7 +336,6 @@ test("setPollingRate keeps the active preset and only swaps the rate code", asyn
 
 test("the driver reports the rates and DPI grid its receiver accepts", () => {
   const { client } = clientOf();
-  // A background poll would overwrite live settings with a zeroed frame.
   assert.equal(client.pollIntervalMs, 0);
   assert.deepEqual(client.getSupportedPollingRates(), [1000, 2000]);
   assert.equal(client.getDpiOptions()[0], 100);
@@ -189,12 +352,7 @@ test("setDpi rejects a DPI outside the linked encoder's range", async () => {
   await assert.rejects(() => client.setDpi(20_000), RangeError);
 });
 
-
 test("a streamed status report is recovered with one sensitivity write", async () => {
-  // Measured on hardware: after the vendor utility or a session on the USB
-  // cable the input report carries unrelated bytes (`84 2f 00 0d 0c ..`) and
-  // the settings do not parse. A sensitivity write retries the current values,
-  // which puts the mouse back on the settings channel without changing them.
   const fake = fakeDevice({ code: 0x48, pollingCode: 0x11 });
   const client = new A4techHidClient(fake.device as unknown as HIDDevice);
   const status = await client.readStatus();
@@ -212,7 +370,6 @@ test("the recovery path repeats the caller's own values", async () => {
   fake.streamInsteadOfStatus = true;
   await client.setPollingRate(2000).catch(() => undefined);
   const after = fake.sent.filter((f) => f[1] === A4TECH_COMMAND.sensitivity);
-  // A failed recovery must not invent a level or a CPI the caller never had.
   for (const frame of after.slice(before)) {
     assert.equal(frame[12], 0x48);
     assert.equal(frame[13], 0x11);
@@ -230,4 +387,168 @@ test("setDpi refuses to guess an unknown polling rate", async () => {
   const { client, sent } = clientOf({ code: 0x16, pollingCode: 0x02 });
   await assert.rejects(() => client.setDpi(800), /no known polling rate/);
   assert.equal(sent.filter((frame) => frame[1] === A4TECH_COMMAND.sensitivity).length, 0);
+});
+
+// --- Bloody R90 Plus (09da:56dc, 0xFF30 72-byte) ---
+
+test("Bloody R90 Plus reads DPI, polling rate, and firmware from flash page 0x1f", async () => {
+  const { client } = r90PlusClientOf({ dpiCode: 0x73, pollingCode: 0x02 });
+  assert.deepEqual(client.getSupportedPollingRates(), [125, 250, 500]);
+  assert.equal(client.getDpiOptions().at(-1), 5000);
+
+  const status = await client.readStatus();
+  assert.equal(status.brand, "A4Tech");
+  assert.equal(status.name, "A4Tech Bloody R90 Plus");
+  assert.equal(status.dpi, 5000);
+  assert.equal(status.pollingRateHz, 500);
+  assert.equal(status.debounceMs, 1);
+  assert.equal(status.ui?.showAdvancedSection, true);
+  assert.equal(status.ui?.hideProcessingCard, true);
+  assert.equal(status.firmware[0], "D1");
+  assert.equal(status.activeProfile, 1);
+});
+
+test("Bloody R90 Plus setDpi updates live RAM, persists flash page 0x1f, and confirms readback", async () => {
+  const { client, sent, page1f } = r90PlusClientOf({ dpiCode: 0x73, pollingCode: 0x02 });
+  const confirmed = await client.setDpi(1600);
+  assert.equal(confirmed, 1600);
+  assert.equal(page1f[6], 0x24);
+  assert.equal(page1f[7], 0x24);
+  assert.equal(page1f[0], 0xa4a4);
+
+  const live = sent.filter((f) => f[1] === A4TECH_COMMAND.sensitivity).at(-1)!;
+  assert.deepEqual([...live.slice(0, 14)], [
+    A4TECH_REPORT_ID, A4TECH_COMMAND.sensitivity, 0, 0, 0, 0, 0, 0, 0x00, 0x00, 0x24, 0x24, 0x00, 0x02,
+  ]);
+});
+
+test("Bloody R90 Plus setPollingRate updates live RAM, persists flash page 0x1f, and confirms readback", async () => {
+  const { client, page1f } = r90PlusClientOf({ dpiCode: 0x73, pollingCode: 0x02 });
+  assert.equal(await client.setPollingRate(250), 250);
+  assert.equal(page1f[30], 0x04);
+  assert.equal(await client.setPollingRate(125), 125);
+  assert.equal(page1f[30], 0x08);
+});
+
+test("Bloody R90 Plus rejects unsupported DPI, polling rate, or unverified family", async () => {
+  const { client } = r90PlusClientOf();
+  await assert.rejects(() => client.setDpi(6000), RangeError);
+  await assert.rejects(() => client.setPollingRate(1000), RangeError);
+
+  const { client: wrongFamily } = r90PlusClientOf({ family: 0x0099 });
+  await assert.rejects(() => wrongFamily.readStatus(), /Unverified A4Tech configuration family/);
+});
+
+test("Bloody R90 Plus setDebounceTime persists flash page 0x20, sends live 0x0c, and confirms readback", async () => {
+  const { device, sent, page20 } = fakeR90PlusDevice({ debounceMs: 1 });
+  const client = new A4techHidClient(device as unknown as HIDDevice);
+
+  assert.equal(client.getDebounceMaxMs(), 18);
+  assert.equal(client.getDebounceOptions().length, 18);
+  assert.equal(await client.setDebounceTime(5), 5);
+  assert.equal(page20[6], 5);
+
+  const flashChunks = sent.filter((f) => f[1] === A4TECH_COMMAND.configBlock && f[2] === 0x79 && f[3]! >= A4TECH_R90_PLUS_PROFILE_PAGE);
+  assert.equal(flashChunks.length, 37);
+  const liveKeyResponse = sent.find((f) => f[1] === A4TECH_COMMAND.keyResponse);
+  assert.ok(liveKeyResponse);
+  assert.equal(liveKeyResponse[9], 0x80);
+  assert.equal(liveKeyResponse[10], 5);
+
+  const status = await client.readStatus();
+  assert.equal(status.debounceMs, 5);
+  await assert.rejects(() => client.setDebounceTime(0), RangeError);
+  await assert.rejects(() => client.setDebounceTime(19), RangeError);
+});
+
+test("Bloody R90 Plus enables passive report 7 notifications and updates battery on 0x09 frames", async () => {
+  const { client, sent, emitInput } = r90PlusClientOf();
+  assert.equal(client.pollIntervalMs, 30_000);
+
+  let changes = 0;
+  assert.equal(await client.startNotifications(() => { changes += 1; }), true);
+  assert.ok(
+    sent.some((f) => f[1] === A4TECH_COMMAND.statusReporting && f[8] === 0x01),
+    "expected 07 09 ... 01 to enable passive report 7",
+  );
+
+  const initial = await client.readStatus();
+  assert.equal(initial.batteryPercent, null);
+  assert.equal(initial.batteryState, "Unknown");
+  assert.equal(initial.ui?.forceShowBattery, true);
+
+  // Captured discharging report (without leading report ID 0x07, as delivered by WebHID)
+  emitInput(Uint8Array.from([0x09, 0xff, 0xfb, 0xff, 0x7f, 0x01, 0x00]));
+  assert.equal(changes, 1);
+  const discharging = await client.readStatus();
+  assert.equal(discharging.batteryPercent, 100);
+  assert.equal(discharging.batteryState, "Discharging");
+  assert.ok(typeof discharging.batteryVoltageMv === "number" && discharging.batteryVoltageMv > 4000);
+
+  // Captured charging report
+  emitInput(Uint8Array.from([0x09, 0xff, 0xfb, 0xff, 0xbf, 0x01, 0x00]));
+  assert.equal(changes, 2);
+  const charging = await client.readStatus();
+  assert.equal(charging.batteryPercent, 99);
+  assert.equal(charging.batteryState, "Charging");
+
+  // Full charge report
+  emitInput(Uint8Array.from([0x09, 0xff, 0xfb, 0xff, 0xff, 0x01, 0x00]));
+  assert.equal(changes, 3);
+  const full = await client.readStatus();
+  assert.equal(full.batteryPercent, 100);
+  assert.equal(full.batteryState, "Full");
+});
+
+test("Bloody R90 Plus remaps buttons and writes/reads/clears onboard Oscar macros", async () => {
+  const { client } = r90PlusClientOf({ oscar: true, debounceMs: 2 });
+
+  const initial = await client.readStatus();
+  assert.equal(initial.ui?.aresonMacros, true);
+  assert.equal(initial.buttonMappings?.["Left"], "Left Click");
+  assert.equal(initial.buttonMappings?.["Forward"], "Forward");
+  assert.equal(initial.buttonMappings?.["Button N"], "Double Click");
+
+  // Guard against unbinding the sole Left Click button.
+  await assert.rejects(() => client.setButtonMapping("Left", "Disabled"), RangeError);
+
+  // Remap Forward to Mute and verify persistence.
+  assert.equal(await client.setButtonMapping("Forward", "Mute"), "Mute");
+  const afterRemap = await client.readStatus();
+  assert.equal(afterRemap.buttonMappings?.["Forward"], "Mute");
+
+  // Write a hold-mode macro to Button 1 and read it back.
+  await client.setMacro("Button 1", {
+    name: "Copy",
+    repeat: "hold",
+    events: [
+      { kind: "modifier", code: 0x01, press: true, delayMs: 10 },
+      { kind: "key", code: 0x06, press: true, delayMs: 25 },
+      { kind: "key", code: 0x06, press: false, delayMs: 10 },
+      { kind: "modifier", code: 0x01, press: false, delayMs: 0 },
+    ],
+  });
+  const afterMacro = await client.readStatus();
+  assert.equal(afterMacro.buttonMappings?.["Button 1"], "Macro");
+  assert.equal(afterMacro.buttonMappings?.["Forward"], "Mute");
+
+  const macros = await client.getMacros();
+  assert.equal(macros.length, A4TECH_R90_PLUS_BUTTONS.length);
+  const btn1Idx = A4TECH_R90_PLUS_BUTTONS.findIndex((b) => b.label === "Button 1");
+  assert.ok(macros[btn1Idx]);
+  assert.equal(macros[btn1Idx]!.repeat, "hold");
+  assert.equal(macros[btn1Idx]!.events.length, 4);
+
+  // Debounce update still works cleanly on the dynamically sized Oscar image.
+  assert.equal(await client.setDebounceTime(6), 6);
+  const afterDebounce = await client.readStatus();
+  assert.equal(afterDebounce.debounceMs, 6);
+  assert.equal(afterDebounce.buttonMappings?.["Button 1"], "Macro");
+
+  // Clear macro restores default action.
+  await client.clearMacro("Button 1");
+  const afterClear = await client.readStatus();
+  assert.equal(afterClear.buttonMappings?.["Button 1"], "Disabled");
+  const clearedMacros = await client.getMacros();
+  assert.equal(clearedMacros[btn1Idx], null);
 });
