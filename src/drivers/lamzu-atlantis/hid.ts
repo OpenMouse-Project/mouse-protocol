@@ -48,6 +48,9 @@ import {
 import {
   TEEVOLUTION_SHARED_BUTTON_OPTIONS,
   teevolutionDecodeButtonMappings,
+  teevolutionDecodeDpiLightBrightness,
+  teevolutionDecodeDpiLightMode,
+  teevolutionEncodeDpiLightBrightness,
   teevolutionReadKeyTable,
   teevolutionRemapButton,
 } from "@openmouse/protocol/teevolution";
@@ -63,6 +66,12 @@ const HANDSHAKE_COMMAND = 0x01;
 /** No new handshake before this, after one went unanswered (as Scyrox's client). */
 const IDENTIFY_RETRY_MS = 30_000;
 const ANGLE_TUNING_MAX_DEGREES = 30;
+const FLASH_DPI_LED_MODE = 0x4c;
+const FLASH_DPI_LED_BRIGHTNESS = 0x4e;
+const FLASH_DPI_LED_SPEED = 0x50;
+const FLASH_DPI_LED_ENABLED = 0x52;
+const RECEIVER_LED_CONFIRM_ATTEMPTS = 3;
+const RECEIVER_LED_SETTLE_MS = 50;
 
 type LiftOffDistance = NonNullable<MouseStatus["liftOffDistance"]>;
 
@@ -112,6 +121,7 @@ export class LamzuAtlantisHidClient {
   private midSettled = false;
   private nextMidQueryAt = 0;
   private longRangeState: boolean | undefined;
+  private nextReceiverLedReadAt = 0;
   /** Exposed so a test can retry without waiting. */
   protected midRetryMs = IDENTIFY_RETRY_MS;
 
@@ -218,8 +228,18 @@ export class LamzuAtlantisHidClient {
     return false;
   }
 
+  /** Whether this model supports CompX commands 0x2c/0x2d (3-LED receiver status). */
+  protected supportsReceiverLedCommand(): boolean {
+    return false;
+  }
+
   /** Whether this model exposes separate X/Y DPI stage editing. */
   protected supportsSeparateDpiAxes(): boolean {
+    return false;
+  }
+
+  /** Whether this model exposes CompX DPI LED effect/brightness/speed (0x4c..0x52). */
+  protected supportsDpiLighting(): boolean {
     return false;
   }
 
@@ -325,6 +345,7 @@ export class LamzuAtlantisHidClient {
     this.midSettled = false;
     this.handshakeModel = undefined;
     this.nextMidQueryAt = 0;
+    this.nextReceiverLedReadAt = 0;
     this.pending = null;
     const abort = this.abortPending;
     this.abortPending = null;
@@ -490,6 +511,12 @@ export class LamzuAtlantisHidClient {
       const longRangeMode = this.supportsLongDistanceCommand()
         ? (this.longRangeState ?? false)
         : undefined;
+      const receiverLedModes = wireless && this.supportsReceiverLedCommand()
+        ? await this.readReceiverLedModes()
+        : undefined;
+      const dpiLighting = this.supportsDpiLighting()
+        ? await this.readDpiLighting()
+        : undefined;
       const angleTuning = this.product()?.supportsAngleTuning === true
         ? await this.readAngleTuning()
         : undefined;
@@ -513,6 +540,13 @@ export class LamzuAtlantisHidClient {
             maxDpi: this.maximumDpi(),
             stepDpi: this.dpiStep(),
           },
+          ...(dpiLighting ? {
+            dpiLighting: {
+              modes: [0, 1, 2],
+              brightness: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+              speed: [1, 2, 3, 4, 5],
+            },
+          } : {}),
         },
         batteryPercent: battery.percent,
         batteryVoltageMv: battery.millivolts,
@@ -545,6 +579,8 @@ export class LamzuAtlantisHidClient {
         ...(sensorState ?? {}),
         ...(turboMode !== undefined ? { turboMode } : {}),
         ...(longRangeMode !== undefined ? { longRangeMode } : {}),
+        ...(receiverLedModes !== undefined ? { receiverLedModes } : {}),
+        ...(dpiLighting ?? {}),
         ...(angleTuning !== undefined ? { angleTuning } : {}),
         buttonMappings,
         buttonOptions: TEEVOLUTION_SHARED_BUTTON_OPTIONS,
@@ -566,9 +602,13 @@ export class LamzuAtlantisHidClient {
     );
     const dpi = stages[stageIndex];
     const pollingRateHz = this.decodePollingRate(pollingRaw) ?? previous.pollingRateHz;
+    const wireless = this.isWireless();
     const sensorState = pollingRateHz !== previous.pollingRateHz
-      ? await this.resolveSensorPerformanceState(pollingRateHz, this.isWireless())
+      ? await this.resolveSensorPerformanceState(pollingRateHz, wireless)
       : null;
+    const receiverLedModes = wireless && this.supportsReceiverLedCommand() && previous.receiverLedModes === undefined
+      ? await this.readReceiverLedModes()
+      : undefined;
     return this.lastStatus = {
       ...previous,
       name: this.displayName(),
@@ -577,6 +617,7 @@ export class LamzuAtlantisHidClient {
       batteryState: battery.charging ? "Charging" : "Discharging",
       pollingRateHz,
       ...(sensorState ?? {}),
+      ...(receiverLedModes !== undefined ? { receiverLedModes } : {}),
       ...(dpi === undefined ? {} : {
         activeDpiStage: stageIndex,
         dpi,
@@ -766,6 +807,116 @@ export class LamzuAtlantisHidClient {
       this.longRangeState = enabled;
       this.patch({ longRangeMode: enabled });
       return enabled;
+    });
+  }
+
+  private async readDpiLighting(): Promise<
+    { dpiLedMode: number; dpiLedBrightness: number; dpiLedSpeed: number } | undefined
+  > {
+    const fields = await this.readRaw(FLASH_DPI_LED_MODE, FLASH_DPI_LED_ENABLED - FLASH_DPI_LED_MODE + 2);
+    const values: number[] = [];
+    for (let offset = 0; offset < fields.length; offset += 2) {
+      const field = fields.subarray(offset, offset + 2);
+      if (!lamzuAtlantisFieldIsIntact(field)) return undefined;
+      values.push(field[0] ?? 0);
+    }
+    const [mode = 1, brightness = 0, speed = 0, enabled = 0] = values;
+    return {
+      dpiLedMode: teevolutionDecodeDpiLightMode(mode, enabled),
+      dpiLedBrightness: teevolutionDecodeDpiLightBrightness(brightness),
+      dpiLedSpeed: Math.min(5, Math.max(1, speed || 3)),
+    };
+  }
+
+  private async writeVerifiedByte(address: number, target: number, label: string): Promise<void> {
+    const stored = await this.writeByte(address, target);
+    if (stored !== target) {
+      throw new Error(`The mouse kept ${label} at ${stored} instead of ${target}.`);
+    }
+  }
+
+  async setDpiLighting(
+    mode: number,
+    brightness: number,
+    speed: number,
+  ): Promise<{ mode: number; brightness: number; speed: number }> {
+    if (!this.supportsDpiLighting()) {
+      throw new Error("This mouse does not expose DPI LED lighting.");
+    }
+    if (!Number.isInteger(mode) || mode < 0 || mode > 2) {
+      throw new Error("DPI LED mode must be 0 (Off), 1 (Always On), or 2 (Breathing).");
+    }
+    if (!Number.isInteger(brightness) || brightness < 1 || brightness > 10) {
+      throw new Error("DPI LED brightness must be between 1 and 10.");
+    }
+    if (!Number.isInteger(speed) || speed < 1 || speed > 5) {
+      throw new Error("DPI LED speed must be between 1 and 5.");
+    }
+    return await this.transaction(async () => {
+      try {
+        if (mode === 0) {
+          await this.writeVerifiedByte(FLASH_DPI_LED_ENABLED, 0, "DPI LED enable");
+          const stored = await this.readDpiLighting();
+          if (!stored) throw new Error("The mouse returned corrupt DPI LED settings.");
+          this.patch(stored);
+          return { mode: stored.dpiLedMode, brightness: stored.dpiLedBrightness, speed: stored.dpiLedSpeed };
+        }
+        await this.writeVerifiedByte(FLASH_DPI_LED_MODE, mode, "DPI LED mode");
+        await this.writeVerifiedByte(
+          FLASH_DPI_LED_BRIGHTNESS,
+          teevolutionEncodeDpiLightBrightness(brightness),
+          "DPI LED brightness",
+        );
+        await this.writeVerifiedByte(FLASH_DPI_LED_SPEED, speed, "DPI LED speed");
+        await this.writeVerifiedByte(FLASH_DPI_LED_ENABLED, 1, "DPI LED enable");
+        this.patch({ dpiLedMode: mode, dpiLedBrightness: brightness, dpiLedSpeed: speed });
+        return { mode, brightness, speed };
+      } catch (error) {
+        this.lastStatus = null;
+        throw error;
+      }
+    });
+  }
+
+  private async readReceiverLedModes(): Promise<[number, number, number] | undefined> {
+    if (Date.now() < this.nextReceiverLedReadAt) return undefined;
+    const modes = await this.requestReceiverLedModes().catch(() => undefined);
+    if (!modes && !this.closed) this.nextReceiverLedReadAt = Date.now() + IDENTIFY_RETRY_MS;
+    return modes;
+  }
+
+  private async requestReceiverLedModes(): Promise<[number, number, number] | undefined> {
+    const [first = 0, second = 0, third = 0] = await this.request(0x2d, 0, []);
+    const modes: [number, number, number] = [first, second, third];
+    return modes.every((mode) => mode <= 3) ? modes : undefined;
+  }
+
+  async setReceiverLedModes(modes: readonly [number, number, number]): Promise<[number, number, number]> {
+    if (!this.supportsReceiverLedCommand() || !this.isWireless()) {
+      throw new Error("This mouse does not expose wireless receiver LED modes.");
+    }
+    const snapshot: [number, number, number] = [modes[0], modes[1], modes[2]];
+    if (modes.length !== 3 || snapshot.some((mode) => !Number.isInteger(mode) || mode < 0 || mode > 3)) {
+      throw new Error("Receiver LED modes must be three integers from 0 to 3.");
+    }
+    return await this.transaction(async () => {
+      try {
+        await this.request(0x2c, 0, [snapshot[0], snapshot[1], snapshot[2], 0, 0, 0, 0, 0, 0, 0]);
+        let stored = await this.requestReceiverLedModes();
+        for (let attempt = 1; attempt < RECEIVER_LED_CONFIRM_ATTEMPTS && stored?.join() !== snapshot.join(); attempt += 1) {
+          await new Promise((resolve) => globalThis.setTimeout(resolve, RECEIVER_LED_SETTLE_MS));
+          stored = await this.requestReceiverLedModes();
+        }
+        if (stored?.join() !== snapshot.join()) {
+          throw new Error(`The receiver kept LED modes ${stored?.join(", ") ?? "unknown"} instead of ${snapshot.join(", ")}.`);
+        }
+        this.nextReceiverLedReadAt = 0;
+        this.patch({ receiverLedModes: snapshot });
+        return snapshot;
+      } catch (error) {
+        this.lastStatus = null;
+        throw error;
+      }
     });
   }
 
