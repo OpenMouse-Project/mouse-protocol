@@ -259,3 +259,20 @@ test("nothing is read or written until the receiver has named the paired mouse",
   await client.setDpiStageValue(0, 1600);
   assert.equal((await client.readStatus()).dpiStages?.[0], 1600);
 });
+
+test("a mouse paired while the connection stays open is refused", async () => {
+  const fake = new FakeM933();
+  const client = clientFor(fake);
+  await client.readStatus();
+  assert.equal(fake.commands.filter((command) => command === 0x01).length, 1);
+
+  fake.mid = 1;
+  const before = fake.flash.slice();
+  await assert.rejects(client.setDpiStageValue(0, 1600), /is not a Redragon M933-ULT/);
+  await assert.rejects(client.readStatus(true), /is not a Redragon M933-ULT/);
+  assert.deepEqual(fake.flash, before);
+
+  fake.mid = REDRAGON_M933_ULT_MID;
+  await client.setDpiStageValue(0, 1600);
+  assert.equal((await client.readStatus(true)).dpiStages?.[0], 1600);
+});

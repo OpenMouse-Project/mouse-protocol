@@ -21,18 +21,12 @@ const HANDSHAKE_COMMAND = 0x01;
  * four-byte DPI encoding.
  */
 export class RedragonCompxHidClient extends LamzuAtlantisHidClient {
-  private identitySettled = false;
-
   constructor(device: HIDDevice) {
     super(device, redragonCompxProduct(device.vendorId, device.productId) ?? null);
   }
 
-  protected override async identify(): Promise<void> {
-    if (this.identitySettled) return;
-    if (!this.isWireless()) {
-      this.identitySettled = true;
-      return;
-    }
+  private async checkPairedMouse(): Promise<void> {
+    if (!this.isWireless()) return;
     const identity = scyroxDecodeHandshake(await this.request(
       HANDSHAKE_COMMAND,
       0,
@@ -44,19 +38,13 @@ export class RedragonCompxHidClient extends LamzuAtlantisHidClient {
     if (identity.cid !== REDRAGON_COMPX_CID || identity.mid !== REDRAGON_M933_ULT_MID) {
       throw new Error(`The paired mouse (CID ${identity.cid}, MID ${identity.mid}) is not a Redragon M933-ULT.`);
     }
-    this.identitySettled = true;
   }
 
   protected override async transaction<T>(operation: () => Promise<T>): Promise<T> {
     return await super.transaction(async () => {
-      await this.identify();
+      await this.checkPairedMouse();
       return await operation();
     });
-  }
-
-  override async close(): Promise<void> {
-    await super.close();
-    this.identitySettled = false;
   }
 
   override displayName(): string {
