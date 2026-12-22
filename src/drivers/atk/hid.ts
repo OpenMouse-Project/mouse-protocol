@@ -1549,11 +1549,18 @@ export class AtkHidClient {
     await delay(WRITE_SETTLE_MS);
     if (a9Receiver) await delay(20);
 
-    const confirmed = await this.readBackUntil(
-      () => this.readLongRangeMode(),
-      (value) => value === enabled,
-    );
+    let confirmed: boolean;
+    try {
+      confirmed = await this.readBackUntil(
+        () => this.readLongRangeMode(),
+        (value) => value === enabled,
+      );
+    } catch (error) {
+      this.lastStatus = null;
+      throw error;
+    }
     if (confirmed !== enabled) {
+      this.lastStatus = null;
       throw new Error(
         `The mouse left long-range mode ${confirmed ? "on" : "off"}.`,
       );
@@ -1603,16 +1610,23 @@ export class AtkHidClient {
       // instead of HUB's [0,0x55]) and only replaces the mode pair. Hold the
       // queue across the whole read-modify-write so a profile switch cannot
       // slip between reading the row and writing the new bank.
-      const confirmed = await this.run(async () => {
-        const current = Array.from(await this.readUnqueued(ATK_SENSOR_PERFORMANCE_REGISTER, 6));
-        current.splice(4, 2, ...row.slice(4, 6));
-        await this.writeUnqueued(ATK_SENSOR_PERFORMANCE_REGISTER, current);
-        await delay(30);
-        return atkDecodeSensorMode(
-          await this.readUnqueued(ATK_SENSOR_PERFORMANCE_REGISTER, 6),
-        );
-      });
+      let confirmed: number | null;
+      try {
+        confirmed = await this.run(async () => {
+          const current = Array.from(await this.readUnqueued(ATK_SENSOR_PERFORMANCE_REGISTER, 6));
+          current.splice(4, 2, ...row.slice(4, 6));
+          await this.writeUnqueued(ATK_SENSOR_PERFORMANCE_REGISTER, current);
+          await delay(30);
+          return atkDecodeSensorMode(
+            await this.readUnqueued(ATK_SENSOR_PERFORMANCE_REGISTER, 6),
+          );
+        });
+      } catch (error) {
+        this.lastStatus = null;
+        throw error;
+      }
       if (confirmed !== mode) {
+        this.lastStatus = null;
         throw new Error(`The mouse kept sensor mode ${confirmed} instead of ${mode}.`);
       }
       this.patch({ atkSensorMode: confirmed });
@@ -1644,17 +1658,24 @@ export class AtkHidClient {
     if (!pair) {
       throw new Error(`Anti-mistouch must be 0 or a multiple of 10 ms up to ${maxMs} ms.`);
     }
-    const reread = await this.run(async () => {
-      const system = Array.from(await this.readUnqueued(REGISTER.system, 10));
-      system.splice(ATK_ANTI_MISTOUCH_OFFSET, 2, ...pair);
-      await this.writeUnqueued(REGISTER.system, system);
-      return await this.readUnqueued(REGISTER.system, 10);
-    });
+    let reread: Uint8Array;
+    try {
+      reread = await this.run(async () => {
+        const system = Array.from(await this.readUnqueued(REGISTER.system, 10));
+        system.splice(ATK_ANTI_MISTOUCH_OFFSET, 2, ...pair);
+        await this.writeUnqueued(REGISTER.system, system);
+        return await this.readUnqueued(REGISTER.system, 10);
+      });
+    } catch (error) {
+      this.lastStatus = null;
+      throw error;
+    }
     const confirmed = atkDecodeAntiMistouch(
       reread[ATK_ANTI_MISTOUCH_OFFSET]!,
       reread[ATK_ANTI_MISTOUCH_OFFSET + 1]!,
     );
     if (confirmed !== milliseconds) {
+      this.lastStatus = null;
       throw new Error(`The mouse kept a ${confirmed} ms anti-mistouch window instead of ${milliseconds} ms.`);
     }
     this.patch({ atkAntiMistouchMs: confirmed });
@@ -1685,12 +1706,22 @@ export class AtkHidClient {
     read: () => Promise<T>,
     accepted: (value: T) => boolean,
   ): Promise<T> {
-    let value = await read();
-    for (let attempt = 1; attempt < READBACK_ATTEMPTS && !accepted(value); attempt += 1) {
-      await delay(READBACK_RETRY_DELAY_MS);
-      value = await read();
+    let value: T | undefined;
+    let hasValue = false;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < READBACK_ATTEMPTS; attempt += 1) {
+      if (attempt > 0) await delay(READBACK_RETRY_DELAY_MS);
+      try {
+        const next = await read();
+        value = next;
+        hasValue = true;
+        if (accepted(next)) return next;
+      } catch (error) {
+        lastError = error;
+      }
     }
-    return value;
+    if (hasValue) return value as T;
+    throw lastError;
   }
 
   /**
@@ -1709,11 +1740,18 @@ export class AtkHidClient {
     await this.send(frame);
     await delay(WRITE_SETTLE_MS);
     if (this.isA9Ultimate()) {
-      const confirmed = await this.readBackUntil(
-        () => this.readDongleLight(),
-        (value) => value === mode,
-      );
+      let confirmed: number | null;
+      try {
+        confirmed = await this.readBackUntil(
+          () => this.readDongleLight(),
+          (value) => value === mode,
+        );
+      } catch (error) {
+        this.lastStatus = null;
+        throw error;
+      }
       if (confirmed !== mode) {
+        this.lastStatus = null;
         throw new Error(`The mouse kept dongle light mode ${confirmed} instead of ${mode}.`);
       }
     }

@@ -2193,6 +2193,62 @@ test("A9 Ultimate anti-mistouch patches the system row pair and commits", async 
   );
 });
 
+test("A9 Ultimate retries a dongle-light readback that times out", async () => {
+  const receiver = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const raw = receiver as unknown as FakeAtkDevice;
+  raw.ignoredCommands.add(0x14);
+  raw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x17, 0x0000, [0x03]),
+    reply(0x15, 0x0000, [0x03]),
+  ];
+  assert.equal(await new AtkHidClient(receiver).setDongleLight(3), 3);
+  assert.equal(raw.sent.filter(({ data }) => data[0] === 0x15).length, 2);
+});
+
+test("A9 Ultimate clears cached status when a post-write confirmation fails", async () => {
+  const unconfirmed = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const raw = unconfirmed as unknown as FakeAtkDevice;
+  raw.ignoredCommands.add(0x14);
+  raw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    ...Array.from({ length: 6 }, () => reply(0x15, 0x0000, [0x01])),
+  ];
+  const dongleClient = new AtkHidClient(unconfirmed);
+  (dongleClient as unknown as { lastStatus: unknown }).lastStatus = { atkDongleLight: 1 };
+  await assert.rejects(
+    dongleClient.setDongleLight(3),
+    /kept dongle light mode 1 instead of 3/,
+  );
+  assert.equal((dongleClient as unknown as { lastStatus: unknown }).lastStatus, null);
+
+  const slow = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const slowRaw = slow as unknown as FakeAtkDevice;
+  slowRaw.ignoredCommands.add(0x16);
+  slowRaw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    ...Array.from({ length: 6 }, () => reply(0x17, 0x0000, [0x00])),
+  ];
+  const longRangeClient = new AtkHidClient(slow);
+  (longRangeClient as unknown as { lastStatus: unknown }).lastStatus = { longRangeMode: true };
+  await assert.rejects(
+    longRangeClient.setLongRangeMode(true),
+    /left long-range mode off/,
+  );
+  assert.equal((longRangeClient as unknown as { lastStatus: unknown }).lastStatus, null);
+
+  const sensor = device(0x11b6, "ATK A9 Ultimate");
+  (sensor as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00b5, [0x01, 0x54, 0x06, 0x4f, 0x00, 0x55]),
+    reply(0x08, 0x00b5, [0x01, 0x54, 0x06, 0x4f, 0x00, 0x55]),
+  ];
+  const sensorClient = new AtkHidClient(sensor);
+  (sensorClient as unknown as { lastStatus: unknown }).lastStatus = { atkSensorMode: 0 };
+  await assert.rejects(sensorClient.setAtkSensorMode(2), /kept sensor mode 0 instead of 2/);
+  assert.equal((sensorClient as unknown as { lastStatus: unknown }).lastStatus, null);
+});
+
 test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
   const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
   (fake as unknown as FakeAtkDevice).replies = [reply(0x15, 0x0000, [])];
