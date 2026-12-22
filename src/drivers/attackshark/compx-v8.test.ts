@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { AttackSharkCompxHidClient } from "./compx-hid.ts";
+import { ScyroxHidClient } from "../scyrox/hid.ts";
+import { createSupportedClient } from "../registry.ts";
+import {
+  LAMZU_ATLANTIS_COMMAND as COMMAND,
+  LAMZU_ATLANTIS_FLASH as FLASH,
+  lamzuAtlantisDecodeDpiStageDoubled,
+  lamzuAtlantisDoubledDpiOptions,
+  lamzuAtlantisEncodeDpiStageDoubled,
+} from "@openmouse/protocol/lamzu";
+
+const bytes = (hex: string) => Uint8Array.from(hex.trim().split(/\s+/), (byte) => Number.parseInt(byte, 16));
+
+/** Read from an Attack Shark V8 on its cable (3554:f515); unread flash stays erased. */
+const V8_FLASH: ReadonlyArray<[number, string]> = [
+  [0, `01 54 06 4f 00 55 00 55 00 55 02 53 1f 1f 00 17 2f 2f 00 f7
+       3f 3f 00 d7 6f 6f 00 77 9f 9f 00 17 a3 a3 55 ba a3 a3 55 ba
+       a3 a3 55 ba ff 00 00 56 00 ff 00 56 00 00 ff 56 ff ff 00 57`],
+  [160, `01 ff 00 ff 08 08 46 00 55 02 53 01 54 06 4f 00 55 00 55 00
+         55 00 55 03 52 00 55 0a 4b 00 55 01 54 00 55 00 00 80 3f 96
+         00 00 80 3f 96 00 00 80 3f 96 00 00 80 3f 96 00 55 01 54 00
+         00 00 55 00 55 00 55 ff ff ff`],
+];
+
+class FakeV8 extends EventTarget {
+  readonly vendorId = 0x3554;
+  readonly collections = [{
+    usagePage: 0xff02,
+    usage: 0x0002,
+    type: 1,
+    children: [],
+    inputReports: [{ reportId: 8 }],
+    outputReports: [{ reportId: 8 }],
+    featureReports: [],
+  }] as unknown as HIDCollectionInfo[];
+  opened = false;
+  readonly flash = new Uint8Array(FLASH.sensor3955DpiValues + 64).fill(0xff);
+  readonly writes: number[] = [];
+
+  constructor(readonly productId = 0xf515, readonly productName = "V8") {
+    super();
+    for (const [address, dump] of V8_FLASH) this.flash.set(bytes(dump), address);
+    // The stage colours and buttons were not part of the dump past flash 59.
+    for (let stage = 4; stage < 8; stage += 1) this.flash.set([0, 0, 0, 0x55], FLASH.dpiStageColors + stage * 4);
+  }
+
+  async open(): Promise<void> { this.opened = true; }
+  async close(): Promise<void> { this.opened = false; }
+
+  async sendReport(_reportId: number, data: BufferSource): Promise<void> {
+    const body = new Uint8Array(data as ArrayBuffer);
+    const command = body[0]!;
+    const address = (body[2]! << 8) | body[3]!;
+    const reply = new Uint8Array(16);
+    reply.set(body.subarray(0, 5));
+    if (command === COMMAND.readFlashData) reply.set(this.flash.subarray(address, address + body[4]!), 5);
+    else if (command === COMMAND.writeFlashData) {
+      this.writes.push(address);
+      this.flash.set(body.subarray(5, 5 + body[4]!), address);
+    } else if (command === 0x01) reply.set(bytes("18 f2 fa 53 7c 05 03"), 5);
+    else if (command === COMMAND.batteryLevel) reply.set([60, 0, 0x0f, 0x61], 5);
+    else if (command === COMMAND.readVersionId) reply.set([3, 3], 5);
+    reply[15] = (0x55 - reply.reduce((sum, byte) => sum + byte, 8)) & 0xff;
+    queueMicrotask(() => this.dispatchEvent(
+      Object.assign(new Event("inputreport"), { reportId: 8, data: new DataView(reply.buffer) }),
+    ));
+  }
+}
+
+const hid = (fake: FakeV8) => fake as unknown as HIDDevice;
+const RECEIVER = [0xf517, "ATTACK SHARK Mouse"] as const;
+
+test("the legacy-doubled layout decodes the stages an Attack Shark V8 holds", () => {
+  const stages: Array<[string, number]> = [
+    ["1f 1f 00 17", 1600], ["2f 2f 00 f7", 2400], ["3f 3f 00 d7", 3200],
+    ["6f 6f 00 77", 5600], ["9f 9f 00 17", 8000], ["a3 a3 55 ba", 42000],
+  ];
+  for (const [field, dpi] of stages) {
+    assert.deepEqual(lamzuAtlantisDecodeDpiStageDoubled(bytes(field)), { x: dpi, y: dpi });
+    assert.deepEqual(lamzuAtlantisEncodeDpiStageDoubled(dpi), [...bytes(field)]);
+  }
+  assert.equal(lamzuAtlantisDecodeDpiStageDoubled(bytes("a3 a3 55 bb")), null);
+  assert.equal(lamzuAtlantisDecodeDpiStageDoubled(bytes("a3 a3 55")), null);
+  // Sealed, but with band bit 1 set, which this layout does not define.
+  assert.equal(lamzuAtlantisDecodeDpiStageDoubled(bytes("00 00 22 33")), null);
+});
+
+test("every DPI the legacy-doubled layout offers round-trips", () => {
+  const options = lamzuAtlantisDoubledDpiOptions(50, 42000);
+  assert.deepEqual([options[0], options.at(-1)], [50, 42000]);
+  for (const dpi of options) {
+    const stored = lamzuAtlantisDecodeDpiStageDoubled(Uint8Array.from(lamzuAtlantisEncodeDpiStageDoubled(dpi)));
+    assert.deepEqual(stored, { x: dpi, y: dpi });
+  }
+  for (const dpi of [0, 75, 30050, 30150]) assert.throws(() => lamzuAtlantisEncodeDpiStageDoubled(dpi), /DPI steps/);
+});
+
+test("the registry gives a wired V8 to Attack Shark and leaves the Scyrox V8S alone", () => {
+  assert.ok(createSupportedClient(hid(new FakeV8())) instanceof AttackSharkCompxHidClient);
+  const scyrox = createSupportedClient(hid(new FakeV8(0xf515, "SCYROX V8S")));
+  assert.ok(scyrox instanceof ScyroxHidClient);
+  assert.equal(scyrox instanceof AttackSharkCompxHidClient, false);
+});
+
+for (const [link, ids] of [["cable", [0xf515, "V8"]], ["receiver", RECEIVER]] as const) {
+  test(`a V8 on its ${link} reads its real stages and hides unverified controls`, async () => {
+    const fake = new FakeV8(...ids);
+    const status = await new AttackSharkCompxHidClient(hid(fake)).readStatus();
+    assert.equal(status.name, "Attack Shark V8");
+    assert.deepEqual(status.dpiStages, [1600, 2400, 3200, 5600, 8000, 42000]);
+    assert.equal(status.dpi, 1600);
+    assert.equal(status.pollingRateHz, 1000);
+    assert.equal(status.sleepTimeout, 60);
+    assert.equal(status.ui?.dpiStageEditor?.maxDpi, 42000);
+    assert.equal(status.liftOffDistance, null);
+    for (const field of ["liftOffScale", "turboMode", "angleTuning"]) assert.equal(field in status, false, field);
+    assert.deepEqual(fake.writes, []);
+  });
+}
+
+test("a V8 DPI write lands in the legacy field and reads back", async () => {
+  const fake = new FakeV8();
+  const client = new AttackSharkCompxHidClient(hid(fake));
+  await client.readStatus();
+  assert.equal(await client.setDpiStageValue(1, 30100), 30100);
+  assert.deepEqual(fake.writes, [FLASH.dpiValues + 4]);
+  await assert.rejects(client.setDpiStageValue(1, 30050), /DPI steps/);
+  assert.equal(fake.writes.length, 1);
+});
+
+test("a receiver identifies the V8 before the first DPI write picks a flash region", async () => {
+  const fake = new FakeV8(...RECEIVER);
+  const client = new AttackSharkCompxHidClient(hid(fake));
+  await client.open();
+  await client.setDpiStageValue(0, 800);
+  assert.deepEqual(fake.writes, [FLASH.dpiValues]);
+});

@@ -1,0 +1,48 @@
+# Attack Shark V8
+
+The V8 (PAW3950MAX, 42,000 DPI) uses the shared CompX report-8 transport at VID
+`0x3554`, through `AttackSharkCompxHidClient`. Its product ids match the RS3
+Ultra, V2 Air and Scyrox V8S:
+
+| Connection | VID:PID | HID product name |
+| --- | --- | --- |
+| Wired | `3554:f515` | `V8` |
+| 2.4 GHz receiver | `3554:f517` | `ATTACK SHARK Mouse` |
+
+Both expose the config collection at usage page `0xff02`, usage `0x02`, report 8.
+
+## Read from hardware
+
+Read-only requests (`0x01`, `0x12`, `0x08`) over WebHID on the cable returned:
+
+- Handshake: `CID = 0x7c`, `MID = 0x05`, `type = 0x03` (wired 8,000 Hz)
+- Version: `03 03`
+- Polling rate byte: `0x01` (1,000 Hz); six DPI stages; active stage 0
+- DPI stages at flash 12, in four-byte sealed fields:
+
+| Bytes | DPI |
+| --- | --- |
+| `1f 1f 00 17` | 1,600 |
+| `2f 2f 00 f7` | 2,400 |
+| `3f 3f 00 d7` | 3,200 |
+| `6f 6f 00 77` | 5,600 |
+| `9f 9f 00 17` | 8,000 |
+| `a3 a3 55 ba` | 42,000 |
+
+- Flash 6912 to 6971: erased (`0xff`)
+- Sleep at flash 173 holds 6 while flash 183 holds 3, so they are not mirrored
+
+The Scyrox V8S entry reads six-byte 3955 records at flash 6912, which is why
+OpenMouse failed with "The mouse returned a corrupt DPI stage from address 6912."
+
+The last stage sets bits 0 and 4 of the flags byte, which double the value. The
+plain legacy decoder would report 21,000. The `legacy-doubled` layout covers it.
+
+## Not verified
+
+- The V8 handshake has only been read on the cable. The receiver match assumes
+  the paired mouse reports the same CID and MID there, as the V2 Air does.
+- The point where values start being stored doubled (30,100 DPI) comes from this
+  repository's Teevolution PAW3950 encoder, not from a V8. Writes are read back.
+- Lift-off height, the 20K scan rate, angle tuning and factory reset are not
+  offered, because their bytes have not been checked on a V8.

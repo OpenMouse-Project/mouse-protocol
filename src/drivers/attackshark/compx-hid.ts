@@ -22,21 +22,25 @@ interface AttackSharkCompxModelSpec {
   readonly wiredName: RegExp;
   readonly maxDpi: number;
   readonly dpiStep: number;
-  readonly turboModeAddress?: number;
+  /** Null when the model's 20K switch is not known; omit it for the V8S address. */
+  readonly turboModeAddress?: number | null;
   readonly supportsLongDistanceCommand?: boolean;
   readonly supportsReceiverLedCommand?: boolean;
   readonly supportsDpiLighting?: boolean;
   readonly independentTurboMode?: boolean;
   readonly supportsSensorPerformanceMode?: boolean;
   readonly supportsSeparateDpiAxes?: boolean;
+  /** Catalog fields where the model differs from the Scyrox V8S. */
+  readonly product?: Partial<LamzuAtlantisProduct>;
 }
 
 /**
  * Known Attack Shark models on CompX's report-8 stack (VID 0x3554).
  *
- * All of them share the 3955 sensor record layout, which halves values from
- * 42,002 up, so only even DPI values round-trip cleanly; a 2-DPI editor step
- * prevents failed writes across the upper range.
+ * The RS3 Ultra and V2 Air share the 3955 sensor record layout, which halves
+ * values from 42,002 up, so only even DPI values round-trip cleanly; a 2-DPI
+ * editor step prevents failed writes across the upper range. The V8 has a 3950
+ * and keeps its stages in the legacy fields.
  */
 const COMPX_MODELS: readonly AttackSharkCompxModelSpec[] = [
   {
@@ -65,6 +69,26 @@ const COMPX_MODELS: readonly AttackSharkCompxModelSpec[] = [
     supportsSensorPerformanceMode: true,
     supportsSeparateDpiAxes: true,
   },
+  {
+    model: "V8",
+    mid: 0x05,
+    wiredName: /^\s*V8\s*$/i,
+    maxDpi: 42000,
+    dpiStep: 50,
+    turboModeAddress: null,
+    product: {
+      // Hardware-read: six stages at flash 12, and flash 6912 is erased (0xff).
+      dpiLayout: "legacy-doubled",
+      maxDpiStages: 6,
+      // The V8S's five 3955 heights do not describe a 3950, and neither these
+      // controls nor their flash bytes have been exercised on a V8.
+      liftOffMillimetres: undefined,
+      supportsAngleTuning: false,
+      supportsFactoryReset: false,
+      // Flash 173 held 6 while 183 held 3, so the two are separate settings.
+      mirrorSleepToPerformanceTime: false,
+    },
+  },
 ];
 
 function matchWiredModel(productName: string | undefined): AttackSharkCompxModelSpec | undefined {
@@ -77,7 +101,7 @@ function matchMidModel(mid: number): AttackSharkCompxModelSpec | undefined {
 }
 
 /**
- * Attack Shark CompX models (RS3 Ultra, V2 Air) share CompX product ids and
+ * Attack Shark CompX models (RS3 Ultra, V2 Air, V8) share CompX product ids and
  * settings behavior with the Scyrox V8S. Keep the product identity Attack
  * Shark while reusing the existing V8S control implementation. The receiver's
  * descriptor is generic, so identify the paired mouse through CompX's 0x01
@@ -112,6 +136,7 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
       // Capture-verified CID/MID/type pairs:
       // - RS3 Ultra: 0x7c / 0x0e / 0x05 (2.4 GHz)
       // - V2 Air:    0x7c / 0x13 / 0x05 (2.4 GHz), 0x03 (wired 8K)
+      // - V8:        0x7c / 0x05 / 0x03 (wired 8K)
       // Unknown identities stay under the generic name.
       const identity = scyroxDecodeHandshake(reply);
       this.attackSharkIdentitySettled = true;
@@ -138,7 +163,7 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
       ...product,
       brand: "Attack Shark",
       model: spec ? spec.model : "Mouse",
-      ...(spec ? { maxDpi: spec.maxDpi, dpiStep: spec.dpiStep } : {}),
+      ...(spec ? { maxDpi: spec.maxDpi, dpiStep: spec.dpiStep, ...spec.product } : {}),
     };
   }
 
@@ -160,7 +185,7 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     if (!spec && this.device.productId === ATTACK_SHARK_COMPX_RECEIVER_PID) {
       return null;
     }
-    return spec?.turboModeAddress ?? super.turboModeAddress();
+    return spec?.turboModeAddress === undefined ? super.turboModeAddress() : spec.turboModeAddress;
   }
 
   protected override supportsLongDistanceCommand(): boolean {
@@ -219,6 +244,17 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
   ): Promise<{ mode: number; brightness: number; speed: number }> {
     await this.ensureReceiverIdentified();
     return await super.setDpiLighting(mode, brightness, speed);
+  }
+
+  /** The paired mouse decides which flash region a stage is written to. */
+  override async setDpi(dpi: number): Promise<number> {
+    await this.ensureReceiverIdentified();
+    return await super.setDpi(dpi);
+  }
+
+  override async setDpiStageValue(stage: number, dpi: number): Promise<number> {
+    await this.ensureReceiverIdentified();
+    return await super.setDpiStageValue(stage, dpi);
   }
 
   async setDpiStageAxes(stage: number, x: number, y: number): Promise<{ x: number; y: number }> {

@@ -150,8 +150,10 @@ export type LamzuAtlantisRateFamily = "wired" | "receiver" | "pulsar";
  * Which flash region a product's DPI stage values live in: the legacy
  * four-byte fields at `dpiValues`, or the six-byte records at
  * `sensor3955DpiValues` that CompX's 3955-sensor firmware moved them to.
+ * "om76" and "legacy-doubled" keep the four-byte fields but encode the values
+ * differently.
  */
-export type LamzuAtlantisDpiLayout = "legacy" | "sensor3955" | "om76";
+export type LamzuAtlantisDpiLayout = "legacy" | "sensor3955" | "om76" | "legacy-doubled";
 
 export interface LamzuAtlantisProduct {
   model: string;
@@ -538,6 +540,54 @@ export function lamzuAtlantisOm76DpiOptions(minDpi = 10, maxDpi = 45000): number
   for (let dpi = alignUp(Math.max(10100, minDpi), 100); dpi <= midEnd; dpi += 100) options.push(dpi);
   const highEnd = Math.min(maxDpi, 45000);
   for (let dpi = alignUp(Math.max(30200, minDpi), 200); dpi <= highEnd; dpi += 200) options.push(dpi);
+  return options;
+}
+
+/** First DPI the "legacy-doubled" layout stores halved, and its step from there. */
+const LEGACY_DOUBLED_MIN = 30100;
+const LEGACY_DOUBLED_STEP = 100;
+
+/** One axis of a "legacy-doubled" stage; null for a flag this layout does not use. */
+function legacyDoubledAxis(low: number, nibble: number): number | null {
+  const band = nibble & 0x03;
+  if (band > 1) return null;
+  return (((nibble >> 2) << 8) + low + 1) * LAMZU_ATLANTIS_DPI_STEP * (band === 1 ? 2 : 1);
+}
+
+/**
+ * Decodes a legacy four-byte stage field whose flags byte also carries a
+ * doubling bit per axis (bit 0 for x, bit 4 for y). An Attack Shark V8
+ * (PAW3950MAX) holds `a3 a3 55 ba` for its 42,000 DPI stage, which the plain
+ * legacy decoder reads as 21,000.
+ */
+export function lamzuAtlantisDecodeDpiStageDoubled(field: Uint8Array): LamzuAtlantisDpiStage | null {
+  if (field.length < LAMZU_ATLANTIS_STAGE_STRIDE || !lamzuAtlantisFieldIsIntact(field)) return null;
+  const flags = field[2] ?? 0;
+  const x = legacyDoubledAxis(field[0] ?? 0, flags & 0x0f);
+  const y = legacyDoubledAxis(field[1] ?? 0, flags >> 4);
+  return x === null || y === null ? null : { x, y };
+}
+
+/**
+ * Encodes one DPI for the "legacy-doubled" layout, both axes in lockstep: 50
+ * DPI steps to 30,000, then 100 DPI steps stored halved with the doubling bit.
+ * The band boundary is the one `teevolutionEncodeDpi` uses for the PAW3950.
+ */
+export function lamzuAtlantisEncodeDpiStageDoubled(dpi: number): number[] {
+  const doubled = dpi >= LEGACY_DOUBLED_MIN;
+  const value = (doubled ? dpi / 2 : dpi) / LAMZU_ATLANTIS_DPI_STEP - 1;
+  if (!Number.isInteger(value) || value < 0 || value > 0x3ff || (!doubled && dpi > 30000)) {
+    throw new Error("DPI must be 50 to 30,000 in 50 DPI steps, or 30,100 and up in 100 DPI steps.");
+  }
+  const nibble = ((value >> 8) << 2) | (doubled ? 1 : 0);
+  return lamzuAtlantisSealField([value & 0xff, value & 0xff, nibble | (nibble << 4)]);
+}
+
+/** The DPI values the "legacy-doubled" layout can store between two limits. */
+export function lamzuAtlantisDoubledDpiOptions(minDpi: number, maxDpi: number): number[] {
+  const options: number[] = [];
+  for (let dpi = minDpi; dpi <= Math.min(maxDpi, 30000); dpi += LAMZU_ATLANTIS_DPI_STEP) options.push(dpi);
+  for (let dpi = LEGACY_DOUBLED_MIN; dpi <= maxDpi; dpi += LEGACY_DOUBLED_STEP) options.push(dpi);
   return options;
 }
 
