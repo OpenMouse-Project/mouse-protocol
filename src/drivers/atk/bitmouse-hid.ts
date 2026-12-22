@@ -170,7 +170,8 @@ export class AtkBitmouseHidClient {
   }
 
   getSupportedPollingRates(): number[] {
-    const max = this.activeProduct?.maxPollingHz ?? Infinity;
+    // A receiver caps the rate of whichever mouse is paired behind it.
+    const max = Math.min(this.activeProduct?.maxPollingHz ?? Infinity, this.product?.maxPollingHz ?? Infinity);
     return BITMOUSE_POLLING_RATES.map(([, hertz]) => hertz)
       .filter((hertz) => hertz <= max)
       .sort((left, right) => left - right);

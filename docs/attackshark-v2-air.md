@@ -33,4 +33,6 @@ Flash diffing against the official Attack Shark web configurator verified:
 - `185`: Sensor performance mode (`0x00` = LP, `0x01` = HP; `>= 2,000 Hz` or wired runs in automatic Corded mode)
 - `225`: 20K FPS Scan Rate (`turboMode`, `0x00` / `0x01` — distinct from Scyrox V8S's flash `8`, independent of `181`)
 - Command `0x16`: Long Distance Mode (`longRangeMode`, payload `[0x01, 0, ...]` / `[0x00, 0, ...]`)
+- Commands `0x2d` (read) / `0x2c` (write): 3-LED wireless receiver status indication (`receiverLedModes`, 3 bytes `0x00` Off / `0x01` Connection Quality / `0x02` Battery / `0x03` Report Rate; absent over wired USB)
+- Flash `0x4c` / `0x4e` / `0x50` / `0x52`: DPI Lighting Effect (`0x52` enable `0`/`1`, `0x4c` mode `1` Always On / `2` Breathing, `0x4e` brightness byte table for levels `1..10`, `0x50` speed `1..5`)
 

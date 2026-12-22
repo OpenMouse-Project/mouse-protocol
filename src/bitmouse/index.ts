@@ -442,6 +442,17 @@ const A9_PLUS_2_0 = {
 } as const;
 
 /**
+ * ATK A9 Plus 3.0 NK (PAW3950Ultra), on its cable (`373b:1337`) and behind the
+ * shared NearLink NANO receiver (`373b:1216`), where it answers cid,mid 2,34.
+ */
+const A9_PLUS_3_0 = {
+  name: "ATK A9 Plus 3.0 NK",
+  sensor: "PAW3950Ultra",
+  cidMid: "2,34",
+  catalogProductId: 0x1337,
+} as const;
+
+/**
  * BITMOUSE wired mice and receivers from ATK HUB (v3-hub.atk.store,
  * static/filter-btqgwI7e.js). Note: 0x12f5 is omitted here because it is
  * claimed by AtkHidClient via ATK_VENDOR_PAGE_PRODUCT_IDS (#408).
@@ -455,7 +466,7 @@ export const BITMOUSE_PRODUCTS: ReadonlyMap<number, BitmouseProduct> = new Map<n
   [0x1213, { name: "VXE V3 NK", brand: "VXE", receiver: false, sensor: "PAW3311", cidMid: "2,5", catalogProductId: 0x1213 }],
   [0x1214, { name: "VXE V3 PRO NK", brand: "VXE", receiver: false, sensor: "PAW3395SE", cidMid: "2,6", catalogProductId: 0x1214 }],
   [0x1215, { name: "VXE V3 Plus", brand: "VXE", receiver: false, sensor: "PAW3395Ultra", cidMid: "2,7", catalogProductId: 0x1215 }],
-  [0x1216, { ...A9_PLUS_2_0, receiver: true, pairedMice: [A9_PLUS_2_0.cidMid, VXE_R1_NK.cidMid] }],
+  [0x1216, { ...A9_PLUS_2_0, receiver: true, pairedMice: [A9_PLUS_2_0.cidMid, VXE_R1_NK.cidMid, A9_PLUS_3_0.cidMid] }],
   [0x1222, { name: "ATK A9 SE NK", receiver: false, sensor: "PAW3311", cidMid: "2,2", catalogProductId: 0x1222 }],
   [0x1223, { name: "ATK A9 2.0 NK", receiver: false, sensor: "PAW3395SE", cidMid: "2,3", catalogProductId: 0x1223 }],
   [0x1224, { name: "ATK A9 Plus NK", receiver: false, sensor: "PAW3395Ultra", cidMid: "2,4", catalogProductId: 0x1224 }],
@@ -514,7 +525,7 @@ export const BITMOUSE_PRODUCTS: ReadonlyMap<number, BitmouseProduct> = new Map<n
   [0x1326, { name: "Mouse", receiver: false, sensor: "PAW3950Ultra", cidMid: "1,25", catalogProductId: 0x1326 }],
   [0x1331, { name: "ATK ZERO + GENGAR EDITION", receiver: false, sensor: "PAW3955Master", cidMid: "1,24", catalogProductId: 0x1331 }],
   [0x1332, { name: "Wireless mouse 8k dongle-G", receiver: true, sensor: "PAW3950Ultra", cidMid: "" }],
-  [0x1337, { name: "ATK A9 Plus 3.0 NK", receiver: false, sensor: "PAW3950Ultra", cidMid: "2,34", catalogProductId: 0x1337 }],
+  [0x1337, { ...A9_PLUS_3_0, receiver: false }],
   [0x1338, { name: "ATK A9 Pro Max 3.0 NK", receiver: false, sensor: "PAW3950Ultra", cidMid: "2,35", catalogProductId: 0x1338 }],
   [0x133c, { name: "Mouse", receiver: false, sensor: "PAW3955Master", cidMid: "5,3", catalogProductId: 0x133c }],
   [0x133d, { name: "Mouse", receiver: false, sensor: "PAW3950Ultra", cidMid: "2,36", catalogProductId: 0x133d }],
@@ -617,7 +628,7 @@ export const BITMOUSE_MICE_BY_CID_MID: ReadonlyMap<string, BitmouseProduct> = ne
   ["2,31", { name: "VXE R1 S NK", brand: "VXE", receiver: false, sensor: "PAW3315", cidMid: "2,31", catalogProductId: 0x1310 }],
   ["2,32", { name: "ATK A9 SE 3.0 NK", receiver: false, sensor: "PAW3315", cidMid: "2,32", catalogProductId: 0x130f }],
   ["2,33", { name: "ATK X1 SE NK", receiver: false, sensor: "CORE26K", cidMid: "2,33", catalogProductId: 0x130e }],
-  ["2,34", { name: "ATK A9 Plus 3.0 NK", receiver: false, sensor: "PAW3950Ultra", cidMid: "2,34", catalogProductId: 0x1337 }],
+  ["2,34", { ...A9_PLUS_3_0, receiver: false }],
   ["2,35", { name: "ATK A9 Pro Max 3.0 NK", receiver: false, sensor: "PAW3950Ultra", cidMid: "2,35", catalogProductId: 0x1338 }],
   ["2,36", { name: "Mouse", receiver: false, sensor: "PAW3950Ultra", cidMid: "2,36", catalogProductId: 0x133d }],
   ["2,37", { name: "Mouse", receiver: false, sensor: "PAW3950Ultra", cidMid: "2,37", catalogProductId: 0x134c }],

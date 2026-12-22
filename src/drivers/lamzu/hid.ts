@@ -1107,10 +1107,11 @@ export class LamzuHidClient {
         const payload = reply.slice(HEADER_LENGTH, HEADER_LENGTH + length);
         if (!spec.matchesReply || spec.matchesReply(payload)) return payload;
       }
-      if (reply[0] !== STATUS.pending && reply[0] !== STATUS.busy && reply[0] !== STATUS.ok) {
+      const echoed = reply[0] === STATUS.request;
+      if (!echoed && reply[0] !== STATUS.pending && reply[0] !== STATUS.busy && reply[0] !== STATUS.ok) {
         throw new Error(this.describe(spec, `returned an unexpected status 0x${reply[0].toString(16)}`));
       }
-      await this.delay(attempt < QUICK_ATTEMPTS ? RESPONSE_DELAY_MS : WAKE_DELAY_MS);
+      await this.delay(echoed || attempt < QUICK_ATTEMPTS ? RESPONSE_DELAY_MS : WAKE_DELAY_MS);
     }
     throw new Error(this.describe(spec, "got no answer — the mouse may be asleep or out of range"));
   }

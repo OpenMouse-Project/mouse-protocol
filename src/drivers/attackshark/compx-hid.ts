@@ -24,6 +24,8 @@ interface AttackSharkCompxModelSpec {
   readonly dpiStep: number;
   readonly turboModeAddress?: number;
   readonly supportsLongDistanceCommand?: boolean;
+  readonly supportsReceiverLedCommand?: boolean;
+  readonly supportsDpiLighting?: boolean;
   readonly independentTurboMode?: boolean;
   readonly supportsSensorPerformanceMode?: boolean;
   readonly supportsSeparateDpiAxes?: boolean;
@@ -55,6 +57,8 @@ const COMPX_MODELS: readonly AttackSharkCompxModelSpec[] = [
     // Long Distance Mode uses command 0x16 instead of a flash byte.
     turboModeAddress: V2_AIR_20K_ADDRESS,
     supportsLongDistanceCommand: true,
+    supportsReceiverLedCommand: true,
+    supportsDpiLighting: true,
     independentTurboMode: true,
     // Hardware-verified on V2 Air firmware v5.22: flash 185 holds LP (0) / HP (1);
     // >= 2,000 Hz or wired runs in automatic Corded mode.
@@ -163,6 +167,14 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     return this.resolvedSpec()?.supportsLongDistanceCommand === true;
   }
 
+  protected override supportsReceiverLedCommand(): boolean {
+    return this.resolvedSpec()?.supportsReceiverLedCommand === true;
+  }
+
+  protected override supportsDpiLighting(): boolean {
+    return this.resolvedSpec()?.supportsDpiLighting === true;
+  }
+
   protected override linksTurboToPerformanceMode(): boolean {
     return this.resolvedSpec()?.independentTurboMode ? false : super.linksTurboToPerformanceMode();
   }
@@ -192,6 +204,21 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
   override async setLongRangeMode(enabled: boolean): Promise<boolean> {
     await this.ensureReceiverIdentified();
     return await super.setLongRangeMode(enabled);
+  }
+
+  override async setReceiverLedModes(modes: readonly [number, number, number]): Promise<[number, number, number]> {
+    const snapshot: [number, number, number] = [modes[0], modes[1], modes[2]];
+    await this.ensureReceiverIdentified();
+    return await super.setReceiverLedModes(snapshot);
+  }
+
+  override async setDpiLighting(
+    mode: number,
+    brightness: number,
+    speed: number,
+  ): Promise<{ mode: number; brightness: number; speed: number }> {
+    await this.ensureReceiverIdentified();
+    return await super.setDpiLighting(mode, brightness, speed);
   }
 
   async setDpiStageAxes(stage: number, x: number, y: number): Promise<{ x: number; y: number }> {
