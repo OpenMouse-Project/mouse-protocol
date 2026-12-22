@@ -222,3 +222,16 @@ test("M933-ULT offers its two known lift-off heights and recovers from code 3", 
   assert.equal(fake.flash[FLASH.liftOffDistance], 2);
   await assert.rejects(client.setLiftOffDistance("High"), /does not support a high lift-off distance/);
 });
+
+test("a write on a fresh connection checks the paired mouse first", async () => {
+  const fake = new FakeM933();
+  await clientFor(fake).setDpiStageValue(0, 800);
+  assert.deepEqual([...fake.flash.subarray(12, 16)], lamzuAtlantisEncodeDpiStageOm76(800));
+  assert.equal(fake.commands.filter((command) => command === 0x01).length, 1);
+
+  fake.mid = 1;
+  await assert.rejects(clientFor(fake).setDpiStageValue(0, 1600), /is not a Redragon M933-ULT/);
+  await assert.rejects(clientFor(fake).setPollingRate(500), /is not a Redragon M933-ULT/);
+  assert.deepEqual([...fake.flash.subarray(12, 16)], lamzuAtlantisEncodeDpiStageOm76(800));
+  assert.equal(fake.flash[FLASH.reportRate], 1);
+});

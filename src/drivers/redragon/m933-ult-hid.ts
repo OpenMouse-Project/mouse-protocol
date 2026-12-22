@@ -52,6 +52,13 @@ export class RedragonCompxHidClient extends LamzuAtlantisHidClient {
     this.identitySettled = true;
   }
 
+  protected override async transaction<T>(operation: () => Promise<T>): Promise<T> {
+    return await super.transaction(async () => {
+      await this.identify();
+      return await operation();
+    });
+  }
+
   override async close(): Promise<void> {
     await super.close();
     this.identitySettled = false;
