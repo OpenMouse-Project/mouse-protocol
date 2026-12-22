@@ -388,3 +388,47 @@ test("Bloody R90 Plus preserves SLED tail and w[13] pointer on real firmware lay
   assert.deepEqual(decoded.sledTail, sledTail);
   assert.equal(decoded.sledPointerOffset, 15);
 });
+
+test("a4techOscarDecodeMacro rejects slots with non-STOP release sequences", () => {
+  const slot = {
+    press: [0x2104, 0x2004, A4TECH_OSCAR_OP.MACRO_END],
+    release: [0x2005, A4TECH_OSCAR_OP.MACRO_END],
+  };
+  assert.equal(a4techOscarDecodeMacro(slot, "Button 1"), null);
+});
+
+test("a4techOscarDecodeImage preserves macros longer than 1024 words", () => {
+  const buttons = Array.from({ length: 24 }, () => ({ press: [] as number[], release: [] as number[] }));
+  for (const def of A4TECH_R90_PLUS_BUTTONS) {
+    buttons[def.index] = a4techOscarActionFromLabel(def.defaultAction)!;
+  }
+  const events = Array.from({ length: 550 }, (_, i) => ({
+    kind: "key" as const,
+    code: 0x04,
+    press: i % 2 === 0,
+    delayMs: 10,
+  }));
+  const longSlot = a4techOscarEncodeMacro({ name: "Long", repeat: 1, events });
+  assert.ok(longSlot.press.length > 1025);
+  buttons[8] = longSlot;
+
+  const encoded = a4techOscarEncodeImage({
+    profileCount: 1,
+    activeProfile: 0,
+    options: 0x0040,
+    debounceMs: 1,
+    shootTable22: new Array(22).fill(A4TECH_OSCAR_OP.NULL),
+    profiles: [{
+      buttons,
+      wheelDown: [A4TECH_OSCAR_OP.WHEEL_DOWN],
+      wheelUp: [A4TECH_OSCAR_OP.WHEEL_UP],
+      backlight: [0, 0],
+    }],
+  });
+  encoded[0] = A4TECH_OSCAR_MAGIC;
+  const len = a4techOscarImageWordLength(encoded)!;
+  const decoded = a4techOscarDecodeImage(encoded.slice(0, len));
+  const roundTripped = a4techOscarDecodeMacro(decoded.profiles[0]!.buttons[8]!, "Button 1");
+  assert.ok(roundTripped);
+  assert.equal(roundTripped.events.length, 550);
+});

@@ -365,6 +365,7 @@ export function a4techOscarDecodeMacro(slot: A4TechOscarSlot, name: string): A4T
   let repeat: number | "hold" | "toggle" = 1;
 
   const isReleaseStop = slot.release.length === 1 && slot.release[0] === A4TECH_OSCAR_OP.STOP;
+  if (slot.release.length > 0 && !isReleaseStop) return null;
   if (seq[0] === A4TECH_OSCAR_OP.TOGGLE_JUMP) {
     repeat = "toggle";
     start = 1;
@@ -420,7 +421,6 @@ function decodeSlotWords(words: readonly number[], slotWord: number): number[] {
     const op = words[i]! & 0xffff;
     seq.push(op);
     if (op === A4TECH_OSCAR_OP.MACRO_END) break;
-    if (seq.length > 1024) break;
   }
   return seq;
 }

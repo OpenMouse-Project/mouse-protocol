@@ -552,3 +552,39 @@ test("Bloody R90 Plus remaps buttons and writes/reads/clears onboard Oscar macro
   const clearedMacros = await client.getMacros();
   assert.equal(clearedMacros[btn1Idx], null);
 });
+
+test("A4techHidClient setMacro persists macros whose bytecode matches Double Click", async () => {
+  const { device } = fakeR90PlusDevice({ oscar: true });
+  const client = new A4techHidClient(device as unknown as HIDDevice);
+
+  await client.setMacro("Button 1", {
+    name: "Double Click Macro",
+    repeat: 1,
+    events: [
+      { kind: "mouse", code: 0x01, press: true, delayMs: 64 },
+      { kind: "mouse", code: 0x01, press: false, delayMs: 64 },
+      { kind: "mouse", code: 0x01, press: true, delayMs: 64 },
+      { kind: "mouse", code: 0x01, press: false, delayMs: 0 },
+    ],
+  });
+  const status = await client.readStatus();
+  assert.equal(status.buttonMappings?.["Button 1"], "Double Click");
+});
+
+test("A4techHidClient rejects incomplete config page reads instead of flashing zeros", async () => {
+  const { device } = fakeR90PlusDevice({ dpiCode: 0x73, pollingCode: 0x02 });
+  const origReceive = device.receiveFeatureReport.bind(device);
+  let configReads = 0;
+  device.receiveFeatureReport = async (reportId: number) => {
+    const reply = await origReceive(reportId);
+    if (reply.getUint8(0) === A4TECH_COMMAND.memoryRead && reply.getUint8(2) === A4TECH_R90_PLUS_CONFIG_PAGE) {
+      configReads += 1;
+      if (configReads === 2) {
+        return toView(new Uint8Array(A4TECH_LEGACY_REPORT_LENGTH - 1));
+      }
+    }
+    return reply;
+  };
+  const client = new A4techHidClient(device as unknown as HIDDevice);
+  await assert.rejects(() => client.setDpi(800), /Unexpected A4Tech memory reply/i);
+});

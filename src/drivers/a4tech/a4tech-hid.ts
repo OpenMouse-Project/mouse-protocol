@@ -47,7 +47,6 @@ import {
   a4techOscarEncodeImage,
   a4techOscarEncodeMacro,
   a4techOscarImageWordLength,
-  a4techOscarLabelFromSlot,
   a4techParseOscarBounds,
   a4techR90PlusButtonMappings,
   a4techR90PlusDefaultButtonMappings,
@@ -60,6 +59,7 @@ import {
   a4techStatusRequest,
   type A4TechOscarImage,
   type A4TechOscarMacro,
+  type A4TechOscarSlot,
   type A4TechR90PlusBattery,
   type A4TechR90PlusConfig,
   type A4TechR90PlusProfile,
@@ -419,7 +419,7 @@ export class A4techHidClient {
         throw new Error("Bloody R90 Plus macro write did not persist.");
       }
       const confirmedSlot = (confirmed.profiles[confirmed.activeProfile] ?? confirmed.profiles[0]!).buttons[def.index]!;
-      if (a4techOscarLabelFromSlot(confirmedSlot) !== "Macro") {
+      if (!a4techOscarSlotsEqual(confirmedSlot, slot)) {
         throw new Error("Bloody R90 Plus macro write did not persist.");
       }
     });
@@ -548,10 +548,14 @@ export class A4techHidClient {
         A4TECH_COMMAND.memoryRead,
         ...a4techMemoryReadRequest(addr, 28),
       );
+      if (reply.length < A4TECH_LEGACY_REPORT_LENGTH) {
+        throw new Error("The Bloody R90 Plus returned an incomplete config page.");
+      }
       const data = a4techMemoryReadReply(reply);
       if (wordOff === 0 && !data) {
         throw new Error("The Bloody R90 Plus returned an empty config page.");
       }
+      // Valid all-zero flash chunk; `words` is already zero-initialized.
       if (!data) continue;
       const chunkWords = Math.min(A4TECH_R90_PLUS_READ_CHUNK_WORDS, Math.floor(data.length / 2));
       for (let i = 0; i < chunkWords; i += 1) {
@@ -659,7 +663,11 @@ export class A4techHidClient {
         A4TECH_COMMAND.memoryRead,
         ...a4techMemoryReadRequest(addr, 28),
       );
+      if (reply.length < A4TECH_LEGACY_REPORT_LENGTH) {
+        throw new Error("The Bloody R90 Plus returned an incomplete profile page.");
+      }
       const data = a4techMemoryReadReply(reply);
+      // Valid all-zero flash chunk; `words` is already zero-initialized.
       if (!data) continue;
       const chunkWords = Math.min(
         A4TECH_R90_PLUS_READ_CHUNK_WORDS,
@@ -844,3 +852,14 @@ export class A4techHidClient {
 
 /** Frame helper for tests; production code always starts with the report id. */
 export { frame as a4techFrame };
+
+function a4techOscarSlotsEqual(a: A4TechOscarSlot, b: A4TechOscarSlot): boolean {
+  if (a.press.length !== b.press.length || a.release.length !== b.release.length) return false;
+  for (let i = 0; i < a.press.length; i += 1) {
+    if ((a.press[i]! & 0xffff) !== (b.press[i]! & 0xffff)) return false;
+  }
+  for (let i = 0; i < a.release.length; i += 1) {
+    if ((a.release[i]! & 0xffff) !== (b.release[i]! & 0xffff)) return false;
+  }
+  return true;
+}
