@@ -559,6 +559,9 @@ test("F1 Ultimate sensor decode accepts the live row whose first pair varies", (
   // returned [1, 0x54] with mode 1 (Shard) in bytes 4-5.
   assert.equal(atkDecodeSensorMode([1, 0x54, 6, 0x4f, 1, 0x54]), 1);
   assert.equal(atkDecodeSensorMode([1, 0x54, 6, 0x4f, 2, 0x53]), 2);
+  // A9 Plus NK captures carry a different sensor sleep time (0x0c + 0x49 = 0x55).
+  assert.equal(atkDecodeSensorMode([0, 0x55, 0x0c, 0x49, 1, 0x54]), 1);
+  assert.equal(atkDecodeSensorMode([0, 0x55, 0x0c, 0x49, 2, 0x53]), 2);
   assert.equal(atkDecodeSensorMode([0, 0x55, 0, 0x00, 1, 0x54]), null);
 });
 

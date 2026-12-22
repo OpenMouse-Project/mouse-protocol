@@ -1066,9 +1066,11 @@ export function atkParseCompxFirmware(data: Uint8Array): AtkCompxFirmwareInfo {
 export const ATK_SENSOR_PERFORMANCE_REGISTER = 0x00b5;
 
 /**
- * Stable marker bytes of the sensor-performance row on the F1 Ultimate 2.0.
- * Bytes 0-1 vary (`[0, 0x55]` in HUB-written rows, `[1, 0x54]` live) and carry
- * an unknown field, so decoding only trusts bytes 2-3 plus the mode pair.
+ * Sleep-time pair HUB writes into the sensor-performance row on the F1
+ * Ultimate 2.0. Bytes 0-1 vary (`[0, 0x55]` in HUB-written rows, `[1, 0x54]`
+ * live) and carry an unknown field. Bytes 2-3 vary between models (e.g.
+ * `[0x0c, 0x49]` on A9 Plus NK captures), so decoding only requires that pair
+ * to sum to 0x55, like the other checksum pairs in the row.
  */
 export const ATK_SENSOR_PERFORMANCE_MARKER: readonly number[] = [6, 0x4f];
 
@@ -1081,7 +1083,7 @@ export function atkPackSensorMode(mode: number): number[] | null {
 /** Decode the mode of a 6-byte sensor-performance row, or null when invalid. */
 export function atkDecodeSensorMode(data: Uint8Array | readonly number[]): number | null {
   if (data.length < 6) return null;
-  if (data[2] !== ATK_SENSOR_PERFORMANCE_MARKER[0] || data[3] !== ATK_SENSOR_PERFORMANCE_MARKER[1]) return null;
+  if (((data[2]! + data[3]!) & 0xff) !== CHECKSUM_TOTAL) return null;
   const mode = data[4]!;
   if (!Number.isInteger(mode) || mode < 0 || mode > 2) return null;
   if (((mode + data[5]!) & 0xff) !== CHECKSUM_TOTAL) return null;

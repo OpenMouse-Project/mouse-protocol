@@ -2128,12 +2128,24 @@ test("A9 Ultimate writes the dongle light over its receiver and hides it on cabl
   unconfirmedRaw.ignoredCommands.add(0x14);
   unconfirmedRaw.replies = [
     reply(0x10, 0x0000, [0x01, 0x03]),
-    reply(0x15, 0x0000, [0x01]),
+    ...Array.from({ length: 6 }, () => reply(0x15, 0x0000, [0x01])),
   ];
   await assert.rejects(
     new AtkHidClient(unconfirmed).setDongleLight(3),
     /kept dongle light mode 1 instead of 3/,
   );
+
+  const slow = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const slowRaw = slow as unknown as FakeAtkDevice;
+  slowRaw.ignoredCommands.add(0x14);
+  slowRaw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x15, 0x0000, [0x01]),
+    reply(0x15, 0x0000, [0x03]),
+  ];
+  const slowClient = new AtkHidClient(slow);
+  assert.equal(await slowClient.setDongleLight(3), 3);
+  assert.equal(slowRaw.sent.filter(({ data }) => data[0] === 0x15).length, 2);
 
   const wired = device(0x11b6, "ATK A9 Ultimate");
   (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0x0000, [0x01, 0x03])];
@@ -2204,6 +2216,18 @@ test("A9 Ultimate long-range mode is available over the receiver and hidden on c
   assert.ok(frame);
   assert.equal(frame!.data[5], 1);
   assert.equal((client as unknown as { lastStatus: unknown }).lastStatus, null);
+
+  const slow = device(0x11d9, "Wireless mouse 8k dongle-L");
+  const slowRaw = slow as unknown as FakeAtkDevice;
+  slowRaw.ignoredCommands.add(0x16);
+  slowRaw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x17, 0x0000, [0x00]),
+    reply(0x17, 0x0000, [0x01]),
+  ];
+  const slowClient = new AtkHidClient(slow);
+  assert.equal(await slowClient.setLongRangeMode(true), true);
+  assert.equal(slowRaw.sent.filter(({ data }) => data[0] === 0x17).length, 2);
 
   const wired = device(0x11b6, "ATK A9 Ultimate");
   (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0x0000, [0x01, 0x03])];

@@ -79,6 +79,8 @@ const DATA_OFFSET = 5;
 const MAX_DATA_LENGTH = 10;
 const REPLY_TIMEOUT_MS = 500;
 const WRITE_SETTLE_MS = 10;
+const READBACK_ATTEMPTS = 6;
+const READBACK_RETRY_DELAY_MS = 150;
 const R1_LIVE_WRITE_SETTLE_MS = 250;
 const R1_PROFILE_SWITCH_SETTLE_MS = 100;
 const MAX_IDENTIFY_ATTEMPTS = 3;
@@ -1547,7 +1549,10 @@ export class AtkHidClient {
     await delay(WRITE_SETTLE_MS);
     if (a9Receiver) await delay(20);
 
-    const confirmed = await this.readLongRangeMode();
+    const confirmed = await this.readBackUntil(
+      () => this.readLongRangeMode(),
+      (value) => value === enabled,
+    );
     if (confirmed !== enabled) {
       throw new Error(
         `The mouse left long-range mode ${confirmed ? "on" : "off"}.`,
@@ -1672,6 +1677,23 @@ export class AtkHidClient {
   }
 
   /**
+   * Poll a setting after writing it: receivers can take longer than the first
+   * settle delay to reflect a new value, so re-read a few times before
+   * treating a mismatch as a failure.
+   */
+  private async readBackUntil<T>(
+    read: () => Promise<T>,
+    accepted: (value: T) => boolean,
+  ): Promise<T> {
+    let value = await read();
+    for (let attempt = 1; attempt < READBACK_ATTEMPTS && !accepted(value); attempt += 1) {
+      await delay(READBACK_RETRY_DELAY_MS);
+      value = await read();
+    }
+    return value;
+  }
+
+  /**
    * Dongle LED effect (0 off, 1 polling, 2 battery, 3 low battery). Supported
    * by F1 Ultimate and the A9 Ultimate through their shared 8K dongle; wired
    * A9 has no receiver to drive. F1 keeps its optimistic last-write mirror,
@@ -1687,7 +1709,10 @@ export class AtkHidClient {
     await this.send(frame);
     await delay(WRITE_SETTLE_MS);
     if (this.isA9Ultimate()) {
-      const confirmed = await this.readDongleLight();
+      const confirmed = await this.readBackUntil(
+        () => this.readDongleLight(),
+        (value) => value === mode,
+      );
       if (confirmed !== mode) {
         throw new Error(`The mouse kept dongle light mode ${confirmed} instead of ${mode}.`);
       }
