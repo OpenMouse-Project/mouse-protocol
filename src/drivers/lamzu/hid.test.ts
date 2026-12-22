@@ -17,8 +17,9 @@ import {
 const globals = globalThis as { window?: { setTimeout: typeof setTimeout } };
 globals.window ??= { setTimeout };
 
-function fakeKoOne(productId: 0x006a | 0x006b) {
+function fakeKoOne(productId: 0x006a | 0x006b, echoes = 0) {
   const sent: Uint8Array[] = [];
+  let reads = 0;
   const device = {
     vendorId: LAMZU_VENDOR_ID,
     productId,
@@ -35,9 +36,13 @@ function fakeKoOne(productId: 0x006a | 0x006b) {
     }],
     open: async () => {},
     close: async () => {},
-    sendFeatureReport: async (_id: number, data: Uint8Array) => void sent.push(new Uint8Array(data)),
+    sendFeatureReport: async (_id: number, data: Uint8Array) => {
+      sent.push(new Uint8Array(data));
+      reads = 0;
+    },
     receiveFeatureReport: async () => {
       const request = sent[sent.length - 1]!;
+      if (reads++ < echoes) return new DataView(request.slice().buffer);
       const reply = new Uint8Array(64);
       const payload = request[4] === 0x01 && request[5] === 0x81
         ? [0x01, 0x01, 0x06, 0x40, 0x06, 0x40]
@@ -52,7 +57,7 @@ function fakeKoOne(productId: 0x006a | 0x006b) {
     addEventListener: () => {},
     removeEventListener: () => {},
   } as unknown as HIDDevice;
-  return { device, sent };
+  return { device, sent, reads: () => reads };
 }
 
 test("CRDRAKO KO-ONE wired uses device target 0x00", async () => {
@@ -92,6 +97,35 @@ test("CRDRAKO KO-ONE receiver addresses the mouse as target 0x02", async () => {
   const mouseRequests = sent.filter((packet) => packet[4] === 0x01 || packet[5] !== 0x81);
   assert.ok(mouseRequests.length > 0);
   assert.ok(mouseRequests.every((packet) => packet[2] === 0x02));
+});
+
+test("CRDRAKO KO-ONE receiver may return the request itself before the answer", async () => {
+  const { device, sent } = fakeKoOne(0x006b, 4);
+  const status = await new LamzuHidClient(device).readStatus();
+
+  assert.equal(status.connectionType, "Wireless");
+  assert.equal(status.dpi, 1600);
+  assert.equal(status.hyperMode, true);
+  assert.equal(new Set(sent.map((packet) => packet.slice(2, 9).join())).size, sent.length);
+});
+
+test("a receiver that only returns the request is given up on quickly", async () => {
+  const { device, sent, reads } = fakeKoOne(0x006b, Infinity);
+  const real = globals.window!.setTimeout;
+  const waits: number[] = [];
+  globals.window!.setTimeout = ((run: () => void, delay: number) => {
+    waits.push(delay);
+    return real(run, 0);
+  }) as unknown as typeof setTimeout;
+  try {
+    await assert.rejects(new LamzuHidClient(device).readStatus(), /Page 0x00 command 0x81 got no answer/);
+  } finally {
+    globals.window!.setTimeout = real;
+  }
+
+  assert.equal(sent.length, 1);
+  assert.equal(reads(), 12);
+  assert.ok(waits.reduce((sum, wait) => sum + wait, 0) <= 500);
 });
 
 function fakeR5Ultra(productId: number, busyBatteryReplies = 0, activeProfile = 1) {
