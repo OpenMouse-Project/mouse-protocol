@@ -353,10 +353,10 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   { brand: "Xiaomi", supports: (device) => XiaomiHidClient.isSupported(device), create: (device) => new XiaomiHidClient(device), score: () => 7 },
   // Pins product ID and vendor collection, so Huawei phones and modems never match.
   { brand: "HUAWEI", supports: (device) => HuaweiHidClient.isSupported(device), create: (device) => new HuaweiHidClient(device), score: () => 7 },
-  // A4Tech Bloody: pid 09da with a report-7 feature collection on the ff32
-  // page. Only the R36 Ultra configuration family (0x0438) answers with the
-  // encodings this client sends, so readStatus() verifies the family byte and
-  // refuses anything else instead of writing a guessed frame.
+  // A4Tech Bloody: vid 09da with a report-7 feature collection on the ff32
+  // (R36 Ultra, family 0x0438) or ff30 (R90 Plus, family 0x0040) page.
+  // readStatus() verifies the 0x1f family id and refuses anything else instead
+  // of writing a guessed frame.
   { brand: "HECATE", supports: (device) => HecateG3mProHidClient.isSupported(device), create: (device) => new HecateG3mProHidClient(device), score: () => 7 },
   { brand: "A4Tech", supports: (device) => A4techHidClient.isSupported(device), create: (device) => new A4techHidClient(device), score: () => 6 },
   { brand: "Bloody", supports: (device) => BloodyHidClient.isSupported(device), create: (device) => new BloodyHidClient(device), score: () => 8 },

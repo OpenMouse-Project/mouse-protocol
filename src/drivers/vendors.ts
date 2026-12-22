@@ -234,6 +234,11 @@ import {
 } from "@openmouse/protocol/coolermaster";
 import { MM712_PRODUCT_IDS, MM712_USAGE, MM712_USAGE_PAGE } from "@openmouse/protocol/coolermaster/mm712";
 import { AJAZZ_AK820_WIRED_PID } from "../ajazz/ak820.ts";
+import {
+  A4TECH_LEGACY_USAGE_PAGE,
+  A4TECH_R90_PLUS_PRODUCT_ID,
+  A4TECH_USAGE_PAGE,
+} from "@openmouse/protocol/a4tech";
 import { BLOODY_PRODUCT_IDS, BLOODY_VENDOR_ID } from "../bloody/index.ts";
 import { HUAWEI_DEVICES, HUAWEI_VENDOR_ID } from "../huawei/index.ts";
 import {
@@ -342,7 +347,7 @@ export const VENDOR_ID = {
   thermaltake: THERMALTAKE_VENDOR_ID,
   xiaomi: 0x2717,
   huawei: HUAWEI_VENDOR_ID,
-  // A4Tech Bloody; the configuration collection is report 7 on page 0xFF32.
+  // A4Tech Bloody; the configuration collection is report 7 on page 0xFF32 or 0xFF30.
   a4tech: 0x09da,
   hecate: HECATE_VENDOR_ID,
 } as const;
@@ -1200,14 +1205,14 @@ export const HUAWEI_HID_FILTERS: HIDDeviceFilter[] = [
   { vendorId: 0, productId: 0, usagePage: 0xff05, usage: 0x0001 },
 ];
 
-const A4TECH_CONFIG_USAGE_PAGE = 0xff32;
-
-/** R36 Ultra 2.4 GHz receiver: report 7 on the vendor collection. */
-export const A4TECH_HID_FILTERS: HIDDeviceFilter[] = [0xfa38].map((productId) => ({
-  vendorId: VENDOR_ID.a4tech,
-  productId,
-  usagePage: A4TECH_CONFIG_USAGE_PAGE,
-}));
+/**
+ * R36 Ultra (`0xfa38`, page `0xff32`) and R90 Plus (`0x56dc`, page `0xff30`)
+ * 2.4 GHz receivers: report 7 on the vendor collection.
+ */
+export const A4TECH_HID_FILTERS: HIDDeviceFilter[] = [
+  { vendorId: VENDOR_ID.a4tech, productId: 0xfa38, usagePage: A4TECH_USAGE_PAGE },
+  { vendorId: VENDOR_ID.a4tech, productId: A4TECH_R90_PLUS_PRODUCT_ID, usagePage: A4TECH_LEGACY_USAGE_PAGE },
+];
 
 /** Darmoshark nRF54L `dms_v2` mice and 8K receivers on vendor collection 0xFF0A:0x0001. */
 export const DARMOSHARK_HID_FILTERS: HIDDeviceFilter[] = DARMOSHARK_PRODUCT_IDS.map((productId) => ({
@@ -1405,7 +1410,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...XIAOMI_HID_FILTERS,
   ...HUAWEI_HID_FILTERS,
   // A4Tech ships mice, keyboards and audio under 0x09da, so this pins the
-  // product id and the ff32 collection rather than the vendor id alone.
+  // product id and the ff32/ff30 config collections rather than the vendor id alone.
   ...A4TECH_HID_FILTERS,
   ...DARMOSHARK_HID_FILTERS,
 ];
