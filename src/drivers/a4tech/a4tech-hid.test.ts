@@ -580,13 +580,13 @@ test("A4techHidClient rejects incomplete config page reads instead of flashing z
     if (reply.getUint8(0) === A4TECH_COMMAND.memoryRead && reply.getUint8(2) === A4TECH_R90_PLUS_CONFIG_PAGE) {
       configReads += 1;
       if (configReads === 2) {
-        return toView(new Uint8Array(A4TECH_LEGACY_REPORT_LENGTH - 1));
+        return toView(new Uint8Array(reply.buffer, reply.byteOffset, 15));
       }
     }
     return reply;
   };
   const client = new A4techHidClient(device as unknown as HIDDevice);
-  await assert.rejects(() => client.setDpi(800), /Unexpected A4Tech memory reply/i);
+  await assert.rejects(() => client.setDpi(800), /incomplete config page/i);
 });
 
 test("A4techHidClient setDpi rejects corrupted config page checksums before flashing", async () => {

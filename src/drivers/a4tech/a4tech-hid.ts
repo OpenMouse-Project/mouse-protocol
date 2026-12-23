@@ -436,11 +436,16 @@ export class A4techHidClient {
     if (!def) {
       throw new RangeError(`Unknown Bloody R90 Plus button "${button}".`);
     }
-    if (macro.events.length === 0) {
+    const snapshot: A4TechOscarMacro = {
+      name: macro.name,
+      repeat: typeof macro.repeat === "number" ? Math.max(1, Math.min(253, Math.trunc(macro.repeat))) : macro.repeat,
+      events: macro.events.map((event) => ({ ...event })),
+    };
+    if (snapshot.events.length === 0) {
       await this.clearMacro(button);
       return;
     }
-    const slot = a4techOscarEncodeMacro(macro);
+    const slot = a4techOscarEncodeMacro(snapshot);
     return this.run(async () => {
       await this.verifiedLegacyInfo();
       const maxWords = await this.readLegacyOscarMaxWords();
@@ -467,11 +472,7 @@ export class A4techHidClient {
         throw new Error("Bloody R90 Plus macro write did not persist.");
       }
       this.legacyMacroMeta.set(button, {
-        macro: {
-          name: macro.name,
-          repeat: typeof macro.repeat === "number" ? Math.max(1, Math.min(253, Math.trunc(macro.repeat))) : macro.repeat,
-          events: macro.events.map((event) => ({ ...event })),
-        },
+        macro: snapshot,
         slot,
       });
     });
@@ -665,6 +666,7 @@ export class A4techHidClient {
     patchedWords: readonly number[],
     originalWords: readonly number[],
     afterCommit?: () => Promise<void>,
+    onRollback?: () => Promise<void>,
   ): Promise<void> {
     let primaryError: unknown = null;
     try {
@@ -682,6 +684,7 @@ export class A4techHidClient {
           rollback[1] = 0xffff;
           await this.writeLegacyFlashPage(page, rollback);
           if (afterCommit) await afterCommit();
+          if (onRollback) await onRollback();
         } catch {
           // Preserve the original write failure.
         }
@@ -717,19 +720,16 @@ export class A4techHidClient {
         ...a4techR90PlusSensitivityRequest(mode, activeSlot, codeX, codeY, pollingCode),
       ),
     );
-    try {
-      await this.writeLegacyFlashWithRollback(
-        A4TECH_R90_PLUS_CONFIG_PAGE,
-        patchedWords,
-        originalWords,
-        async () => {
-          await this.write(
-            legacyFrame(A4TECH_REPORT_ID, A4TECH_COMMAND.applyConfig, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0xc3),
-          );
-        },
-      );
-    } catch (err) {
-      try {
+    await this.writeLegacyFlashWithRollback(
+      A4TECH_R90_PLUS_CONFIG_PAGE,
+      patchedWords,
+      originalWords,
+      async () => {
+        await this.write(
+          legacyFrame(A4TECH_REPORT_ID, A4TECH_COMMAND.applyConfig, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0xc3),
+        );
+      },
+      async () => {
         await this.write(
           legacyFrame(
             A4TECH_REPORT_ID,
@@ -737,11 +737,8 @@ export class A4techHidClient {
             ...a4techR90PlusSensitivityRequest(mode, activeSlot, originalLive.x, originalLive.y, originalLive.pollingCode),
           ),
         );
-      } catch {
-        // Preserve original flash error.
-      }
-      throw err;
-    }
+      },
+    );
   }
 
   private async readLegacyOscarMaxWords(): Promise<number> {
