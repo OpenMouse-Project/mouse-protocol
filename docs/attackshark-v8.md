@@ -38,19 +38,17 @@ OpenMouse failed with "The mouse returned a corrupt DPI stage from address 6912.
 The last stage sets bits 0 and 4 of the flags byte, which double the value. The
 plain legacy decoder would report 21,000. The `legacy-doubled` layout covers it.
 
-## Written to hardware
+## Tested in OpenMouse
 
-Set from OpenMouse, then confirmed in Attack Shark's own software:
+Each write was confirmed in Attack Shark's own software afterwards:
 
-- Polling rate
-- The sixth DPI stage, from 42,000 to 21,000 (stored without the doubling bits)
+- 2.4 GHz receiver: the mouse is identified as a V8 and its stages are read, so
+  it reports MID `0x05` there too. Polling rate and the sixth DPI stage (42,000
+  to 21,000) were written.
+- Cable: the sixth DPI stage was written to 42,000 and to 30,100, the first value
+  stored with the doubling bits.
 
 ## Not verified
 
-- Writing a doubled value (30,100 DPI and up) has not been tried on a V8 yet.
-- The V8 handshake has only been read on the cable. The receiver match assumes
-  the paired mouse reports the same CID and MID there, as the V2 Air does.
-- The point where values start being stored doubled (30,100 DPI) comes from this
-  repository's Teevolution PAW3950 encoder, not from a V8. Writes are read back.
 - Lift-off height, the 20K scan rate, angle tuning and factory reset are not
   offered, because their bytes have not been checked on a V8.
