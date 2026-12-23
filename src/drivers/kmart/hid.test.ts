@@ -997,7 +997,10 @@ test("Ninjutso Sora V1 uploads macros and refuses one that leaves an input held"
 });
 
 test("Ninjutso Sora V1 takes DPI and polling rate from the report its DPI button sends", async () => {
-  const { hid, writes } = soraDevice({ stageByte: 0x01 });
+  let duringWrite: (() => void) | null = null;
+  const { hid, writes } = soraDevice({ stageByte: 0x01, onSend: async () => {
+    if (writes.at(-1)![1] === KMART_COMMAND.dpiStages) duringWrite?.();
+  } });
   const listeners = new Set<(event: HIDInputReportEvent) => void>();
   const sibling = {
     vendorId: 0x248a, productId: 0x5b2f, opened: false,
@@ -1039,6 +1042,14 @@ test("Ninjutso Sora V1 takes DPI and polling rate from the report its DPI button
     await writing;
     assert.equal((await client.readStatus()).dpi, 1600);
     assert.equal(changes, 1);
+
+    // The same while the write is being sent.
+    duringWrite = () => send(0x06, 0x01, 0x02, 0x01, 0x17, 0, 0x17, 0);
+    await client.setDpi(3200);
+    duringWrite = null;
+    assert.equal((await client.readStatus()).dpi, 3200);
+    assert.equal(changes, 1);
+    await client.setDpi(1600);
 
     const [listener] = listeners;
     const closing = client.close();

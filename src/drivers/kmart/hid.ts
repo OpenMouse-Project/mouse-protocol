@@ -1243,8 +1243,12 @@ export class KmartHidClient {
   private async write(command: number, data: number[], chunk = 0x01): Promise<void> {
     await this.open();
     this.soraStateDirty = this.isSora;
-    if (command === KMART_COMMAND.dpiStages || command === KMART_COMMAND.pollingInterval) this.reportedSettingWrites += 1;
-    await this.device.sendFeatureReport(KMART_REPORT_ID, kmartRequest(command, this.nextSequence(), data, true, chunk));
+    try {
+      await this.device.sendFeatureReport(KMART_REPORT_ID, kmartRequest(command, this.nextSequence(), data, true, chunk));
+    } finally {
+      // Counted afterwards, so a report that arrived while this was being sent is outdated too.
+      if (command === KMART_COMMAND.dpiStages || command === KMART_COMMAND.pollingInterval) this.reportedSettingWrites += 1;
+    }
     await sleep(WRITE_PAUSE_MS);
   }
 
