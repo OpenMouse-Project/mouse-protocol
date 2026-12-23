@@ -39,6 +39,7 @@ class FakeV8 extends EventTarget {
   opened = false;
   readonly flash = new Uint8Array(FLASH.sensor3955DpiValues + 64).fill(0xff);
   readonly writes: number[] = [];
+  answersHandshake = true;
 
   constructor(readonly productId = 0xf515, readonly productName = "V8") {
     super();
@@ -54,6 +55,7 @@ class FakeV8 extends EventTarget {
     const body = new Uint8Array(data as ArrayBuffer);
     const command = body[0]!;
     const address = (body[2]! << 8) | body[3]!;
+    if (command === 0x01 && !this.answersHandshake) return;
     const reply = new Uint8Array(16);
     reply.set(body.subarray(0, 5));
     if (command === COMMAND.readFlashData) reply.set(this.flash.subarray(address, address + body[4]!), 5);
@@ -166,4 +168,14 @@ test("the V8's 20K scan rate, sensor mode and angle writes land in their own fie
   const status = await client.readStatus();
   assert.deepEqual([status.turboMode, status.sensorMode, status.angleTuning], [true, "High", -10]);
   await assert.rejects(client.setAngleTuning(31), /between -30 and 30/);
+});
+
+test("a receiver that does not identify its mouse refuses DPI writes", async () => {
+  const fake = new FakeV8(...RECEIVER);
+  fake.answersHandshake = false;
+  const client = new AttackSharkCompxHidClient(hid(fake));
+  // Flash 6912 is erased but writable on a V8, so a write there would read back as stored.
+  await assert.rejects(client.setDpiStageValue(0, 800), /did not identify itself/);
+  await assert.rejects(client.setDpi(800), /did not identify itself/);
+  assert.deepEqual(fake.writes, []);
 });

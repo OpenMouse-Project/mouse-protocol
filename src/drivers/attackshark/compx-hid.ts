@@ -183,6 +183,18 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     }
   }
 
+  /** The generic DPI layout reads back as stored on a V8 without changing its DPI, so do not guess. */
+  private async requireReceiverIdentified(): Promise<void> {
+    await this.ensureReceiverIdentified();
+    if (
+      this.device.productId === ATTACK_SHARK_COMPX_RECEIVER_PID
+      && !this.resolvedSpec()
+      && !this.attackSharkIdentitySettled
+    ) {
+      throw new Error("The mouse did not identify itself, so its DPI was not changed. Move the mouse and try again.");
+    }
+  }
+
   protected override turboModeAddress(): number | null {
     const spec = this.resolvedSpec();
     if (!spec && this.device.productId === ATTACK_SHARK_COMPX_RECEIVER_PID) {
@@ -251,12 +263,12 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
 
   /** The paired mouse decides which flash region a stage is written to. */
   override async setDpi(dpi: number): Promise<number> {
-    await this.ensureReceiverIdentified();
+    await this.requireReceiverIdentified();
     return await super.setDpi(dpi);
   }
 
   override async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    await this.ensureReceiverIdentified();
+    await this.requireReceiverIdentified();
     return await super.setDpiStageValue(stage, dpi);
   }
 
