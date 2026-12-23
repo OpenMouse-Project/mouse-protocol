@@ -416,8 +416,23 @@ test("wired requests change their software ID and avoid the ones other programs 
 
   const ids = device.probed.map(({ data }) => data[2] & 0x0f);
   assert.ok(ids.every((id, position) => id !== ids[position - 1]));
-  const usedElsewhere = [0x00, 0x01, 0x05, 0x07, 0x08, 0x0a, 0x0b, 0x0d, 0x0f];
+  const usedElsewhere = [0x00, 0x01, 0x05, 0x07, 0x08, 0x0a, 0x0b, 0x0c, 0x0d, 0x0f];
   assert.deepEqual(ids.filter((id) => usedElsewhere.includes(id)), []);
+});
+
+test("long wired requests change their software ID too", async () => {
+  const { client, device } = harness(G502_X, { [DEVICE_INDEX_DIRECT]: "mouse" });
+  await resolveIndex(client);
+  const driver = client as unknown as {
+    requestLong(featureIndex: number, functionId: number, parameters: number[]): Promise<Uint8Array>;
+  };
+  device.onRequest = (request) => request;
+  device.probed.length = 0;
+  for (let count = 0; count < 8; count += 1) await driver.requestLong(0x12, 0x10, [1, 2, 3, 4]);
+
+  assert.deepEqual([...new Set(device.probed.map(({ reportId }) => reportId))], [0x11]);
+  const ids = device.probed.map(({ data }) => data[2] & 0x0f);
+  assert.ok(ids.every((id, position) => id !== ids[position - 1]));
 });
 
 test("HID++ rejections identify the feature and function that failed", async () => {

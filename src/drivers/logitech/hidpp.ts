@@ -353,7 +353,7 @@ export function hasLiftOffControl(legacyDpi: boolean, lodByte: number | null): b
 const SHORT_REPORT_ID = 0x10;
 const LONG_REPORT_ID = 0x11;
 const REQUEST_TIMEOUT_MS = 6000;
-const FREE_SOFTWARE_IDS = [0x02, 0x03, 0x04, 0x06, 0x09, 0x0c, 0x0e];
+const FREE_SOFTWARE_IDS = [0x02, 0x03, 0x04, 0x06, 0x09, 0x0e];
 let softwareIdTurn = Math.floor(Math.random() * FREE_SOFTWARE_IDS.length);
 
 function nextRequestAddress(functionId: number): number {
