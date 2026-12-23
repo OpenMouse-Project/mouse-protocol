@@ -1066,9 +1066,11 @@ export function atkParseCompxFirmware(data: Uint8Array): AtkCompxFirmwareInfo {
 export const ATK_SENSOR_PERFORMANCE_REGISTER = 0x00b5;
 
 /**
- * Stable marker bytes of the sensor-performance row on the F1 Ultimate 2.0.
- * Bytes 0-1 vary (`[0, 0x55]` in HUB-written rows, `[1, 0x54]` live) and carry
- * an unknown field, so decoding only trusts bytes 2-3 plus the mode pair.
+ * Sleep-time pair HUB writes into the sensor-performance row on the F1
+ * Ultimate 2.0. Bytes 0-1 vary (`[0, 0x55]` in HUB-written rows, `[1, 0x54]`
+ * live) and carry an unknown field. Bytes 2-3 vary between models (e.g.
+ * `[0x0c, 0x49]` on A9 Plus NK captures), so decoding only requires that pair
+ * to sum to 0x55, like the other checksum pairs in the row.
  */
 export const ATK_SENSOR_PERFORMANCE_MARKER: readonly number[] = [6, 0x4f];
 
@@ -1081,7 +1083,7 @@ export function atkPackSensorMode(mode: number): number[] | null {
 /** Decode the mode of a 6-byte sensor-performance row, or null when invalid. */
 export function atkDecodeSensorMode(data: Uint8Array | readonly number[]): number | null {
   if (data.length < 6) return null;
-  if (data[2] !== ATK_SENSOR_PERFORMANCE_MARKER[0] || data[3] !== ATK_SENSOR_PERFORMANCE_MARKER[1]) return null;
+  if (((data[2]! + data[3]!) & 0xff) !== CHECKSUM_TOTAL) return null;
   const mode = data[4]!;
   if (!Number.isInteger(mode) || mode < 0 || mode > 2) return null;
   if (((mode + data[5]!) & 0xff) !== CHECKSUM_TOTAL) return null;
@@ -1096,6 +1098,8 @@ export function atkDecodeSensorMode(data: Uint8Array | readonly number[]): numbe
 export const ATK_ANTI_MISTOUCH_OFFSET = 6;
 export const ATK_ANTI_MISTOUCH_STEP_MS = 10;
 export const ATK_ANTI_MISTOUCH_MAX_MS = 255 * ATK_ANTI_MISTOUCH_STEP_MS;
+/** ATK HUB caps the A9 Ultimate anti-mistouch window at 1000 ms. */
+export const ATK_A9_ANTI_MISTOUCH_MAX_MS = 1000;
 
 /** Build the value/checksum pair for an anti-mistouch time, or null. */
 export function atkPackAntiMistouch(milliseconds: number): number[] | null {
@@ -1112,8 +1116,9 @@ export function atkDecodeAntiMistouch(value: number, checksum: number): number |
   return value * ATK_ANTI_MISTOUCH_STEP_MS;
 }
 
-/** Dongle LED effect command; modes are 0 off, 1 polling, 2 battery, 3 low battery. */
+/** Dongle LED effect commands; modes are 0 off, 1 polling, 2 battery, 3 low battery. */
 export const ATK_DONGLE_LIGHT_COMMAND = 0x14;
+export const ATK_GET_DONGLE_LIGHT_COMMAND = 0x15;
 
 /** Build the 16-byte SetDongleLight frame for a mode, or null when invalid. */
 export function atkBuildDongleLight(mode: number): Uint8Array | null {
@@ -1125,4 +1130,10 @@ export function atkBuildDongleLight(mode: number): Uint8Array | null {
   const sum = 0x08 + payload.subarray(0, 15).reduce((total, byte) => total + byte, 0);
   payload[15] = (CHECKSUM_TOTAL - (sum & 0xff)) & 0xff;
   return payload;
+}
+
+/** Decode the GetDongleLight mode byte (0 off, 1 polling, 2 battery, 3 low). */
+export function atkDecodeDongleLightMode(data: Uint8Array | readonly number[]): number | null {
+  const mode = data[0];
+  return Number.isInteger(mode) && mode! >= 0 && mode! <= 3 ? mode! : null;
 }

@@ -31,6 +31,7 @@ import {
   ATK_LIFT_OFF_MAX_CODE,
   atkDecodePairingStatus,
   atkDecodeReceiverStatus,
+  atkDecodeDongleLightMode,
   atkDecodeSensorMode,
   atkDpiOptionsForSensor,
   atkDpiStageLength,
@@ -558,6 +559,9 @@ test("F1 Ultimate sensor decode accepts the live row whose first pair varies", (
   // returned [1, 0x54] with mode 1 (Shard) in bytes 4-5.
   assert.equal(atkDecodeSensorMode([1, 0x54, 6, 0x4f, 1, 0x54]), 1);
   assert.equal(atkDecodeSensorMode([1, 0x54, 6, 0x4f, 2, 0x53]), 2);
+  // A9 Plus NK captures carry a different sensor sleep time (0x0c + 0x49 = 0x55).
+  assert.equal(atkDecodeSensorMode([0, 0x55, 0x0c, 0x49, 1, 0x54]), 1);
+  assert.equal(atkDecodeSensorMode([0, 0x55, 0x0c, 0x49, 2, 0x53]), 2);
   assert.equal(atkDecodeSensorMode([0, 0x55, 0, 0x00, 1, 0x54]), null);
 });
 
@@ -569,7 +573,14 @@ test("F1 Ultimate anti-mistouch pairs encode 10 ms units", () => {
   assert.equal(atkPackAntiMistouch(2560), null);
   assert.equal(atkDecodeAntiMistouch(10, 75), 100);
   assert.equal(atkDecodeAntiMistouch(0, 0x55), 0);
+  assert.equal(atkDecodeAntiMistouch(0, 0x55), 0);
   assert.equal(atkDecodeAntiMistouch(10, 0), null);
+});
+
+test("dongle-light replies decode modes 0-3 only", () => {
+  for (const mode of [0, 1, 2, 3]) assert.equal(atkDecodeDongleLightMode([mode]), mode);
+  assert.equal(atkDecodeDongleLightMode([4]), null);
+  assert.equal(atkDecodeDongleLightMode([]), null);
 });
 
 test("F1 Ultimate dongle-light frames match the captured 0x14 commands", () => {
