@@ -14,7 +14,7 @@ const ATTACK_SHARK_RECEIVER_NAME = /\bATTACK\s+SHARK\s+MOUSE\b/i;
 const IDENTITY_COMMAND = 0x01;
 const ATTACK_SHARK_CID = 0x7c;
 const IDENTIFY_RETRY_MS = 3_000;
-const V2_AIR_20K_ADDRESS = 225;
+const ATTACK_SHARK_20K_ADDRESS = 225;
 
 interface AttackSharkCompxModelSpec {
   readonly model: string;
@@ -59,7 +59,7 @@ const COMPX_MODELS: readonly AttackSharkCompxModelSpec[] = [
     // Hardware-verified on V2 Air firmware v5.22: toggling 20K FPS Scan Rate
     // flips flash 225 (not Scyrox V8S's flash 8), independent of flash 181;
     // Long Distance Mode uses command 0x16 instead of a flash byte.
-    turboModeAddress: V2_AIR_20K_ADDRESS,
+    turboModeAddress: ATTACK_SHARK_20K_ADDRESS,
     supportsLongDistanceCommand: true,
     supportsReceiverLedCommand: true,
     supportsDpiLighting: true,
@@ -75,15 +75,18 @@ const COMPX_MODELS: readonly AttackSharkCompxModelSpec[] = [
     wiredName: /^\s*V8\s*$/i,
     maxDpi: 42000,
     dpiStep: 50,
-    turboModeAddress: null,
+    // Hardware-verified on V8 firmware v3.03: the V2 Air's fields apply, with the
+    // 20K scan rate at flash 225 and LP/HP at flash 185.
+    turboModeAddress: ATTACK_SHARK_20K_ADDRESS,
+    independentTurboMode: true,
+    supportsSensorPerformanceMode: true,
     product: {
       // Hardware-read: six stages at flash 12, and flash 6912 is erased (0xff).
       dpiLayout: "legacy-doubled",
       maxDpiStages: 6,
-      // The V8S's five 3955 heights do not describe a 3950, and neither these
-      // controls nor their flash bytes have been exercised on a V8.
+      // The V8S's five 3955 heights do not describe a 3950, and neither lift-off
+      // nor factory reset has been exercised on a V8.
       liftOffMillimetres: undefined,
-      supportsAngleTuning: false,
       supportsFactoryReset: false,
       // Flash 173 held 6 while 183 held 3, so the two are separate settings.
       mirrorSleepToPerformanceTime: false,
@@ -136,7 +139,7 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
       // Capture-verified CID/MID/type pairs:
       // - RS3 Ultra: 0x7c / 0x0e / 0x05 (2.4 GHz)
       // - V2 Air:    0x7c / 0x13 / 0x05 (2.4 GHz), 0x03 (wired 8K)
-      // - V8:        0x7c / 0x05 / 0x03 (wired 8K)
+      // - V8:        0x7c / 0x05 / 0x05 (2.4 GHz), 0x03 (wired 8K)
       // Unknown identities stay under the generic name.
       const identity = scyroxDecodeHandshake(reply);
       this.attackSharkIdentitySettled = true;

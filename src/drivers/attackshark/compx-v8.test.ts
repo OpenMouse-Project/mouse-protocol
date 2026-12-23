@@ -106,7 +106,7 @@ test("the registry gives a wired V8 to Attack Shark and leaves the Scyrox V8S al
 });
 
 for (const [link, ids] of [["cable", [0xf515, "V8"]], ["receiver", RECEIVER]] as const) {
-  test(`a V8 on its ${link} reads its real stages and hides unverified controls`, async () => {
+  test(`a V8 on its ${link} reads its real stages and settings`, async () => {
     const fake = new FakeV8(...ids);
     const status = await new AttackSharkCompxHidClient(hid(fake)).readStatus();
     assert.equal(status.name, "Attack Shark V8");
@@ -116,7 +116,11 @@ for (const [link, ids] of [["cable", [0xf515, "V8"]], ["receiver", RECEIVER]] as
     assert.equal(status.sleepTimeout, 60);
     assert.equal(status.ui?.dpiStageEditor?.maxDpi, 42000);
     assert.equal(status.liftOffDistance, null);
-    for (const field of ["liftOffScale", "turboMode", "angleTuning"]) assert.equal(field in status, false, field);
+    assert.equal("liftOffScale" in status, false);
+    assert.equal(status.turboMode, false);
+    assert.equal(status.angleTuning, 0);
+    assert.equal(status.sensorMode, link === "cable" ? "Ultra" : "Eco");
+    assert.equal(status.sensorModeEditable, link === "receiver");
     assert.deepEqual(fake.writes, []);
   });
 }
@@ -148,4 +152,18 @@ test("only models with separate DPI axes expose the axes setter", async () => {
   }
   assert.equal(new AttackSharkCompxHidClient(hid(new FakeV8(0xf515, "RS3 ULTRA"))).setDpiStageAxes, undefined);
   assert.equal(typeof new AttackSharkCompxHidClient(hid(new FakeV8(0xf515, "V2 Air"))).setDpiStageAxes, "function");
+});
+
+test("the V8's 20K scan rate, sensor mode and angle writes land in their own fields", async () => {
+  const fake = new FakeV8(...RECEIVER);
+  const client = new AttackSharkCompxHidClient(hid(fake));
+  await client.readStatus();
+  assert.equal(await client.setTurboMode(true), true);
+  assert.equal(await client.setSensorMode("High"), "High");
+  assert.equal(await client.setAngleTuning(-10), -10);
+  // The angle switch at 191 already reads 1, so only the angle itself is written.
+  assert.deepEqual(fake.writes, [225, FLASH.highPerformance, FLASH.angleTune]);
+  const status = await client.readStatus();
+  assert.deepEqual([status.turboMode, status.sensorMode, status.angleTuning], [true, "High", -10]);
+  await assert.rejects(client.setAngleTuning(31), /between -30 and 30/);
 });

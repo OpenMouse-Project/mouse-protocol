@@ -45,6 +45,10 @@ Each write was confirmed in Attack Shark's own software afterwards:
 - 2.4 GHz receiver: the mouse is identified as a V8 and its stages are read, so
   it reports MID `0x05` there too. Polling rate and the sixth DPI stage (42,000
   to 21,000) were written.
+- 2.4 GHz receiver at 1,000 Hz: the 20K scan rate (flash 225), the LP/HP sensor
+  mode (flash 185) and the angle (flash 189, -30 to 30 degrees) were written.
+  These are the V2 Air's fields. Attack Shark's software does not tie the 20K
+  scan rate to another setting.
 - Cable: the sixth DPI stage was written to 42,000 and to 30,100, the first value
   stored with the doubling bits.
 
@@ -55,5 +59,7 @@ cable.
 
 ## Not verified
 
-- Lift-off height, the 20K scan rate, angle tuning and factory reset are not
-  offered, because their bytes have not been checked on a V8.
+- Lift-off height and factory reset are not offered, because they have not been
+  checked on a V8.
+- Automatic Corded sensor mode (on the cable, or from 2,000 Hz) is assumed to
+  match the V2 Air.
