@@ -60,6 +60,8 @@ export interface A4TechOscarProfile {
   wheelDown: number[];
   wheelUp: number[];
   backlight: [number, number];
+  /** Optional 324-word keyboard table slots preserved across decode/encode. */
+  kbTable?: number[][];
 }
 
 export interface A4TechOscarImage {
@@ -69,10 +71,12 @@ export interface A4TechOscarImage {
   debounceMs: number;
   shootTable22: number[];
   profiles: A4TechOscarProfile[];
-  /** Optional raw SLED section trailing `rootKb + profileCount` (preserved verbatim). */
+  /** Optional raw SLED section trailing `rootKb + profileCount` (internal pointers relocated on resize). */
   sledTail?: number[];
   /** Offset of `w[13]` relative to the start of `sledTail`, when `w[13] !== 0`. */
   sledPointerOffset?: number;
+  /** Original word offset where `sledTail` started (`rootKb + profileCount`) for relocating internal SLED pointers. */
+  sledOrigin?: number;
 }
 
 export type A4TechOscarMacroKind = "modifier" | "key" | "mouse";
@@ -281,11 +285,16 @@ export function a4techOscarLabelFromSlot(slot: A4TechOscarSlot): string {
   return "Macro";
 }
 
+const A4TECH_OSCAR_MAX_DELAY_MS = 3_600_000;
+
 /** Encode a delay in milliseconds into Oscar `0x27xx` (sec) + `0x28xx` (ms) words. */
 export function a4techOscarEncodeDelayWords(ms: number): number[] {
   const out: number[] = [];
   if (!Number.isFinite(ms) || ms <= 0) return out;
   const clamped = Math.round(ms);
+  if (clamped > A4TECH_OSCAR_MAX_DELAY_MS) {
+    throw new RangeError(`A4Tech Oscar delay ${clamped} ms exceeds maximum (${A4TECH_OSCAR_MAX_DELAY_MS} ms).`);
+  }
   let sec = Math.floor(clamped / 1000);
   const remMs = clamped % 1000;
   while (sec > 255) {
@@ -407,7 +416,37 @@ export function a4techOscarDecodeMacro(slot: A4TechOscarSlot, name: string): A4T
     }
   }
   if (events.length === 0) return null;
+  if (repeat === 1 && events.length >= 2) {
+    const factored = factorRepeatedEvents(events);
+    if (factored) {
+      return { name, repeat: factored.repeat, events: factored.events };
+    }
+  }
   return { name, repeat, events };
+}
+
+function factorRepeatedEvents(
+  events: readonly A4TechOscarMacroEvent[],
+): { repeat: number; events: A4TechOscarMacroEvent[] } | null {
+  const total = events.length;
+  for (let period = 1; period <= Math.floor(total / 2); period += 1) {
+    if (total % period !== 0) continue;
+    const count = total / period;
+    if (count > 253) continue;
+    let matches = true;
+    for (let i = period; i < total; i += 1) {
+      const a = events[i % period]!;
+      const b = events[i]!;
+      if (a.kind !== b.kind || a.code !== b.code || a.press !== b.press || a.delayMs !== b.delayMs) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      return { repeat: count, events: events.slice(0, period) };
+    }
+  }
+  return null;
 }
 
 function decodeSlotWords(words: readonly number[], slotWord: number): number[] {
@@ -464,6 +503,7 @@ export function a4techOscarDecodeImage(words: readonly number[]): A4TechOscarIma
   const debounceMs = words[6]! & 0xffff;
   const rootButtons = words[7]! & 0xffff;
   const rootWheel = words[8]! & 0xffff;
+  const rootKb = words[9]! & 0xffff;
   const rootBacklight = words[10]! & 0xffff;
   const rootShoot = words[11]! & 0xffff;
 
@@ -495,10 +535,18 @@ export function a4techOscarDecodeImage(words: readonly number[]): A4TechOscarIma
       (words[rootBacklight + p * 2] ?? 0) & 0xffff,
       (words[rootBacklight + p * 2 + 1] ?? 0) & 0xffff,
     ];
-    profiles.push({ buttons, wheelDown, wheelUp, backlight });
+    const kbTableOff = (words[rootKb + p] ?? 0) & 0xffff;
+    const kbTable: number[][] = [];
+    for (let k = 0; k < 324; k += 1) {
+      kbTable.push(
+        kbTableOff >= 0x10 && kbTableOff + k < words.length
+          ? decodeSlotWords(words, words[kbTableOff + k]!)
+          : [],
+      );
+    }
+    profiles.push({ buttons, wheelDown, wheelUp, backlight, kbTable });
   }
 
-  const rootKb = words[9]! & 0xffff;
   const rootSled = words[13]! & 0xffff;
   const baseEnd = rootKb + profileCount;
   const sledTail = words.length > baseEnd ? words.slice(baseEnd).map((w) => w & 0xffff) : undefined;
@@ -511,7 +559,7 @@ export function a4techOscarDecodeImage(words: readonly number[]): A4TechOscarIma
     debounceMs,
     shootTable22,
     profiles,
-    ...(sledTail && sledTail.length > 0 ? { sledTail, sledPointerOffset } : {}),
+    ...(sledTail && sledTail.length > 0 ? { sledTail, sledPointerOffset, sledOrigin: baseEnd } : {}),
   };
 }
 
@@ -556,6 +604,16 @@ export function a4techOscarEncodeImage(
     emitSlot(profile.wheelDown),
     emitSlot(profile.wheelUp),
   ]);
+
+  const compiledKbTables = image.profiles.slice(0, profileCount).map((profile) => {
+    const table = new Array<number>(324).fill(A4TECH_OSCAR_OP.NULL);
+    if (profile.kbTable) {
+      for (let k = 0; k < 324 && k < profile.kbTable.length; k += 1) {
+        table[k] = emitSlot(profile.kbTable[k]!);
+      }
+    }
+    return table;
+  });
 
   // 2. Shoot table (22 words).
   const rootShoot = words.length;
@@ -602,19 +660,45 @@ export function a4techOscarEncodeImage(
   const rootWheel = words.length;
   words.push(...wheelPtrs);
 
-  // 6. Empty deduplicated keyboard table (324 words) + root pointers (as emitted by Workshop 8).
-  const kbBase = words.length;
-  for (let i = 0; i < 324; i += 1) words.push(A4TECH_OSCAR_OP.NULL);
+  // 6. Deduplicated keyboard tables (324 words/profile) + root pointer array.
+  const kbTableMap = new Map<string, number>();
+  const kbPtrs: number[] = [];
+  for (const tbl of compiledKbTables) {
+    const key = tbl.join(",");
+    let off = kbTableMap.get(key);
+    if (off === undefined) {
+      off = words.length;
+      words.push(...tbl);
+      kbTableMap.set(key, off);
+    }
+    kbPtrs.push(off);
+  }
   const rootKb = words.length;
-  for (let i = 0; i < profileCount; i += 1) words.push(kbBase);
+  words.push(...kbPtrs);
 
-  // 6b. Preserve optional SLED tail verbatim and relocate `w[13]` pointer.
+  // 6b. Preserve optional SLED tail and relocate `w[13]` plus internal SLED descriptor offsets.
   let rootSled = 0x0000;
   if (image.sledTail && image.sledTail.length > 0) {
     const tailStart = words.length;
-    for (const w of image.sledTail) words.push(w & 0xffff);
-    if (image.sledPointerOffset !== undefined) {
-      rootSled = tailStart + image.sledPointerOffset;
+    const sledOrigin = image.sledOrigin;
+    const sledPtrOff = image.sledPointerOffset;
+    const delta = sledOrigin !== undefined ? tailStart - sledOrigin : 0;
+    for (let i = 0; i < image.sledTail.length; i += 1) {
+      let w = image.sledTail[i]! & 0xffff;
+      if (
+        delta !== 0 &&
+        sledOrigin !== undefined &&
+        sledPtrOff !== undefined &&
+        i >= sledPtrOff &&
+        w >= sledOrigin &&
+        w < sledOrigin + sledPtrOff
+      ) {
+        w = (w + delta) & 0xffff;
+      }
+      words.push(w);
+    }
+    if (sledPtrOff !== undefined) {
+      rootSled = tailStart + sledPtrOff;
     }
   }
 

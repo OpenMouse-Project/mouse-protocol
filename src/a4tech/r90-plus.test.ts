@@ -442,3 +442,77 @@ test("a4techR90PlusParseConfigPage rejects invalid header marker and checksum mi
   badChecksum[31] = (badChecksum[31]! ^ 0x0001) & 0xffff;
   assert.throws(() => a4techR90PlusParseConfigPage(badChecksum), /checksum mismatch/i);
 });
+
+test("a4techOscarEncodeDelayWords rejects absurdly large delays", () => {
+  assert.throws(() => a4techOscarEncodeDelayWords(1e12), RangeError);
+  assert.throws(() => a4techOscarEncodeDelayWords(2 ** 61), RangeError);
+});
+
+test("a4techOscarDecodeMacro factors exact periodic repeats on cold read", () => {
+  const events = [
+    { kind: "key" as const, code: 0x04, press: true, delayMs: 15 },
+    { kind: "key" as const, code: 0x04, press: false, delayMs: 15 },
+  ];
+  const slot = a4techOscarEncodeMacro({ name: "Burst", repeat: 3, events });
+  const decoded = a4techOscarDecodeMacro(slot, "Button 1");
+  assert.ok(decoded);
+  assert.equal(decoded.repeat, 3);
+  assert.deepEqual(decoded.events, events);
+});
+
+test("a4techOscarDecodeImage and EncodeImage preserve kbTable entries and relocate SLED offsets on resize", () => {
+  const buttons = Array.from({ length: 24 }, () => ({ press: [] as number[], release: [] as number[] }));
+  for (const def of A4TECH_R90_PLUS_BUTTONS) {
+    buttons[def.index] = a4techOscarActionFromLabel(def.defaultAction)!;
+  }
+  const kbTable = Array.from({ length: 324 }, () => [] as number[]);
+  kbTable[5] = [0x2104, 0x2004, A4TECH_OSCAR_OP.MACRO_END];
+
+  // Build an initial image with a 26-word SLED tail whose word at index 23 (rootSled + 8) points to tailStart + 3.
+  const baseImage = {
+    profileCount: 1,
+    activeProfile: 0,
+    options: 0x0040,
+    debounceMs: 1,
+    shootTable22: new Array(22).fill(A4TECH_OSCAR_OP.NULL),
+    profiles: [{
+      buttons,
+      wheelDown: [A4TECH_OSCAR_OP.WHEEL_DOWN],
+      wheelUp: [A4TECH_OSCAR_OP.WHEEL_UP],
+      backlight: [0, 0] as [number, number],
+      kbTable,
+    }],
+  };
+  const firstEncoded = a4techOscarEncodeImage(baseImage);
+  firstEncoded[0] = A4TECH_OSCAR_MAGIC;
+  const origTailStart = (firstEncoded[9]! & 0xffff) + 1;
+  const sledTail = new Array<number>(26).fill(0);
+  sledTail[23] = origTailStart + 3;
+
+  const withSled = a4techOscarEncodeImage({
+    ...baseImage,
+    sledTail,
+    sledPointerOffset: 15,
+    sledOrigin: origTailStart,
+  });
+  withSled[0] = A4TECH_OSCAR_MAGIC;
+  const decoded = a4techOscarDecodeImage(withSled.slice(0, a4techOscarImageWordLength(withSled)!));
+  assert.deepEqual(decoded.profiles[0]!.kbTable?.[5], [0x2104, 0x2004, A4TECH_OSCAR_OP.MACRO_END]);
+
+  // Grow the image by adding a macro on Button 1 and verify both kbTable and SLED descriptor pointer relocate.
+  decoded.profiles[0]!.buttons[8] = a4techOscarEncodeMacro({
+    name: "Grow",
+    repeat: 1,
+    events: [
+      { kind: "key", code: 0x06, press: true, delayMs: 20 },
+      { kind: "key", code: 0x06, press: false, delayMs: 0 },
+    ],
+  });
+  const grown = a4techOscarEncodeImage(decoded);
+  grown[0] = A4TECH_OSCAR_MAGIC;
+  const newTailStart = (grown[9]! & 0xffff) + 1;
+  assert.ok(newTailStart > origTailStart);
+  assert.equal(grown[newTailStart + 23], newTailStart + 3);
+  const grownDecoded = a4techOscarDecodeImage(grown.slice(0, a4techOscarImageWordLength(grown)!));
+  assert.deepEqual(grownDecoded.profiles[0]!.kbTable?.[5], [0x2104, 0x2004, A4TECH_OSCAR_OP.MACRO_END]);
+});

@@ -595,3 +595,80 @@ test("A4techHidClient setDpi rejects corrupted config page checksums before flas
   const client = new A4techHidClient(device as unknown as HIDDevice);
   await assert.rejects(() => client.setDpi(800), /checksum mismatch/i);
 });
+
+test("A4techHidClient resetButtonMappings restores defaults and getMacros preserves name and repeat", async () => {
+  const { device } = fakeR90PlusDevice({ oscar: true });
+  const client = new A4techHidClient(device as unknown as HIDDevice);
+
+  await client.setButtonMapping("Forward", "Mute");
+  await client.setMacro("Button 1", {
+    name: "Rapid Fire",
+    repeat: 3,
+    events: [
+      { kind: "mouse", code: 0x01, press: true, delayMs: 20 },
+      { kind: "mouse", code: 0x01, press: false, delayMs: 20 },
+    ],
+  });
+
+  const macros = await client.getMacros();
+  const btn1Idx = A4TECH_R90_PLUS_BUTTONS.findIndex((b) => b.label === "Button 1");
+  assert.equal(macros[btn1Idx]?.name, "Rapid Fire");
+  assert.equal(macros[btn1Idx]?.repeat, 3);
+  assert.equal(macros[btn1Idx]?.events.length, 2);
+
+  await client.resetButtonMappings();
+  const status = await client.readStatus();
+  assert.equal(status.buttonMappings?.["Forward"], "Forward");
+  assert.equal(status.buttonMappings?.["Button 1"], "Disabled");
+  assert.equal((await client.getMacros())[btn1Idx], null);
+});
+
+test("A4techHidClient rolls back config page 0x1f with 0xa4a4 marker on mid-write failure", async () => {
+  const { device, page1f } = fakeR90PlusDevice({ dpiCode: 0x73, pollingCode: 0x02 });
+  const origSend = device.sendFeatureReport.bind(device);
+  let configChunks = 0;
+  let failedOnce = false;
+  device.sendFeatureReport = async (reportId: number, data: BufferSource) => {
+    const view = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data as ArrayBuffer);
+    if (!failedOnce && view[0] === A4TECH_COMMAND.configBlock && view[1] === 0x79 && view[2] === A4TECH_R90_PLUS_CONFIG_PAGE) {
+      configChunks += 1;
+      if (configChunks === 3) {
+        failedOnce = true;
+        throw new Error("Simulated USB drop mid-write");
+      }
+    }
+    return origSend(reportId, data);
+  };
+  const client = new A4techHidClient(device as unknown as HIDDevice);
+  await assert.rejects(() => client.setDpi(800), /Simulated USB drop/);
+  assert.equal(page1f[0], 0xa4a4);
+  const status = await client.readStatus();
+  assert.equal(status.dpi, 5000);
+});
+
+test("A4techHidClient rolls back profile page 0x20 with 0xa4a4 marker on mid-write failure", async () => {
+  const { device, page20 } = fakeR90PlusDevice({ oscar: true });
+  const origSend = device.sendFeatureReport.bind(device);
+  let profileChunks = 0;
+  let failedOnce = false;
+  device.sendFeatureReport = async (reportId: number, data: BufferSource) => {
+    const view = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data as ArrayBuffer);
+    if (!failedOnce && view[0] === A4TECH_COMMAND.configBlock && view[1] === 0x79 && view[2]! >= A4TECH_R90_PLUS_PROFILE_PAGE) {
+      profileChunks += 1;
+      if (profileChunks === 3) {
+        failedOnce = true;
+        throw new Error("Simulated USB drop mid-profile-write");
+      }
+    }
+    return origSend(reportId, data);
+  };
+  const client = new A4techHidClient(device as unknown as HIDDevice);
+  await assert.rejects(() => client.setButtonMapping("Forward", "Mute"), /Simulated USB drop/);
+  assert.equal(page20[0], 0xa4a4);
+  const status = await client.readStatus();
+  assert.equal(status.buttonMappings?.["Forward"], "Forward");
+});
