@@ -919,11 +919,46 @@ test("Ninjutso Sora V1 plays a macro a set number of times, while held or until 
   assert.deepEqual(buttons().at(-1), [3, 0x90, 0x41, 0]);
   await client.setMacroPlayback!(0, { mode: "count", count: 30 });
   assert.deepEqual(buttons().at(-1), [3, 0x90, 0x21, 30]);
-  assert.deepEqual((await client.readStatus()).macroPlayback?.slice(0, 2), [{ mode: "count", count: 30 }, { mode: "count", count: 1 }]);
+  assert.deepEqual((await client.readStatus()).macroPlayback?.slice(0, 2), [{ mode: "count", count: 30 }, null]);
   const sent = writes.length;
   await assert.rejects(() => client.setMacroPlayback!(0, { mode: "count", count: 0 }), RangeError);
   await assert.rejects(() => client.setMacroPlayback!(15, { mode: "whileHeld" }), RangeError);
+  await assert.rejects(() => client.setMacroPlayback!(0, { mode: "forever" } as never), /Unsupported macro playback mode/);
   assert.equal(writes.length, sent);
+  // Binding a slot without a chosen playback plays it once.
+  await client.setButtonMapping!("Forward", "Macro 2");
+  assert.deepEqual(buttons().at(-1), [4, 0x90, 0x22, 1]);
+  assert.deepEqual((await client.readStatus()).macroPlayback?.[1], { mode: "count", count: 1 });
+});
+
+test("Ninjutso Sora V1 keeps a left click and forgets a playback that only reached some buttons", async () => {
+  let failAt = Infinity;
+  const { hid, writes } = soraDevice({ stageByte: 0x11, onSend: async () => {
+    const report = writes.at(-1)!;
+    if (report[1] === KMART_COMMAND.buttons && report[6] === failAt) throw new Error("Write failed.");
+  } });
+  const source = new KmartHidClient(hid);
+  await source.readStatus();
+  await source.setMacroPlayback!(0, { mode: "whileHeld" });
+  await source.setButtonMapping!("Back", "Macro 1");
+  await source.setButtonMapping!("Forward", "Macro 1");
+  failAt = 4;
+  await assert.rejects(() => source.setMacroPlayback!(0, { mode: "untilAnyKey" }), /Write failed/);
+  assert.equal((await source.readStatus()).macroPlayback?.[0], null);
+  failAt = Infinity;
+  await source.setMacroPlayback!(0, { mode: "untilAnyKey" });
+  const saved = (await source.readStatus()).savedSettings!;
+  assert.deepEqual(JSON.parse(saved).playback.slice(0, 2), [{ mode: "untilAnyKey" }, null]);
+
+  // A remembered mapping is not proof of a left click, so a new session writes one first.
+  await withLocalStorage(async (store) => {
+    store.set("openmouse-ninjutso-sora-m108-v1", saved);
+    const next = soraDevice({ stageByte: 0x11 });
+    const client = new KmartHidClient(next.hid);
+    await client.readStatus();
+    await client.setMacroPlayback!(0, { mode: "whileHeld" });
+    assert.deepEqual(next.writes.filter((report) => report[1] === KMART_COMMAND.buttons).map((report) => report[6]), [0, 3, 4]);
+  });
 });
 
 test("Ninjutso Sora V1 uploads macros and refuses one that leaves an input held", async () => {
@@ -953,6 +988,9 @@ test("Ninjutso Sora V1 uploads macros and refuses one that leaves an input held"
   const sent = writes.length;
   await assert.rejects(() => client.setMacro!(0, "Held", [key("keyDown", 4)]), /must also be released/);
   await assert.rejects(() => client.setMacro!(0, "Empty", []), /at least one step/);
+  const press = { delayMs: 30, event: { type: "keyPress", hidUsage: 4 } } as never;
+  await assert.rejects(() => client.setMacro!(0, "Type", [press, key("keyUp", 4)]), /Unsupported macro step/);
+  await assert.rejects(() => client.setMacro!(0, "Usage", [key("keyDown", 0xe0 + 0.5), key("keyUp", 0xe0 + 0.5)]), /Unsupported macro step/);
   await assert.rejects(() => client.setMacro!(15, "Slot", steps), /15 macro slots/);
   await assert.rejects(() => client.setMacro!(0, "Slow", [{ ...key("keyDown", 4), delayMs: 4096 }, key("keyUp", 4)]), RangeError);
   assert.equal(writes.length, sent);
@@ -970,7 +1008,8 @@ test("Ninjutso Sora V1 takes DPI and polling rate from the report its DPI button
     removeEventListener: (_: string, listener: (event: HIDInputReportEvent) => void) => listeners.delete(listener),
   };
   const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { hid: { getDevices: async () => [hid, sibling] } } });
+  const devices: unknown[] = [hid, sibling, sibling];
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { hid: { getDevices: async () => devices } } });
   try {
     const client = new KmartHidClient(hid);
     assert.equal(await client.startNotifications(), false, "not before the model is known");
@@ -993,9 +1032,26 @@ test("Ninjutso Sora V1 takes DPI and polling rate from the report its DPI button
     assert.equal(status.pollingRateHz, 500);
     assert.equal(status.dpiStages, undefined, "the other stages are still unknown");
     assert.equal(writes.some((report) => report[4] === 1), false);
-    await client.close();
+
+    // Sent before a write that was already on its way, so the write wins.
+    const writing = client.setDpi(1600);
+    send(0x06, 0x01, 0x02, 0x01, 0x17, 0, 0x17, 0);
+    await writing;
+    assert.equal((await client.readStatus()).dpi, 1600);
+    assert.equal(changes, 1);
+
+    const [listener] = listeners;
+    const closing = client.close();
+    listener!({ reportId: 5, data: new DataView(Uint8Array.of(0x06, 1, 2, 1, 0x17, 0, 0x17, 0).buffer) } as HIDInputReportEvent);
+    await closing;
     assert.equal(listeners.size, 0);
     assert.equal(sibling.opened, false);
+    assert.equal((await client.readStatus()).dpi, 1600, "a report queued behind close is dropped");
+    assert.equal(changes, 1);
+
+    // Two receivers: the reports could come from the other mouse.
+    devices.push({ ...sibling });
+    assert.equal(await client.startNotifications(), false);
   } finally {
     if (original) Object.defineProperty(globalThis, "navigator", original);
     else delete (globalThis as { navigator?: unknown }).navigator;
@@ -1048,6 +1104,41 @@ test("Ninjutso Sora V1 learns every DPI stage as its DPI button steps through th
   assert.deepEqual((await press(1, 0x03)).dpiStages, [200, 400, 1200]);
 });
 
+test("Ninjutso Sora V1 starts learning again after an unconfirmed DPI write", async () => {
+  const fake = soraDevice({ stageByte: 0x01, ignoreWrites: true });
+  let listener: ((event: HIDInputReportEvent) => void) | null = null;
+  Object.assign(fake.hid, { addEventListener: (_: string, next: typeof listener) => { listener = next; } });
+  fake.hid.collections[0]!.inputReports = [{ reportId: 5 }] as unknown as HIDReportInfo[];
+  const client = new KmartHidClient(fake.hid);
+  await client.readStatus();
+  await client.startNotifications();
+  const press = async (stage: number, code: number) => {
+    listener!({ reportId: 5, data: new DataView(Uint8Array.of(0x06, 1, 2, stage, code, 0, code, 0).buffer) } as HIDInputReportEvent);
+    return client.readStatus();
+  };
+  await press(1, 0x03);
+  await press(2, 0x07);
+  await assert.rejects(() => client.setDpiStageCount!(3), /did not persist/);
+  await press(3, 0x17);
+  assert.equal((await press(1, 0x03)).dpiStages, undefined, "stage 2 was seen before the write");
+});
+
+test("Ninjutso Sora V1 keeps the old macro when an upload fails", async () => {
+  let fail = false;
+  const { hid, writes } = soraDevice({ stageByte: 0x11, onSend: async () => {
+    if (fail && writes.at(-1)![1] === KMART_COMMAND.macro) throw new Error("Write failed.");
+  } });
+  const client = new KmartHidClient(hid);
+  await client.readStatus();
+  const macro = (hidUsage: number) => [
+    { delayMs: 20, event: { type: "keyDown", hidUsage } }, { delayMs: 20, event: { type: "keyUp", hidUsage } },
+  ] as const;
+  await client.setMacro!(0, "Old", macro(4));
+  fail = true;
+  await assert.rejects(() => client.setMacro!(0, "New", macro(5)), /Write failed/);
+  assert.equal((await client.readStatus()).leobogMacros?.[0]?.name, "Old");
+});
+
 test("Ninjutso Sora V1 restores a backup and leaves unknown settings alone", async () => {
   const source = new KmartHidClient(soraDevice({ stageByte: 0x44 }).hid);
   await source.readStatus();
@@ -1064,12 +1155,14 @@ test("Ninjutso Sora V1 restores a backup and leaves unknown settings alone", asy
   const { hid, writes } = soraDevice({ stageByte: 0x44 });
   const target = new KmartHidClient(hid);
   await target.readStatus();
+  await target.setMacroPlayback!(4, { mode: "untilAnyKey" });
   await target.restoreSettings!(saved);
   const status = await target.readStatus();
   assert.equal(status.buttonMappings?.Left, "Right click");
   assert.equal(status.buttonMappings?.Right, "Left click");
   assert.equal(status.leobogMacros?.[1]?.name, "Click");
   assert.equal(status.debounceMs, 4);
+  assert.deepEqual(status.macroPlayback?.[4], { mode: "untilAnyKey" }, "not in the backup");
   const sent = new Set(writes.filter((report) => report[4] === 1).map((report) => report[1]));
   assert.deepEqual([...sent].sort((a, b) => a! - b!), [KMART_COMMAND.buttons, KMART_COMMAND.debounce, KMART_COMMAND.macro]);
   assert.deepEqual([...writes.filter((report) => report[1] === KMART_COMMAND.buttons).at(-1)!.slice(6, 10)], [4, 0x90, 0x12, 0]);
@@ -1079,14 +1172,63 @@ test("Ninjutso Sora V1 restores a backup and leaves unknown settings alone", asy
   assert.equal(writes.length, before);
 });
 
-test("Ninjutso Sora V1 remembers its last writes across reloads and connections", async () => {
+async function withLocalStorage(action: (store: Map<string, string>, storage: { full: boolean }) => Promise<void>): Promise<void> {
   const store = new Map<string, string>();
+  const storage = { full: false };
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
     getItem: (key: string) => store.get(key) ?? null,
-    setItem: (key: string, value: string) => void store.set(key, value),
+    setItem: (key: string, value: string) => {
+      if (storage.full) throw new Error("QuotaExceededError");
+      store.set(key, value);
+    },
   } });
   try {
+    await action(store, storage);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+}
+
+test("Ninjutso Sora V1 keeps this session's values when the browser cannot store them", async () => {
+  await withLocalStorage(async (store, storage) => {
+    const client = new KmartHidClient(soraDevice({ stageByte: 0x14 }).hid);
+    await client.readStatus();
+    await client.setDebounceTime!(4);
+    storage.full = true;
+    await client.setDebounceTime!(8);
+    assert.equal((await client.readStatus()).debounceMs, 8);
+    storage.full = false;
+    await client.setSleepTimeout!(300);
+    const saved = JSON.parse([...store.values()][0]!);
+    assert.deepEqual([saved.debounceMs, saved.sleepSeconds], [8, 300]);
+  });
+});
+
+test("Ninjutso Sora V1 does not lose a receiver write made while the cable is being read", async () => {
+  await withLocalStorage(async () => {
+    const receiver = new KmartHidClient(soraDevice({ stageByte: 0x14 }).hid);
+    await receiver.readStatus();
+    const reads = { 0x27: [1, 0x02], 0x26: [24, ...new Array<number>(24).fill(0x10)] };
+    let writing: Promise<unknown> | null = null;
+    const wired = soraDevice({ productId: 0x5b2e, stageByte: 0x14, reads, onSend: async () => {
+      if (wired.writes.at(-1)![1] !== 0x26) return;
+      writing ??= receiver.setDebounceTime!(4);
+      // Time enough for the receiver to finish first, if nothing held it back.
+      for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    } });
+    const cable = new KmartHidClient(wired.hid);
+    await cable.readStatus();
+    await writing;
+    const status = await cable.readStatus();
+    assert.equal(status.debounceMs, 4);
+    assert.equal(status.pollingRateHz, 500);
+  });
+});
+
+test("Ninjutso Sora V1 remembers its last writes across reloads and connections", async () => {
+  await withLocalStorage(async (store) => {
     const receiver = new KmartHidClient(soraDevice({ stageByte: 0x14 }).hid);
     await receiver.readStatus();
     assert.equal(store.size, 0, "reading stores nothing");
@@ -1135,10 +1277,7 @@ test("Ninjutso Sora V1 remembers its last writes across reloads and connections"
       assert.equal(fresh.pollingRateHz, 0);
       assert.equal(fresh.buttonMappings?.Back, "Back");
     }
-  } finally {
-    if (original) Object.defineProperty(globalThis, "localStorage", original);
-    else delete (globalThis as { localStorage?: unknown }).localStorage;
-  }
+  });
 });
 
 test("An unknown XCTECH model with a PAW3395 gets no DPI writes", async () => {

@@ -549,8 +549,8 @@ export interface MouseStatus {
    * for them, so this is the driver's own copy of what it uploaded; null entries are empty slots.
    */
   leobogMacros?: Array<LeobogGm3Macro | null> | null;
-  /** How each onboard macro slot plays when its button is pressed (original Ninjutso Sora). */
-  macroPlayback?: KmartMacroPlayback[] | null;
+  /** How each onboard macro slot plays when its button is pressed (original Ninjutso Sora); null entries are unknown. */
+  macroPlayback?: Array<KmartMacroPlayback | null> | null;
   /**
    * Everything the driver knows about a mouse that cannot report its settings,
    * for a backup. Pass it back to the client's `restoreSettings`.

@@ -35,8 +35,12 @@ const IN9_DEFAULT_POLLING_HZ = 500;
 const SORA_DEFAULT_LIFT_OFF: KmartLiftOffLevel = "Low";
 const SORA_DEFAULT_DEBOUNCE_MS = 12;
 const SORA_DEFAULT_SLEEP_SECONDS = 180;
+/** Used when a macro is put on a button before its playback was chosen. */
+const SORA_DEFAULT_PLAYBACK: KmartMacroPlayback = { mode: "count", count: 1 };
 /** Shared by the receiver and the cable, which are two HID devices for one mouse. */
 const SORA_STORAGE_KEY = "openmouse-ninjutso-sora-m108-v1";
+/** Settles when the current user of that shared record is done, so one connection cannot save over the other's changes. */
+let soraRecordLock: Promise<void> = Promise.resolve();
 const IN9_LIGHTING_COLOR_MODES: readonly KmartIn9LightingMode[] = ["Static"];
 
 function hasControlCollection(collections: readonly HIDCollectionInfo[]): boolean {
@@ -51,6 +55,10 @@ function soraMacroEvents(steps: readonly LeobogGm3MacroStep[]): KmartM802MacroEv
   if (steps.length === 0) throw new RangeError("Add at least one step to the macro.");
   const held = new Set<string>();
   const events = steps.map(({ delayMs, event }): KmartM802MacroEvent => {
+    // Also reached by an imported backup, which the types do not check.
+    if (!["keyDown", "keyUp", "mouseDown", "mouseUp"].includes(event.type) || !Number.isInteger(event.hidUsage)) {
+      throw new RangeError("Unsupported macro step.");
+    }
     const mouse = event.type === "mouseDown" || event.type === "mouseUp";
     const release = event.type === "keyUp" || event.type === "mouseUp";
     const input = `${mouse ? "mouse" : "key"}:${event.hidUsage}`;
@@ -88,7 +96,7 @@ interface SoraState {
   buttons: Record<KmartM802ButtonName, string>;
   writtenButtons?: KmartM802ButtonName[];
   macros: Array<LeobogGm3Macro | null>;
-  playback: KmartMacroPlayback[];
+  playback: Array<KmartMacroPlayback | null>;
 }
 
 /** Rejects a stored record as a whole unless every value could have been written by this driver. */
@@ -104,7 +112,7 @@ function parseSoraState(json: string | null): SoraState | null {
       if (macro && typeof macro.name !== "string") throw new TypeError("Invalid macro name.");
       if (macro) kmartMacroChunks(1, soraMacroEvents(macro.steps));
     });
-    playback.forEach((entry) => kmartMacroPlaybackAction(1, entry));
+    playback.forEach((entry) => entry && kmartMacroPlaybackAction(1, entry));
     const valid = stages.length === KMART_SORA_DEFAULT_STAGES.length
       && typeof state.stagesWritten === "boolean"
       && nullOr(state.reportedDpi, KMART_PAW3395_DPI_VALUES)
@@ -168,16 +176,22 @@ export class KmartHidClient {
   /** Stage count last reported by the mouse; the Sora stops reporting it after its DPI button was used. */
   private lastStageCount: number | null = null;
   private soraStateDirty = false;
+  /** The stored record is older than this client's values, because saving them failed. */
+  private soraSaveFailed = false;
+  private releaseSoraRecord: (() => void) | null = null;
   private colorsKnown = false;
   private writtenButtons = new Set<KmartM802ButtonName>();
   /** Stages reported since the first one, while the DPI button steps through them in order. */
   private stageWalk = 0;
   private reportedDpi: number | null = null;
+  /** Counts writes of the settings that report carries, to spot one sent before the last write. */
+  private reportedSettingWrites = 0;
   private notifier: HIDDevice | null = null;
   private onNotification: ((event: HIDInputReportEvent) => void) | null = null;
   /** Macros OpenMouse uploaded; the mouse cannot report the stored ones. */
   private soraMacros: Array<LeobogGm3Macro | null> = new Array<LeobogGm3Macro | null>(KMART_M802_MACRO_MAX_SLOTS).fill(null);
-  private soraPlayback: KmartMacroPlayback[] = Array.from({ length: KMART_M802_MACRO_MAX_SLOTS }, () => ({ mode: "count", count: 1 }));
+  /** Playback of each slot; null until written, or when a write failed part-way. */
+  private soraPlayback: Array<KmartMacroPlayback | null> = new Array<KmartMacroPlayback | null>(KMART_M802_MACRO_MAX_SLOTS).fill(null);
   /** Buttons confirmed to hold "Left click" on hardware during this session. */
   private verifiedLeftClickButtons = new Set<KmartM802ButtonName>();
   private lightingState: { mode: KmartLightingMode; color: string; brightness: number; speed: number } = {
@@ -262,24 +276,31 @@ export class KmartHidClient {
       const authorized = typeof navigator !== "undefined" && navigator.hid
         ? await navigator.hid.getDevices().catch(() => [])
         : [];
-      const notifier = [this.device, ...authorized].find((device) => device.vendorId === this.device.vendorId
+      const reporting = [...new Set([this.device, ...authorized])].filter((device) => device.vendorId === this.device.vendorId
         && device.productId === this.device.productId
         && device.collections.some((collection) =>
           collection.inputReports?.some((report) => report.reportId === KMART_SORA_NOTIFICATION_REPORT_ID)));
+      // With two receivers plugged in, nothing tells which of the separate devices belongs to this mouse.
+      const notifier = reporting[0] === this.device || reporting.length === 1 ? reporting[0]! : null;
       if (!notifier) return false;
       if (!notifier.opened) await notifier.open();
-      this.onNotification = (event) => {
+      const onNotification = (event: HIDInputReportEvent) => {
         const report = event.reportId === KMART_SORA_NOTIFICATION_REPORT_ID ? kmartDecodeSoraNotification(event.data) : null;
         if (!report) return;
+        const writes = this.reportedSettingWrites;
         void this.run(async () => {
+          // Stopped, or sent before a write that finished meanwhile and replaced these values.
+          if (this.onNotification !== onNotification || writes !== this.reportedSettingWrites) return false;
           this.lastPollingRateHz = report.pollingRateHz;
           this.stages[report.activeStage] = report.dpi;
           this.reportedDpi = report.dpi;
           this.learnStage(report.activeStage);
           this.soraStateDirty = true;
-        }).then(onChange);
+          return true;
+        }).then((applied) => { if (applied) onChange?.(); });
       };
-      notifier.addEventListener("inputreport", this.onNotification);
+      this.onNotification = onNotification;
+      notifier.addEventListener("inputreport", onNotification);
       this.notifier = notifier;
       return true;
     });
@@ -312,7 +333,7 @@ export class KmartHidClient {
   async readStatus(): Promise<MouseStatus> {
     return this.run(async () => {
       const status = await this.queryStatus();
-      this.applyModelIdentity(status);
+      await this.applyModelIdentity(status);
       const receiver = this.device.productId === KMART_RECEIVER_PRODUCT_ID;
       const asleep = receiver && !status.linked;
 
@@ -369,7 +390,7 @@ export class KmartHidClient {
   async setDpi(dpi: number): Promise<number> {
     return this.run(async () => {
       const status = await this.requireLinked();
-      this.applyModelIdentity(status);
+      await this.applyModelIdentity(status);
       this.requireVerifiedPath();
       const dpiValues = this.dpiValues(status.sensor);
       if (!dpiValues) {
@@ -390,7 +411,7 @@ export class KmartHidClient {
     const interval = kmartPollingInterval(rate);
     return this.run(async () => {
       const before = await this.requireLinked();
-      this.applyModelIdentity(before);
+      await this.applyModelIdentity(before);
       this.requireVerifiedPath();
       await this.write(KMART_COMMAND.pollingInterval, [interval]);
       const confirmed = await this.queryStatus();
@@ -617,7 +638,7 @@ export class KmartHidClient {
     };
   }
 
-  private applyModelIdentity(status: KmartStatus): void {
+  private async applyModelIdentity(status: KmartStatus): Promise<void> {
     this.sensor = status.sensor;
     if (status.modelTag === KMART_MODEL_DELUX_M800_PRO && !this.isM802) {
       this.isM802 = true;
@@ -644,12 +665,13 @@ export class KmartHidClient {
       this.attachColorAndButtonControls(KMART_SORA_BUTTON_ACTIONS);
       this.attachSoraMacros();
       this.restoreSettings = (saved) => this.restoreSoraSettings(saved);
-      this.loadSoraState();
+      await this.openSoraRecord();
     }
   }
 
   /** The mouse reports no stored settings, so the last writes are kept in the browser, as for the Glorious mice. */
   private loadSoraState(): void {
+    if (this.soraSaveFailed) return;
     let state: SoraState | null = null;
     try {
       state = parseSoraState(localStorage.getItem(SORA_STORAGE_KEY));
@@ -671,6 +693,14 @@ export class KmartHidClient {
     this.buttonMappings = state.buttons;
     this.soraMacros = state.macros;
     this.soraPlayback = state.playback;
+  }
+
+  /** Waits for the other connection of the same mouse, then takes over what it wrote; `run` releases the record. */
+  private async openSoraRecord(): Promise<void> {
+    const previous = soraRecordLock;
+    soraRecordLock = new Promise((resolve) => { this.releaseSoraRecord = resolve; });
+    await previous;
+    this.loadSoraState();
   }
 
   private soraState(): SoraState {
@@ -695,8 +725,10 @@ export class KmartHidClient {
   private saveSoraState(): void {
     try {
       localStorage.setItem(SORA_STORAGE_KEY, JSON.stringify(this.soraState()));
+      this.soraSaveFailed = false;
     } catch {
       // Settings still reach the mouse when browser storage is unavailable.
+      this.soraSaveFailed = true;
     }
   }
 
@@ -769,9 +801,8 @@ export class KmartHidClient {
       return normalized;
     });
     this.setButtonMapping = (button: string, action: string) => this.run(async () => {
-      const buttonIndex = KMART_M802_BUTTON_NAMES.indexOf(button as KmartM802ButtonName);
-      if (buttonIndex < 0) throw new Error(`Unknown ${this.modelName} button "${button}".`);
       const targetButton = button as KmartM802ButtonName;
+      if (!KMART_M802_BUTTON_NAMES.includes(targetButton)) throw new Error(`Unknown ${this.modelName} button "${button}".`);
       const code = this.soraMacroAction(action) ?? actions.find((entry) => entry.label === action)?.code;
       if (!code) throw new Error(`Unsupported ${this.modelName} button action "${action}".`);
       const next = { ...this.buttonMappings, [targetButton]: action };
@@ -780,26 +811,9 @@ export class KmartHidClient {
       }
       this.requireVerifiedPath();
       await this.requireLinked();
-      // The mouse cannot report its stored button map; before writing a non-left-click
-      // action on a fresh session, anchor a verified Left click on hardware first so
-      // disabling a previously swapped button can never leave the mouse unable to click.
-      const hasOtherVerifiedLeftClick = [...this.verifiedLeftClickButtons].some((name) => name !== targetButton);
-      if (action !== "Left click" && !hasOtherVerifiedLeftClick) {
-        const anchor = KMART_M802_BUTTON_NAMES.find((name) => name !== targetButton && next[name] === "Left click")!;
-        const anchorIndex = KMART_M802_BUTTON_NAMES.indexOf(anchor);
-        const leftClickCode = kmartM802ButtonActionCode("Left click")!;
-        await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(anchorIndex, leftClickCode));
-        this.writtenButtons.add(anchor);
-        this.buttonMappings[anchor] = "Left click";
-        this.verifiedLeftClickButtons.add(anchor);
-      }
-      // If the write fails mid-flight it may still have landed, so drop any
-      // prior Left-click guarantee on this button until a write succeeds.
-      this.verifiedLeftClickButtons.delete(targetButton);
-      await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(buttonIndex, code));
-      if (action === "Left click") this.verifiedLeftClickButtons.add(targetButton);
-      this.buttonMappings = next;
-      this.writtenButtons.add(targetButton);
+      await this.writeButton(targetButton, action, code);
+      const macroSlot = this.soraMacroSlot(action);
+      if (macroSlot !== null) this.soraPlayback[macroSlot] ??= { ...SORA_DEFAULT_PLAYBACK };
       return action;
     });
     this.resetButtonMappings = () => this.run(async () => {
@@ -827,6 +841,28 @@ export class KmartHidClient {
     });
   }
 
+  private async writeButton(button: KmartM802ButtonName, action: string, code: readonly [number, number, number]): Promise<void> {
+    // The mouse cannot report its stored button map; before writing a non-left-click
+    // action on a fresh session, anchor a verified Left click on hardware first so
+    // disabling a previously swapped button can never leave the mouse unable to click.
+    const hasOtherVerifiedLeftClick = [...this.verifiedLeftClickButtons].some((name) => name !== button);
+    if (action !== "Left click" && !hasOtherVerifiedLeftClick) {
+      const anchor = KMART_M802_BUTTON_NAMES.find((name) => name !== button && this.buttonMappings[name] === "Left click")!;
+      const anchorIndex = KMART_M802_BUTTON_NAMES.indexOf(anchor);
+      const leftClickCode = kmartM802ButtonActionCode("Left click")!;
+      await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(anchorIndex, leftClickCode));
+      this.writtenButtons.add(anchor);
+      this.verifiedLeftClickButtons.add(anchor);
+    }
+    // If the write fails mid-flight it may still have landed, so drop any
+    // prior Left-click guarantee on this button until a write succeeds.
+    this.verifiedLeftClickButtons.delete(button);
+    await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(KMART_M802_BUTTON_NAMES.indexOf(button), code));
+    if (action === "Left click") this.verifiedLeftClickButtons.add(button);
+    this.buttonMappings[button] = action;
+    this.writtenButtons.add(button);
+  }
+
   /** Macro slots are addressed from 0 here and from 1 on the wire and in the "Macro N" button actions. */
   private attachSoraMacros(): void {
     this.getMacros = () => structuredClone(this.soraMacros);
@@ -836,20 +872,21 @@ export class KmartHidClient {
       }
       const chunks = kmartMacroChunks(slot + 1, soraMacroEvents(steps));
       await this.requireLinked();
-      this.soraMacros[slot] = null;
+      // After a failed upload the old macro stays: this may be the only copy left of it.
       for (const { chunk, data } of chunks) await this.write(KMART_COMMAND.macro, data, chunk);
       this.soraMacros[slot] = structuredClone({ name, steps: [...steps] });
     });
     // The playback mode is part of the button action, so buttons already on this macro are written again.
     this.setMacroPlayback = (slot, playback) => this.run(async () => {
       const code = kmartMacroPlaybackAction(slot + 1, playback);
-      const bound = KMART_M802_BUTTON_NAMES.filter((name) => this.buttonMappings[name] === `Macro ${slot + 1}`);
+      const action = `Macro ${slot + 1}`;
+      const bound = KMART_M802_BUTTON_NAMES.filter((name) => this.buttonMappings[name] === action);
       if (bound.length > 0) await this.requireLinked();
-      this.soraPlayback[slot] = { ...playback };
       this.soraStateDirty = true;
-      for (const name of bound) {
-        await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(KMART_M802_BUTTON_NAMES.indexOf(name), code));
-      }
+      // Unknown until every button took it, as a failed write may still have landed.
+      if (bound.length > 0) this.soraPlayback[slot] = null;
+      for (const name of bound) await this.writeButton(name, action, code);
+      this.soraPlayback[slot] = { ...playback };
     });
   }
 
@@ -859,7 +896,9 @@ export class KmartHidClient {
     for (const [slot, macro] of state.macros.entries()) {
       if (macro) await this.setMacro!(slot, macro.name, macro.steps);
     }
-    for (const [slot, playback] of state.playback.entries()) await this.setMacroPlayback!(slot, playback);
+    for (const [slot, playback] of state.playback.entries()) {
+      if (playback) await this.setMacroPlayback!(slot, playback);
+    }
     // Left click goes first, so swapping it to another button never leaves the mouse without one.
     const buttons = KMART_M802_BUTTON_NAMES
       .filter((name) => state.writtenButtons?.includes(name) || state.buttons[name] !== KMART_M802_DEFAULT_BUTTONS[name])
@@ -886,10 +925,15 @@ export class KmartHidClient {
     if (state.sleepSeconds !== null) await this.setSleepTimeout!(state.sleepSeconds);
   }
 
-  private soraMacroAction(action: string): readonly [number, number, number] | null {
+  /** Slot index of a "Macro N" action on the Sora, or null for any other action. */
+  private soraMacroSlot(action: string): number | null {
     const slot = this.isSora ? Number(/^Macro (\d+)$/.exec(action)?.[1] ?? 0) : 0;
-    const playback = this.soraPlayback[slot - 1];
-    return playback ? kmartMacroPlaybackAction(slot, playback) : null;
+    return slot >= 1 && slot <= KMART_M802_MACRO_MAX_SLOTS ? slot - 1 : null;
+  }
+
+  private soraMacroAction(action: string): readonly [number, number, number] | null {
+    const slot = this.soraMacroSlot(action);
+    return slot === null ? null : kmartMacroPlaybackAction(slot + 1, this.soraPlayback[slot] ?? SORA_DEFAULT_PLAYBACK);
   }
 
   /** DPI stages, lift-off, debounce and sleep, shared by the M802 and the Sora. */
@@ -1148,6 +1192,7 @@ export class KmartHidClient {
     this.stagesWritten = false;
     this.stagesUncertain = true;
     this.reportedDpi = null;
+    this.stageWalk = 0;
     await this.write(KMART_COMMAND.dpiStages, kmartDpiStagesData(stages, activeStage, enabled, sensor));
     // DPI values cannot be read back, so this only catches a garbled or
     // rejected stage layout; the DPI shown afterwards is what was sent.
@@ -1198,6 +1243,7 @@ export class KmartHidClient {
   private async write(command: number, data: number[], chunk = 0x01): Promise<void> {
     await this.open();
     this.soraStateDirty = this.isSora;
+    if (command === KMART_COMMAND.dpiStages || command === KMART_COMMAND.pollingInterval) this.reportedSettingWrites += 1;
     await this.device.sendFeatureReport(KMART_REPORT_ID, kmartRequest(command, this.nextSequence(), data, true, chunk));
     await sleep(WRITE_PAUSE_MS);
   }
@@ -1209,14 +1255,16 @@ export class KmartHidClient {
 
   private async run<T>(action: () => Promise<T>): Promise<T> {
     const step = async () => {
-      // The other connection of the same mouse may have written since.
-      if (this.isSora) this.loadSoraState();
       try {
+        // The other connection of the same mouse may have written since.
+        if (this.isSora) await this.openSoraRecord();
         return await action();
       } finally {
         // Also after a failed write, which leaves the DPI stages marked unknown.
         if (this.soraStateDirty) this.saveSoraState();
         this.soraStateDirty = false;
+        this.releaseSoraRecord?.();
+        this.releaseSoraRecord = null;
       }
     };
     const result = this.queue.then(step, step);

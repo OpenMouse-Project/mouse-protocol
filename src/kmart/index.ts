@@ -629,7 +629,9 @@ export type KmartMacroPlayback = { mode: "count"; count: number } | { mode: "whi
 export function kmartMacroPlaybackAction(slot: number, playback: KmartMacroPlayback): [number, number, number] {
   if (playback.mode === "count") return kmartMacroButtonAction(slot, playback.count);
   const [type] = kmartMacroButtonAction(slot);
-  return [type, (playback.mode === "whileHeld" ? 0x10 : 0x40) | slot, 0];
+  if (playback.mode === "whileHeld") return [type, 0x10 | slot, 0];
+  if (playback.mode === "untilAnyKey") return [type, 0x40 | slot, 0];
+  throw new RangeError("Unsupported macro playback mode.");
 }
 
 /** Encodes one 3-byte M802 macro event for command 0x0e. */
