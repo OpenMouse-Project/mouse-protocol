@@ -299,15 +299,19 @@ class FakeHidDevice {
     const request = data.slice();
     this.probed.push({ reportId, data: request });
     const reply = this.onRequest(request);
-    if (reply) {
-      queueMicrotask(() => {
-        this.listeners.get("inputreport")?.({
-          reportId,
-          data: new DataView(reply.buffer.slice(reply.byteOffset, reply.byteOffset + reply.byteLength)),
-        });
-      });
-    }
+    if (reply) queueMicrotask(() => this.emit(echoSoftwareId(request, reply), reportId));
   }
+
+  emit(report: Uint8Array, reportId = 0x10): void {
+    this.listeners.get("inputreport")?.({ reportId, data: new DataView(report.slice().buffer) });
+  }
+}
+
+function echoSoftwareId(request: Uint8Array, reply: Uint8Array): Uint8Array {
+  const echoed = reply.slice();
+  const position = reply[1] === 0x8f || reply[1] === 0xff ? 3 : 2;
+  echoed[position] = (echoed[position] & 0xf0) | (request[2] & 0x0f);
+  return echoed;
 }
 
 function harness(
@@ -368,10 +372,58 @@ test("extended DPI writes zero for unsupported Y axes", async () => {
   assert.deepEqual(writeParameters, [0x00, 0x06, 0x40, 0x00, 0x00, 0x00]);
 });
 
+async function wiredFeatureLookup() {
+  const { client, device } = harness(G502_X, { [DEVICE_INDEX_DIRECT]: "mouse" });
+  await resolveIndex(client);
+  const driver = client as unknown as { getFeature(featureId: number): Promise<{ index: number }> };
+  return { device, lookup: async (featureId: number) => (await driver.getFeature(featureId)).index };
+}
+
+test("a late reply to an earlier feature lookup is not taken as the next answer", async () => {
+  const { device, lookup } = await wiredFeatureLookup();
+  let earlier: Uint8Array | null = null;
+  device.onRequest = (request) => {
+    if (earlier) device.emit(earlier);
+    const index = request[3] === 0x00 && request[4] === 0x03 ? 0x02 : 0x00;
+    earlier = new Uint8Array([request[0], 0x00, request[2], index, 0x00, 0x01]);
+    return earlier;
+  };
+
+  assert.equal(await lookup(0x0003), 0x02);
+  assert.equal(await lookup(0x1b0c), 0x00);
+});
+
+test("a late rejection of an earlier feature lookup does not fail the next one", async () => {
+  const { device, lookup } = await wiredFeatureLookup();
+  let rejection: Uint8Array | null = null;
+  device.onRequest = (request) => {
+    if (rejection) {
+      device.emit(rejection);
+      return new Uint8Array([request[0], 0x00, request[2], 0x12, 0x00, 0x01]);
+    }
+    rejection = new Uint8Array([request[0], 0xff, 0x00, request[2], 0x02, 0x00]);
+    return rejection;
+  };
+
+  await assert.rejects(lookup(0x0003), /invalid argument/);
+  assert.equal(await lookup(0x2201), 0x12);
+});
+
+test("wired requests change their software ID and avoid the ones other programs use", async () => {
+  const { device, lookup } = await wiredFeatureLookup();
+  device.probed.length = 0;
+  for (let count = 0; count < 32; count += 1) await lookup(0x2201);
+
+  const ids = device.probed.map(({ data }) => data[2] & 0x0f);
+  assert.ok(ids.every((id, position) => id !== ids[position - 1]));
+  const usedElsewhere = [0x00, 0x01, 0x05, 0x07, 0x08, 0x0a, 0x0b, 0x0d, 0x0f];
+  assert.deepEqual(ids.filter((id) => usedElsewhere.includes(id)), []);
+});
+
 test("HID++ rejections identify the feature and function that failed", async () => {
   const { client, device } = harness(LIGHTSPEED_RECEIVER, { 1: "mouse" });
   await resolveIndex(client);
-  device.onRequest = (request) => request[1] === 0x07 && request[2] === withSoftwareId(0x60)
+  device.onRequest = (request) => request[1] === 0x07 && (request[2] & 0xf0) === 0x60
     ? new Uint8Array([request[0], 0xff, request[1], request[2], 0x02, 0, 0])
     : null;
   const driver = client as unknown as {

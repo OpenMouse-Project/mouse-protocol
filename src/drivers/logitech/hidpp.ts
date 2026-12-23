@@ -100,12 +100,13 @@ import {
   decodeReportRateBitmap,
   decodeUnifiedBatteryState,
   hidppDeviceIndexCandidates,
-  hidppErrorForRequest,
+  hidpp10ErrorMessage,
   hidppErrorMessage,
   isBoltReceiverProduct,
   isDirectConnectProduct,
   isDirectConnection,
   OnboardOnlyError,
+  secondarySoftwareIdClaimed,
   withSoftwareId,
 } from "@openmouse/protocol/logitech";
 
@@ -352,6 +353,15 @@ export function hasLiftOffControl(legacyDpi: boolean, lodByte: number | null): b
 const SHORT_REPORT_ID = 0x10;
 const LONG_REPORT_ID = 0x11;
 const REQUEST_TIMEOUT_MS = 6000;
+const FREE_SOFTWARE_IDS = [0x02, 0x03, 0x04, 0x06, 0x09, 0x0c, 0x0e];
+let softwareIdTurn = Math.floor(Math.random() * FREE_SOFTWARE_IDS.length);
+
+function nextRequestAddress(functionId: number): number {
+  if (secondarySoftwareIdClaimed()) return withSoftwareId(functionId);
+  softwareIdTurn = (softwareIdTurn + 1) % FREE_SOFTWARE_IDS.length;
+  return (functionId & 0xf0) | FREE_SOFTWARE_IDS[softwareIdTurn];
+}
+
 /**
  * A host switch succeeds by disconnecting, so the usual request timeout would
  * spend six seconds waiting for an answer that cannot arrive before concluding
@@ -605,7 +615,7 @@ export class LogitechHidppClient {
     const matchingIndex = this.waiters.findIndex(
       (waiter) => report[0] === this.deviceIndex
         && report[1] === waiter.featureIndex
-        && report[2] === withSoftwareId(waiter.functionId),
+        && report[2] === waiter.address,
     );
     if (matchingIndex >= 0) {
       this.waiters.splice(matchingIndex, 1)[0].resolve(report);
@@ -615,17 +625,15 @@ export class LogitechHidppClient {
     // HID++ can emit a status notification between a write acknowledgement and
     // the matching read response. Leave the pending request in place and wait.
     if (report[0] === this.deviceIndex && (report[1] === 0x8f || report[1] === 0xff)) {
-      let failure: string | null = null;
-      const failedIndex = this.waiters.findIndex((waiter) => {
-        failure = hidppErrorForRequest(report, waiter.featureIndex, waiter.functionId);
-        return failure !== null;
-      });
+      const failedIndex = this.waiters.findIndex(
+        (waiter) => report[2] === waiter.featureIndex && report[3] === waiter.address,
+      );
       if (failedIndex >= 0) {
         const [waiter] = this.waiters.splice(failedIndex, 1);
-        const request = waiter
-          ? ` (feature 0x${waiter.featureIndex.toString(16).padStart(2, "0")}, function 0x${waiter.functionId.toString(16).padStart(2, "0")})`
-          : "";
-        waiter?.reject(new Error(`${failure ?? "The mouse rejected that request."}${request}`));
+        const failure = report[1] === 0x8f ? hidpp10ErrorMessage(report[4] ?? 0) : hidppErrorMessage(report[4] ?? 0);
+        const feature = waiter.featureIndex.toString(16).padStart(2, "0");
+        const functionId = (waiter.address & 0xf0).toString(16).padStart(2, "0");
+        waiter.reject(new Error(`${failure} (feature 0x${feature}, function 0x${functionId})`));
       }
       return;
     }
@@ -633,7 +641,7 @@ export class LogitechHidppClient {
 
   private readonly waiters: Array<{
     featureIndex: number;
-    functionId: number;
+    address: number;
     resolve: (report: Uint8Array) => void;
     reject: (reason: Error) => void;
   }> = [];
@@ -4170,16 +4178,17 @@ export class LogitechHidppClient {
       throw new Error("This WebHID client only sends short, read-only HID++ requests.");
     }
 
+    const address = nextRequestAddress(functionId);
     const report = new Uint8Array([
       this.deviceIndex,
       featureIndex,
-      withSoftwareId(functionId),
+      address,
       parameters[0] ?? 0,
       parameters[1] ?? 0,
       parameters[2] ?? 0,
     ]);
     if (this.receiver) return this.requestReceiver(SHORT_REPORT_ID, report, options.timeoutMs);
-    const response = this.waitForResponse(featureIndex, functionId, options.timeoutMs);
+    const response = this.waitForResponse(featureIndex, address, options.timeoutMs);
     // Keep the timeout rejection observed even when sendReport itself fails
     // (for example, when a browser selected a protected mouse collection).
     // The original sendReport error is then shown by the control panel.
@@ -4197,13 +4206,14 @@ export class LogitechHidppClient {
     if (parameters.length > 16) {
       throw new Error("HID++ long requests support at most 16 parameter bytes.");
     }
+    const address = nextRequestAddress(functionId);
     const report = new Uint8Array(19);
     report[0] = this.deviceIndex;
     report[1] = featureIndex;
-    report[2] = withSoftwareId(functionId);
+    report[2] = address;
     report.set(parameters, 3);
     if (this.receiver) return this.requestReceiver(LONG_REPORT_ID, report, timeoutMs);
-    const response = this.waitForResponse(featureIndex, functionId, timeoutMs);
+    const response = this.waitForResponse(featureIndex, address, timeoutMs);
     void response.catch(() => undefined);
     await this.reportDevice.sendReport(LONG_REPORT_ID, report);
     return await response;
@@ -4224,7 +4234,7 @@ export class LogitechHidppClient {
 
   private waitForResponse(
     featureIndex: number,
-    functionId: number,
+    address: number,
     timeoutMs = REQUEST_TIMEOUT_MS,
   ): Promise<Uint8Array> {
     return new Promise<Uint8Array>((resolve, reject) => {
@@ -4242,7 +4252,7 @@ export class LogitechHidppClient {
 
       this.waiters.push({
         featureIndex,
-        functionId,
+        address,
         resolve: (report) => {
           window.clearTimeout(timeout);
           resolve(report);
