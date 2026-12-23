@@ -50,10 +50,13 @@ export const KMART_COMMAND = {
 export const KMART_MODEL_DELUX_M800_PRO = "M802";
 /** 5-character model signature returned in status bytes 7–11 by the INPHIC IN9. */
 export const KMART_MODEL_INPHIC_IN9 = "M9094";
+/** 4-character model identifier returned in status bytes 7–10 by the original Ninjutso Sora (V1). */
+export const KMART_MODEL_NINJUTSO_SORA = "M108";
 
 /** Sensor codes the configurator recognises in status byte 14. */
 export const KMART_SENSOR_PMW3325 = 0x25;
 export const KMART_SENSOR_PAW3370 = 0x70;
+export const KMART_SENSOR_PAW3395 = 0x95;
 
 /**
  * PMW3325 DPI ladder from the configurator, in DPI. The wire code for a stage
@@ -74,7 +77,17 @@ export const KMART_PAW3370_DPI_VALUES: readonly number[] = [
   ...Array.from({ length: 90 }, (_, index) => 10_100 + index * 100),
 ];
 
+/** PAW3395 DPI ladder (50–26,000 DPI in steps of 50). The wire code is `DPI / 50 - 1`. */
+export const KMART_PAW3395_DPI_VALUES: readonly number[] = Array.from({ length: 520 }, (_, index) => (index + 1) * 50);
+
 export const KMART_DPI_STAGE_COUNT = 6;
+/** The original Ninjutso Sora (M108) stores four DPI stages; these are its vendor defaults. */
+export const KMART_SORA_DEFAULT_STAGES: readonly number[] = [400, 800, 1600, 3200];
+/** Vendor default stage colours; the mouse stores eight, and the last two are white. */
+export const KMART_SORA_DEFAULT_DPI_COLORS: readonly string[] = [
+  "#ff0000", "#ff00ff", "#0000ff", "#00ff00", "#ffff00", "#00ffff",
+];
+export const KMART_SORA_DEBOUNCE_OPTIONS: readonly number[] = Array.from({ length: 9 }, (_, index) => index * 2);
 export const KMART_M802_DEBOUNCE_OPTIONS: readonly number[] = Array.from({ length: 16 }, (_, index) => index * 2);
 export const KMART_M802_SLEEP_MINUTES_MIN = 3;
 export const KMART_M802_SLEEP_MINUTES_MAX = 10;
@@ -198,6 +211,20 @@ export const KMART_M802_BUTTON_ACTIONS: ReadonlyArray<{ label: string; code: rea
 export const KMART_M802_MACRO_MAX_SLOTS = 15;
 export const KMART_M802_MACRO_MAX_EVENTS = 125;
 
+/**
+ * Button actions of the original Ninjutso Sora: the M802 codes without the
+ * lighting switch (its LED only signals charging, power-on and DPI stages),
+ * plus one action per macro slot. The macro codes here play it once; the
+ * driver replaces them with the slot's playback setting.
+ */
+export const KMART_SORA_BUTTON_ACTIONS: typeof KMART_M802_BUTTON_ACTIONS = [
+  ...KMART_M802_BUTTON_ACTIONS.filter((entry) => entry.label !== "Lighting switch"),
+  ...Array.from({ length: KMART_M802_MACRO_MAX_SLOTS }, (_, index) => ({
+    label: `Macro ${index + 1}`,
+    code: [0x90, 0x20 | (index + 1), 1] as const,
+  })),
+];
+
 export interface KmartM802MacroEvent {
   /** Event kind: 1 mouse button mask, 2 modifier mask, 3 HID keyboard usage. */
   kind: 1 | 2 | 3;
@@ -237,6 +264,7 @@ export interface KmartStatus {
   sensor: number;
   /** Zero-based active DPI stage. */
   activeStage: number;
+  /** 0 when the mouse did not report it (Sora, after a stage change with its own DPI button). */
   enabledStageCount: number;
   pollingRateHz: number | null;
   batteryPercent: number;
@@ -301,17 +329,58 @@ export function kmartDecodeStatus(source: DataView | Uint8Array): KmartStatus {
     ? String.fromCharCode(extraByte)
     : "";
   const stageByte = bytes[15]!;
+  // After its DPI button was pressed the Sora reports the 1-based stage alone, in the low nibble.
+  const stageOnly = tag === KMART_MODEL_NINJUTSO_SORA && stageByte >> 4 === 0;
   return {
     linked: bytes[2] === 0x00 && bytes[20] === 0x01,
     modelTag: tag,
     firmwareTag: tag + extraChar,
     sensor: bytes[14]!,
-    activeStage: Math.max(0, (stageByte >> 4) - 1),
-    enabledStageCount: stageByte & 0x0f,
+    activeStage: Math.max(0, (stageOnly ? stageByte : stageByte >> 4) - 1),
+    enabledStageCount: stageOnly ? 0 : stageByte & 0x0f,
     pollingRateHz: kmartPollingRate(bytes[16]!),
     batteryPercent: bytes[18] === 2 ? 100 : Math.min(100, bytes[17]!),
     chargeState: bytes[18]!,
   };
+}
+
+/**
+ * Read requests the Sora answers over the cable only. Its vendor application
+ * never sends them; they were found in the V1.29 firmware image and confirmed on
+ * hardware. The receiver returns the request without data.
+ */
+export const KMART_SORA_READ = { dpiColors: 0x26, pollingInterval: 0x27 } as const;
+
+/** Data bytes of a reply to one of those requests, or null when it was not answered. */
+export function kmartSoraReadData(payload: Uint8Array, command: number, sequence: number): Uint8Array | null {
+  if (payload[1] !== command || payload[3] !== sequence || payload[4] !== 0x01) return null;
+  const length = payload[5]!;
+  return length > 0 && 6 + Math.min(length, 26) <= payload.length ? payload.slice(6, 6 + length) : null;
+}
+
+/** Input report the Sora sends by itself when its DPI button is pressed. */
+export const KMART_SORA_NOTIFICATION_REPORT_ID = 0x05;
+
+export interface KmartSoraNotification {
+  pollingRateHz: number;
+  /** Zero-based active DPI stage. */
+  activeStage: number;
+  dpi: number;
+}
+
+/**
+ * Decodes that report (ID excluded): `06, connection, polling interval, stage,
+ * X DPI code, Y DPI code`, codes little-endian. It is the only message in which
+ * the mouse tells its own polling rate and DPI.
+ */
+export function kmartDecodeSoraNotification(source: DataView): KmartSoraNotification | null {
+  if (source.byteLength < 8 || source.getUint8(0) !== 0x06) return null;
+  const pollingRateHz = kmartPollingRate(source.getUint8(2));
+  const activeStage = source.getUint8(3) - 1;
+  const dpi = KMART_PAW3395_DPI_VALUES[source.getUint16(4, true)];
+  if (pollingRateHz === null || dpi === undefined) return null;
+  if (activeStage < 0 || activeStage >= KMART_SORA_DEFAULT_STAGES.length) return null;
+  return { pollingRateHz, activeStage, dpi };
 }
 
 /** Wire code for a DPI on the PMW3325 ladder. */
@@ -328,10 +397,18 @@ export function kmartPaw3370DpiCode(dpi: number): number {
   return index;
 }
 
+/** Wire code for a DPI on the PAW3395 ladder (0-based index). */
+export function kmartPaw3395DpiCode(dpi: number): number {
+  const index = KMART_PAW3395_DPI_VALUES.indexOf(dpi);
+  if (index < 0) throw new RangeError(`DPI ${dpi} is not on the PAW3395 ladder.`);
+  return index;
+}
+
 /** DPI ladder supported by a sensor code, or null when unverified. */
 export function kmartDpiValuesForSensor(sensor: number): readonly number[] | null {
   if (sensor === KMART_SENSOR_PMW3325) return KMART_PMW3325_DPI_VALUES;
   if (sensor === KMART_SENSOR_PAW3370) return KMART_PAW3370_DPI_VALUES;
+  if (sensor === KMART_SENSOR_PAW3395) return KMART_PAW3395_DPI_VALUES;
   return null;
 }
 
@@ -356,7 +433,9 @@ export function kmartDpiStagesData(
     ? kmartPaw3370DpiCode
     : sensor === KMART_SENSOR_PMW3325
       ? kmartPmw3325DpiCode
-      : null;
+      : sensor === KMART_SENSOR_PAW3395
+        ? kmartPaw3395DpiCode
+        : null;
   if (!encodeDpi) throw new RangeError(`Unsupported sensor code 0x${sensor.toString(16)}.`);
   const data = new Array<number>(18).fill(0);
   data[0] = ((activeStage + 1) << 4) | enabledCount;
@@ -538,6 +617,19 @@ export function kmartMacroButtonAction(slot: number, repeat = 1): [number, numbe
     throw new RangeError("M802 macro repeat count must be 1–255.");
   }
   return [0x90, 0x20 | slot, repeat];
+}
+
+/**
+ * How a Sora button plays its macro. The vendor editor stores 2 for a set
+ * number of plays, 1 while the button is held and 4 until any key is pressed.
+ */
+export type KmartMacroPlayback = { mode: "count"; count: number } | { mode: "whileHeld" } | { mode: "untilAnyKey" };
+
+/** 3-byte button action that plays macro `slot` (1-15); only the counted mode uses the last byte. */
+export function kmartMacroPlaybackAction(slot: number, playback: KmartMacroPlayback): [number, number, number] {
+  if (playback.mode === "count") return kmartMacroButtonAction(slot, playback.count);
+  const [type] = kmartMacroButtonAction(slot);
+  return [type, (playback.mode === "whileHeld" ? 0x10 : 0x40) | slot, 0];
 }
 
 /** Encodes one 3-byte M802 macro event for command 0x0e. */

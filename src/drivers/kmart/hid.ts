@@ -1,18 +1,19 @@
+import type { LeobogGm3Macro, LeobogGm3MacroStep } from "@openmouse/protocol/leobog";
 import type { MouseLighting, MouseStatus } from "../mouse-types.ts";
 import {
   KMART_COMMAND, KMART_DPI_STAGE_COUNT, KMART_IN9_BUTTON_ACTIONS, KMART_IN9_DEFAULT_DPI_COLORS,
   KMART_IN9_DEFAULT_SLEEP_MINUTES, KMART_IN9_DEFAULT_STAGES, KMART_IN9_LIGHTING_MODES, KMART_M802_BUTTON_ACTIONS,
   KMART_M802_BUTTON_NAMES, KMART_M802_DEBOUNCE_OPTIONS, KMART_M802_DEFAULT_BUTTONS, KMART_M802_DEFAULT_DPI_COLORS,
   KMART_M802_LIFT_OFF_LEVELS, KMART_M802_LIGHTING_BRIGHTNESS_LEVELS, KMART_M802_LIGHTING_MODES,
-  KMART_M802_LIGHTING_SPEEDS, KMART_M802_SLEEP_OPTIONS, KMART_MODEL_DELUX_M800_PRO, KMART_MODEL_INPHIC_IN9,
-  KMART_PMW3325_DPI_VALUES, KMART_POLLING_RATES, KMART_PRODUCT_IDS, KMART_RECEIVER_PRODUCT_ID, KMART_REPORT_ID,
-  KMART_SENSOR_PMW3325, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID, KMART_WIRED_PRODUCT_ID,
-  kmartButtonMappingData, kmartDebounceData, kmartDecodeStatus, kmartDpiColorsData, kmartDpiStagesData,
+  KMART_M802_LIGHTING_SPEEDS, KMART_M802_MACRO_MAX_SLOTS, KMART_M802_SLEEP_OPTIONS, KMART_MODEL_DELUX_M800_PRO, KMART_MODEL_INPHIC_IN9,
+  KMART_MODEL_NINJUTSO_SORA, KMART_PMW3325_DPI_VALUES, KMART_PAW3395_DPI_VALUES, KMART_POLLING_RATES, KMART_PRODUCT_IDS, KMART_RECEIVER_PRODUCT_ID, KMART_REPORT_ID,
+  KMART_SENSOR_PAW3395, KMART_SENSOR_PMW3325, KMART_SORA_BUTTON_ACTIONS, KMART_SORA_DEBOUNCE_OPTIONS, KMART_SORA_DEFAULT_DPI_COLORS, KMART_SORA_DEFAULT_STAGES, KMART_SORA_NOTIFICATION_REPORT_ID, KMART_SORA_READ, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID, KMART_WIRED_PRODUCT_ID,
+  kmartButtonMappingData, kmartDebounceData, kmartDecodeSoraNotification, kmartDecodeStatus, kmartDpiColorsData, kmartDpiStagesData,
   kmartDpiValuesForSensor, kmartIn9ButtonActionCode, kmartIn9LightingData, kmartLiftOffData, kmartLightingData,
-  kmartM802ButtonActionCode, kmartMacroChunks, kmartMotionWakeData, kmartParseHexColor, kmartPayload,
-  kmartPollingInterval, kmartRequest, kmartSleepData,
+  kmartM802ButtonActionCode, kmartMacroChunks, kmartMacroPlaybackAction, kmartMotionWakeData, kmartParseHexColor, kmartPaw3395DpiCode, kmartPayload,
+  kmartPollingInterval, kmartPollingRate, kmartRequest, kmartSleepData, kmartSoraReadData,
   type KmartIn9LightingMode, type KmartLiftOffLevel, type KmartLightingMode, type KmartM802ButtonName,
-  type KmartM802MacroEvent, type KmartStatus,
+  type KmartM802MacroEvent, type KmartMacroPlayback, type KmartStatus,
 } from "@openmouse/protocol/kmart";
 
 const PRODUCT_IDS = new Set<number>(KMART_PRODUCT_IDS);
@@ -30,6 +31,12 @@ const M802_DEFAULT_DEBOUNCE_MS = 12;
 const M802_DEFAULT_SLEEP_SECONDS = 360;
 const M802_LIGHTING_COLOR_MODES: readonly KmartLightingMode[] = ["Static", "Breathing single"];
 const IN9_DEFAULT_POLLING_HZ = 500;
+/** Vendor defaults for the Ninjutso Sora V1 (M108), shown with `valuesVerified: false` until written. */
+const SORA_DEFAULT_LIFT_OFF: KmartLiftOffLevel = "Low";
+const SORA_DEFAULT_DEBOUNCE_MS = 12;
+const SORA_DEFAULT_SLEEP_SECONDS = 180;
+/** Shared by the receiver and the cable, which are two HID devices for one mouse. */
+const SORA_STORAGE_KEY = "openmouse-ninjutso-sora-m108-v1";
 const IN9_LIGHTING_COLOR_MODES: readonly KmartIn9LightingMode[] = ["Static"];
 
 function hasControlCollection(collections: readonly HIDCollectionInfo[]): boolean {
@@ -37,6 +44,85 @@ function hasControlCollection(collections: readonly HIDCollectionInfo[]): boolea
     (collection.usagePage === KMART_USAGE_PAGE && collection.usage === KMART_USAGE
       && collection.featureReports.some((report) => report.reportId === KMART_REPORT_ID))
     || hasControlCollection(collection.children));
+}
+
+/** Converts shared macro steps, refusing a macro that would leave a key or button held down. */
+function soraMacroEvents(steps: readonly LeobogGm3MacroStep[]): KmartM802MacroEvent[] {
+  if (steps.length === 0) throw new RangeError("Add at least one step to the macro.");
+  const held = new Set<string>();
+  const events = steps.map(({ delayMs, event }): KmartM802MacroEvent => {
+    const mouse = event.type === "mouseDown" || event.type === "mouseUp";
+    const release = event.type === "keyUp" || event.type === "mouseUp";
+    const input = `${mouse ? "mouse" : "key"}:${event.hidUsage}`;
+    if (release) held.delete(input);
+    else held.add(input);
+    if (mouse) {
+      if (!Number.isInteger(event.hidUsage) || event.hidUsage < 1 || event.hidUsage > 5) {
+        throw new RangeError(`Unsupported macro mouse button ${event.hidUsage}.`);
+      }
+      return { kind: 1, release, delayMs, code: 1 << (event.hidUsage - 1) };
+    }
+    if (event.hidUsage >= 0xe0 && event.hidUsage <= 0xe7) {
+      return { kind: 2, release, delayMs, code: 1 << (event.hidUsage - 0xe0) };
+    }
+    return { kind: 3, release, delayMs, code: event.hidUsage };
+  });
+  if (held.size > 0) throw new RangeError("Every key or button pressed in the macro must also be released.");
+  return events;
+}
+
+/** What OpenMouse last wrote to the Sora; null fields were never written. */
+interface SoraState {
+  stages: number[];
+  stagesWritten: boolean;
+  /** Active DPI the mouse reported itself, shown until all stages are written. */
+  reportedDpi: number | null;
+  stageCount: number | null;
+  colors: string[];
+  /** Colours were written here or read from the mouse; otherwise they are the vendor defaults. */
+  colorsKnown?: boolean;
+  pollingHz: number | null;
+  liftOff: KmartLiftOffLevel | null;
+  debounceMs: number | null;
+  sleepSeconds: number | null;
+  buttons: Record<KmartM802ButtonName, string>;
+  writtenButtons?: KmartM802ButtonName[];
+  macros: Array<LeobogGm3Macro | null>;
+  playback: KmartMacroPlayback[];
+}
+
+/** Rejects a stored record as a whole unless every value could have been written by this driver. */
+function parseSoraState(json: string | null): SoraState | null {
+  try {
+    const state = JSON.parse(json ?? "null") as SoraState | null;
+    if (!state) return null;
+    const nullOr = (value: unknown, options: readonly unknown[]) => value === null || options.includes(value);
+    const { stages, colors, buttons, macros, playback } = state;
+    stages.forEach(kmartPaw3395DpiCode);
+    colors.forEach(kmartParseHexColor);
+    macros.forEach((macro) => {
+      if (macro && typeof macro.name !== "string") throw new TypeError("Invalid macro name.");
+      if (macro) kmartMacroChunks(1, soraMacroEvents(macro.steps));
+    });
+    playback.forEach((entry) => kmartMacroPlaybackAction(1, entry));
+    const valid = stages.length === KMART_SORA_DEFAULT_STAGES.length
+      && typeof state.stagesWritten === "boolean"
+      && nullOr(state.reportedDpi, KMART_PAW3395_DPI_VALUES)
+      && nullOr(state.stageCount, [1, 2, 3, 4])
+      && colors.length === KMART_SORA_DEFAULT_DPI_COLORS.length
+      && nullOr(state.pollingHz, KMART_POLLING_RATES)
+      && nullOr(state.liftOff, KMART_M802_LIFT_OFF_LEVELS)
+      && nullOr(state.debounceMs, KMART_SORA_DEBOUNCE_OPTIONS)
+      && nullOr(state.sleepSeconds, KMART_M802_SLEEP_OPTIONS)
+      && KMART_M802_BUTTON_NAMES.every((name) => KMART_SORA_BUTTON_ACTIONS.some((entry) => entry.label === buttons[name]))
+      && Object.values(buttons).includes("Left click")
+      && (state.writtenButtons ?? []).every((name) => KMART_M802_BUTTON_NAMES.includes(name))
+      && macros.length === KMART_M802_MACRO_MAX_SLOTS
+      && playback.length === KMART_M802_MACRO_MAX_SLOTS;
+    return valid ? state : null;
+  } catch {
+    return null;
+  }
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -54,9 +140,9 @@ function kmartBattery(status: KmartStatus, asleep: boolean): Pick<MouseStatus, "
  * - Kmart 43499755 (model tag "M361*", sensor 0x25 PMW3325)
  * - Delux M800 Pro (model tag "M802", sensor 0x70 PAW3370/M802)
  * - INPHIC IN9 (model signature "M9094", sensor 0x25 PMW3325)
+ * - Ninjutso Sora V1 (model tag "M108", sensor 0x95 PAW3395)
  *
- * All three models share the USB IDs, receiver product string, and 32-byte
- * report-0x0c framing, so the client reads the status reply's model signature
+ * All four models share the USB IDs and 32-byte report-0x0c framing, so the client reads the status reply's model signature
  * first and attaches model-specific controls only after confirming the device.
  */
 export class KmartHidClient {
@@ -68,9 +154,10 @@ export class KmartHidClient {
   private stagesWritten = false;
   /** True after a DPI write failed confirmation, so neither old nor new stages can be trusted. */
   private stagesUncertain = false;
-  private detectedBrand: "Kmart" | "Delux" | "INPHIC" = "Kmart";
+  private detectedBrand: "Kmart" | "Delux" | "INPHIC" | "Ninjutso" = "Kmart";
   private isM802 = false;
   private isIn9 = false;
+  private isSora = false;
   private sensor = KMART_SENSOR_PMW3325;
   private lastPollingRateHz: number | null = null;
   private lastLiftOffDistance: KmartLiftOffLevel | null = null;
@@ -78,6 +165,19 @@ export class KmartHidClient {
   private lastSleepTimeout: number | null = null;
   private dpiColors: string[] = [...KMART_M802_DEFAULT_DPI_COLORS];
   private buttonMappings: Record<KmartM802ButtonName, string> = { ...KMART_M802_DEFAULT_BUTTONS };
+  /** Stage count last reported by the mouse; the Sora stops reporting it after its DPI button was used. */
+  private lastStageCount: number | null = null;
+  private soraStateDirty = false;
+  private colorsKnown = false;
+  private writtenButtons = new Set<KmartM802ButtonName>();
+  /** Stages reported since the first one, while the DPI button steps through them in order. */
+  private stageWalk = 0;
+  private reportedDpi: number | null = null;
+  private notifier: HIDDevice | null = null;
+  private onNotification: ((event: HIDInputReportEvent) => void) | null = null;
+  /** Macros OpenMouse uploaded; the mouse cannot report the stored ones. */
+  private soraMacros: Array<LeobogGm3Macro | null> = new Array<LeobogGm3Macro | null>(KMART_M802_MACRO_MAX_SLOTS).fill(null);
+  private soraPlayback: KmartMacroPlayback[] = Array.from({ length: KMART_M802_MACRO_MAX_SLOTS }, () => ({ mode: "count", count: 1 }));
   /** Buttons confirmed to hold "Left click" on hardware during this session. */
   private verifiedLeftClickButtons = new Set<KmartM802ButtonName>();
   private lightingState: { mode: KmartLightingMode; color: string; brightness: number; speed: number } = {
@@ -109,6 +209,11 @@ export class KmartHidClient {
   setButtonMapping?: (button: string, action: string) => Promise<string>;
   resetButtonMappings?: () => Promise<void>;
   setM802Macro?: (slot: number, events: readonly KmartM802MacroEvent[]) => Promise<void>;
+  getMacros?: () => Array<LeobogGm3Macro | null>;
+  setMacro?: (slot: number, name: string, steps: readonly LeobogGm3MacroStep[]) => Promise<void>;
+  setMacroPlayback?: (slot: number, playback: KmartMacroPlayback) => Promise<void>;
+  /** Writes a backup taken from `savedSettings`; settings the backup does not know stay as they are. */
+  restoreSettings?: (saved: string) => Promise<void>;
   setMotionWake?: (enabled: boolean) => Promise<boolean>;
   setLightsOffWhileMoving?: (enabled: boolean) => Promise<boolean>;
   setLighting?: (
@@ -124,12 +229,12 @@ export class KmartHidClient {
       && (device.collections.length === 0 || hasControlCollection(device.collections));
   }
 
-  deviceBrand(): "Kmart" | "Delux" | "INPHIC" { return this.detectedBrand; }
+  deviceBrand(): "Kmart" | "Delux" | "INPHIC" | "Ninjutso" { return this.detectedBrand; }
 
   get pollIntervalMs(): number { return 30_000; }
 
   getDpiOptions(): number[] {
-    return [...(kmartDpiValuesForSensor(this.sensor) ?? KMART_PMW3325_DPI_VALUES)];
+    return [...(this.dpiValues(this.sensor) ?? KMART_PMW3325_DPI_VALUES)];
   }
 
   getSupportedPollingRates(): number[] { return [...KMART_POLLING_RATES]; }
@@ -140,9 +245,69 @@ export class KmartHidClient {
   }
 
   async close(): Promise<void> {
-    await this.run(async () => { if (this.device.opened) await this.device.close(); });
+    await this.run(async () => {
+      await this.stopNotifications();
+      if (this.device.opened) await this.device.close();
+    });
   }
-  async startNotifications(_onChange?: () => void): Promise<boolean> { return false; }
+
+  /**
+   * Listens for the report the Sora sends when its DPI button is pressed. It
+   * arrives on another collection, which WebHID may list as a separate device.
+   */
+  async startNotifications(onChange?: () => void): Promise<boolean> {
+    if (!this.isSora) return false;
+    return this.run(async () => {
+      await this.stopNotifications();
+      const authorized = typeof navigator !== "undefined" && navigator.hid
+        ? await navigator.hid.getDevices().catch(() => [])
+        : [];
+      const notifier = [this.device, ...authorized].find((device) => device.vendorId === this.device.vendorId
+        && device.productId === this.device.productId
+        && device.collections.some((collection) =>
+          collection.inputReports?.some((report) => report.reportId === KMART_SORA_NOTIFICATION_REPORT_ID)));
+      if (!notifier) return false;
+      if (!notifier.opened) await notifier.open();
+      this.onNotification = (event) => {
+        const report = event.reportId === KMART_SORA_NOTIFICATION_REPORT_ID ? kmartDecodeSoraNotification(event.data) : null;
+        if (!report) return;
+        void this.run(async () => {
+          this.lastPollingRateHz = report.pollingRateHz;
+          this.stages[report.activeStage] = report.dpi;
+          this.reportedDpi = report.dpi;
+          this.learnStage(report.activeStage);
+          this.soraStateDirty = true;
+        }).then(onChange);
+      };
+      notifier.addEventListener("inputreport", this.onNotification);
+      this.notifier = notifier;
+      return true;
+    });
+  }
+
+  /** Once the DPI button went through every stage in order and back to the first, the whole table is known. */
+  private learnStage(stage: number): void {
+    if (this.stagesWritten) return;
+    if (stage === 0) {
+      if (this.stageWalk > 0 && this.stageWalk === (this.lastStageCount ?? this.stageWalk)) {
+        this.lastStageCount = this.stageWalk;
+        this.stagesWritten = true;
+        this.stagesUncertain = false;
+      }
+      this.stageWalk = 1;
+    } else {
+      this.stageWalk = this.stageWalk === stage ? stage + 1 : 0;
+    }
+  }
+
+  private async stopNotifications(): Promise<void> {
+    const { notifier } = this;
+    if (!notifier) return;
+    if (this.onNotification) notifier.removeEventListener("inputreport", this.onNotification);
+    this.notifier = null;
+    this.onNotification = null;
+    if (notifier !== this.device && notifier.opened) await notifier.close().catch(() => undefined);
+  }
 
   async readStatus(): Promise<MouseStatus> {
     return this.run(async () => {
@@ -156,6 +321,10 @@ export class KmartHidClient {
       }
       if (this.isIn9) {
         return this.buildIn9Status(status, receiver, asleep);
+      }
+      if (this.isSora) {
+        if (!receiver) await this.readSoraSettings();
+        return this.buildSoraStatus(status, receiver, asleep);
       }
 
       // MouseStatus has no unknown polling rate on Kmart, so fail rather than invent 125 Hz.
@@ -199,10 +368,10 @@ export class KmartHidClient {
   /** Sets the active stage's DPI, keeping the other stages the driver last wrote. */
   async setDpi(dpi: number): Promise<number> {
     return this.run(async () => {
-      this.requireVerifiedPath();
       const status = await this.requireLinked();
       this.applyModelIdentity(status);
-      const dpiValues = kmartDpiValuesForSensor(status.sensor);
+      this.requireVerifiedPath();
+      const dpiValues = this.dpiValues(status.sensor);
       if (!dpiValues) {
         throw new Error(`${this.detectedBrand} sensor 0x${status.sensor.toString(16)} has no verified DPI table.`);
       }
@@ -220,14 +389,14 @@ export class KmartHidClient {
   async setPollingRate(rate: number): Promise<number> {
     const interval = kmartPollingInterval(rate);
     return this.run(async () => {
-      this.requireVerifiedPath();
       const before = await this.requireLinked();
       this.applyModelIdentity(before);
+      this.requireVerifiedPath();
       await this.write(KMART_COMMAND.pollingInterval, [interval]);
       const confirmed = await this.queryStatus();
-      if (this.isM802 || this.isIn9) {
+      if (this.isM802 || this.isIn9 || this.isSora) {
         if (!confirmed.linked) {
-          throw new Error(`${this.isIn9 ? "INPHIC IN9" : "Delux M800 Pro"} disconnected while setting polling rate.`);
+          throw new Error(`${this.modelName} disconnected while setting polling rate.`);
         }
         this.lastPollingRateHz = rate;
         return rate;
@@ -362,6 +531,92 @@ export class KmartHidClient {
     };
   }
 
+  /** Replaces the remembered colours and polling rate with the ones the mouse holds; cable only. */
+  private async readSoraSettings(): Promise<void> {
+    const interval = await this.readSoraData(KMART_SORA_READ.pollingInterval);
+    const rate = interval ? kmartPollingRate(interval[0]!) : null;
+    if (rate !== null && rate !== this.lastPollingRateHz) {
+      this.lastPollingRateHz = rate;
+      this.soraStateDirty = true;
+    }
+    const rgb = await this.readSoraData(KMART_SORA_READ.dpiColors);
+    if (!rgb || rgb.length < this.dpiColors.length * 3) return;
+    const colors = this.dpiColors.map((_, index) =>
+      `#${[...rgb.slice(index * 3, index * 3 + 3)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`);
+    if (this.colorsKnown && colors.join() === this.dpiColors.join()) return;
+    this.dpiColors = colors;
+    this.colorsKnown = true;
+    this.soraStateDirty = true;
+  }
+
+  private async readSoraData(command: number): Promise<Uint8Array | null> {
+    const sequence = this.nextSequence();
+    await this.device.sendFeatureReport(KMART_REPORT_ID, kmartRequest(command, sequence));
+    await sleep(READ_PAUSE_MS);
+    return kmartSoraReadData(kmartPayload(await this.device.receiveFeatureReport(KMART_REPORT_ID)), command, sequence);
+  }
+
+  private buildSoraStatus(status: KmartStatus, receiver: boolean, asleep: boolean): MouseStatus {
+    const enabled = this.clampedStageCount(status);
+    const stage = Math.min(status.activeStage, enabled - 1);
+    const dpiValues = this.dpiValues(status.sensor);
+    const note = asleep
+      ? "The mouse is asleep or connected by cable. Move it, or select the cable connection, to change settings."
+      : this.stagesWritten
+        ? "The Sora reports its DPI and polling rate when you press its DPI button, and its colours over the cable. Other values are what OpenMouse last wrote from this browser, or the vendor defaults."
+        : `Press the DPI button on the mouse to read its current DPI and polling rate, and through all stages to read every one. Settings the Sora cannot report show the vendor defaults until you set them, and the first DPI change writes all four stages: the active one to your choice and the others from ${this.stages.join(", ")} DPI.`;
+    return {
+      brand: "Ninjutso",
+      name: "Ninjutso Sora",
+      ...kmartBattery(status, asleep),
+      // While charging the Sora reports a fixed 100% (seen with the receiver still at 52%).
+      ...(!asleep && status.chargeState === 1 ? { batteryPercent: null } : {}),
+      dpi: this.stagesWritten ? this.stages[stage]! : this.reportedDpi ?? 0,
+      ...(this.stagesWritten ? {
+        dpiStages: this.stages.slice(0, enabled),
+        activeDpiStage: stage,
+        dpiStageColors: this.dpiColors.slice(0, enabled),
+      } : {}),
+      pollingRateHz: this.lastPollingRateHz ?? 0,
+      supportedPollingRates: this.getSupportedPollingRates(),
+      activeProfile: null,
+      connectionType: receiver ? "Wireless" : "Wired",
+      connectionDetail: receiver ? (asleep ? "2.4 GHz receiver (mouse asleep)" : "2.4 GHz receiver") : "USB",
+      liftOffDistance: this.lastLiftOffDistance ?? SORA_DEFAULT_LIFT_OFF,
+      supportedLiftOffDistances: [...KMART_M802_LIFT_OFF_LEVELS],
+      debounceMs: this.lastDebounceMs ?? SORA_DEFAULT_DEBOUNCE_MS,
+      sleepTimeout: this.lastSleepTimeout ?? SORA_DEFAULT_SLEEP_SECONDS,
+      buttonMappings: this.getButtonMappings!(),
+      buttonOptions: this.getButtonOptions!(),
+      defaultButtonMappings: this.getDefaultButtonMappings!(),
+      leobogMacros: this.getMacros!(),
+      macroPlayback: structuredClone(this.soraPlayback),
+      savedSettings: JSON.stringify(this.soraState()),
+      firmware: [status.firmwareTag],
+      ui: {
+        family: "ninjutso-sora-v1",
+        valuesVerified: false,
+        hideUnsupportedPollingRates: true,
+        hideProcessingCard: true,
+        hideSignalCard: true,
+        showAdvancedSection: true,
+        defaultDisplayName: "Ninjutso Sora",
+        settingsReady: !asleep,
+        pollingNote: "The Sora reports its polling rate over the cable, or when you press its DPI button. Until then, the value shown is the last one written by OpenMouse.",
+        ...(dpiValues ? {
+          dpiStageEditor: {
+            maxStages: this.maxStages,
+            countEditable: true,
+            minDpi: dpiValues[0]!,
+            maxDpi: dpiValues[dpiValues.length - 1]!,
+            stepDpi: 50,
+          },
+        } : {}),
+        statusNote: note,
+      },
+    };
+  }
+
   private applyModelIdentity(status: KmartStatus): void {
     this.sensor = status.sensor;
     if (status.modelTag === KMART_MODEL_DELUX_M800_PRO && !this.isM802) {
@@ -379,90 +634,89 @@ export class KmartHidClient {
       }
       this.dpiColors = [...KMART_IN9_DEFAULT_DPI_COLORS];
       this.attachIn9Controls();
+    } else if (status.modelTag === KMART_MODEL_NINJUTSO_SORA && !this.isSora) {
+      this.isSora = true;
+      this.detectedBrand = "Ninjutso";
+      if (!this.stagesWritten) this.stages = [...KMART_SORA_DEFAULT_STAGES];
+      this.getDebounceOptions = () => KMART_SORA_DEBOUNCE_OPTIONS;
+      this.dpiColors = [...KMART_SORA_DEFAULT_DPI_COLORS];
+      this.attachStageAndTimingControls();
+      this.attachColorAndButtonControls(KMART_SORA_BUTTON_ACTIONS);
+      this.attachSoraMacros();
+      this.restoreSettings = (saved) => this.restoreSoraSettings(saved);
+      this.loadSoraState();
     }
+  }
+
+  /** The mouse reports no stored settings, so the last writes are kept in the browser, as for the Glorious mice. */
+  private loadSoraState(): void {
+    let state: SoraState | null = null;
+    try {
+      state = parseSoraState(localStorage.getItem(SORA_STORAGE_KEY));
+    } catch {
+      // Without browser storage the values written in this session still apply.
+    }
+    if (!state) return;
+    this.stages = state.stages;
+    this.stagesWritten = state.stagesWritten;
+    this.reportedDpi = state.reportedDpi;
+    this.lastStageCount = state.stageCount;
+    this.dpiColors = state.colors;
+    this.colorsKnown = state.colorsKnown ?? false;
+    this.writtenButtons = new Set(state.writtenButtons);
+    this.lastPollingRateHz = state.pollingHz;
+    this.lastLiftOffDistance = state.liftOff;
+    this.lastDebounceMs = state.debounceMs;
+    this.lastSleepTimeout = state.sleepSeconds;
+    this.buttonMappings = state.buttons;
+    this.soraMacros = state.macros;
+    this.soraPlayback = state.playback;
+  }
+
+  private soraState(): SoraState {
+    return {
+      stages: this.stages,
+      stagesWritten: this.stagesWritten,
+      reportedDpi: this.reportedDpi,
+      stageCount: this.lastStageCount,
+      colors: this.dpiColors,
+      colorsKnown: this.colorsKnown,
+      pollingHz: this.lastPollingRateHz,
+      liftOff: this.lastLiftOffDistance,
+      debounceMs: this.lastDebounceMs,
+      sleepSeconds: this.lastSleepTimeout,
+      buttons: this.buttonMappings,
+      writtenButtons: [...this.writtenButtons],
+      macros: this.soraMacros,
+      playback: this.soraPlayback,
+    };
+  }
+
+  private saveSoraState(): void {
+    try {
+      localStorage.setItem(SORA_STORAGE_KEY, JSON.stringify(this.soraState()));
+    } catch {
+      // Settings still reach the mouse when browser storage is unavailable.
+    }
+  }
+
+  private get modelName(): string {
+    return this.isSora ? "Ninjutso Sora" : this.isIn9 ? "INPHIC IN9" : "Delux M800 Pro";
+  }
+
+  private get maxStages(): number {
+    return this.isSora ? KMART_SORA_DEFAULT_STAGES.length : KMART_DPI_STAGE_COUNT;
+  }
+
+  /** DPI ladder for a sensor; the PAW3395 one is verified on the Sora only. */
+  private dpiValues(sensor: number): readonly number[] | null {
+    return sensor === KMART_SENSOR_PAW3395 && !this.isSora ? null : kmartDpiValuesForSensor(sensor);
   }
 
   private attachM802Controls(): void {
     this.getDebounceOptions = () => KMART_M802_DEBOUNCE_OPTIONS;
-    this.getSleepOptions = () => [...KMART_M802_SLEEP_OPTIONS];
-    this.getButtonOptions = () => KMART_M802_BUTTON_ACTIONS.map((entry) => entry.label);
-    this.getButtonMappings = () => ({ ...this.buttonMappings });
-    this.getDefaultButtonMappings = () => ({ ...KMART_M802_DEFAULT_BUTTONS });
-    this.setDpiStageValue = (stage: number, dpi: number) => this.run(async () => {
-      if (!Number.isInteger(stage) || stage < 0 || stage >= KMART_DPI_STAGE_COUNT) {
-        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
-      }
-      this.requireVerifiedPath();
-      const status = await this.requireLinked();
-      const dpiValues = kmartDpiValuesForSensor(status.sensor);
-      if (!dpiValues) throw new Error(`Delux sensor 0x${status.sensor.toString(16)} has no verified DPI table.`);
-      if (!dpiValues.includes(dpi)) throw new RangeError(`DPI ${dpi} is not supported by this mouse.`);
-      const enabled = Math.max(this.clampedStageCount(status), stage + 1);
-      const active = Math.min(status.activeStage, enabled - 1);
-      const stages = [...this.stages];
-      stages[stage] = dpi;
-      await this.writeDpiTable(stages, active, enabled, status.sensor);
-      return dpi;
-    });
-    this.setActiveDpiStage = (stage: number) => this.run(async () => {
-      if (!Number.isInteger(stage) || stage < 0 || stage >= KMART_DPI_STAGE_COUNT) {
-        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
-      }
-      this.requireVerifiedPath();
-      const status = await this.requireLinked();
-      const enabled = this.clampedStageCount(status);
-      if (stage >= enabled) throw new RangeError(`DPI stage ${stage + 1} is not enabled.`);
-      await this.writeDpiTable([...this.stages], stage, enabled, status.sensor);
-      return stage;
-    });
-    this.setDpiStageCount = (count: number) => this.run(async () => {
-      if (!Number.isInteger(count) || count < 1 || count > KMART_DPI_STAGE_COUNT) {
-        throw new RangeError(`Delux M800 Pro supports 1–${KMART_DPI_STAGE_COUNT} DPI stages.`);
-      }
-      this.requireVerifiedPath();
-      const status = await this.requireLinked();
-      const active = Math.min(status.activeStage, count - 1);
-      await this.writeDpiTable([...this.stages], active, count, status.sensor);
-      return count;
-    });
-    this.setLiftOffDistance = (level: KmartLiftOffLevel) => this.run(async () => {
-      const data = kmartLiftOffData(level);
-      this.requireVerifiedPath();
-      await this.requireLinked();
-      await this.write(KMART_COMMAND.liftOff, data);
-      this.lastLiftOffDistance = level;
-      return level;
-    });
-    this.setDebounceTime = (ms: number) => this.run(async () => {
-      const data = kmartDebounceData(ms);
-      this.requireVerifiedPath();
-      await this.requireLinked();
-      await this.write(KMART_COMMAND.debounce, data);
-      this.lastDebounceMs = ms;
-      return ms;
-    });
-    this.setSleepTimeout = (seconds: number) => this.run(async () => {
-      const data = kmartSleepData(seconds);
-      this.requireVerifiedPath();
-      await this.requireLinked();
-      await this.write(KMART_COMMAND.power, data);
-      this.lastSleepTimeout = seconds;
-      return seconds;
-    });
-    this.setDpiStageColor = (stage: number, color: string) => this.run(async () => {
-      if (!Number.isInteger(stage) || stage < 0 || stage >= KMART_DPI_STAGE_COUNT) {
-        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
-      }
-      kmartParseHexColor(color);
-      const normalized = color.trim().startsWith("#") ? color.trim().toLowerCase() : `#${color.trim().toLowerCase()}`;
-      this.requireVerifiedPath();
-      await this.requireLinked();
-      const next = [...this.dpiColors];
-      next[stage] = normalized;
-      await this.write(KMART_COMMAND.dpiColors, kmartDpiColorsData(next));
-      this.dpiColors = next;
-      return normalized;
-    });
+    this.attachStageAndTimingControls();
+    this.attachColorAndButtonControls(KMART_M802_BUTTON_ACTIONS);
     this.setLighting = (lighting) => this.run(async () => {
       if (lighting.zone && lighting.zone !== "Mouse") {
         throw new Error(`Unknown Delux M800 Pro lighting zone "${lighting.zone}".`);
@@ -484,12 +738,42 @@ export class KmartHidClient {
       this.lightingState = { mode, color: normalizedColor, brightness, speed };
       return this.buildM802Lighting();
     });
+    this.setM802Macro = (slot: number, events: readonly KmartM802MacroEvent[]) => this.run(async () => {
+      const chunks = kmartMacroChunks(slot, events);
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      for (const { chunk, data } of chunks) {
+        await this.write(KMART_COMMAND.macro, data, chunk);
+      }
+    });
+  }
+
+  /** DPI stage colours and button mapping, shared by the M802 and the Sora. */
+  private attachColorAndButtonControls(actions: typeof KMART_M802_BUTTON_ACTIONS): void {
+    this.getButtonOptions = () => actions.map((entry) => entry.label);
+    this.getButtonMappings = () => ({ ...this.buttonMappings });
+    this.getDefaultButtonMappings = () => ({ ...KMART_M802_DEFAULT_BUTTONS });
+    this.setDpiStageColor = (stage: number, color: string) => this.run(async () => {
+      if (!Number.isInteger(stage) || stage < 0 || stage >= this.maxStages) {
+        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
+      }
+      kmartParseHexColor(color);
+      const normalized = color.trim().startsWith("#") ? color.trim().toLowerCase() : `#${color.trim().toLowerCase()}`;
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      const next = [...this.dpiColors];
+      next[stage] = normalized;
+      await this.write(KMART_COMMAND.dpiColors, kmartDpiColorsData(next));
+      this.dpiColors = next;
+      this.colorsKnown = true;
+      return normalized;
+    });
     this.setButtonMapping = (button: string, action: string) => this.run(async () => {
       const buttonIndex = KMART_M802_BUTTON_NAMES.indexOf(button as KmartM802ButtonName);
-      if (buttonIndex < 0) throw new Error(`Unknown Delux M800 Pro button "${button}".`);
+      if (buttonIndex < 0) throw new Error(`Unknown ${this.modelName} button "${button}".`);
       const targetButton = button as KmartM802ButtonName;
-      const code = kmartM802ButtonActionCode(action);
-      if (!code) throw new Error(`Unsupported Delux M800 Pro button action "${action}".`);
+      const code = this.soraMacroAction(action) ?? actions.find((entry) => entry.label === action)?.code;
+      if (!code) throw new Error(`Unsupported ${this.modelName} button action "${action}".`);
       const next = { ...this.buttonMappings, [targetButton]: action };
       if (!Object.values(next).includes("Left click")) {
         throw new Error("Keep Left click on at least one button, or the mouse cannot click.");
@@ -505,6 +789,7 @@ export class KmartHidClient {
         const anchorIndex = KMART_M802_BUTTON_NAMES.indexOf(anchor);
         const leftClickCode = kmartM802ButtonActionCode("Left click")!;
         await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(anchorIndex, leftClickCode));
+        this.writtenButtons.add(anchor);
         this.buttonMappings[anchor] = "Left click";
         this.verifiedLeftClickButtons.add(anchor);
       }
@@ -514,6 +799,7 @@ export class KmartHidClient {
       await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(buttonIndex, code));
       if (action === "Left click") this.verifiedLeftClickButtons.add(targetButton);
       this.buttonMappings = next;
+      this.writtenButtons.add(targetButton);
       return action;
     });
     this.resetButtonMappings = () => this.run(async () => {
@@ -535,16 +821,142 @@ export class KmartHidClient {
           throw error;
         }
         this.buttonMappings[name] = label;
+        this.writtenButtons.add(name);
         if (label === "Left click") this.verifiedLeftClickButtons.add(name);
       }
     });
-    this.setM802Macro = (slot: number, events: readonly KmartM802MacroEvent[]) => this.run(async () => {
-      const chunks = kmartMacroChunks(slot, events);
+  }
+
+  /** Macro slots are addressed from 0 here and from 1 on the wire and in the "Macro N" button actions. */
+  private attachSoraMacros(): void {
+    this.getMacros = () => structuredClone(this.soraMacros);
+    this.setMacro = (slot, name, steps) => this.run(async () => {
+      if (!Number.isInteger(slot) || slot < 0 || slot >= KMART_M802_MACRO_MAX_SLOTS) {
+        throw new RangeError(`The Sora has ${KMART_M802_MACRO_MAX_SLOTS} macro slots.`);
+      }
+      const chunks = kmartMacroChunks(slot + 1, soraMacroEvents(steps));
+      await this.requireLinked();
+      this.soraMacros[slot] = null;
+      for (const { chunk, data } of chunks) await this.write(KMART_COMMAND.macro, data, chunk);
+      this.soraMacros[slot] = structuredClone({ name, steps: [...steps] });
+    });
+    // The playback mode is part of the button action, so buttons already on this macro are written again.
+    this.setMacroPlayback = (slot, playback) => this.run(async () => {
+      const code = kmartMacroPlaybackAction(slot + 1, playback);
+      const bound = KMART_M802_BUTTON_NAMES.filter((name) => this.buttonMappings[name] === `Macro ${slot + 1}`);
+      if (bound.length > 0) await this.requireLinked();
+      this.soraPlayback[slot] = { ...playback };
+      this.soraStateDirty = true;
+      for (const name of bound) {
+        await this.write(KMART_COMMAND.buttons, kmartButtonMappingData(KMART_M802_BUTTON_NAMES.indexOf(name), code));
+      }
+    });
+  }
+
+  private async restoreSoraSettings(saved: string): Promise<void> {
+    const state = parseSoraState(saved);
+    if (!state) throw new Error("These are not saved Ninjutso Sora settings.");
+    for (const [slot, macro] of state.macros.entries()) {
+      if (macro) await this.setMacro!(slot, macro.name, macro.steps);
+    }
+    for (const [slot, playback] of state.playback.entries()) await this.setMacroPlayback!(slot, playback);
+    // Left click goes first, so swapping it to another button never leaves the mouse without one.
+    const buttons = KMART_M802_BUTTON_NAMES
+      .filter((name) => state.writtenButtons?.includes(name) || state.buttons[name] !== KMART_M802_DEFAULT_BUTTONS[name])
+      .sort((a, b) => Number(state.buttons[b] === "Left click") - Number(state.buttons[a] === "Left click"));
+    for (const name of buttons) await this.setButtonMapping!(name, state.buttons[name]);
+    if (state.stagesWritten) {
+      await this.run(async () => {
+        const status = await this.requireLinked();
+        const enabled = state.stageCount ?? this.maxStages;
+        await this.writeDpiTable(state.stages, Math.min(status.activeStage, enabled - 1), enabled, status.sensor);
+      });
+    }
+    if (state.colorsKnown) {
+      await this.run(async () => {
+        await this.requireLinked();
+        await this.write(KMART_COMMAND.dpiColors, kmartDpiColorsData(state.colors));
+        this.dpiColors = state.colors;
+        this.colorsKnown = true;
+      });
+    }
+    if (state.pollingHz !== null) await this.setPollingRate(state.pollingHz);
+    if (state.liftOff !== null) await this.setLiftOffDistance!(state.liftOff);
+    if (state.debounceMs !== null) await this.setDebounceTime!(state.debounceMs);
+    if (state.sleepSeconds !== null) await this.setSleepTimeout!(state.sleepSeconds);
+  }
+
+  private soraMacroAction(action: string): readonly [number, number, number] | null {
+    const slot = this.isSora ? Number(/^Macro (\d+)$/.exec(action)?.[1] ?? 0) : 0;
+    const playback = this.soraPlayback[slot - 1];
+    return playback ? kmartMacroPlaybackAction(slot, playback) : null;
+  }
+
+  /** DPI stages, lift-off, debounce and sleep, shared by the M802 and the Sora. */
+  private attachStageAndTimingControls(): void {
+    this.getSleepOptions = () => [...KMART_M802_SLEEP_OPTIONS];
+    this.setDpiStageValue = (stage: number, dpi: number) => this.run(async () => {
+      if (!Number.isInteger(stage) || stage < 0 || stage >= this.maxStages) {
+        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
+      }
+      this.requireVerifiedPath();
+      const status = await this.requireLinked();
+      const dpiValues = this.dpiValues(status.sensor);
+      if (!dpiValues) throw new Error(`${this.detectedBrand} sensor 0x${status.sensor.toString(16)} has no verified DPI table.`);
+      if (!dpiValues.includes(dpi)) throw new RangeError(`DPI ${dpi} is not supported by this mouse.`);
+      const enabled = Math.max(this.clampedStageCount(status), stage + 1);
+      const active = Math.min(status.activeStage, enabled - 1);
+      const stages = [...this.stages];
+      stages[stage] = dpi;
+      await this.writeDpiTable(stages, active, enabled, status.sensor);
+      return dpi;
+    });
+    this.setActiveDpiStage = (stage: number) => this.run(async () => {
+      if (!Number.isInteger(stage) || stage < 0 || stage >= this.maxStages) {
+        throw new RangeError(`Invalid DPI stage ${stage + 1}.`);
+      }
+      this.requireVerifiedPath();
+      const status = await this.requireLinked();
+      const enabled = this.clampedStageCount(status);
+      if (stage >= enabled) throw new RangeError(`DPI stage ${stage + 1} is not enabled.`);
+      await this.writeDpiTable([...this.stages], stage, enabled, status.sensor);
+      return stage;
+    });
+    this.setDpiStageCount = (count: number) => this.run(async () => {
+      if (!Number.isInteger(count) || count < 1 || count > this.maxStages) {
+        throw new RangeError(`${this.modelName} supports 1–${this.maxStages} DPI stages.`);
+      }
+      this.requireVerifiedPath();
+      const status = await this.requireLinked();
+      const active = Math.min(status.activeStage, count - 1);
+      await this.writeDpiTable([...this.stages], active, count, status.sensor);
+      return count;
+    });
+    this.setLiftOffDistance = (level: KmartLiftOffLevel) => this.run(async () => {
+      const data = kmartLiftOffData(level);
       this.requireVerifiedPath();
       await this.requireLinked();
-      for (const { chunk, data } of chunks) {
-        await this.write(KMART_COMMAND.macro, data, chunk);
-      }
+      // The Sora's vendor application sends a second, zero byte.
+      await this.write(KMART_COMMAND.liftOff, this.isSora ? [...data, 0] : data);
+      this.lastLiftOffDistance = level;
+      return level;
+    });
+    this.setDebounceTime = (ms: number) => this.run(async () => {
+      if (!this.getDebounceOptions!().includes(ms)) throw new RangeError(`Unsupported ${this.modelName} debounce time ${ms} ms.`);
+      const data = kmartDebounceData(ms);
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      await this.write(KMART_COMMAND.debounce, data);
+      this.lastDebounceMs = ms;
+      return ms;
+    });
+    this.setSleepTimeout = (seconds: number) => this.run(async () => {
+      const data = kmartSleepData(seconds);
+      this.requireVerifiedPath();
+      await this.requireLinked();
+      await this.write(KMART_COMMAND.power, data);
+      this.lastSleepTimeout = seconds;
+      return seconds;
     });
   }
 
@@ -722,19 +1134,20 @@ export class KmartHidClient {
   }
 
   private clampedStageCount(status: KmartStatus): number {
-    return status.enabledStageCount >= 1 && status.enabledStageCount <= KMART_DPI_STAGE_COUNT
+    return status.enabledStageCount >= 1 && status.enabledStageCount <= this.maxStages
       ? status.enabledStageCount
-      : (this.isM802 ? 5 : KMART_DPI_STAGE_COUNT);
+      : this.isM802 ? 5 : this.isSora ? this.lastStageCount ?? this.maxStages : this.maxStages;
   }
 
   private async writeDpiTable(stages: number[], activeStage: number, enabled: number, sensor: number): Promise<void> {
-    if (!kmartDpiValuesForSensor(sensor)) {
+    if (!this.dpiValues(sensor)) {
       throw new Error(`${this.detectedBrand} sensor 0x${sensor.toString(16)} has no verified DPI table.`);
     }
     // Until the layout reads back, the mouse may hold either table, so
     // neither is shown as current if this write fails part-way.
     this.stagesWritten = false;
     this.stagesUncertain = true;
+    this.reportedDpi = null;
     await this.write(KMART_COMMAND.dpiStages, kmartDpiStagesData(stages, activeStage, enabled, sensor));
     // DPI values cannot be read back, so this only catches a garbled or
     // rejected stage layout; the DPI shown afterwards is what was sent.
@@ -747,9 +1160,9 @@ export class KmartHidClient {
     this.stagesUncertain = false;
   }
 
-  /** Writes were verified through the receiver only; the cable stays read-only until tested. */
+  /** Cable writes were verified on the Sora only; the other models stay read-only over it until tested. */
   private requireVerifiedPath(): void {
-    if (this.device.productId === KMART_WIRED_PRODUCT_ID) {
+    if (!this.isSora && this.device.productId === KMART_WIRED_PRODUCT_ID) {
       throw new Error("Changes over the USB cable are not verified yet; connect through the 2.4 GHz receiver.");
     }
   }
@@ -774,7 +1187,9 @@ export class KmartHidClient {
       // with the receiver's last-seen sequence across reconnects — so advance to
       // the next sequence byte and retry.
       if (payload[3] === sequence && (payload[4] !== 0 || payload[5] !== 0)) {
-        return kmartDecodeStatus(payload);
+        const status = kmartDecodeStatus(payload);
+        if (status.enabledStageCount > 0) this.lastStageCount = status.enabledStageCount;
+        return status;
       }
     }
     throw new Error("Kmart status reply did not match the request.");
@@ -782,6 +1197,7 @@ export class KmartHidClient {
 
   private async write(command: number, data: number[], chunk = 0x01): Promise<void> {
     await this.open();
+    this.soraStateDirty = this.isSora;
     await this.device.sendFeatureReport(KMART_REPORT_ID, kmartRequest(command, this.nextSequence(), data, true, chunk));
     await sleep(WRITE_PAUSE_MS);
   }
@@ -792,7 +1208,18 @@ export class KmartHidClient {
   }
 
   private async run<T>(action: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(action, action);
+    const step = async () => {
+      // The other connection of the same mouse may have written since.
+      if (this.isSora) this.loadSoraState();
+      try {
+        return await action();
+      } finally {
+        // Also after a failed write, which leaves the DPI stages marked unknown.
+        if (this.soraStateDirty) this.saveSoraState();
+        this.soraStateDirty = false;
+      }
+    };
+    const result = this.queue.then(step, step);
     this.queue = result.then(() => undefined, () => undefined);
     return result;
   }
