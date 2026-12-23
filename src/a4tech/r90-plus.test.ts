@@ -404,7 +404,7 @@ test("a4techOscarDecodeImage preserves macros longer than 1024 words", () => {
   }
   const events = Array.from({ length: 550 }, (_, i) => ({
     kind: "key" as const,
-    code: 0x04,
+    code: 0x04 + (Math.floor(i / 2) % 26),
     press: i % 2 === 0,
     delayMs: 10,
   }));
