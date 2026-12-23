@@ -670,20 +670,24 @@ export class A4techHidClient {
   ): Promise<void> {
     let primaryError: unknown = null;
     try {
-      // Unlock flash (`07 20 ... 01`) inside try so lock always runs even if receiveFeatureReport fails.
-      await this.exchange(A4TECH_COMMAND.flashLock, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01);
+      let unlocked = false;
       try {
+        // Unlock flash (`07 20 ... 01`) inside try so lock and live-RAM rollback run if unlock fails.
+        await this.exchange(A4TECH_COMMAND.flashLock, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01);
+        unlocked = true;
         await this.writeLegacyFlashPage(page, patchedWords);
         if (afterCommit) await afterCommit();
       } catch (err) {
         primaryError = err;
-        // Best-effort rollback of the original page with its `0xa4a4` marker so flash remains valid.
+        // Best-effort rollback of the original page (if unlocked) and live RAM state.
         try {
-          const rollback = originalWords.slice();
-          rollback[0] = 0xffff;
-          rollback[1] = 0xffff;
-          await this.writeLegacyFlashPage(page, rollback);
-          if (afterCommit) await afterCommit();
+          if (unlocked) {
+            const rollback = originalWords.slice();
+            rollback[0] = 0xffff;
+            rollback[1] = 0xffff;
+            await this.writeLegacyFlashPage(page, rollback);
+            if (afterCommit) await afterCommit();
+          }
           if (onRollback) await onRollback();
         } catch {
           // Preserve the original write failure.
