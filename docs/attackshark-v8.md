@@ -48,6 +48,11 @@ Each write was confirmed in Attack Shark's own software afterwards:
 - Cable: the sixth DPI stage was written to 42,000 and to 30,100, the first value
   stored with the doubling bits.
 
+The hardware test passes on the receiver at 1,000 Hz: 998 Hz average over 1,078
+samples, and the DPI (1,600 to 800) and polling rate (1,000 to 2,000 Hz) round
+trips read back and restore. Battery read 100% there, and 95% charging on the
+cable.
+
 ## Not verified
 
 - Lift-off height, the 20K scan rate, angle tuning and factory reset are not
