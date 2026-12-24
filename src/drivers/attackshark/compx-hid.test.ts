@@ -235,6 +235,10 @@ class MockV2AirClient extends AttackSharkCompxHidClient {
     super(dev);
   }
 
+  async identifyForTest(): Promise<void> {
+    await this.identify();
+  }
+
   protected override async request(command: number, address = 0, payload: readonly number[] = []): Promise<Uint8Array> {
     this.requests.push({ command, address, payload: [...payload] });
     if (command === 0x01 && this.failIdentify) {
@@ -307,6 +311,31 @@ test("an unidentified V2 Air receiver identifies before setTurboMode writes flas
   assert.deepEqual(receiver.writes, [{ address: 225, data: [0] }]);
 });
 
+test("a DPI write that identifies the receiver clears cached generic status", async () => {
+  const fakeDevice = Object.assign(device(0xf517, "ATTACK SHARK Mouse"), {
+    opened: false,
+    async open() { this.opened = true; },
+    async close() { this.opened = false; },
+    addEventListener() {},
+    removeEventListener() {},
+  }) as unknown as HIDDevice;
+  const client = new MockV2AirClient(fakeDevice);
+  client.failIdentify = true;
+  const generic = await client.readStatus();
+  assert.equal(generic.name, "Attack Shark Mouse");
+  assert.notEqual(client.getCachedStateForTest().lastStatus, null);
+
+  client.failIdentify = false;
+  (client as unknown as { nextAttackSharkIdentifyAt: number }).nextAttackSharkIdentifyAt = 0;
+  assert.equal(await client.setTurboMode(false), false);
+  assert.equal(client.displayName(), "Attack Shark V2 Air");
+  assert.equal(client.getCachedStateForTest().lastStatus, null);
+
+  const focused = await client.readStatus(true);
+  assert.equal(focused.name, "Attack Shark V2 Air");
+  assert.equal(focused.ui?.dpiStageEditor?.maxDpi, 60000);
+});
+
 test("V2 Air rejects manual sensor mode changes when locked on wired or >= 2000 Hz wireless", async () => {
   const wired = new MockV2AirClient(device(0xf515, "V2 Air"));
   await assert.rejects(wired.setSensorMode("Eco"), /locked to Corded over a wired connection/);
@@ -357,6 +386,7 @@ test("V2 Air reads and writes 3-LED wireless receiver modes via commands 0x2d an
   await assert.rejects(wired.setReceiverLedModes([1, 2, 3]), /does not expose wireless receiver LED modes/);
 
   const receiver = new MockV2AirClient(device(0xf517, "ATTACK SHARK Mouse"));
+  await receiver.identifyForTest();
   receiver.setCachedStatusForTest({ receiverLedModes: [1, 2, 3] }, []);
   const saved = await receiver.setReceiverLedModes([0, 2, 3]);
   assert.deepEqual(saved, [0, 2, 3]);

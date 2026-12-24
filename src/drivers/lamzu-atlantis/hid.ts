@@ -1361,6 +1361,13 @@ export class LamzuAtlantisHidClient {
     return await run;
   }
 
+  /** Drops model-dependent cached status so the next poll publishes fresh limits. */
+  protected invalidateStatus(): void {
+    this.lastStatus = null;
+    this.stagesY = [];
+    this.longRangeState = undefined;
+  }
+
   /**
    * Runs at the start of every full status read, inside the transaction and
    * before the name is computed, so a subclass can tell models apart that share

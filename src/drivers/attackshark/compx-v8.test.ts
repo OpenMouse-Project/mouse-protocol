@@ -98,6 +98,12 @@ test("every DPI the legacy-doubled layout offers round-trips", () => {
     assert.deepEqual(stored, { x: dpi, y: dpi });
   }
   for (const dpi of [0, 75, 30050, 30150]) assert.throws(() => lamzuAtlantisEncodeDpiStageDoubled(dpi), /DPI steps/);
+
+  assert.deepEqual(lamzuAtlantisDoubledDpiOptions(32000, 32100), [32000, 32100]);
+  assert.deepEqual(lamzuAtlantisDoubledDpiOptions(75, 125), [100]);
+  for (const dpi of lamzuAtlantisDoubledDpiOptions(75, 125)) {
+    assert.doesNotThrow(() => lamzuAtlantisEncodeDpiStageDoubled(dpi));
+  }
 });
 
 test("the registry gives a wired V8 to Attack Shark and leaves the Scyrox V8S alone", () => {

@@ -143,9 +143,11 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
       // Unknown identities stay under the generic name.
       const identity = scyroxDecodeHandshake(reply);
       this.attackSharkIdentitySettled = true;
+      const previous = this.identifiedSpec;
       this.identifiedSpec = identity?.cid === ATTACK_SHARK_CID
         ? (matchMidModel(identity.mid) ?? null)
         : null;
+      if (this.identifiedSpec !== previous) this.invalidateStatus();
     } catch {
       // The mouse can be asleep or out of range. Keep its generic name and
       // try the handshake again on a later full status read.

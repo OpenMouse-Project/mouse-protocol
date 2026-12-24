@@ -586,8 +586,13 @@ export function lamzuAtlantisEncodeDpiStageDoubled(dpi: number): number[] {
 /** The DPI values the "legacy-doubled" layout can store between two limits. */
 export function lamzuAtlantisDoubledDpiOptions(minDpi: number, maxDpi: number): number[] {
   const options: number[] = [];
-  for (let dpi = minDpi; dpi <= Math.min(maxDpi, 30000); dpi += LAMZU_ATLANTIS_DPI_STEP) options.push(dpi);
-  for (let dpi = LEGACY_DOUBLED_MIN; dpi <= maxDpi; dpi += LEGACY_DOUBLED_STEP) options.push(dpi);
+  const first = Math.ceil(minDpi / LAMZU_ATLANTIS_DPI_STEP) * LAMZU_ATLANTIS_DPI_STEP;
+  for (let dpi = first; dpi <= Math.min(maxDpi, 30000); dpi += LAMZU_ATLANTIS_DPI_STEP) options.push(dpi);
+  const doubledMin = Math.max(
+    LEGACY_DOUBLED_MIN,
+    Math.ceil(minDpi / LEGACY_DOUBLED_STEP) * LEGACY_DOUBLED_STEP,
+  );
+  for (let dpi = doubledMin; dpi <= maxDpi; dpi += LEGACY_DOUBLED_STEP) options.push(dpi);
   return options;
 }
 
