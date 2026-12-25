@@ -618,26 +618,31 @@ function x3EnabledSlots(s: Pick<X3Settings, "dpiStages" | "enabledMask">): numbe
 }
 
 const x3States = new Map<number, X3State>();
+let x3DeviceStates = new WeakMap<HIDDevice, X3State>();
+
+function createX3State(): X3State {
+  return {
+    settings: defaultX3Settings(),
+    battery: null,
+    firmware: null,
+    loaded: false,
+    verified: false,
+    written: false,
+    hasSensor: false,
+    hasPower: false,
+    hasPolling: false,
+    hasButtons: false,
+    probeFailed: false,
+    activityAt: 0,
+    lastLoadAttemptAt: 0,
+    firmwareAttemptAt: 0,
+  };
+}
 
 function x3StateFor(productId: number): X3State {
   let state = x3States.get(productId);
   if (!state) {
-    state = {
-      settings: defaultX3Settings(),
-      battery: null,
-      firmware: null,
-      loaded: false,
-      verified: false,
-      written: false,
-      hasSensor: false,
-      hasPower: false,
-      hasPolling: false,
-      hasButtons: false,
-      probeFailed: false,
-      activityAt: 0,
-      lastLoadAttemptAt: 0,
-      firmwareAttemptAt: 0,
-    };
+    state = createX3State();
     x3States.set(productId, state);
   }
   return state;
@@ -645,6 +650,7 @@ function x3StateFor(productId: number): X3State {
 
 export function resetAttackSharkX3State(): void {
   x3States.clear();
+  x3DeviceStates = new WeakMap();
 }
 
 const rgbToHex = (c: X3Rgb): string => `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
@@ -905,7 +911,19 @@ export class AttackSharkHidClient {
     this.sharedModelSelection = normalized;
     this.paw3395SessionId += 1;
     this.lastStatus = null;
-    x3States.delete(this.device.productId);
+    x3DeviceStates.delete(this.device);
+  }
+
+  private x3State(): X3State {
+    if (this.sharedModelSelection === "Attack Shark X3") {
+      let state = x3DeviceStates.get(this.device);
+      if (!state) {
+        state = createX3State();
+        x3DeviceStates.set(this.device, state);
+      }
+      return state;
+    }
+    return x3StateFor(this.device.productId);
   }
 
   static isSupported(device: HIDDevice): boolean {
@@ -936,7 +954,7 @@ export class AttackSharkHidClient {
       if (packet[1] === X3_MODEL_ID) {
         x11RuntimeFor(this.device.productId).modelId = packet[1];
       }
-      const state = x3StateFor(this.device.productId);
+      const state = this.x3State();
       if (packet[2] === 0x40 || packet[2] === 0x41 || packet[2] === 0x10) {
         state.activityAt = Date.now();
       }
@@ -1187,7 +1205,7 @@ export class AttackSharkHidClient {
     const paw3395Session = this.paw3395SessionId;
     await this.open();
     if (this.x3Active) {
-      const state = x3StateFor(this.device.productId);
+      const state = this.x3State();
       if (this.isWireless() && this.lastStatus === null
         && (this.sharedModelOverride === "Attack Shark X3" || this.receiverModelId === 0x10)
         && (!state.battery || Date.now() - state.battery.at >= X11_BATTERY_TTL_MS)) {
@@ -1632,7 +1650,7 @@ export class AttackSharkHidClient {
       const session = this.paw3395SessionId;
       await this.exclusive(async () => {
         this.assertX3Session(session);
-        const state = x3StateFor(this.device.productId);
+        const state = this.x3State();
         if (this.hasPartialX3Read(state)) {
           await this.loadX3State(session);
           this.assertX3Session(session);
@@ -1799,7 +1817,7 @@ export class AttackSharkHidClient {
         return value;
       });
     }
-    if (this.x3Active) return this.setDpiStageValue(x3StateFor(this.device.productId).settings.activeStage, dpi);
+    if (this.x3Active) return this.setDpiStageValue(this.x3State().settings.activeStage, dpi);
     return this.editX11(async (state) => {
       const value = nearestX11Dpi(dpi);
       state.stages[state.activeStage - 1] = value;
@@ -1983,7 +2001,7 @@ export class AttackSharkHidClient {
   }
 
   private async loadX3State(session = this.paw3395SessionId): Promise<void> {
-    const state = x3StateFor(this.device.productId);
+    const state = this.x3State();
     const stale = (): boolean => session !== this.paw3395SessionId || !this.x3Active;
     if (stale()) return;
     const now = Math.max(Date.now(), state.activityAt);
@@ -2047,7 +2065,7 @@ export class AttackSharkHidClient {
 
   private async writeX3Burst(change: (settings: X3Settings) => void, session = this.paw3395SessionId): Promise<void> {
     this.assertX3Session(session);
-    const state = x3StateFor(this.device.productId);
+    const state = this.x3State();
     if (this.hasPartialX3Read(state)) {
       await this.loadX3State(session);
       this.assertX3Session(session);
@@ -2136,7 +2154,7 @@ export class AttackSharkHidClient {
   }
 
   private readX3Status(): MouseStatus {
-    const state = x3StateFor(this.device.productId);
+    const state = this.x3State();
     const battery = state.battery && freshBattery(state.battery.percent, state.battery.at) !== null ? state.battery : null;
     return this.lastStatus = {
       brand: this.deviceBrand(),
@@ -2449,7 +2467,7 @@ export class AttackSharkHidClient {
       if (!this.x11LastPower) throw new Error("Load X11 settings to read its deep sleep timeout.");
       return this.x11LastPower.deepSleepMinutes;
     }
-    return x3StateFor(this.device.productId).settings.deepSleepMinutes;
+    return this.x3State().settings.deepSleepMinutes;
   }
 
   getDebounceMaxMs(): number {

@@ -748,7 +748,7 @@ test("X3 handles sparse enabledMask colors/events, Left Click guard before macro
   switchOnQuery = () => cSwitch.setSharedModel("Attack Shark R1");
   await assert.rejects(() => cSwitch.readStatus(), /selected mouse model changed/);
 
-  // 7. Changing shared model while applyX3 / uploadMacro is queued cancels the stale write before sending.
+  // 7. Changing shared model on one receiver does not affect or clear another receiver's X3 cache.
   fresh();
   const secondR1 = fakeDevice(0xfa60);
   const firstX3 = new AttackSharkHidClient(fakeDevice(0xfa60).unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
@@ -756,6 +756,12 @@ test("X3 handles sparse enabledMask colors/events, Left Click guard before macro
   firstX3.setSharedModel("Attack Shark X3");
   assert.equal(firstX3.displayName(), "Attack Shark X3");
   assert.notEqual(secondClient.displayName(), "Attack Shark X3");
+  const autoX3 = await namedX3(0xfa60);
+  await autoX3.client.setPollingRate(500);
+  firstX3.setSharedModel("Attack Shark R1");
+  const autoStatus = await autoX3.client.readStatus();
+  assert.equal(autoStatus.pollingRateHz, 500);
+  assert.equal(autoStatus.ui?.valuesVerified, true);
 
   fresh();
   let holdOpenResolve: (() => void) | undefined;
