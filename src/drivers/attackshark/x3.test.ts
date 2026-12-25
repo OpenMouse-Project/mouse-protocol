@@ -609,13 +609,15 @@ test("X3 updates enabledMask on setDpiStageCount, guards partial/closed loads, p
   c2.setSharedModel("Attack Shark X3");
   closeOnPolling = true;
   const closedPromise = new Promise<void>((res) => { resolveClose = () => { void c2.close(); res(); }; });
-  await Promise.all([c2.readStatus(), closedPromise]);
+  await Promise.all([
+    c2.readStatus().catch(() => null),
+    closedPromise,
+  ]);
   closeOnPolling = false;
   dropPolling = true;
   const c3 = new AttackSharkHidClient(dev, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
   c3.setSharedModel("Attack Shark X3");
   assert.equal((await c3.readStatus()).ui?.valuesVerified, false);
-  assert.equal(Boolean(listener || true), true);
 
   // 5. Receiving 0x4d while X3 override is active preserves Auto detection after clearing override.
   fresh();
@@ -626,4 +628,166 @@ test("X3 updates enabledMask on setDpiStageCount, guards partial/closed loads, p
   wdev.push([0x03, 0x4d, 0x40, 0x01, 0x08]);
   wc.setSharedModel(null);
   assert.equal((await wc.readStatus()).name, "Attack Shark X3");
+});
+
+test("X3 handles sparse enabledMask colors/events, Left Click guard before macro upload, burst-failure invalidation, firmware retry, and session switch", async () => {
+  fresh();
+  const hex = (s: string) => Uint8Array.from(s.split(" ").map((b) => parseInt(b, 16)));
+  // Sparse enabledMask 0x05 (slots 0 and 2), active hw slot 3 (index 1).
+  // Slot 0 = #ff0000, Slot 1 (disabled) = #00ff00, Slot 2 = #0000ff.
+  const sparse04 = hex(
+    "04 38 01 00 00 05 00 00 0f 1f 2f 3f 63 07 00 00 00 00 00 00 00 02 00 00 03 "
+    + "ff 00 00 00 ff 00 00 00 ff 00 ff ff ff 00 00 ff ff ff 00 00 00 00 00 00 03 00 00 00 00 00 00",
+  );
+  let csum = 0;
+  for (let i = 3; i <= 49; i++) csum += sparse04[i];
+  sparse04[50] = (csum >> 8) & 0xff;
+  sparse04[51] = csum & 0xff;
+
+  const reports = new Map<number, Uint8Array>([
+    [0x04, sparse04],
+    [0x05, hex("05 0f 01 00 03 18 00 00 ff 02 02 01 1e 00 00")],
+    [0x06, hex("06 09 01 02 fd 00 00 00 00")],
+    [0x08, hex("08 3b 01 02 00 00 03 00 00 04 00 00 0d 00 00 3c 00 00 0f 00 00 06 00 00 05 00 00 3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0a 00 00 09 00 00 00 bb")],
+    [0x0b, hex("0b 08 01 10 00 83 01 05")],
+  ]);
+  const sent: Sent[] = [];
+  let staged = 0;
+  let dropVersion = true;
+  let failReportId: number | null = null;
+  let switchOnQuery: (() => void) | null = null;
+  let listener: Listener | undefined;
+  const dev = {
+    vendorId: 0x1d57,
+    productId: 0xfa61,
+    productName: "USB Gaming Mouse",
+    collections: [],
+    opened: false,
+    open() { (this as { opened: boolean }).opened = true; return Promise.resolve(); },
+    close() { (this as { opened: boolean }).opened = false; return Promise.resolve(); },
+    sendFeatureReport(reportId: number, data: BufferSource) {
+      if (reportId === failReportId) return Promise.reject(new Error("burst write failed"));
+      const bytes = [...new Uint8Array(data as ArrayBuffer)];
+      sent.push({ reportId, data: bytes });
+      if (reportId === 0xa0) staged = bytes[0];
+      return Promise.resolve();
+    },
+    receiveFeatureReport(reportId: number) {
+      if (reportId === 0x06 && switchOnQuery) {
+        const fn = switchOnQuery;
+        switchOnQuery = null;
+        fn();
+      }
+      if (reportId === 0xa0) {
+        const ready = staged === 0x0b && dropVersion ? 0x00 : 0x01;
+        return Promise.resolve(new DataView(Uint8Array.of(0xa0, ready, 0, 0, 0, 0, 0, 0).buffer));
+      }
+      const rep = reports.get(reportId);
+      if (reportId === staged && rep) return Promise.resolve(new DataView(rep.buffer.slice(0)));
+      return Promise.reject(new Error("unstaged"));
+    },
+    addEventListener(_type: string, l: Listener) { listener = l; },
+    removeEventListener() { listener = undefined; },
+  } as unknown as HIDDevice;
+
+  const client = new AttackSharkHidClient(dev, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  client.setSharedModel("Attack Shark X3");
+
+  // 1. Firmware missing on initial load leaves settings verified and retries on activity.
+  let st = await client.readStatus();
+  assert.equal(st.ui?.valuesVerified, true);
+  assert.deepEqual(st.firmware, []);
+  assert.deepEqual(st.dpiStages, [800, 2400]);
+  assert.deepEqual(st.dpiStageColors, ["#ff0000", "#0000ff"]);
+  assert.equal(st.activeDpiStage, 1);
+
+  dropVersion = false;
+  listener?.({ reportId: 0, data: new DataView(Uint8Array.of(0x03, 0x10, 0x10, 0x01, 0x00).buffer) });
+  assert.equal((await client.readStatus()).activeDpiStage, 0);
+  listener?.({ reportId: 0, data: new DataView(Uint8Array.of(0x03, 0x10, 0x10, 0x03, 0x00).buffer) });
+  st = await client.readStatus();
+  assert.equal(st.activeDpiStage, 1);
+  assert.equal(st.dpi, 2400);
+  assert.deepEqual(st.firmware, ["Firmware 1.05"]);
+
+  // 2. Editing sparse stage 1 updates hardware slot 2 (bytes 31..33 -> payload 30..32), leaving slot 1 untouched.
+  await client.setDpiStageColor(1, "#112233");
+  const colorWrite04 = sent.filter((s) => s.reportId === 0x04).at(-1)!;
+  assert.deepEqual(colorWrite04.data.slice(28 - 1, 31 - 1), [0x00, 0xff, 0x00]);
+  assert.deepEqual(colorWrite04.data.slice(31 - 1, 34 - 1), [0x11, 0x22, 0x33]);
+  assert.deepEqual((await client.readStatus()).dpiStageColors, ["#ff0000", "#112233"]);
+
+  // 3. setDpiStageCount compacts sparse slot 2's color into slot 1 without duplicating it into slot 2.
+  await client.setDpiStageCount(3);
+  const countStatus = await client.readStatus();
+  assert.deepEqual(countStatus.dpiStageColors?.slice(0, 2), ["#ff0000", "#112233"]);
+  assert.notEqual(countStatus.dpiStageColors?.[2], "#112233");
+
+  // 4. assignX11Macro and setX11KeyboardShortcut refuse removing the last Left Click before any 0x09 upload.
+  const macrosBefore = sent.filter((s) => s.reportId === 0x09).length;
+  await assert.rejects(
+    client.assignX11Macro("Left", [{ usage: 0x04, down: true, delayMs: 20 }]),
+    /Left click/,
+  );
+  await assert.rejects(client.setX11KeyboardShortcut("Left", 1, 0x1b), /Left click/);
+  assert.equal(sent.filter((s) => s.reportId === 0x09).length, macrosBefore);
+
+  // 5. Partial burst failure invalidates loaded/verified so next readStatus re-reads via 0xa0.
+  failReportId = 0x06;
+  await assert.rejects(() => client.setMotionSync(true), /burst write failed/);
+  failReportId = null;
+  const queriesBefore = sent.filter((s) => s.reportId === 0xa0).length;
+  st = await client.readStatus();
+  assert.ok(sent.filter((s) => s.reportId === 0xa0).length > queriesBefore);
+  assert.equal(st.ui?.valuesVerified, true);
+
+  // 6. Changing shared model during readStatus() rejects the stale X3 read.
+  fresh();
+  const cSwitch = new AttackSharkHidClient(dev, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  cSwitch.setSharedModel("Attack Shark X3");
+  switchOnQuery = () => cSwitch.setSharedModel("Attack Shark R1");
+  await assert.rejects(() => cSwitch.readStatus(), /selected mouse model changed/);
+
+  // 7. Changing shared model while applyX3 / uploadMacro is queued cancels the stale write before sending.
+  fresh();
+  let holdOpenResolve: (() => void) | undefined;
+  let signalEnteredReceive: (() => void) | undefined;
+  const enteredReceive = new Promise<void>((res) => { signalEnteredReceive = res; });
+  const holdSent: Sent[] = [];
+  const qdev = {
+    vendorId: 0x1d57,
+    productId: 0xfa61,
+    productName: "USB Gaming Mouse",
+    collections: [],
+    opened: true,
+    open() { return Promise.resolve(); },
+    close() { return Promise.resolve(); },
+    sendFeatureReport(reportId: number, data: BufferSource) {
+      holdSent.push({ reportId, data: [...new Uint8Array(data as ArrayBuffer)] });
+      return Promise.resolve();
+    },
+    receiveFeatureReport(reportId: number) {
+      if (reportId === 0xa0) {
+        return new Promise<DataView>((res) => {
+          holdOpenResolve = () => res(new DataView(Uint8Array.of(0xa0, 0x00, 0, 0, 0, 0, 0, 0).buffer));
+          signalEnteredReceive?.();
+        });
+      }
+      return Promise.reject(new Error("unstaged"));
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  } as unknown as HIDDevice;
+  const qc = new AttackSharkHidClient(qdev, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  qc.setSharedModel("Attack Shark X3");
+  const pendingRead = qc.readStatus().catch(() => null);
+  await enteredReceive;
+  const pendingWrite = qc.setPollingRate(500);
+  const pendingMacro = qc.uploadMacro({ events: [{ usage: 6, down: true }] });
+  qc.setSharedModel("Attack Shark R1");
+  holdOpenResolve?.();
+  await pendingRead;
+  await assert.rejects(pendingWrite, /selected mouse model changed/);
+  await assert.rejects(pendingMacro, /selected mouse model changed/);
+  assert.equal(holdSent.filter((s) => s.reportId !== 0xa0).length, 0);
 });

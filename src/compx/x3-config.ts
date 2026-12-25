@@ -427,7 +427,7 @@ export function decodeX3Version(data: Uint8Array): string | null {
       : null;
   if (!r || r.length < 8 || r[2] !== 0x01) return null;
   if (r[6] !== 0 || r[7] !== 0) return `Firmware ${r[6]}.${r[7].toString().padStart(2, "0")}`;
-  return `Firmware 0x${((r[2] << 8) | r[3]).toString(16).padStart(4, "0")}`;
+  return null;
 }
 
 export function parseX3Battery(data: Uint8Array): X3Battery | null {

@@ -206,6 +206,7 @@ test("X3 decoders round-trip hardware reports and preserve unknown bytes", () =>
 
   assert.equal(decodeX3Version(hex("0b 08 01 10 00 83 01 05")), "Firmware 1.05");
   assert.equal(decodeX3Version(hex("0b 0a 01 10 00 83 01 05")), "Firmware 1.05");
+  assert.equal(decodeX3Version(hex("0b 08 01 10 00 83 00 00")), null);
 
   // Wireless 0xfa60 receiver adds +2 to offset 1 length bytes with identical payload offsets.
   const w04 = hw04.slice();

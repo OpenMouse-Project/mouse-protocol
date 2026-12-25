@@ -89,17 +89,21 @@ wired pacing is still unvalidated on our hardware either way.
   `Ctrl+Shift+Alt+Win+<key>` (A-Z, 0-9, F1-F12, Enter, Esc, Backspace, Tab, Space).
 - Slots 4, 5 and 8 (factory `3C` Mode/BT switch, `0F`, `3C`) are never touched;
   their physical controls/firmware flags should not be overwritten. At least one slot must stay Left Click.
-- Macros: key press and release events, up to 50, slot 2 only.
-  `uploadMacro({events})`, then `setButtonMapping(button, "Macro")`. The
-  protocol has no delays, mouse-button events or repeat modes.
+- Macros: legacy simple key macros (`uploadMacro({events})`, up to 50 events,
+  slot 2 only, then `setButtonMapping(button, "Macro")`) and timed X11-format
+  macros (`assignX11Macro(button, events, playback, repeats, name)`, delays
+  including `> 1270 ms`, playback mode, repeats, name, 64-byte `0x09` chunks
+  with `slot + 1`).
 - Profiles: not supported. The protocol has one profile (byte `0x01`) and no
   select report.
 
 ## Battery
 
-Battery is derived from the reference (`03 10 [raw] 01 09` on usage page
-`0x000A`, voltage = raw/16, reference lithium curve, charging = flag bit 1) and
-is not yet confirmed on our hardware.
+Verified on hardware (`03 10 40 01 06` = `60%` discharging, `state = 0x02` = full/`100%`,
+`state = 0x03` = charging, `0..10` tenths scale matching `X3.exe` and `WirelessBattery`).
+Byte 2 is an event code (`0x40`/`0x41`), not voltage, so `voltage` is reported as `0`
+(`batteryVoltageMv: null`). `03 4d 40 01 <pct>` also supports direct `0..100` percentage
+when `level > 10`.
 
 ## Model id question: 0x4d versus 0x10
 
