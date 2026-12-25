@@ -85,6 +85,7 @@ import {
   defaultX3Settings,
   X3_BUTTON_OPTIONS,
   X3_BUTTON_SLOT,
+  X3_DEFAULT_COLORS,
   X3_FACTORY_BUTTONS,
   X3_MACRO_GAP_MS,
   X3_REPORT,
@@ -598,6 +599,10 @@ interface X3State {
   loaded: boolean;
   verified: boolean;
   written: boolean;
+  hasSensor: boolean;
+  hasPower: boolean;
+  hasPolling: boolean;
+  hasButtons: boolean;
   probeFailed: boolean;
   activityAt: number;
   lastLoadAttemptAt: number;
@@ -615,6 +620,10 @@ function x3StateFor(productId: number): X3State {
       loaded: false,
       verified: false,
       written: false,
+      hasSensor: false,
+      hasPower: false,
+      hasPolling: false,
+      hasButtons: false,
       probeFailed: false,
       activityAt: 0,
       lastLoadAttemptAt: 0,
@@ -883,6 +892,7 @@ export class AttackSharkHidClient {
     const normalized = modelName || null;
     if (runtime.sharedModel === normalized) return;
     runtime.sharedModel = normalized;
+    this.paw3395SessionId += 1;
     this.lastStatus = null;
     x3States.delete(this.device.productId);
   }
@@ -910,6 +920,11 @@ export class AttackSharkHidClient {
       packet.set(data, 1);
     }
     if (packet[0] === BATTERY_REPORT_ID && (packet[1] === 0x10 || packet[1] === 0x4d) && this.x3Active) {
+      // Preserve an explicit 0x4d identification across 0x10 battery frames, while still
+      // recording an incoming 0x4d model id if the user later reverts override to Auto.
+      if (packet[1] === X3_MODEL_ID) {
+        x11RuntimeFor(this.device.productId).modelId = packet[1];
+      }
       const state = x3StateFor(this.device.productId);
       if (packet[2] === 0x40 || packet[2] === 0x41 || packet[2] === 0x10) {
         state.activityAt = Date.now();
@@ -1920,30 +1935,68 @@ export class AttackSharkHidClient {
     return null;
   }
 
+  private hasPartialX3Read(state: X3State): boolean {
+    return !state.loaded && (state.hasSensor || state.hasPower || state.hasPolling || state.hasButtons);
+  }
+
   private async loadX3State(): Promise<void> {
     const state = x3StateFor(this.device.productId);
+    const session = this.paw3395SessionId;
     state.lastLoadAttemptAt = Math.max(Date.now(), state.activityAt);
-    const sensor = await this.queryX3Report(X3_REPORT.sensor, 56, 0x01, decodeX3Sensor);
-    if (!sensor) {
-      state.probeFailed = true;
-      return;
+    const stale = (): boolean => session !== this.paw3395SessionId || !this.x3Active;
+
+    if (!state.hasSensor) {
+      const sensor = await this.queryX3Report(X3_REPORT.sensor, 56, 0x01, decodeX3Sensor);
+      if (stale()) return;
+      if (!sensor) {
+        state.probeFailed = true;
+        return;
+      }
+      Object.assign(state.settings, sensor);
+      state.hasSensor = true;
     }
-    const power = await this.queryX3Report(X3_REPORT.power, 15, 0x01, decodeX3Power);
-    const polling = await this.queryX3Report(X3_REPORT.polling, 9, 0x01, decodeX3Polling);
-    const buttons = await this.queryX3Report(X3_REPORT.buttons, 59, 0x01, decodeX3Buttons);
-    const firmware = await this.queryX3Report(X11_VERSION_REPORT_ID, 8, 0x01, decodeX3Version);
-    Object.assign(state.settings, sensor);
-    if (power) Object.assign(state.settings, power);
-    if (polling !== null) state.settings.pollingHz = polling;
-    if (buttons) state.settings.buttons = buttons;
-    if (firmware) state.firmware = firmware;
-    state.loaded = true;
-    state.verified = true;
-    state.probeFailed = false;
+    if (!state.hasPower) {
+      const power = await this.queryX3Report(X3_REPORT.power, 15, 0x01, decodeX3Power);
+      if (stale()) return;
+      if (power) {
+        Object.assign(state.settings, power);
+        state.hasPower = true;
+      }
+    }
+    if (!state.hasPolling) {
+      const polling = await this.queryX3Report(X3_REPORT.polling, 9, 0x01, decodeX3Polling);
+      if (stale()) return;
+      if (polling !== null) {
+        state.settings.pollingHz = polling;
+        state.hasPolling = true;
+      }
+    }
+    if (!state.hasButtons) {
+      const buttons = await this.queryX3Report(X3_REPORT.buttons, 59, 0x01, decodeX3Buttons);
+      if (stale()) return;
+      if (buttons) {
+        state.settings.buttons = buttons;
+        state.hasButtons = true;
+      }
+    }
+    if (!state.firmware) {
+      const firmware = await this.queryX3Report(X11_VERSION_REPORT_ID, 8, 0x01, decodeX3Version);
+      if (stale()) return;
+      if (firmware) state.firmware = firmware;
+    }
+    state.loaded = state.hasSensor && state.hasPower && state.hasPolling && state.hasButtons;
+    state.verified = state.loaded || state.written;
+    state.probeFailed = !state.loaded;
   }
 
   private async writeX3Burst(change: (settings: X3Settings) => void): Promise<void> {
     const state = x3StateFor(this.device.productId);
+    if (this.hasPartialX3Read(state)) {
+      await this.loadX3State();
+      if (!state.loaded) {
+        throw new Error("The Attack Shark X3 did not finish loading its current settings; wake the mouse and try again.");
+      }
+    }
     const next = structuredClone(state.settings);
     change(next);
     const burst = buildX3Burst(next);
@@ -2154,10 +2207,18 @@ export class AttackSharkHidClient {
   async uploadMacro(macro: { slot?: number; events: readonly X3MacroEvent[] }): Promise<void> {
     this.requireX3();
     const chunks = buildX3MacroChunks(macro.events, macro.slot ?? 2);
+    const gap = this.x3BurstGapMs ?? X3_MACRO_GAP_MS;
     await this.run(async () => {
       for (const chunk of chunks) {
-        await this.device.sendFeatureReport(chunk[0], chunk.slice(1));
-        await this.delay(this.x3BurstGapMs ?? X3_MACRO_GAP_MS);
+        const payload = !this.isWireless() && chunk.length < 64
+          ? (() => {
+            const padded = new Uint8Array(63);
+            padded.set(chunk.subarray(1));
+            return padded;
+          })()
+          : chunk.slice(1);
+        await this.sendX3FeatureReport(chunk[0], payload);
+        await this.delay(gap);
       }
     });
   }
@@ -2207,6 +2268,8 @@ export class AttackSharkHidClient {
       }
       const last = s.dpiStages[s.dpiStages.length - 1] ?? 800;
       s.dpiStages = Array.from({ length: count }, (_, i) => s.dpiStages[i] ?? last);
+      s.stageColors = Array.from({ length: X3_MAX_STAGES }, (_, i) => s.stageColors[i] ?? X3_DEFAULT_COLORS[i] ?? [255, 0, 0]);
+      s.enabledMask = (1 << count) - 1;
       s.activeStage = Math.min(s.activeStage, count - 1);
     });
     return count;

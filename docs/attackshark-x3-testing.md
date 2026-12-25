@@ -106,10 +106,10 @@ is not yet confirmed on our hardware.
 The `DeviceId` table names `0x4d` as X3, but the battery packet starts
 `03 10`, the same shape as an R1 message (`0x10`). Once `0x4d` has been learned
 the library routes `03 10 xx 01 09` to the X3 battery parser. Before that, such
-a packet still reads as an R1. If a real X3 never sends a `0x4d` message, the
-X3 path never activates. Wired `fa61` receives no receiver messages, so it can
-not be named `0x4d` and stays read-only until the maintainer picks an
-identification source.
+a packet still reads as an R1 under automatic detection. If a real X3 emits
+`0x10` instead of `0x4d` (or connects over wired `fa61`, which sends no receiver
+messages), automatic identification leaves `fa61`/`0x10` out of the X3 write
+path, while explicit `setSharedModel("Attack Shark X3")` activates full X3 control.
 
 ## Unknowns
 
@@ -123,10 +123,11 @@ charging bit.
 
 ## Steps for a tester with a real X3 (through Bridge)
 
-1. Plug in the receiver, open OpenMouse through Bridge, export the diagnostic
-   and confirm the collections include `0x000B` and `0x000A`, and the device is
-   named Attack Shark X3 (model id `0x4d`). If it is named R1 or unnamed, stop
-   and report the receiver message bytes.
+1. Plug in the receiver (or USB cable), open OpenMouse through Bridge, export the diagnostic
+   and confirm the collections include `0x000B` and `0x000A`, and confirm the device is
+   named Attack Shark X3 (model id `0x4d`) — or, if it identifies as R1 (`0x10`) or an
+   unnamed wired/wireless `0x1d57` device, select **Attack Shark X3** in the shared-model
+   selector (`setSharedModel("Attack Shark X3")`).
 2. Change polling to 500, 250, 125 and 1000, waiting about 3 s each, and check
    with a polling-rate tool (evhz) that it applies.
 3. Change DPI stage values, active stage, stage count and colours; confirm the

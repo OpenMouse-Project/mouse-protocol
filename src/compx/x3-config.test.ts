@@ -220,6 +220,26 @@ test("X3 decoders round-trip hardware reports and preserve unknown bytes", () =>
   const w08 = hw08.slice();
   w08[1] = 0x3d;
   assert.deepEqual(decodeX3Buttons(w08)![6], [0x06, 0, 0]);
+
+  // Non-contiguous enabledMask (0x05 = slots 0 and 2) preserves physical slot mapping and activeStage.
+  const sparse = hw04.slice();
+  sparse[5] = 0x05;
+  sparse[24] = 3; // hardware slot 3 -> physical bit 2 -> activePos 1
+  sparse[50] = 0; sparse[51] = 0;
+  let csum = 0;
+  for (let i = 3; i <= 49; i++) csum += sparse[i];
+  sparse[50] = (csum >> 8) & 0xff;
+  sparse[51] = csum & 0xff;
+  const decodedSparse = decodeX3Sensor(sparse)!;
+  assert.deepEqual(decodedSparse.dpiStages, [800, 2400]);
+  assert.equal(decodedSparse.activeStage, 1);
+  assert.equal(decodedSparse.enabledMask, 0x05);
+  const rebuiltSparse = buildX3Sensor({ ...defaultX3Settings(), ...decodedSparse, lod: 1 });
+  assert.equal(rebuiltSparse[5], 0x05);
+  assert.equal(rebuiltSparse[8], 0x0f);
+  assert.equal(rebuiltSparse[9], 0x00);
+  assert.equal(rebuiltSparse[10], 0x2f);
+  assert.equal(rebuiltSparse[24], 3);
 });
 
 test("X3 action labels round trip and match the reference codes", async () => {

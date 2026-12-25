@@ -147,17 +147,25 @@ export function buildX3Sensor(s: X3Settings): Uint8Array {
   } else {
     out[49] = 0x01;
   }
+  const mask = x3EnabledMask(s) & 0xff;
+  const slots: number[] = [];
+  for (let bit = 0; bit < X3_MAX_STAGES; bit++) {
+    if ((mask & (1 << bit)) !== 0) slots.push(bit);
+  }
+  const activePos = s.activeStage % count;
+  const activeSlot = slots[activePos] ?? activePos;
   out[3] = s.lod ? 1 : 0;
   out[4] = s.ripple ? 1 : 0;
-  out[5] = x3EnabledMask(s) & 0xff;
+  out[5] = mask;
   out[6] = s.angleSnap ? 1 : 0;
   out[7] = s.motionSync ? 1 : 0;
   s.dpiStages.slice(0, X3_MAX_STAGES).forEach((dpi, i) => {
     const raw = x3DpiToRaw(dpi);
-    out[8 + i] = raw & 0xff;
-    out[16 + i] = raw >> 8;
+    const slot = slots[i] ?? i;
+    out[8 + slot] = raw & 0xff;
+    out[16 + slot] = raw >> 8;
   });
-  out[24] = (s.activeStage % count) + 1;
+  out[24] = activeSlot + 1;
   s.stageColors.slice(0, X3_MAX_STAGES).forEach((c, i) => {
     for (let k = 0; k < 3; k++) {
       if (!Number.isInteger(c[k]) || c[k] < 0 || c[k] > 255) throw new RangeError("X3 colour channel must be 0..255");

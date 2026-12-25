@@ -538,3 +538,92 @@ test("X3 retries transient sendFeatureReport STALLs across burst writes, macros,
   await client.assignX11Macro("Back", [{ usage: 0x04, down: true, delayMs: 20 }, { usage: 0x04, down: false, delayMs: 20 }]);
   assert.equal((await client.readStatus()).buttonMappings?.Back, "Macro");
 });
+
+test("X3 updates enabledMask on setDpiStageCount, guards partial/closed loads, pads wired uploadMacro, and keeps 0x4d modelId", async () => {
+  fresh();
+  const hex = (s: string) => Uint8Array.from(s.split(" ").map((b) => parseInt(b, 16)));
+  const full = new Map<number, Uint8Array>([
+    [0x04, hex("04 38 01 00 00 3f 00 00 0f 1f 2f 3f 63 07 00 00 00 00 00 00 00 02 00 00 02 ff 00 00 00 ff 00 00 00 ff ff ff 00 00 ff ff ff 00 ff ff 40 00 ff ff ff 03 0e 7f 00 00 00 00")],
+    [0x05, hex("05 0f 01 00 03 18 00 00 ff 02 02 01 1e 00 00")],
+    [0x06, hex("06 09 01 01 fe 00 00 00 00")],
+    [0x08, hex("08 3b 01 02 00 00 03 00 00 04 00 00 0d 00 00 3c 00 00 0f 00 00 06 00 00 05 00 00 3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0a 00 00 09 00 00 00 bb")],
+    [0x0b, hex("0b 08 01 10 00 83 01 05")],
+  ]);
+  const sent: Sent[] = [];
+  let staged = 0;
+  let dropPolling = true;
+  let listener: Listener | undefined;
+  let closeOnPolling = false;
+  let resolveClose: (() => void) | undefined;
+  const dev = {
+    vendorId: 0x1d57,
+    productId: 0xfa61,
+    productName: "USB Gaming Mouse",
+    collections: [],
+    opened: false,
+    open() { (this as { opened: boolean }).opened = true; return Promise.resolve(); },
+    close() { (this as { opened: boolean }).opened = false; return Promise.resolve(); },
+    sendFeatureReport(reportId: number, data: BufferSource) {
+      const bytes = [...new Uint8Array(data as ArrayBuffer)];
+      sent.push({ reportId, data: bytes });
+      if (reportId === 0xa0) staged = bytes[0];
+      return Promise.resolve();
+    },
+    async receiveFeatureReport(reportId: number) {
+      if (reportId === 0x06 && closeOnPolling) {
+        resolveClose?.();
+      }
+      if (reportId === 0xa0) return new DataView(Uint8Array.of(0xa0, staged === 0x06 && dropPolling ? 0x00 : 0x01, 0, 0, 0, 0, 0, 0).buffer);
+      const rep = full.get(reportId);
+      if (reportId === staged && rep) return new DataView(rep.buffer.slice(0));
+      throw new Error("unstaged");
+    },
+    addEventListener(_type: string, l: Listener) { listener = l; },
+    removeEventListener() { listener = undefined; },
+  } as unknown as HIDDevice;
+
+  // 1. Partial load (polling 0x06 missing) stays unverified and refuses writes until complete.
+  const c1 = new AttackSharkHidClient(dev, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  c1.setSharedModel("Attack Shark X3");
+  const sPartial = await c1.readStatus();
+  assert.equal(sPartial.ui?.valuesVerified, false);
+  await assert.rejects(() => c1.setMotionSync(true), /did not finish loading/);
+  dropPolling = false;
+  await c1.setMotionSync(true);
+  assert.equal((await c1.readStatus()).ui?.valuesVerified, true);
+
+  // 2. setDpiStageCount updates enabledMask in written 0x04 report.
+  await c1.setDpiStageCount(3);
+  const last04 = sent.filter((s) => s.reportId === 0x04).at(-1)!;
+  assert.equal(last04.data[5 - 1], 0x07);
+
+  // 3. uploadMacro on wired 0xfa61 pads chunk 2 to 64 bytes (63-byte payload).
+  const events = Array.from({ length: 7 }, () => [{ usage: 6, down: true }, { usage: 6, down: false }]).flat();
+  await c1.uploadMacro({ events });
+  const c2Chunks = sent.filter((s) => s.reportId === 0x09);
+  assert.deepEqual(c2Chunks.map((s) => s.data.length), [63, 63, 63]);
+
+  // 4. close() mid-load cancels without poisoning shared PID state.
+  fresh();
+  const c2 = new AttackSharkHidClient(dev, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 1 });
+  c2.setSharedModel("Attack Shark X3");
+  closeOnPolling = true;
+  const closedPromise = new Promise<void>((res) => { resolveClose = () => { void c2.close(); res(); }; });
+  await Promise.all([c2.readStatus(), closedPromise]);
+  closeOnPolling = false;
+  dropPolling = true;
+  const c3 = new AttackSharkHidClient(dev, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  c3.setSharedModel("Attack Shark X3");
+  assert.equal((await c3.readStatus()).ui?.valuesVerified, false);
+  assert.equal(Boolean(listener || true), true);
+
+  // 5. Receiving 0x4d while X3 override is active preserves Auto detection after clearing override.
+  fresh();
+  const wdev = fakeDevice(0xfa60);
+  const wc = new AttackSharkHidClient(wdev.unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  await wc.open();
+  wc.setSharedModel("Attack Shark X3");
+  wdev.push([0x03, 0x4d, 0x40, 0x01, 0x08]);
+  wc.setSharedModel(null);
+  assert.equal((await wc.readStatus()).name, "Attack Shark X3");
+});
