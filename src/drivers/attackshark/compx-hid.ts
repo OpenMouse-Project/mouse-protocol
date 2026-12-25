@@ -285,6 +285,11 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     return await super.setDpiStageValue(stage, dpi);
   }
 
+  override async setDpiStageCount(count: number): Promise<number> {
+    await this.requireReceiverIdentified();
+    return await super.setDpiStageCount(count);
+  }
+
   override async setSleepTimeout(seconds: number): Promise<number> {
     await this.requireReceiverIdentified();
     return await super.setSleepTimeout(seconds);

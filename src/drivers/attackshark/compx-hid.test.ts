@@ -368,6 +368,18 @@ test("V2 Air rejects manual sensor mode changes when locked on wired or >= 2000 
   assert.deepEqual(wireless1k.writes, [{ address: 185, data: [0] }]);
 });
 
+test("a receiver stage-count change identifies the mouse before validating or writing", async () => {
+  const unresolved = new MockV2AirClient(device(0xf517, "ATTACK SHARK Mouse"));
+  unresolved.failIdentify = true;
+  await assert.rejects(unresolved.setDpiStageCount(5), /did not identify itself/);
+  assert.equal(unresolved.writes.length, 0);
+
+  unresolved.failIdentify = false;
+  (unresolved as unknown as { nextAttackSharkIdentifyAt: number }).nextAttackSharkIdentifyAt = 0;
+  assert.equal(await unresolved.setDpiStageCount(5), 5);
+  assert.deepEqual(unresolved.writes, [{ address: FLASH.dpiStageCount, data: [5] }]);
+});
+
 test("scalar DPI writes update dpiStagesY and verification failure invalidates cached stages", async () => {
   const client = new MockV2AirClient(device(0xf515, "V2 Air"));
   client.setCachedStatusForTest(
