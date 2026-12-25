@@ -9,6 +9,11 @@ import {
   buildX3Polling,
   buildX3Power,
   buildX3Sensor,
+  decodeX3Buttons,
+  decodeX3Polling,
+  decodeX3Power,
+  decodeX3Sensor,
+  decodeX3Version,
   defaultX3Settings,
   parseX3Battery,
   x3DpiToRaw,
@@ -142,18 +147,79 @@ test("checksum unchanged bytes verify", () => {
 
 test("battery sample and curve", () => {
   const b = parseX3Battery(hex("03 10 40 01 09"))!;
-  assert.equal(b.voltage, 4);
-  assert.equal(b.percent, 77);
+  assert.equal(b.voltage, 0);
+  assert.equal(b.percent, 90);
   assert.equal(b.charging, false);
+  const c60 = parseX3Battery(hex("03 10 40 01 06"))!;
+  assert.equal(c60.percent, 60);
+  assert.equal(c60.charging, false);
   assert.equal(parseX3Battery(hex("03 10 40 02 09"))!.charging, true);
-  const want: Record<number, number> = { 0x36: 0, 0x37: 1, 0x38: 3, 0x39: 6, 0x3a: 13, 0x3b: 21, 0x3c: 33, 0x3d: 46, 0x3e: 59, 0x3f: 68, 0x41: 87, 0x42: 94, 0x43: 100, 0xff: 100 };
-  for (const [raw, pct] of Object.entries(want)) {
-    const got = parseX3Battery(Uint8Array.of(3, 0x10, Number(raw), 1, 9))!.percent;
-    assert.ok(Math.abs(got - pct) <= 1, `raw ${raw}: ${got} vs ${pct}`);
-  }
+  assert.equal(parseX3Battery(hex("03 10 40 02 09"))!.percent, 100);
+  assert.equal(parseX3Battery(hex("03 10 40 03 06"))!.charging, true);
+  assert.equal(parseX3Battery(hex("03 10 40 03 06"))!.percent, 60);
+  assert.equal(parseX3Battery(hex("03 4d 40 01 08"))!.percent, 80);
+  assert.equal(parseX3Battery(hex("03 4d 40 01 4b"))!.percent, 75);
   assert.equal(parseX3Battery(hex("03 10 40 01")), null);
   assert.equal(parseX3Battery(hex("04 10 40 01 09")), null);
   assert.equal(parseX3Battery(hex("03 11 40 01 09")), null);
+  assert.equal(parseX3Battery(hex("03 10 10 01 09")), null);
+});
+
+test("X3 decoders round-trip hardware reports and preserve unknown bytes", () => {
+  // Real wired X3 capture (byte 49 = 0x03, activeStage = 2 -> index 1)
+  const hw04 = hex(
+    "04 38 01 00 00 3f 00 00 0f 1f 2f 3f 63 07 00 00 00 00 00 00 00 02 00 00 02 "
+    + "ff 00 00 00 ff 00 00 00 ff ff ff 00 00 ff ff ff 00 ff ff 40 00 ff ff ff 03 0e 7f 00 00 00 00",
+  );
+  const sensor = decodeX3Sensor(hw04)!;
+  assert.deepEqual(sensor.dpiStages, [800, 1600, 2400, 3200, 5000, 26000]);
+  assert.equal(sensor.activeStage, 1);
+  assert.equal(sensor.lod, 0);
+  assert.equal(sensor.sensorBase[49], 0x03);
+  const rebuilt04 = buildX3Sensor({ ...defaultX3Settings(), ...sensor });
+  assert.deepEqual(rebuilt04, hw04);
+
+  // PAW3311/R1 0x20 double-flag report is rejected
+  const r1 = hex(
+    "04 3a 01 00 01 3f 20 00 12 25 38 4b 75 d3 00 00 00 00 00 00 00 00 00 00 02 "
+    + "ff 00 00 00 ff 00 00 00 ff ff ff 00 00 ff ff ff 00 ff ff 40 00 ff ff ff 02 0f 99 00 00 00 00",
+  );
+  assert.equal(decodeX3Sensor(r1), null);
+
+  const hw05 = hex("05 0f 01 00 03 18 00 00 ff 02 02 01 1e 00 00");
+  const power = decodeX3Power(hw05)!;
+  assert.equal(power.sleepMinutes, 1);
+  assert.equal(power.deepSleepMinutes, 1);
+  assert.equal(power.debounceMs, 4);
+  assert.deepEqual(buildX3Power({ ...power, debounceMs: 2 }).subarray(0, 11), hex("05 0f 01 00 03 18 00 00 ff 02 01"));
+
+  assert.equal(decodeX3Polling(hex("06 09 01 02 fd 00 00 00 00")), 500);
+  assert.equal(decodeX3Polling(hex("06 09 01 02 00 00 00 00 00")), null);
+
+  const hw08 = hex(
+    "08 3b 01 02 00 00 03 00 00 04 00 00 0d 00 00 3c 00 00 0f 00 00 06 00 00 05 00 00 3c 00 00 "
+    + "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0a 00 00 09 00 00 00 bb",
+  );
+  const buttons = decodeX3Buttons(hw08)!;
+  assert.deepEqual(buttons[6], [0x06, 0, 0]);
+  assert.deepEqual(buttons[7], [0x05, 0, 0]);
+
+  assert.equal(decodeX3Version(hex("0b 08 01 10 00 83 01 05")), "Firmware 1.05");
+  assert.equal(decodeX3Version(hex("0b 0a 01 10 00 83 01 05")), "Firmware 1.05");
+
+  // Wireless 0xfa60 receiver adds +2 to offset 1 length bytes with identical payload offsets.
+  const w04 = hw04.slice();
+  w04[1] = 0x3a;
+  const wSensor = decodeX3Sensor(w04)!;
+  assert.deepEqual(wSensor.dpiStages, [800, 1600, 2400, 3200, 5000, 26000]);
+  assert.deepEqual(buildX3Sensor({ ...defaultX3Settings(), ...wSensor }), hw04);
+
+  const w05 = hex("05 11 01 00 03 18 00 00 ff 02 02 01 1e 00 00");
+  assert.equal(decodeX3Power(w05)!.deepSleepMinutes, 1);
+  assert.equal(decodeX3Polling(hex("06 0b 01 01 fe 00 00 00 00")), 1000);
+  const w08 = hw08.slice();
+  w08[1] = 0x3d;
+  assert.deepEqual(decodeX3Buttons(w08)![6], [0x06, 0, 0]);
 });
 
 test("X3 action labels round trip and match the reference codes", async () => {
@@ -162,7 +228,7 @@ test("X3 action labels round trip and match the reference codes", async () => {
   assert.deepEqual([...x3ParseActionLabel("Ctrl+Shift+Alt+Win+F12")!], [0x11, 0x0f, 0x45]);
   assert.deepEqual([...x3ParseActionLabel("Mute")!], [0x1a, 0, 0]);
   assert.deepEqual([...x3ParseActionLabel("Macro", 2)!], [0x12, 0, 2]);
-  for (const l of ["Ctrl+X", "Alt+Tab", "Win+0", "Space", "DPI-", "Volume Up", "Macro", "Browser Home"]) {
+  for (const l of ["Ctrl+X", "Ctrl+-", "Alt+Delete", "Alt+Tab", "Win+0", "Space", "DPI-", "Volume Up", "Previous Track", "Macro", "Browser Home"]) {
     assert.equal(x3ActionLabel(x3ParseActionLabel(l)!), l);
   }
   assert.equal(x3ParseActionLabel("Ctrl+Ctrl+X"), null);

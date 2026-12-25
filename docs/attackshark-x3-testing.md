@@ -1,14 +1,32 @@
 # Attack Shark X3 testing notes
 
-Native X3 support (2.4 GHz receiver `1d57:fa60`, wired `1d57:fa61`). The
-protocol is taken from the MIT licensed repo enthonyaraujo/attacksharkx3-linux,
-read only. **No part of it has been run against our own X3 hardware yet.**
+Native X3 support (`1d57:fa60` 2.4 GHz receiver, `1d57:fa61` wired USB).
 Settings are HID feature reports on the config collection (usage page `0x000B`,
-interface MI_02), which browsers cannot reach, so this runs through OpenMouse
-Bridge or the desktop app.
+interface MI_02), which browsers on Windows cannot reach, so this runs through
+OpenMouse Bridge or the desktop app.
 
 Independent cross-check against the vendor Windows application:
 [attackshark-x3-vendor-app-protocol.md](attackshark-x3-vendor-app-protocol.md).
+
+## Hardware verification status
+
+Verified on a physical Attack Shark X3 (PAW3395, firmware `1.05`,
+`1d57:fa61` wired `bcdDevice 0x0109` and `1d57:fa60` receiver `bcdDevice 0x0112`):
+
+- **Read-back (`0xa0` staging) works** on `0x04` (DPI/sensor), `0x05` (power/sleep/debounce),
+  `0x06` (polling rate), `0x08` (buttons), `0x09` (macros), and `0x0b` (firmware version,
+  staged with `flag = 0x01`). `0x0a` returns an empty profile frame (`0a 80 01 00...`).
+- **Wired round-trips verified** via `AttackSharkHidClient` (`1d57:fa61`): DPI stages,
+  stage count, colors, active stage, LOD, ripple, angle snap, motion sync, polling rates
+  `125/250/500/1000 Hz`, sleep (`0.5..30 min`), deep sleep (`1..60 min`), debounce
+  (`2..50 ms` even steps), button remapping (identity slot order on read and write),
+  keyboard shortcuts (`0x11`), and timed multi-unit X11-format macros (`0x09` 64-byte
+  chunks with `slot + 1`, delays including `> 1270 ms`, playback mode, repeats, name).
+- **Model ID and battery (`0x10`):** On this hardware, `0x0b` reports `0b 08 01 10 00 83 01 05`
+  (wired) / `0b 0a 01 10 00 83 01 05` (receiver), and wireless status packets arrive as
+  `03 10 40 01 <level>` (e.g. `03 10 40 01 06` = `60%`). Both `X3.exe` and `WirelessBattery`
+  decode `level * 10` (tenths scale, `0..10` -> `0..100%`), with `state = 0x02` as full
+  (`100%`) and `state = 0x03` as charging.
 
 ## Identity
 
@@ -17,9 +35,10 @@ Independent cross-check against the vendor Windows application:
 | Receiver | `1d57:fa60` | usage page `0x000B`, MI_02 | usage page `0x000A`, input report `0x03` |
 | Wired | `1d57:fa61` | same | same |
 
-The X3 path is gated on the receiver message naming model id `0x4d`
-(`03 <model> 40 01 <pct>`) plus the X3 product ids. Any other model id keeps
-today's behaviour.
+Because `1d57:fa60` / `1d57:fa61` and model ID `0x10` are shared with the Attack Shark R1
+and X6, the X3 path activates automatically on receiver model ID `0x4d` or when the user
+explicitly selects `"Attack Shark X3"` via `setSharedModel` (`sharedModelFamily: "attackshark-1d57"`).
+Other models on the shared PIDs stay unaffected by default.
 
 ## Reports (all feature reports, report id first)
 
@@ -32,10 +51,24 @@ today's behaviour.
 | `0x08` | 59 | 18 button slots of 3 bytes, checksum at 57..58 |
 | `0x09` | 64, 64, 12 | macro upload chunks, slot 2, checksum over the 128 byte block from offset 0 |
 
-The X3 has no read-back. The library keeps the full settings per product id and
-every change sends the whole burst in the order `0C, 04, 05, 06, 08`. The UI
-therefore shows defaults until the first write, and the first write overwrites
-settings changed elsewhere (this matches the reference).
+The X3 supports `0xa0` read-back of `0x04`, `0x05`, `0x06`, `0x08`, `0x09`, and `0x0b`
+(`flag = 0x01`) on both wired (`0x1d57:0xfa61`, `bcdDevice 0x0109`, reporting `Firmware 1.05`)
+and 2.4 GHz wireless (`0x1d57:0xfa60`, `bcdDevice 0x0112`, reporting `Firmware 1.01` over
+receiver `0x0b` or `1.05` on wired `0xfa61`, with `+2` offset-1 length bytes `0x3a`, `0x11`,
+`0x0b`, `0x3d`, `0x0a` on `0xfa60`). On Windows HID, feature writes on both `0xfa61` and `0xfa60` can return transient
+`ERROR_GEN_FAILURE` (err=31) on the first attempt (`sendX3FeatureReport` retries transient
+write failures up to 4 times with 150 ms backoff), wired `0x09` chunk 2 requires 64-byte
+padding (12 bytes fails with `ERROR_INVALID_PARAMETER` err=87), and wireless `0xa0`
+readiness can take more than one poll right after burst writes. While the mouse is sleeping,
+`0xa0` read-back returns `valuesVerified: false` until awake, and `readStatus()` re-probes
+when `col3` activity arrives or after 3 s.
+
+Before read-back succeeds (or when read-back is unavailable on a transport),
+the driver tracks local settings with `valuesVerified: false`; once read-back succeeds or a
+write lands, `valuesVerified` becomes `true`. Every write sends the burst `0C, 04, 05, 06, 08`
+preserving read-back unknown bytes (`sensorBase[49]`, `powerBase[3..8]`). Both wired `0xfa61`
+and 2.4 GHz `0xfa60` hardware round-trips (DPI, polling, LOD, sensor toggles, sleep, deep
+sleep, debounce, `Ctrl+X` shortcut, and timed `X11` macro chunk `0x09`) are verified end-to-end.
 
 ## Pacing
 
@@ -49,12 +82,13 @@ wired pacing is still unvalidated on our hardware either way.
 
 ## Buttons, macros, profiles
 
-- Remappable: Left, Right, Middle, Forward (slot 6), Back (slot 7). Actions:
+- Remappable: Left (slot 0), Right (slot 1), Middle (slot 2), Forward (slot 6), Back (slot 7),
+  and underside DPI button (slot 3, default `DPI Cycle`). Actions:
   clicks, Forward/Backward, double click, fire, scroll, DPI cycle/+/-, Easy Aim,
   media, My Computer, Browser Home, Off, Macro, and keyboard shortcuts typed as
   `Ctrl+Shift+Alt+Win+<key>` (A-Z, 0-9, F1-F12, Enter, Esc, Backspace, Tab, Space).
-- Slots 3, 4, 5 and 8 (factory `0D`, `3C`, `0F`, `3C`) are never touched; their
-  physical buttons are unknown. At least one slot must stay Left Click.
+- Slots 4, 5 and 8 (factory `3C` Mode/BT switch, `0F`, `3C`) are never touched;
+  their physical controls/firmware flags should not be overwritten. At least one slot must stay Left Click.
 - Macros: key press and release events, up to 50, slot 2 only.
   `uploadMacro({events})`, then `setButtonMapping(button, "Macro")`. The
   protocol has no delays, mouse-button events or repeat modes.

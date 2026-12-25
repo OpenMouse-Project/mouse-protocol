@@ -77,11 +77,17 @@ import {
 import {
   buildX3Burst,
   buildX3MacroChunks,
+  decodeX3Buttons,
+  decodeX3Polling,
+  decodeX3Power,
+  decodeX3Sensor,
+  decodeX3Version,
   defaultX3Settings,
   X3_BUTTON_OPTIONS,
   X3_BUTTON_SLOT,
   X3_FACTORY_BUTTONS,
   X3_MACRO_GAP_MS,
+  X3_REPORT,
   x3ActionLabel,
   x3ParseActionLabel,
   type X3MacroEvent,
@@ -452,6 +458,8 @@ interface X11RuntimeState {
   batteryAt: number;
   /** Model id from the last receiver message, when it names a known model. */
   modelId: number | null;
+  /** User-selected shared-PID model name (e.g. "Attack Shark X3" on 0xfa61 or 0x10). */
+  sharedModel: string | null;
   /** Firmware version read back from report 0x0b, e.g. 0x0107. */
   firmwareVersion: number | null;
   /** True once the 0xa0 read-back has worked over this transport. */
@@ -471,6 +479,7 @@ function x11RuntimeFor(productId: number): X11RuntimeState {
       batteryCharging: false,
       batteryAt: 0,
       modelId: null,
+      sharedModel: null,
       firmwareVersion: null,
       readBackWorks: false,
       pollingRateKnown: false,
@@ -571,10 +580,27 @@ const X3_PIDS: ReadonlySet<number> = new Set([0xfa60, 0xfa61]);
 const X3_POLLING_RATES: X3PollingHz[] = [125, 250, 500, 1000];
 const X3_SLEEP_STEP_S = 30;
 const X3_LOD = ["Low", "High"] as const;
+const X3_DEFAULT_BUTTONS: Readonly<Record<string, string>> = {
+  Left: "Left Click",
+  Right: "Right Click",
+  Middle: "Middle Click",
+  Forward: "Forward",
+  Back: "Backward",
+  DPI: "DPI Cycle",
+};
+const X3_SHARED_FAMILY = "attackshark-1d57";
+const X3_AMBIGUOUS_MODELS: ReadonlySet<number> = new Set([0x10, 0x4d, 0x85]);
 
 interface X3State {
   settings: X3Settings;
-  battery: { percent: number; voltageMv: number; charging: boolean; at: number } | null;
+  battery: { percent: number; voltageMv: number | null; charging: boolean; at: number } | null;
+  firmware: string | null;
+  loaded: boolean;
+  verified: boolean;
+  written: boolean;
+  probeFailed: boolean;
+  activityAt: number;
+  lastLoadAttemptAt: number;
 }
 
 const x3States = new Map<number, X3State>();
@@ -582,7 +608,17 @@ const x3States = new Map<number, X3State>();
 function x3StateFor(productId: number): X3State {
   let state = x3States.get(productId);
   if (!state) {
-    state = { settings: defaultX3Settings(), battery: null };
+    state = {
+      settings: defaultX3Settings(),
+      battery: null,
+      firmware: null,
+      loaded: false,
+      verified: false,
+      written: false,
+      probeFailed: false,
+      activityAt: 0,
+      lastLoadAttemptAt: 0,
+    };
     x3States.set(productId, state);
   }
   return state;
@@ -732,12 +768,20 @@ export class AttackSharkHidClient {
   private listening = false;
 
   private readonly x3BurstGapMs: number | undefined;
+  private readonly x3WriteRetries: number;
 
   constructor(
     device: HIDDevice,
-    options: { batteryWaitMs?: number; receiverWriteGapMs?: number; x3BurstGapMs?: number; x11QueryWaitMs?: number } = {},
+    options: {
+      batteryWaitMs?: number;
+      receiverWriteGapMs?: number;
+      x3BurstGapMs?: number;
+      x3WriteRetries?: number;
+      x11QueryWaitMs?: number;
+    } = {},
   ) {
     this.x3BurstGapMs = options.x3BurstGapMs;
+    this.x3WriteRetries = options.x3WriteRetries ?? (options.x3BurstGapMs === 0 ? 1 : 4);
     this.device = device;
     this.family = detectFamily(device);
     this.batteryWaitMs = options.batteryWaitMs ?? X11_BATTERY_WAIT_MS;
@@ -808,12 +852,39 @@ export class AttackSharkHidClient {
   }
 
   private get x3Active(): boolean {
-    return this.family === "1d57-x11"
-      && X3_PIDS.has(this.device.productId)
-      && this.receiverModelId === X3_MODEL_ID
-      && (this.nativeConfig
-        || x11ConfigReportBytes(this.device) !== null
-        || x11RebuiltConfigCollection(this.device));
+    if (this.family !== "1d57-x11" || !X3_PIDS.has(this.device.productId)) return false;
+    const reachable = this.nativeConfig
+      || x11ConfigReportBytes(this.device) !== null
+      || x11RebuiltConfigCollection(this.device);
+    if (!reachable) return false;
+    const override = x11RuntimeFor(this.device.productId).sharedModel;
+    if (override === "Attack Shark X3") return true;
+    if (override !== null) return false;
+    return this.receiverModelId === X3_MODEL_ID;
+  }
+
+  private get sharedModelOverride(): string | null {
+    return this.family === "1d57-x11" ? x11RuntimeFor(this.device.productId).sharedModel : null;
+  }
+
+  private attackSharkSharedModelFamily(): string | undefined {
+    if (this.family !== "1d57-x11" || !X3_PIDS.has(this.device.productId)) return undefined;
+    if (this.receiverModelId !== null && !X3_AMBIGUOUS_MODELS.has(this.receiverModelId)) return undefined;
+    return X3_SHARED_FAMILY;
+  }
+
+  getSharedModelFamily(): string | null {
+    return this.attackSharkSharedModelFamily() ?? null;
+  }
+
+  setSharedModel(modelName: string | null): void {
+    if (this.family !== "1d57-x11" || !X3_PIDS.has(this.device.productId)) return;
+    const runtime = x11RuntimeFor(this.device.productId);
+    const normalized = modelName || null;
+    if (runtime.sharedModel === normalized) return;
+    runtime.sharedModel = normalized;
+    this.lastStatus = null;
+    x3States.delete(this.device.productId);
   }
 
   static isSupported(device: HIDDevice): boolean {
@@ -838,11 +909,34 @@ export class AttackSharkHidClient {
       packet[0] = event.reportId;
       packet.set(data, 1);
     }
-    if (packet[0] === BATTERY_REPORT_ID && packet[1] === 0x10 && this.x3Active) {
+    if (packet[0] === BATTERY_REPORT_ID && (packet[1] === 0x10 || packet[1] === 0x4d) && this.x3Active) {
+      const state = x3StateFor(this.device.productId);
+      if (packet[2] === 0x40 || packet[2] === 0x41 || packet[2] === 0x10) {
+        state.activityAt = Date.now();
+      }
+      if (packet[2] === 0x10) {
+        const stage = packet[3];
+        if (stage >= 1 && stage <= state.settings.dpiStages.length) {
+          state.settings.activeStage = stage - 1;
+          if (this.lastStatus) {
+            this.lastStatus = {
+              ...this.lastStatus,
+              dpi: state.settings.dpiStages[state.settings.activeStage] ?? this.lastStatus.dpi,
+              activeDpiStage: state.settings.activeStage,
+            };
+          }
+        }
+        return;
+      }
       const battery = parseX3Battery(packet);
       if (battery) {
-        const entry = { percent: battery.percent, voltageMv: Math.round(battery.voltage * 1000), charging: battery.charging, at: Date.now() };
-        x3StateFor(this.device.productId).battery = entry;
+        const entry = {
+          percent: battery.percent,
+          voltageMv: battery.voltage > 0 ? Math.round(battery.voltage * 1000) : null,
+          charging: battery.charging,
+          at: Date.now(),
+        };
+        state.battery = entry;
         if (this.lastStatus) {
           this.lastStatus = {
             ...this.lastStatus,
@@ -959,6 +1053,7 @@ export class AttackSharkHidClient {
   }
 
   displayName(): string {
+    if (this.sharedModelOverride) return this.sharedModelOverride;
     // The shared 0xfa60 receiver names its paired mouse only through the
     // model id in its messages; prefer that once one has arrived.
     const identified = this.receiverModel;
@@ -1066,8 +1161,14 @@ export class AttackSharkHidClient {
     await this.open();
     if (this.x3Active) {
       const state = x3StateFor(this.device.productId);
-      if (this.isWireless() && this.lastStatus === null && state.battery) {
+      if (this.isWireless() && this.lastStatus === null
+        && (this.sharedModelOverride === "Attack Shark X3" || this.receiverModelId === 0x10)
+        && (!state.battery || Date.now() - state.battery.at >= X11_BATTERY_TTL_MS)) {
         await this.waitForFreshBattery(() => state.battery?.at ?? 0);
+      }
+      if (!state.loaded && !state.written
+        && (!state.probeFailed || state.activityAt > state.lastLoadAttemptAt || Date.now() - state.lastLoadAttemptAt >= 3_000)) {
+        await this.exclusive(() => this.loadX3State());
       }
       return this.readX3Status();
     }
@@ -1139,6 +1240,7 @@ export class AttackSharkHidClient {
       name: this.displayName(),
       ui: {
         family: "attackshark",
+        sharedModelFamily: this.attackSharkSharedModelFamily(),
         settingsReady: this.family === "1d57"
           || this.family === "25a7"
           || (this.family === "1d57-x11" && this.x11ConfigReachable),
@@ -1490,6 +1592,20 @@ export class AttackSharkHidClient {
   }
 
   async assignX11Macro(button: string, events: readonly X11MacroEvent[], playback = 0, repeats = 1, name = ""): Promise<void> {
+    if (this.x3Active) {
+      const slot = X3_BUTTON_SLOT[button];
+      if (slot === undefined) throw new RangeError(`Unknown X3 button: ${button}`);
+      const pages = buildX11MacroReports(slot + 1, events, playback, repeats, name);
+      const gap = this.x3BurstGapMs ?? (this.isWireless() ? X3_RECEIVER_GAP_MS : X3_MACRO_GAP_MS);
+      await this.exclusive(async () => {
+        for (const page of pages) {
+          await this.run(() => this.sendX3FeatureReport(X11_MACRO_REPORT_ID, page.subarray(1)));
+          await this.delay(gap);
+        }
+        await this.writeX3Burst((s) => { s.buttons[slot] = [0x12, 0, slot + 1]; });
+      });
+      return;
+    }
     const slot = X11_BUTTON_SLOTS[button];
     if (!this.x11ReadBack || slot === undefined) throw new Error("This mouse button does not support an X11 macro.");
     const pages = buildX11MacroReports(slot + 1, events, playback, repeats, name);
@@ -1762,7 +1878,71 @@ export class AttackSharkHidClient {
     }
   }
 
-  private async applyX3(change: (settings: X3Settings) => void): Promise<void> {
+  /** Retry transient Windows HID SetFeature STALLs (`err=31`) up to `x3WriteRetries` attempts. */
+  private async sendX3FeatureReport(reportId: number, data: Uint8Array<ArrayBuffer>): Promise<void> {
+    const backoff = this.x3BurstGapMs === 0 ? 0 : 150;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < this.x3WriteRetries; attempt++) {
+      try {
+        await this.device.sendFeatureReport(reportId, data);
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt + 1 < this.x3WriteRetries && backoff > 0) await this.delay(backoff);
+      }
+    }
+    throw lastError;
+  }
+
+  private async queryX3Report<T>(
+    reportId: number,
+    length: number,
+    flag: number,
+    decode: (bytes: Uint8Array) => T | null,
+  ): Promise<T | null> {
+    const request = new Uint8Array([reportId, length, 0x00, flag, 0x00, 0x00, 0x00]);
+    const wireless = this.isWireless();
+    const wait = this.x11QueryWaitMs ?? (wireless ? X11_RECEIVER_QUERY_WAIT_MS : X11_WIRED_QUERY_WAIT_MS);
+    const attempts = wireless && this.x11QueryWaitMs === undefined ? X11_RECEIVER_QUERY_ATTEMPTS : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        await this.run(() => this.sendX3FeatureReport(X11_QUERY_REPORT_ID, request));
+        await this.delay(wait);
+        const ready = this.copyView(await this.run(() => this.device.receiveFeatureReport(X11_QUERY_REPORT_ID)));
+        if (x11QueryReady(ready)) {
+          const data = this.copyView(await this.run(() => this.device.receiveFeatureReport(reportId)));
+          return decode(data);
+        }
+      } catch {
+        // Retry on transient HID errors during wireless wake/stall.
+      }
+    }
+    return null;
+  }
+
+  private async loadX3State(): Promise<void> {
+    const state = x3StateFor(this.device.productId);
+    state.lastLoadAttemptAt = Math.max(Date.now(), state.activityAt);
+    const sensor = await this.queryX3Report(X3_REPORT.sensor, 56, 0x01, decodeX3Sensor);
+    if (!sensor) {
+      state.probeFailed = true;
+      return;
+    }
+    const power = await this.queryX3Report(X3_REPORT.power, 15, 0x01, decodeX3Power);
+    const polling = await this.queryX3Report(X3_REPORT.polling, 9, 0x01, decodeX3Polling);
+    const buttons = await this.queryX3Report(X3_REPORT.buttons, 59, 0x01, decodeX3Buttons);
+    const firmware = await this.queryX3Report(X11_VERSION_REPORT_ID, 8, 0x01, decodeX3Version);
+    Object.assign(state.settings, sensor);
+    if (power) Object.assign(state.settings, power);
+    if (polling !== null) state.settings.pollingHz = polling;
+    if (buttons) state.settings.buttons = buttons;
+    if (firmware) state.firmware = firmware;
+    state.loaded = true;
+    state.verified = true;
+    state.probeFailed = false;
+  }
+
+  private async writeX3Burst(change: (settings: X3Settings) => void): Promise<void> {
     const state = x3StateFor(this.device.productId);
     const next = structuredClone(state.settings);
     change(next);
@@ -1772,12 +1952,18 @@ export class AttackSharkHidClient {
       for (const report of burst) {
         const payload = new Uint8Array(report.length - 1);
         payload.set(report.subarray(1));
-        await this.device.sendFeatureReport(report[0], payload);
+        await this.sendX3FeatureReport(report[0], payload);
         await this.delay(gap);
       }
     });
     state.settings = next;
+    state.written = true;
+    state.verified = true;
     if (this.lastStatus) this.lastStatus = { ...this.lastStatus, ...this.x3Fields(next) };
+  }
+
+  private async applyX3(change: (settings: X3Settings) => void): Promise<void> {
+    await this.exclusive(() => this.writeX3Burst(change));
   }
 
   private x3Fields(s: X3Settings): Partial<MouseStatus> {
@@ -1793,6 +1979,7 @@ export class AttackSharkHidClient {
       angleSnapping: s.angleSnap,
       motionSync: s.motionSync,
       sleepTimeout: s.sleepMinutes * 60,
+      deepSleepMinutes: s.deepSleepMinutes,
       debounceMs: s.debounceMs,
       ...this.x3Buttons(s),
     };
@@ -1806,7 +1993,12 @@ export class AttackSharkHidClient {
       buttonMappings[name] = label ?? "Custom (read-only)";
       if (!label) fixedButtons.push(name);
     }
-    return { buttonMappings, buttonOptions: [...X3_BUTTON_OPTIONS], fixedButtons };
+    return {
+      buttonMappings,
+      buttonOptions: [...X3_BUTTON_OPTIONS],
+      defaultButtonMappings: { ...X3_DEFAULT_BUTTONS },
+      fixedButtons,
+    };
   }
 
   private readX3Status(): MouseStatus {
@@ -1817,11 +2009,17 @@ export class AttackSharkHidClient {
       name: this.displayName(),
       ui: {
         family: "attackshark",
+        sharedModelFamily: this.attackSharkSharedModelFamily(),
         settingsReady: true,
+        valuesVerified: state.verified,
+        x11MacroBindings: true,
         hideUnsupportedPollingRates: true,
         hideProcessingCard: false,
         showAdvancedSection: true,
         forceShowBattery: this.isWireless(),
+        statusNote: this.isWireless() && !state.verified
+          ? "Wake the mouse to load its wireless settings."
+          : undefined,
         dpiStageEditor: {
           maxStages: X3_MAX_STAGES,
           countEditable: true,
@@ -1838,7 +2036,7 @@ export class AttackSharkHidClient {
       supportedLiftOffDistances: [...X3_LOD],
       activeProfile: null,
       connectionType: this.isWireless() ? "Wireless" : "Wired",
-      firmware: [],
+      firmware: state.firmware ? [state.firmware] : [],
     } as MouseStatus;
   }
 
@@ -1902,9 +2100,17 @@ export class AttackSharkHidClient {
   }
 
   async setX11KeyboardShortcut(button: string, modifiers: number, usage: number): Promise<void> {
+    if (!Number.isInteger(usage) || usage < 4 || usage > 0xe7 || !Number.isInteger(modifiers) || modifiers < 0 || modifiers > 15) {
+      throw new RangeError("Invalid X11 button or keyboard shortcut.");
+    }
+    if (this.x3Active) {
+      const slot = X3_BUTTON_SLOT[button];
+      if (slot === undefined) throw new RangeError(`Unknown X3 button: ${button}`);
+      await this.applyX3((s) => { s.buttons[slot] = [0x11, modifiers, usage]; });
+      return;
+    }
     const slot = X11_BUTTON_SLOTS[button];
-    if (!this.x11ReadBack || slot === undefined || !Number.isInteger(usage) || usage < 4 || usage > 0xe7
-      || !Number.isInteger(modifiers) || modifiers < 0 || modifiers > 15) {
+    if (!this.x11ReadBack || slot === undefined) {
       throw new RangeError("Invalid X11 button or keyboard shortcut.");
     }
     await this.editX11Buttons((actions) => { actions[slot] = [0x11, modifiers, usage]; });
