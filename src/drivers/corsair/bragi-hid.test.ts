@@ -664,8 +664,12 @@ test("SCIMITAR retries onboard hydration after a partial lighting read", async (
 });
 
 test("SCIMITAR blocks effect writes while lighting layers are incomplete but still applies brightness", async () => {
-  const resources: Record<number, Uint8Array> = { ...SCIMITAR_RESOURCES };
-  delete resources[0x6d72];
+  const resources: Record<number, Uint8Array> = {
+    ...SCIMITAR_RESOURCES,
+    0x6d99: hexBytes("69 6c 02 00 08 00 72 6d 08 00 76 6d"),
+    0x6d72: hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"),
+  };
+  delete resources[0x6d76];
   const { device, resources: live } = scimitar({ resources });
   const client = new CorsairBragiHidClient(device);
   await client.readStatus();
@@ -682,7 +686,8 @@ test("SCIMITAR blocks effect writes while lighting layers are incomplete but sti
     speeds: [1, 2, 3],
     speed: null,
   }), /lighting layers could not be read completely/);
-  assert.equal(live[0x6d72], undefined);
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
+  assert.equal(live[0x6d76], undefined);
 
   await client.setLighting({
     zone: "All zones",
@@ -698,7 +703,29 @@ test("SCIMITAR blocks effect writes while lighting layers are incomplete but sti
     brightness: 33,
     brightnessLevels: [0, 33, 66, 100],
   });
-  assert.equal(live[0x6d72], undefined);
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
+  assert.equal(live[0x6d76], undefined);
+});
+
+test("SCIMITAR keeps brightness requests working when the profile read fails", async () => {
+  const { device, resources } = scimitar({ resources: {} });
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  await client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static"],
+    mode: "Static",
+    color: "#0000ff",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: [],
+    speeds: [],
+    speed: null,
+    brightness: 33,
+    brightnessLevels: [0, 33, 66, 100],
+  });
+  assert.deepEqual(resources[0x6d72], undefined);
 });
 
 test("SCIMITAR setLiftOffDistance writes 2/3/4, verifies read-back, and rejects mismatches", async () => {

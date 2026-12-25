@@ -421,7 +421,11 @@ export class CorsairBragiHidClient {
         await this.hydrateOnboardState(slot, mouse);
       }
 
-      if (this.lightingIncomplete && (next.mode != null || next.color != null || next.speed != null)) {
+      if (
+        this.lightingIncomplete
+        && this.lastLightingLayers.length > 0
+        && (next.mode != null || next.color != null || next.speed != null)
+      ) {
         throw new Error("The mouse's lighting layers could not be read completely. Reconnect the mouse and try again.");
       }
 
