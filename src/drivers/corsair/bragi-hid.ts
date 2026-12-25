@@ -37,6 +37,8 @@ interface OnboardProfile {
   stages: CorsairBragiDpiStage[];
   sniper: CorsairBragiDpiStage | null;
   lightingLayers: StoredLightingLayer[];
+  /** True only when the lighting list and every listed layer read succeeded. */
+  lightingComplete: boolean;
 }
 
 const ONBOARD_CACHE_MS = 60_000;
@@ -899,7 +901,7 @@ export class CorsairBragiHidClient {
     brightnessPercent: number | null,
     slot = this.lastSlot,
   ): void {
-    this.onboardHydrated = onboard !== null;
+    this.onboardHydrated = onboard?.lightingComplete === true;
     this.lastStages = onboard?.stages ?? [];
     this.lastSettingsResourceId = onboard?.settingsResourceId ?? null;
     let remembered = dedicatedZoneMemory.get(this.device);
@@ -1074,14 +1076,17 @@ export class CorsairBragiHidClient {
     const parsed = settingsData ? corsairBragiDecode.profileSettings(settingsData, this.profileLayout) : null;
 
     const lightingLayers: StoredLightingLayer[] = [];
+    let lightingComplete = true;
     if (activeHeader.lightingListId !== 0 && this.readLighting) {
       const listBytes = await this.readResource(slot, activeHeader.lightingListId);
+      if (!listBytes) lightingComplete = false;
       const entries = listBytes ? corsairBragiDecode.lightingList(listBytes) : [];
       for (const entry of entries) {
         if (entry.resourceId === 0) continue;
         const layerBytes = await this.readResource(slot, entry.resourceId);
         const layer = layerBytes ? corsairBragiDecode.lightingLayer(layerBytes) : null;
         if (layer) lightingLayers.push({ resourceId: entry.resourceId, layer });
+        else lightingComplete = false;
       }
     }
 
@@ -1093,6 +1098,7 @@ export class CorsairBragiHidClient {
       stages: parsed?.stages ?? [],
       sniper: parsed?.sniper ?? null,
       lightingLayers,
+      lightingComplete,
     };
   }
 

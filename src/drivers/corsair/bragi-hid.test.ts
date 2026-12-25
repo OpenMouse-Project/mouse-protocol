@@ -637,6 +637,32 @@ test("SCIMITAR fresh clients remember a disabled dedicated layer's zone and reje
   assert.deepEqual(unknown.resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 00"));
 });
 
+test("SCIMITAR retries onboard hydration after a partial lighting read", async () => {
+  const resources: Record<number, Uint8Array> = { ...SCIMITAR_RESOURCES };
+  const missingLayer = resources[0x6d72]!;
+  delete resources[0x6d72];
+  const { device, resources: live } = scimitar({ resources });
+  const client = new CorsairBragiHidClient(device);
+  const initial = await client.readStatus();
+  assert.equal(initial.dpi, 800);
+  assert.equal(live[0x6d72], undefined);
+
+  live[0x6d72] = missingLayer;
+  await client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: "Static",
+    color: "#0000ff",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+  });
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 04 00 01 02 03"));
+});
+
 test("SCIMITAR setLiftOffDistance writes 2/3/4, verifies read-back, and rejects mismatches", async () => {
   const { device, sent, state } = scimitar();
   const client = new CorsairBragiHidClient(device);
