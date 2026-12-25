@@ -948,7 +948,7 @@ export class AttackSharkHidClient {
       packet[0] = event.reportId;
       packet.set(data, 1);
     }
-    if (packet[0] === BATTERY_REPORT_ID && (packet[1] === 0x10 || packet[1] === 0x4d) && this.x3Active) {
+    if (packet[0] === BATTERY_REPORT_ID && (packet[1] === 0x00 || packet[1] === 0x10 || packet[1] === 0x4d) && this.x3Active) {
       // Preserve an explicit 0x4d identification across 0x10 battery frames, while still
       // recording an incoming 0x4d model id if the user later reverts override to Auto.
       if (packet[1] === X3_MODEL_ID) {
@@ -973,6 +973,7 @@ export class AttackSharkHidClient {
         }
         return;
       }
+      if (packet[1] === 0x00) return;
       const battery = parseX3Battery(packet);
       if (battery) {
         const entry = {
@@ -2307,6 +2308,31 @@ export class AttackSharkHidClient {
     }
     this.requireX3();
     await this.applyX3((s) => { s.buttons = X3_FACTORY_BUTTONS.map((b) => [...b] as unknown as X3Settings["buttons"][number]); });
+  }
+
+  /**
+   * Restore the vendor web driver's default X3 settings (matching szslxd-tech.com
+   * `deviceNo === 77` `resetToDefaultSettings`: `dpiX3`, `gw`, `parameterX3`, and
+   * factory button map) via the standard 0C/04/05/06/08 burst while preserving
+   * `sensorBase` and `powerBase` so unknown hardware bytes stay untouched.
+   */
+  async resetProfile(): Promise<void> {
+    this.requireX3();
+    await this.applyX3((s) => {
+      s.dpiStages = [800, 1600, 2400, 3200, 5000, 26000];
+      s.enabledMask = 0x3f;
+      s.activeStage = 0;
+      s.stageColors = X3_DEFAULT_COLORS.map((c) => [...c] as unknown as X3Settings["stageColors"][number]);
+      s.lod = 0;
+      s.ripple = false;
+      s.angleSnap = false;
+      s.motionSync = false;
+      s.pollingHz = 500;
+      s.sleepMinutes = 1;
+      s.deepSleepMinutes = 1;
+      s.debounceMs = 4;
+      s.buttons = X3_FACTORY_BUTTONS.map((b) => [...b] as unknown as X3Settings["buttons"][number]);
+    });
   }
 
   async uploadMacro(macro: { slot?: number; events: readonly X3MacroEvent[] }): Promise<void> {

@@ -27,6 +27,24 @@ Verified on a physical Attack Shark X3 (PAW3395, firmware `1.05`,
   `03 10 40 01 <level>` (e.g. `03 10 40 01 06` = `60%`). Both `X3.exe` and `WirelessBattery`
   decode `level * 10` (tenths scale, `0..10` -> `0..100%`), with `state = 0x02` as full
   (`100%`) and `state = 0x03` as charging.
+- **2.4 GHz Bridge live verification (`1d57:fa60`, receiver firmware `1.01`):**
+  - OpenMouse Bridge `v1.0.5` exposes `0x000B` as a rebuilt empty collection (`featureReports: []`),
+    so selecting `"Attack Shark X3"` in the shared-model selector activates full read/write
+    support (`settingsReady: true`, `valuesVerified: true`).
+  - **All 8 DPI stage slots work on hardware** (6 enabled by default, `enabledMask = 0x3f`;
+    enabling slots 7 and 8 sets `0xff` and cycles the underside DPI LED through stage 7 and 8).
+  - **Stage 7 factory color:** Raw `0x04` read-back confirmed stage 4 (`[255, 255, 0]`,
+    bytes `34..36`) and stage 7 (`[255, 64, 0]`, bytes `43..45`) occupy distinct slots, but the
+    physical underside LED renders `[255, 64, 0]` yellowish-green (matching stage 4) because of
+    the LED's strong green channel. Users who want a visually distinct stage 7 can pick a
+    zero-green color (e.g. `#ff0080` or `#8000ff`) in the stage color picker.
+  - **DPI button live updates:** Incoming `03 10 10 <stage>` (and wired `0xfa61`
+    `03 00 10 <stage>`, verified live across stages `1..8` on firmware `1.05`/`1.01`) packets
+    update `lastStatus` inside `AttackSharkHidClient`, so OpenMouse displays the updated
+    stage on its next `refreshStatus()` poll (5 s default) rather than instantaneously.
+  - **Observed `0x04` status byte `0x02`:** On `1d57:fa60`, a subsequent `0xa0` query for `0x04`
+    returned `r[2] = 0x02` with `mask = 0x3f` (`sum = 0x0e7f`) after an earlier read returned
+    `mask = 0xff` (`sum = 0x10eb`); keep an eye on `r[2]` handling if read-back stalls after edits.
 
 ## Identity
 

@@ -704,7 +704,7 @@ test("X3 handles sparse enabledMask colors/events, Left Click guard before macro
   dropVersion = false;
   listener?.({ reportId: 0, data: new DataView(Uint8Array.of(0x03, 0x10, 0x10, 0x01, 0x00).buffer) });
   assert.equal((await client.readStatus()).activeDpiStage, 0);
-  listener?.({ reportId: 0, data: new DataView(Uint8Array.of(0x03, 0x10, 0x10, 0x03, 0x00).buffer) });
+  listener?.({ reportId: 0, data: new DataView(Uint8Array.of(0x03, 0x00, 0x10, 0x03, 0x00).buffer) });
   st = await client.readStatus();
   assert.equal(st.activeDpiStage, 1);
   assert.equal(st.dpi, 2400);
@@ -804,4 +804,35 @@ test("X3 handles sparse enabledMask colors/events, Left Click guard before macro
   await assert.rejects(pendingWrite, /selected mouse model changed/);
   await assert.rejects(pendingMacro, /selected mouse model changed/);
   assert.equal(holdSent.filter((s) => s.reportId !== 0xa0).length, 0);
+});
+
+test("X3 resetProfile restores vendor web-driver defaults via standard burst", async () => {
+  fresh();
+  const { unit, sent } = fakeDevice(0xfa61);
+  const c = new AttackSharkHidClient(unit, { batteryWaitMs: 0, x3BurstGapMs: 0 });
+  c.setSharedModel("Attack Shark X3");
+  await c.setDpiStageCount(3);
+  await c.setPollingRate(250);
+  await c.setLiftOffDistance("High");
+  await c.setMotionSync(true);
+  await c.setDebounceTime(12);
+  await c.setSleepTimeout(600);
+  await c.setDeepSleepTimeout(15);
+  await c.setButtonMapping("Forward", "Off");
+  sent.length = 0;
+
+  await c.resetProfile();
+  assert.deepEqual(sent.map((s) => s.reportId), [0x0c, 0x04, 0x05, 0x06, 0x08]);
+  const st = await c.readStatus();
+  assert.deepEqual(st.dpiStages, [800, 1600, 2400, 3200, 5000, 26000]);
+  assert.equal(st.activeDpiStage, 0);
+  assert.equal(st.pollingRateHz, 500);
+  assert.equal(st.liftOffDistance, "Low");
+  assert.equal(st.motionSync, false);
+  assert.equal(st.angleSnapping, false);
+  assert.equal(st.rippleControl, false);
+  assert.equal(st.debounceMs, 4);
+  assert.equal(st.sleepTimeout, 60);
+  assert.equal(c.getDeepSleepTimeout(), 1);
+  assert.equal(st.buttonMappings?.Forward, "Forward");
 });
