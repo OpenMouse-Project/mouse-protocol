@@ -512,6 +512,7 @@ export class CorsairBragiHidClient {
       if (
         singleZoneDef
         && isSharedSingleZone
+        && this.lastLightingLayers.length > 1
         && targetEntries.some((entry) => entry.layer.zones.length === 0)
       ) {
         throw new Error(`OpenMouse cannot tell which zone this ${singleZoneDef.name} lighting layer belongs to. Turn the zone on in the mouse's own software, or reconnect the mouse while the zone is on, then try again.`);
