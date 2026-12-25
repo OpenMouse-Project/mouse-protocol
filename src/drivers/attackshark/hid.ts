@@ -461,8 +461,6 @@ interface X11RuntimeState {
   batteryAt: number;
   /** Model id from the last receiver message, when it names a known model. */
   modelId: number | null;
-  /** User-selected shared-PID model name (e.g. "Attack Shark X3" on 0xfa61 or 0x10). */
-  sharedModel: string | null;
   /** Firmware version read back from report 0x0b, e.g. 0x0107. */
   firmwareVersion: number | null;
   /** True once the 0xa0 read-back has worked over this transport. */
@@ -482,7 +480,6 @@ function x11RuntimeFor(productId: number): X11RuntimeState {
       batteryCharging: false,
       batteryAt: 0,
       modelId: null,
-      sharedModel: null,
       firmwareVersion: null,
       readBackWorks: false,
       pollingRateKnown: false,
@@ -791,6 +788,8 @@ export class AttackSharkHidClient {
 
   private readonly x3BurstGapMs: number | undefined;
   private readonly x3WriteRetries: number;
+  /** Per-client shared-PID model override (never shared across other receivers on the same PID). */
+  private sharedModelSelection: string | null = null;
 
   constructor(
     device: HIDDevice,
@@ -879,14 +878,14 @@ export class AttackSharkHidClient {
       || x11ConfigReportBytes(this.device) !== null
       || x11RebuiltConfigCollection(this.device);
     if (!reachable) return false;
-    const override = x11RuntimeFor(this.device.productId).sharedModel;
+    const override = this.sharedModelSelection;
     if (override === "Attack Shark X3") return true;
     if (override !== null) return false;
     return this.receiverModelId === X3_MODEL_ID;
   }
 
   private get sharedModelOverride(): string | null {
-    return this.family === "1d57-x11" ? x11RuntimeFor(this.device.productId).sharedModel : null;
+    return this.family === "1d57-x11" ? this.sharedModelSelection : null;
   }
 
   private attackSharkSharedModelFamily(): string | undefined {
@@ -901,10 +900,9 @@ export class AttackSharkHidClient {
 
   setSharedModel(modelName: string | null): void {
     if (this.family !== "1d57-x11" || !X3_PIDS.has(this.device.productId)) return;
-    const runtime = x11RuntimeFor(this.device.productId);
     const normalized = modelName || null;
-    if (runtime.sharedModel === normalized) return;
-    runtime.sharedModel = normalized;
+    if (this.sharedModelSelection === normalized) return;
+    this.sharedModelSelection = normalized;
     this.paw3395SessionId += 1;
     this.lastStatus = null;
     x3States.delete(this.device.productId);

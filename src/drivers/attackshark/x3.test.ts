@@ -750,6 +750,14 @@ test("X3 handles sparse enabledMask colors/events, Left Click guard before macro
 
   // 7. Changing shared model while applyX3 / uploadMacro is queued cancels the stale write before sending.
   fresh();
+  const secondR1 = fakeDevice(0xfa60);
+  const firstX3 = new AttackSharkHidClient(fakeDevice(0xfa60).unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  const secondClient = new AttackSharkHidClient(secondR1.unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  firstX3.setSharedModel("Attack Shark X3");
+  assert.equal(firstX3.displayName(), "Attack Shark X3");
+  assert.notEqual(secondClient.displayName(), "Attack Shark X3");
+
+  fresh();
   let holdOpenResolve: (() => void) | undefined;
   let signalEnteredReceive: (() => void) | undefined;
   const enteredReceive = new Promise<void>((res) => { signalEnteredReceive = res; });
