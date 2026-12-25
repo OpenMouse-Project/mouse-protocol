@@ -605,6 +605,38 @@ test("SCIMITAR handles multi-layer onboard profiles: dedicated zone Off/On, shar
   assert.deepEqual(resources[0x6d76], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 02 01 02"));
 });
 
+test("SCIMITAR fresh clients remember a disabled dedicated layer's zone and reject unknown ownership", async () => {
+  const multiResources: Record<number, Uint8Array> = {
+    ...SCIMITAR_RESOURCES,
+    0x6d99: hexBytes("69 6c 02 00 08 00 72 6d 08 00 76 6d"),
+    0x6d72: hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"),
+    0x6d76: hexBytes("02 a4 02 04 00 00 00 02 01 02"),
+  };
+  const { device, resources } = scimitar({ resources: multiResources });
+  const client = new CorsairBragiHidClient(device);
+  const initial = await client.readStatus();
+  await client.setLighting({ ...initial.lightingZones![1]!, mode: "Off" });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 00"));
+
+  const fresh = new CorsairBragiHidClient(device);
+  await fresh.setLighting({ ...initial.lightingZones![1]!, mode: "Static", color: "#00ff00" });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 ff 00 01 00"));
+  assert.deepEqual(resources[0x6d76], hexBytes("02 a4 02 04 00 00 00 02 01 02"), "shared layer untouched by fresh dedicated Logo edit");
+
+  const unknown = scimitar({
+    resources: {
+      ...multiResources,
+      0x6d72: hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 00"),
+    },
+  });
+  const unknownClient = new CorsairBragiHidClient(unknown.device);
+  await assert.rejects(
+    unknownClient.setLighting({ ...initial.lightingZones![1]!, mode: "Static", color: "#00ff00" }),
+    /cannot tell which zone this Logo lighting layer belongs to/,
+  );
+  assert.deepEqual(unknown.resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 00"));
+});
+
 test("SCIMITAR setLiftOffDistance writes 2/3/4, verifies read-back, and rejects mismatches", async () => {
   const { device, sent, state } = scimitar();
   const client = new CorsairBragiHidClient(device);

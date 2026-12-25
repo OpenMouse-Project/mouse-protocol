@@ -62,6 +62,9 @@ interface StoredLightingLayer {
   dedicatedZoneId?: number;
 }
 
+/** Remembered dedicated-zone ownership across fresh client instances for the same HID device. */
+const dedicatedZoneMemory = new WeakMap<HIDDevice, Map<string, number>>();
+
 /**
  * Corsair Bragi mice (IRONCLAW RGB WIRELESS, SCIMITAR RGB ELITE) over the cable
  * or a SLIPSTREAM receiver.
@@ -506,6 +509,13 @@ export class CorsairBragiHidClient {
           ?? this.lastLightingLayers[0]!,
         ]
         : this.lastLightingLayers;
+      if (
+        singleZoneDef
+        && isSharedSingleZone
+        && targetEntries.some((entry) => entry.layer.zones.length === 0)
+      ) {
+        throw new Error(`OpenMouse cannot tell which zone this ${singleZoneDef.name} lighting layer belongs to. Turn the zone on in the mouse's own software, or reconnect the mouse while the zone is on, then try again.`);
+      }
 
       const updates = targetEntries.map((entry) => {
         const entryAllZones = singleZoneDef === undefined && this.lastLightingLayers.length > 1
@@ -886,22 +896,33 @@ export class CorsairBragiHidClient {
     onboard: OnboardProfile | null,
     stage: number | null,
     brightnessPercent: number | null,
+    slot = this.lastSlot,
   ): void {
     this.onboardHydrated = onboard !== null;
     this.lastStages = onboard?.stages ?? [];
     this.lastSettingsResourceId = onboard?.settingsResourceId ?? null;
-    const previousDedicated = new Map<number, number>();
+    let remembered = dedicatedZoneMemory.get(this.device);
+    if (!remembered) {
+      remembered = new Map();
+      dedicatedZoneMemory.set(this.device, remembered);
+    }
+    const keyFor = (resourceId: number) => `${slot}:${resourceId}`;
+    const previousDedicated = new Map<string, number>(remembered);
     for (const prev of this.lastLightingLayers) {
-      if (prev.dedicatedZoneId !== undefined) previousDedicated.set(prev.resourceId, prev.dedicatedZoneId);
+      if (prev.dedicatedZoneId !== undefined) previousDedicated.set(keyFor(prev.resourceId), prev.dedicatedZoneId);
     }
     const nextLayers = onboard?.lightingLayers ?? [];
     if (nextLayers.length > 1) {
       for (const entry of nextLayers) {
+        const key = keyFor(entry.resourceId);
         if (entry.layer.zones.length === 1) {
           entry.dedicatedZoneId = entry.layer.zones[0]!;
-        } else if (entry.layer.zones.length === 0 && previousDedicated.has(entry.resourceId)) {
-          entry.dedicatedZoneId = previousDedicated.get(entry.resourceId)!;
+        } else if (entry.layer.zones.length === 0 && previousDedicated.has(key)) {
+          entry.dedicatedZoneId = previousDedicated.get(key)!;
+        } else if (entry.layer.zones.length > 1) {
+          remembered.delete(key);
         }
+        if (entry.dedicatedZoneId !== undefined) remembered.set(key, entry.dedicatedZoneId);
       }
     }
     this.lastLightingLayers = nextLayers;
@@ -931,7 +952,7 @@ export class CorsairBragiHidClient {
     const brightnessPercent = brightnessRaw === null ? null : corsairBragiDecode.brightnessPercent(brightnessRaw);
     const onboard = await this.readOnboardProfileFor(slot, mouse, CORSAIR_BRAGI_MODE.hardware);
     this.lastMouse = mouse;
-    this.applyOnboardState(onboard, stage, brightnessPercent);
+    this.applyOnboardState(onboard, stage, brightnessPercent, slot);
   }
 
   private async readOnboardProfileFor(
