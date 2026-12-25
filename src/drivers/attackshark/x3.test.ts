@@ -836,3 +836,49 @@ test("X3 resetProfile restores vendor web-driver defaults via standard burst", a
   assert.equal(c.getDeepSleepTimeout(), 1);
   assert.equal(st.buttonMappings?.Forward, "Forward");
 });
+
+test("X3 assignX11Macro loads live settings before uploading macro pages", async () => {
+  fresh();
+  const hex = (s: string) => Uint8Array.from(s.split(" ").map((b) => parseInt(b, 16)));
+  const reports = new Map<number, Uint8Array>([
+    [0x04, hex("04 38 01 00 00 3f 00 00 0f 1f 2f 3f 63 07 00 00 00 00 00 00 00 02 00 00 02 ff 00 00 00 ff 00 00 00 ff ff ff 00 00 ff ff ff 00 ff ff 40 00 ff ff ff 03 0e 7f 00 00 00 00")],
+    [0x05, hex("05 0f 01 00 03 18 00 00 ff 02 02 01 1e 00 00")],
+    [0x06, hex("06 09 01 02 fd 00 00 00 00")],
+    [0x08, hex("08 3b 01 02 00 00 03 00 00 04 00 00 0d 00 00 3c 00 00 0f 00 00 06 00 00 05 00 00 3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0a 00 00 09 00 00 00 bb")],
+    [0x0b, hex("0b 08 01 10 00 83 01 05")],
+  ]);
+  const sent: Sent[] = [];
+  let staged = 0;
+  const dev = {
+    vendorId: 0x1d57,
+    productId: 0xfa61,
+    productName: "USB Gaming Mouse",
+    collections: [],
+    opened: false,
+    open() { (this as { opened: boolean }).opened = true; return Promise.resolve(); },
+    close() { (this as { opened: boolean }).opened = false; return Promise.resolve(); },
+    sendFeatureReport(reportId: number, data: BufferSource) {
+      const bytes = [...new Uint8Array(data as ArrayBuffer)];
+      sent.push({ reportId, data: bytes });
+      if (reportId === 0xa0) staged = bytes[0];
+      return Promise.resolve();
+    },
+    receiveFeatureReport(reportId: number) {
+      if (reportId === 0xa0) return Promise.resolve(new DataView(Uint8Array.of(0xa0, 0x01, 0, 0, 0, 0, 0, 0).buffer));
+      const rep = reports.get(reportId);
+      if (reportId === staged && rep) return Promise.resolve(new DataView(rep.buffer.slice(0)));
+      return Promise.reject(new Error("unstaged"));
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  } as unknown as HIDDevice;
+
+  const client = new AttackSharkHidClient(dev, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  client.setSharedModel("Attack Shark X3");
+  await client.assignX11Macro("Forward", [{ kind: "key", usage: 0x04, down: true, delayMs: 0 }, { kind: "key", usage: 0x04, down: false, delayMs: 20 }], 0, 1, "A");
+  const firstQuery = sent.findIndex((s) => s.reportId === 0xa0);
+  const firstMacro = sent.findIndex((s) => s.reportId === 0x09);
+  assert.ok(firstQuery >= 0 && firstMacro > firstQuery, "must query 0xa0 settings before uploading 0x09");
+  const last06 = sent.filter((s) => s.reportId === 0x06).at(-1)!;
+  assert.equal(last06.data[2], 0x02, "must preserve read-back 500 Hz polling rate instead of factory default");
+});

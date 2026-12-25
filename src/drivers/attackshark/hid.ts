@@ -1652,10 +1652,10 @@ export class AttackSharkHidClient {
       await this.exclusive(async () => {
         this.assertX3Session(session);
         const state = this.x3State();
-        if (this.hasPartialX3Read(state)) {
+        if (!state.loaded && !state.written) {
           await this.loadX3State(session);
           this.assertX3Session(session);
-          if (!state.loaded) {
+          if (!state.loaded && this.hasPartialX3Read(state)) {
             throw new Error("The Attack Shark X3 did not finish loading its current settings; wake the mouse and try again.");
           }
         }
