@@ -1208,6 +1208,29 @@ test("SCIMITAR fresh client lazily hydrates onboard lighting and resolves zones 
   assert.equal(resources[0x0001]![8], 0xff);
   assert.equal(resources[0x0001]![13], 0x80);
 
+  // Fresh client with an all-zones brightness-only request (mode/color/speed null)
+  // whose brightness already matches hardware must not overwrite existing layers/zones.
+  const spectrumResources = {
+    ...SCIMITAR_RESOURCES,
+    0x6d72: hexBytes("02 a4 03 04 00 00 00 02 01 02"),
+  };
+  const noopBright = scimitar({ resources: spectrumResources });
+  await new CorsairBragiHidClient(noopBright.device).setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: null,
+    color: null,
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+    brightness: 100,
+    brightnessLevels: [0, 33, 66, 100],
+  });
+  assert.deepEqual(noopBright.resources[0x6d72], hexBytes("02 a4 03 04 00 00 00 02 01 02"));
+
   // Fresh client switching DPI stage lazily hydrates onboard stages and updates live X/Y DPI.
   const stageClient = new CorsairBragiHidClient(device);
   assert.equal(await stageClient.setActiveDpiStage(2), 2);

@@ -477,6 +477,10 @@ export class CorsairBragiHidClient {
         return;
       }
 
+      if (!isSingleZone && next.mode == null && next.color == null && next.speed == null && !this.pendingLightingReload) {
+        return;
+      }
+
       if (!isSingleZone && explicitBrightnessChange && !this.pendingLightingReload) {
         const primary = this.lastLightingLayers[0]!.layer;
         const primaryMode = primary.kind === "static" ? "Static" : "Spectrum";
