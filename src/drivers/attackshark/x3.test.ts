@@ -65,12 +65,13 @@ test("X3 burst is complete and in wire order after a single setting change", asy
   fresh();
   const { client, sent } = await namedX3();
   assert.equal(await client.setPollingRate(500), 500);
-  assert.deepEqual(sent.map((s) => s.reportId), IDS);
-  assert.deepEqual(sent.map((s) => s.data.length), PAYLOAD_LENGTHS);
-  assert.deepEqual(sent[0].data, [0x0a, 0x01, 0xfe, 0x01, 0xfe, 0, 0, 0, 0]);
-  assert.deepEqual(sent[3].data, [0x09, 0x01, 0x02, 0xfd, 0, 0, 0, 0]);
+  const writes = sent.filter((s) => s.reportId !== 0xa0);
+  assert.deepEqual(writes.map((s) => s.reportId), IDS);
+  assert.deepEqual(writes.map((s) => s.data.length), PAYLOAD_LENGTHS);
+  assert.deepEqual(writes[0].data, [0x0a, 0x01, 0xfe, 0x01, 0xfe, 0, 0, 0, 0]);
+  assert.deepEqual(writes[3].data, [0x09, 0x01, 0x02, 0xfd, 0, 0, 0, 0]);
   const expected = buildX3Burst({ ...defaultX3Settings(), pollingHz: 500 });
-  sent.forEach((s, i) => assert.deepEqual(s.data, [...expected[i].subarray(1)]));
+  writes.forEach((s, i) => assert.deepEqual(s.data, [...expected[i].subarray(1)]));
 });
 
 test("X3 settings persist between changes and every change resends the full state", async () => {
@@ -158,8 +159,8 @@ test("X3 waits 500 ms after every report on the receiver and 15 ms on wired", as
     } finally {
       globalThis.setTimeout = realSetTimeout;
     }
-    assert.deepEqual(waits, [gap, gap, gap, gap, gap]);
-    assert.equal(device.sent.length, 5);
+    assert.deepEqual(waits.slice(-5), [gap, gap, gap, gap, gap]);
+    assert.equal(device.sent.filter((s) => s.reportId !== 0xa0).length, 5);
   }
 });
 
@@ -175,9 +176,10 @@ test("X3 state is kept per product id", async () => {
 
 test("a failed X3 burst stops, reports the error and keeps the saved state", async () => {
   fresh();
-  const { client, sent } = await namedX3(0xfa60, 3);
+  // Fail on 0x06 after 3 initial 0xa0 probe attempts + 0x0c, 0x04, 0x05.
+  const { client, sent } = await namedX3(0xfa60, 6);
   await assert.rejects(() => client.setPollingRate(500), /write failed/);
-  assert.deepEqual(sent.map((s) => s.reportId), [0x0c, 0x04, 0x05, 0x06]);
+  assert.deepEqual(sent.filter((s) => s.reportId !== 0xa0).map((s) => s.reportId), [0x0c, 0x04, 0x05, 0x06]);
   assert.equal((await client.readStatus()).pollingRateHz, 1000);
 });
 
@@ -217,7 +219,7 @@ test("X3 works through a Bridge rebuilt config collection", async () => {
   fresh();
   const { client, sent } = await namedX3(0xfa60, -1, BRIDGE_COLLECTIONS);
   await client.setMotionSync(true);
-  assert.deepEqual(sent.map((s) => s.reportId), IDS);
+  assert.deepEqual(sent.filter((s) => s.reportId !== 0xa0).map((s) => s.reportId), IDS);
 });
 
 test("the X3 path stays off until the receiver names model 0x4d", async () => {
@@ -315,9 +317,10 @@ test("X3 button remap sends the full burst with keys, media, DPI and macro slots
   fresh();
   const { client, sent } = await namedX3();
   await client.setButtonMapping("Forward", "Ctrl+X");
-  assert.deepEqual(sent.map((s) => s.reportId), IDS);
-  assert.deepEqual(sent[4].data.slice(21 - 1, 24 - 1), [0x11, 0x01, 0x1b]);
-  assert.deepEqual(sent[4].data.slice(-2), [0x00, 0xe9]);
+  const writes = sent.filter((s) => s.reportId !== 0xa0);
+  assert.deepEqual(writes.map((s) => s.reportId), IDS);
+  assert.deepEqual(writes[4].data.slice(21 - 1, 24 - 1), [0x11, 0x01, 0x1b]);
+  assert.deepEqual(writes[4].data.slice(-2), [0x00, 0xe9]);
   await client.setButtonMapping("Back", "DPI Cycle");
   await client.setButtonMapping("Middle", "Play/Pause");
   await client.setButtonMapping("Right", "Macro");
@@ -339,10 +342,10 @@ test("X3 button remap rejects bad input and the no-left-click state before sendi
   await assert.rejects(client.setButtonMapping("Nope", "Mute"), /Unknown X3 button/);
   await assert.rejects(client.setButtonMapping("Left", "Ctrl+Ctrl+X"), /not an X3 button action/);
   await assert.rejects(client.setButtonMapping("Left", "Off"), /Left click/);
-  assert.equal(sent.length, 0);
+  assert.equal(sent.filter((s) => s.reportId !== 0xa0).length, 0);
   await client.setButtonMapping("Right", "Left Click");
   await client.setButtonMapping("Left", "Off");
-  assert.equal(sent.length, 10);
+  assert.equal(sent.filter((s) => s.reportId !== 0xa0).length, 10);
   await client.resetButtonMappings();
   assert.equal((await client.readStatus()).buttonMappings?.Left, "Left Click");
 });
@@ -881,4 +884,82 @@ test("X3 assignX11Macro loads live settings before uploading macro pages", async
   assert.ok(firstQuery >= 0 && firstMacro > firstQuery, "must query 0xa0 settings before uploading 0x09");
   const last06 = sent.filter((s) => s.reportId === 0x06).at(-1)!;
   assert.equal(last06.data[2], 0x02, "must preserve read-back 500 Hz polling rate instead of factory default");
+});
+
+test("X3 preserves device cache when returning to Auto, loads before burst, and aborts retries on session switch", async () => {
+  fresh();
+  const hex = (s: string) => Uint8Array.from(s.split(" ").map((b) => parseInt(b, 16)));
+  const reports = new Map<number, Uint8Array>([
+    [0x04, hex("04 38 01 00 00 3f 00 00 0f 1f 2f 3f 63 07 00 00 00 00 00 00 00 02 00 00 02 ff 00 00 00 ff 00 00 00 ff ff ff 00 00 ff ff ff 00 ff ff 40 00 ff ff ff 03 0e 7f 00 00 00 00")],
+    [0x05, hex("05 0f 01 00 03 18 00 00 ff 02 02 01 1e 00 00")],
+    [0x06, hex("06 09 01 02 fd 00 00 00 00")],
+    [0x08, hex("08 3b 01 02 00 00 03 00 00 04 00 00 0d 00 00 3c 00 00 0f 00 00 06 00 00 05 00 00 3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0a 00 00 09 00 00 00 bb")],
+    [0x0b, hex("0b 08 01 10 00 83 01 05")],
+  ]);
+  const makeDev = (failFirstWrite?: () => void) => {
+    const sent: Sent[] = [];
+    let staged = 0;
+    let listener: Listener | undefined;
+    const unit = {
+      vendorId: 0x1d57,
+      productId: 0xfa60,
+      productName: "2.4G Wireless Device",
+      collections: [],
+      opened: false,
+      open() { (this as { opened: boolean }).opened = true; return Promise.resolve(); },
+      close() { return Promise.resolve(); },
+      sendFeatureReport(reportId: number, data: BufferSource) {
+        if (reportId !== 0xa0 && failFirstWrite) {
+          const fn = failFirstWrite;
+          failFirstWrite = undefined;
+          fn();
+          return Promise.reject(new Error("transient stall"));
+        }
+        const bytes = [...new Uint8Array(data as ArrayBuffer)];
+        sent.push({ reportId, data: bytes });
+        if (reportId === 0xa0) staged = bytes[0];
+        return Promise.resolve();
+      },
+      receiveFeatureReport(reportId: number) {
+        if (reportId === 0xa0) return Promise.resolve(new DataView(Uint8Array.of(0xa0, 0x01, 0, 0, 0, 0, 0, 0).buffer));
+        const rep = reports.get(reportId);
+        if (reportId === staged && rep) return Promise.resolve(new DataView(rep.buffer.slice(0)));
+        return Promise.reject(new Error("unstaged"));
+      },
+      addEventListener(_t: string, l: Listener) { listener = l; },
+      removeEventListener() { listener = undefined; },
+    } as unknown as HIDDevice;
+    const push = (bytes: number[]) => listener?.({ reportId: 0, data: new DataView(new Uint8Array(bytes).buffer) });
+    return { unit, sent, push };
+  };
+
+  // 1. Auto reads 500 Hz -> explicit X3 writes 250 Hz -> Auto keeps 250 Hz (not stale 500 Hz).
+  const d1 = makeDev();
+  const c1 = new AttackSharkHidClient(d1.unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  await c1.open();
+  d1.push([0x03, 0x4d, 0x40, 0x01, 0x08]);
+  assert.equal((await c1.readStatus()).pollingRateHz, 500);
+  c1.setSharedModel("Attack Shark X3");
+  await c1.setPollingRate(250);
+  assert.equal((await c1.readStatus()).pollingRateHz, 250);
+  c1.setSharedModel(null);
+  assert.equal((await c1.readStatus()).pollingRateHz, 250);
+
+  // 2. writeX3Burst loads live settings first when state has never been read or written.
+  const d2 = makeDev();
+  const c2 = new AttackSharkHidClient(d2.unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  c2.setSharedModel("Attack Shark X3");
+  await c2.setLiftOffDistance("High");
+  const firstQ = d2.sent.findIndex((s) => s.reportId === 0xa0);
+  const first06 = d2.sent.findIndex((s) => s.reportId === 0x06);
+  assert.ok(firstQ >= 0 && first06 > firstQ, "writeX3Burst must query 0xa0 before sending burst");
+  assert.equal(d2.sent[first06]!.data[2], 0x02, "writeX3Burst must preserve read-back 500 Hz");
+
+  // 3. sendX3FeatureReport checks session before retrying after a failure.
+  let c3!: AttackSharkHidClient;
+  const d3 = makeDev(() => { c3.setSharedModel("Attack Shark R1"); });
+  c3 = new AttackSharkHidClient(d3.unit, { batteryWaitMs: 0, x3BurstGapMs: 1, x11QueryWaitMs: 0 });
+  c3.setSharedModel("Attack Shark X3");
+  await assert.rejects(() => c3.setPollingRate(500), /selected mouse model changed/);
+  assert.equal(d3.sent.filter((s) => s.reportId !== 0xa0).length, 0);
 });

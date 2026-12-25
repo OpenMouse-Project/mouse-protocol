@@ -577,7 +577,10 @@ test("X3 motion sync on the shared receiver keeps its burst after an X11 was rea
   announce(0x4d);
   sent.length = 0;
   assert.equal(await client.setMotionSync(true), true);
-  assert.deepEqual(sent.map(({ reportId }) => reportId), [0x0c, 0x04, 0x05, 0x06, 0x08]);
+  assert.deepEqual(
+    sent.filter(({ reportId }) => reportId !== 0xa0).map(({ reportId }) => reportId),
+    [0x0c, 0x04, 0x05, 0x06, 0x08],
+  );
 });
 
 test("an X11 edit before any status read fetches the live table first", async () => {
