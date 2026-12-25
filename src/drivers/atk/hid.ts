@@ -1510,16 +1510,19 @@ export class AtkHidClient {
       throw new Error("The DPI stage or colour is invalid.");
     }
     const groupAddress = REGISTER.dpiColorBase + Math.floor(index / 2) * R1_DPI_COLOR_GROUP_LENGTH;
-    const group = Array.from(await this.read(groupAddress, R1_DPI_COLOR_GROUP_LENGTH));
-    group.splice((index % 2) * 4, 4, ...packRgb(rgb));
+    // Two stages share this row, so hold it from the read to the readback.
+    const confirmedGroup = await this.inRowTransaction(async () => {
+      const group = Array.from(await this.read(groupAddress, R1_DPI_COLOR_GROUP_LENGTH));
+      group.splice((index % 2) * 4, 4, ...packRgb(rgb));
 
-    if (this.usesVerifiedR1ProMaxReceiverTransport()) {
-      await this.writeR1ProMaxReceiverDpiColorGroup(groupAddress, group);
-    } else {
-      await this.write(groupAddress, group);
-    }
+      if (this.usesVerifiedR1ProMaxReceiverTransport()) {
+        await this.writeR1ProMaxReceiverDpiColorGroup(groupAddress, group);
+      } else {
+        await this.write(groupAddress, group);
+      }
 
-    const confirmedGroup = await this.read(groupAddress, R1_DPI_COLOR_GROUP_LENGTH);
+      return await this.read(groupAddress, R1_DPI_COLOR_GROUP_LENGTH);
+    });
     const confirmed = unpackRgb(confirmedGroup.subarray((index % 2) * 4, (index % 2 + 1) * 4));
     if (confirmed !== color.toLowerCase()) throw new Error(`The mouse kept ${confirmed ?? "an invalid colour"} instead of ${color}.`);
     const dpiStageColors = this.lastStatus?.dpiStageColors?.slice() ?? [];

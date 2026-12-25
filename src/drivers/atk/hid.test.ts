@@ -2708,6 +2708,24 @@ test("F1 Pro Max switches profiles and edits eight stages, colours and buttons",
   assert.deepEqual(Array.from(wrote(button.fake).subarray(2, 13)), [0, 0x70, 8, 1, 0x10, 0, 0x44, 1, 4, 0, 0x50]);
 });
 
+test("F1 Pro Max keeps concurrent colour edits of two stages in one row", async () => {
+  const { fake, client } = f1ProMax();
+  const hardware = fake as unknown as FakeAtkDevice;
+  // Stateful colour row: reads return what the last write stored.
+  let row = [0x00, 0xff, 0x00, 0x56, 0xff, 0xff, 0x00, 0x57];
+  const send = hardware.sendReport.bind(hardware);
+  hardware.sendReport = async (reportId: number, data: BufferSource) => {
+    const frame = new Uint8Array(data as ArrayBuffer);
+    if (frame[0] === 0x10) hardware.replies = [F1_PRO_MAX_STATUS[0]!];
+    if (frame[0] === 0x08 && frame[3] === 0x00) hardware.replies = [reply(0x08, 0x0000, [0x10, 0x45, 2, 0x53, 0, 0x55])];
+    if (frame[0] === 0x07 && frame[3] === 0x2c) row = [...frame.subarray(5, 13)];
+    if (frame[0] === 0x08 && frame[3] === 0x2c) hardware.replies = [reply(0x08, 0x002c, row)];
+    await send(reportId, data);
+  };
+  await Promise.all([client.setDpiStageColor(0, "#123456"), client.setDpiStageColor(1, "#010203")]);
+  assert.deepEqual(row, [0x12, 0x34, 0x56, 0xb9, 0x01, 0x02, 0x03, 0x4f]);
+});
+
 test("F1 Pro Max refuses the settings its receiver and firmware do not have", async () => {
   await assert.rejects(f1ProMax().client.setDongleLight(1), /not available/);
   await assert.rejects(f1ProMax().client.setAntiMistouchMs(100), /not available/);
