@@ -1123,16 +1123,22 @@ export class AtkHidClient {
     }
 
     if (this.hasVerifiedFullSettings()) {
-      const confirmed = await this.run(async () => {
-        await this.sendA9SetProfile(profile);
-        await delay(R1_PROFILE_SWITCH_SETTLE_MS);
-        return (await this.readR1CurrentProfileUnqueued()) + 1;
-      });
-      if (confirmed !== profile) {
-        throw new Error(`The mouse kept profile ${confirmed} instead of ${profile}.`);
+      try {
+        // Wait for any row edit in progress, or it would write the old
+        // profile's values into the new one.
+        const confirmed = await this.inRowTransaction(() => this.run(async () => {
+          await this.sendA9SetProfile(profile);
+          await delay(R1_PROFILE_SWITCH_SETTLE_MS);
+          return (await this.readR1CurrentProfileUnqueued()) + 1;
+        }));
+        if (confirmed !== profile) {
+          throw new Error(`The mouse kept profile ${confirmed} instead of ${profile}.`);
+        }
+        return confirmed;
+      } finally {
+        // A switch that failed to confirm may still have happened.
+        this.lastStatus = null;
       }
-      this.lastStatus = null;
-      return confirmed;
     }
 
     const frame = atkBuildSetCurrentProfile(profile - 1);
@@ -1845,6 +1851,10 @@ export class AtkHidClient {
       return;
     }
 
+    await this.inRowTransaction(() => this.writeR1DpiLighting(mode, brightness, speed));
+  }
+
+  private async writeR1DpiLighting(mode: number, brightness: number, speed: number): Promise<void> {
     // R1 Pro Max uses its own DPI-lighting row encoding:
     // Off       = 00 00 | 00 00 | speed | 00 55
     // Always On = 01 54 | brightness | speed | 01 54
@@ -3072,7 +3082,8 @@ export class AtkHidClient {
 
   /**
    * Holds a whole read/patch/write of a shared row, so two setters patching
-   * different fields cannot both read the old row and overwrite each other.
+   * different fields cannot both read the old row and overwrite each other, and
+   * a profile switch on the fully verified models cannot land in between.
    * The task's own reads and writes still go through run(); this is a
    * separate chain, so nesting cannot deadlock.
    */

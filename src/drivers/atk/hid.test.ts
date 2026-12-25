@@ -2602,6 +2602,21 @@ function f1ProMax(...replies: number[][]): { fake: HIDDevice; client: AtkHidClie
   };
 }
 
+/** Answers each request from `answer`, falling back to the captured status. */
+function liveF1ProMax(answer: (frame: Uint8Array) => number[] | undefined): AtkHidClient {
+  const { fake, client } = f1ProMax();
+  const hardware = fake as unknown as FakeAtkDevice;
+  const send = hardware.sendReport.bind(hardware);
+  hardware.sendReport = async (reportId: number, data: ArrayBuffer) => {
+    const frame = new Uint8Array(data);
+    const next = answer(frame)
+      ?? F1_PRO_MAX_STATUS.find((row) => row[0] === frame[0] && (frame[0] !== 0x08 || row[3] === frame[3]));
+    hardware.replies = next ? [next] : [];
+    await send(reportId, data);
+  };
+  return client;
+}
+
 test("F1 Pro Max capture reads as a verified PAW3950 mouse with its full settings", async () => {
   const { client } = f1ProMax(...F1_PRO_MAX_STATUS.slice(1));
   const status = await client.readStatus();
@@ -2702,6 +2717,15 @@ test("F1 Pro Max switches profiles and edits eight stages, colours and buttons",
   assert.equal(await color.client.setDpiStageColor(0, "#123456"), "#123456");
   assert.deepEqual(Array.from(wrote(color.fake).subarray(5, 13)), [0x12, 0x34, 0x56, 0xb9, 0xff, 0xff, 0x00, 0x57]);
 
+  // The last stage is the second half of the fourth colour row.
+  const last = f1ProMax(
+    reply(0x08, 0x0000, [0x10, 0x45, 8, 0x4d, 0, 0x55]),
+    reply(0x08, 0x0044, [0x00, 0xff, 0x00, 0x56, 0xff, 0xff, 0x00, 0x57]),
+    reply(0x08, 0x0044, [0x00, 0xff, 0x00, 0x56, 0x01, 0x02, 0x03, 0x4f]),
+  );
+  assert.equal(await last.client.setDpiStageColor(7, "#010203"), "#010203");
+  assert.deepEqual(Array.from(wrote(last.fake).subarray(2, 13)), [0, 0x44, 8, 0x00, 0xff, 0x00, 0x56, 0x01, 0x02, 0x03, 0x4f]);
+
   const bottom = hexFrame("08 00 00 70 08 01 10 00 44 06 00 ff 50 00 00 23");
   const button = f1ProMax(bottom, reply(0x08, 0x0070, [1, 0x10, 0, 0x44, 1, 4, 0, 0x50]));
   assert.equal((await button.client.setR1ButtonAssignment(5, "middle-click")).label, "Middle click");
@@ -2709,21 +2733,60 @@ test("F1 Pro Max switches profiles and edits eight stages, colours and buttons",
 });
 
 test("F1 Pro Max keeps concurrent colour edits of two stages in one row", async () => {
-  const { fake, client } = f1ProMax();
-  const hardware = fake as unknown as FakeAtkDevice;
   // Stateful colour row: reads return what the last write stored.
   let row = [0x00, 0xff, 0x00, 0x56, 0xff, 0xff, 0x00, 0x57];
-  const send = hardware.sendReport.bind(hardware);
-  hardware.sendReport = async (reportId: number, data: BufferSource) => {
-    const frame = new Uint8Array(data as ArrayBuffer);
-    if (frame[0] === 0x10) hardware.replies = [F1_PRO_MAX_STATUS[0]!];
-    if (frame[0] === 0x08 && frame[3] === 0x00) hardware.replies = [reply(0x08, 0x0000, [0x10, 0x45, 2, 0x53, 0, 0x55])];
+  const client = liveF1ProMax((frame) => {
     if (frame[0] === 0x07 && frame[3] === 0x2c) row = [...frame.subarray(5, 13)];
-    if (frame[0] === 0x08 && frame[3] === 0x2c) hardware.replies = [reply(0x08, 0x002c, row)];
-    await send(reportId, data);
-  };
+    if (frame[0] !== 0x08) return undefined;
+    if (frame[3] === 0x00) return reply(0x08, 0x0000, [0x10, 0x45, 2, 0x53, 0, 0x55]);
+    return frame[3] === 0x2c ? reply(0x08, 0x002c, row) : undefined;
+  });
   await Promise.all([client.setDpiStageColor(0, "#123456"), client.setDpiStageColor(1, "#010203")]);
   assert.deepEqual(row, [0x12, 0x34, 0x56, 0xb9, 0x01, 0x02, 0x03, 0x4f]);
+});
+
+test("F1 Pro Max profile switch waits for a row edit instead of splitting it", async () => {
+  const edits: Array<[number, number[], (client: AtkHidClient) => Promise<unknown>]> = [
+    [0x2c, [0x12, 0x34, 0x56, 0xb9, 0xff, 0xff, 0x00, 0x57], (client) => client.setDpiStageColor(0, "#123456")],
+    [0xa9, [0, 0x55, 1, 0x54, 3, 0x52, 0, 0x55, 0, 0x55], (client) => client.setMotionSync(true)],
+    [0x4c, [2, 0x53, 0x10, 0x45, 3, 0x52, 1, 0x54], (client) => client.setDpiLighting(2, 0, 1)],
+  ];
+  for (const [address, edited, edit] of edits) {
+    const banks: Array<Record<number, number[]>> = [
+      { 0x2c: [0, 0xff, 0, 0x56, 0xff, 0xff, 0, 0x57], 0xa9: [0, 0x55, 0, 0x55, 3, 0x52, 0, 0x55, 0, 0x55], 0x4c: [2, 0x53, 0x10, 0x45, 3, 0x52, 0, 0x55] },
+      { 0x2c: [0xff, 0, 0, 0x56, 0, 0xff, 0, 0x56], 0xa9: [8, 0x4d, 0, 0x55, 6, 0x4f, 1, 0x54, 0, 0x55], 0x4c: [1, 0x54, 0x80, 0xd5, 1, 0x54, 1, 0x54] },
+    ];
+    const second = structuredClone(banks[1]);
+    let active = 0;
+    let switching: Promise<number> | undefined;
+    const client = liveF1ProMax((frame) => {
+      if (frame[0] === 0x0f) active = frame[5]!;
+      if (frame[0] === 0x0e) return reply(0x0e, 0, [active]);
+      if (frame[0] === 0x0f) return reply(0x0f, 0, []);
+      if (frame[3] !== address) return undefined;
+      if (frame[0] === 0x07) banks[active]![address] = [...frame.subarray(5, 5 + frame[4]!)];
+      if (frame[0] !== 0x08) return undefined;
+      // Ask for the other profile while the edit is still reading its row.
+      switching ??= client.setR1ActiveProfile(2);
+      return reply(0x08, address, banks[active]![address]!);
+    });
+    await edit(client);
+    assert.equal(await switching, 2);
+    assert.deepEqual(banks[0]![address], edited);
+    assert.deepEqual(banks[1], second);
+  }
+});
+
+test("F1 Pro Max rereads everything after a profile switch it could not confirm", async () => {
+  let reported = 0;
+  const client = liveF1ProMax((frame) => {
+    if (frame[0] === 0x0f) return reply(0x0f, 0, []);
+    return frame[0] === 0x0e ? reply(0x0e, 0, [reported]) : undefined;
+  });
+  assert.equal((await client.readStatus()).activeProfile, 1);
+  await assert.rejects(client.setR1ActiveProfile(2), /kept profile 1 instead of 2/);
+  reported = 1;
+  assert.equal((await client.readStatus(true)).activeProfile, 2);
 });
 
 test("F1 Pro Max refuses the settings its receiver and firmware do not have", async () => {
