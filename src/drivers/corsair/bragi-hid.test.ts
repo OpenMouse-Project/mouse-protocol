@@ -61,6 +61,8 @@ interface FakeOptions {
   hardwareModeRefusesSets?: boolean;
   /** Answers a resource's first write packet with status 5; `attempt` counts that resource's writes from 1. */
   refuseWrite?: (resourceId: number, attempt: number) => boolean;
+  /** Optional noise input reports injected right before every real reply (simulates multiplexed mouse/keyboard interfaces). */
+  noiseReports?: Array<{ reportId: number; data: Uint8Array }>;
   /** Leave the live DPI alone on the return to hardware mode. */
   keepsLiveDpi?: boolean;
 }
@@ -189,7 +191,12 @@ function fakeDevice(options: FakeOptions = {}) {
           ? [slot, command, 0x05]
           : [slot, command, 0x00, value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff, (value >>> 24) & 0xff]);
       }
-      setTimeout(() => listeners.forEach((listener) => listener({ reportId: 0, data: new DataView(reply.buffer) } as HIDInputReportEvent)), 1);
+      setTimeout(() => {
+        for (const noise of options.noiseReports ?? []) {
+          listeners.forEach((listener) => listener({ reportId: noise.reportId, data: new DataView(noise.data.buffer, noise.data.byteOffset, noise.data.byteLength) } as HIDInputReportEvent));
+        }
+        listeners.forEach((listener) => listener({ reportId: 0, data: new DataView(reply.buffer) } as HIDInputReportEvent));
+      }, 1);
     },
   };
   return { device: device as unknown as HIDDevice, sent, state, resources };
@@ -1133,4 +1140,78 @@ test("through the 0x2b00 receiver the mouse in slot 1 answers like the cable, wi
   assert.equal(status.liftOffDistance, "Low");
   assert.equal(status.angleSnapping, false);
   assert.deepEqual(status.firmware, ["Firmware 7.8.11", "Mode: hardware (onboard settings)", "Product id 0x2b22 in receiver slot 1", "Lighting brightness 30 %", "Active DPI stage 1"]);
+});
+
+test("SCIMITAR ignores interleaved 6-byte boot mouse and numbered keyboard reports on multiplexed bridges", async () => {
+  const bootMouseSetLookalike = new Uint8Array([0x00, 0x01, 0x00, 0x00, 0x00, 0x00]);
+  const bootMouseGetLookalike = new Uint8Array([0x00, 0x02, 0x00, 0x00, 0x00, 0x00]);
+  const keyboardReport = new Uint8Array(64);
+  keyboardReport.set([0x00, 0x01, 0x00]);
+  const { device, state, resources } = scimitar({
+    resources: SCIMITAR_RESOURCES,
+    noiseReports: [
+      { reportId: 0, data: bootMouseSetLookalike },
+      { reportId: 0, data: bootMouseGetLookalike },
+      { reportId: 1, data: keyboardReport },
+    ],
+  });
+  const client = new CorsairBragiHidClient(device);
+  const status = await client.readStatus();
+  assert.equal(status.dpi, 800);
+  assert.equal(status.lightingZones?.length, 5);
+
+  await client.setLighting({ ...status.lightingZones![0]!, mode: "Off" });
+  assert.equal(state[0x02], 0);
+  await client.setLighting({ ...status.lightingZones![0]!, mode: "Static", color: "#00ff00" });
+  assert.equal(state[0x02], 1000);
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 ff 00 04 00 01 02 03"));
+});
+
+test("SCIMITAR fresh client lazily hydrates onboard lighting and resolves zones by name without readStatus()", async () => {
+  const { device, state, resources } = scimitar({ resources: SCIMITAR_RESOURCES });
+
+  // Simulate a host (e.g. OpenMouse Desktop) creating a brand-new client for each write
+  // and omitting hardwareZoneId / brightness.
+  const allZonesClient = new CorsairBragiHidClient(device);
+  await allZonesClient.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: "Static",
+    color: "#0000ff",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+  });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 04 00 01 02 03"));
+  assert.equal(resources[0x0001]![13], 0xff);
+  assert.equal(state[0x03], 1);
+
+  // Another fresh client editing Side by zone name alone (no hardwareZoneId).
+  const sideClient = new CorsairBragiHidClient(device);
+  await sideClient.setLighting({
+    zone: "Side",
+    modes: ["Off", "Static"],
+    mode: "Static",
+    color: "#00ff80",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: [],
+    speeds: [],
+    speed: null,
+  });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 04 00 01 02 03"));
+  assert.equal(resources[0x0001]![3], 0x00);
+  assert.equal(resources[0x0001]![8], 0xff);
+  assert.equal(resources[0x0001]![13], 0x80);
+
+  // Fresh client switching DPI stage lazily hydrates onboard stages and updates live X/Y DPI.
+  const stageClient = new CorsairBragiHidClient(device);
+  assert.equal(await stageClient.setActiveDpiStage(2), 2);
+  assert.equal(state[0x4f], 2);
+  assert.equal(state[0x21], 3000);
+  assert.equal(state[0x22], 3000);
 });
