@@ -1826,7 +1826,14 @@ export class AttackSharkHidClient {
         return value;
       });
     }
-    if (this.x3Active) return this.setDpiStageValue(this.x3State().settings.activeStage, dpi);
+    if (this.x3Active) {
+      x3DpiToRaw(dpi);
+      await this.applyX3((s) => {
+        this.requireX3Stage(s, s.activeStage);
+        s.dpiStages[s.activeStage] = dpi;
+      });
+      return dpi;
+    }
     return this.editX11(async (state) => {
       const value = nearestX11Dpi(dpi);
       state.stages[state.activeStage - 1] = value;

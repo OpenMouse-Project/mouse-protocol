@@ -962,4 +962,14 @@ test("X3 preserves device cache when returning to Auto, loads before burst, and 
   c3.setSharedModel("Attack Shark X3");
   await assert.rejects(() => c3.setPollingRate(500), /selected mouse model changed/);
   assert.equal(d3.sent.filter((s) => s.reportId !== 0xa0).length, 0);
+
+  // 4. setDpi() resolves activeStage after loadX3State() instead of capturing default stage 0.
+  const d4 = makeDev();
+  const c4 = new AttackSharkHidClient(d4.unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  c4.setSharedModel("Attack Shark X3");
+  await c4.setDpi(1200);
+  const st4 = await c4.readStatus();
+  assert.equal(st4.activeDpiStage, 1);
+  assert.equal(st4.dpiStages?.[0], 800);
+  assert.equal(st4.dpiStages?.[1], 1200);
 });
