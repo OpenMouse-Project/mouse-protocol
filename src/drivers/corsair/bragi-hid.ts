@@ -452,6 +452,10 @@ export class CorsairBragiHidClient {
         await this.writeBrightness(slot, mouse, this.lastNonZeroBrightness);
       }
 
+      if (next.mode == null && next.color == null && next.speed == null && !this.pendingLightingReload) {
+        return;
+      }
+
       // Dedicated path for the 12-button Side keypad (LED 3): on SCIMITAR RGB
       // ELITE fw 1.2.21, any `0x0049` entry in `0x6d9a` makes firmware force
       // LED 3 to solid red on reload; with `0x0049` stripped, LED 3 retains
@@ -474,10 +478,6 @@ export class CorsairBragiHidClient {
         }
         this.lastSideColor = nextSideColor;
         if (nextSideColor && nextSideColor !== "#000000") this.lastNonZeroSideColor = nextSideColor;
-        return;
-      }
-
-      if (!isSingleZone && next.mode == null && next.color == null && next.speed == null && !this.pendingLightingReload) {
         return;
       }
 
@@ -887,7 +887,7 @@ export class CorsairBragiHidClient {
     stage: number | null,
     brightnessPercent: number | null,
   ): void {
-    this.onboardHydrated = true;
+    this.onboardHydrated = onboard !== null;
     this.lastStages = onboard?.stages ?? [];
     this.lastSettingsResourceId = onboard?.settingsResourceId ?? null;
     const previousDedicated = new Map<number, number>();
