@@ -397,6 +397,15 @@ test("closing the V2 Air client clears cached longRangeState", async () => {
   assert.equal(client.getCachedStateForTest().longRangeState, undefined);
 });
 
+test("a V2 Air identification whose resolved model stays the same keeps confirmed long-range state", async () => {
+  const client = new MockV2AirClient(device(0xf517, "ATTACK SHARK V2 Air"));
+  await client.setLongRangeMode(true);
+  assert.equal(client.getCachedStateForTest().longRangeState, true);
+
+  await client.identifyForTest();
+  assert.equal(client.getCachedStateForTest().longRangeState, true);
+});
+
 test("V2 Air reads and writes 3-LED wireless receiver modes via commands 0x2d and 0x2c", async () => {
   const wired = new MockV2AirClient(device(0xf515, "V2 Air"));
   await assert.rejects(wired.setReceiverLedModes([1, 2, 3]), /does not expose wireless receiver LED modes/);
