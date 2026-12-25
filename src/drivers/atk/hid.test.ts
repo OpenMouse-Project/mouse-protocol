@@ -2571,3 +2571,144 @@ test("Phantom Ultimate 0x12f5 is claimed on the vendor HUB pages only", () => {
     filter.vendorId === 0x373b && filter.productId === 0x12f5
       && filter.usagePage === 0xff04 && filter.usage === 2), true);
 });
+
+/** Status replies captured from an ATK F1 Pro Max (firmware 3.01) through its 8K receiver (373b:101b). */
+const F1_PRO_MAX_STATUS = [
+  "10 00 00 00 03 02 25 2e 00 00 00 00 00 00 00 e5", // CID/MID 2,37
+  "04 00 00 00 02 4b 00 0f a0 00 00 00 00 00 00 4d", // 75 %, discharging
+  "08 00 00 00 06 10 45 01 54 00 55 00 00 00 00 40", // 2000 Hz, one stage, stage 0 active
+  "08 00 00 0c 04 17 17 00 27 00 00 00 00 00 00 e0", // 1200 DPI
+  "12 00 00 00 02 03 01 00 00 00 00 00 00 00 00 35", // firmware 3.01
+  "08 00 00 0a 02 01 54 00 00 00 00 00 00 00 00 e4", // lift-off code 1 = 1 mm
+  "08 00 00 a9 0a 00 55 00 55 03 52 00 55 00 55 e9", // 0 ms debounce, 30 s sleep, every switch off
+  "08 00 00 b5 06 01 54 03 52 01 54 00 00 00 00 8b", // sensor sleep on, 30 s, Competitive mode
+  "08 00 00 bd 04 e2 73 00 55 00 00 00 00 00 00 da", // rotation: -30 degrees stored, switched off
+  "08 00 00 4c 08 02 53 10 45 03 52 00 55 00 00 9d", // DPI light: Breathing stored, switched off
+  "08 00 00 2c 08 00 ff 00 56 ff ff 00 57 00 00 67", // stage colours
+  "17 00 00 00 0a 00 00 00 00 00 00 00 00 00 00 2c", // long range off
+  "0e 00 00 00 01 00 00 00 00 00 00 00 00 00 00 3e", // profile 1
+  "08 00 00 60 08 01 01 00 53 01 02 00 52 00 00 33", // left, right
+  "08 00 00 68 08 01 04 00 50 01 08 00 4c 00 00 2b", // middle, back
+  "08 00 00 70 08 01 10 00 44 06 00 ff 50 00 00 23", // forward, bottom = macro 1
+].map(hexFrame);
+
+function f1ProMax(...replies: number[][]): { fake: HIDDevice; client: AtkHidClient; sent: () => number[][] } {
+  const fake = device(0x101b, "ATK Mouse 8K Dongle");
+  (fake as unknown as FakeAtkDevice).replies = [F1_PRO_MAX_STATUS[0]!, ...replies];
+  return {
+    fake,
+    client: new AtkHidClient(fake),
+    sent: () => (fake as unknown as FakeAtkDevice).sent.map(({ data }) => Array.from(data)),
+  };
+}
+
+test("F1 Pro Max capture reads as a verified PAW3950 mouse with its full settings", async () => {
+  const { client } = f1ProMax(...F1_PRO_MAX_STATUS.slice(1));
+  const status = await client.readStatus();
+  assert.equal(status.name, "ATK F1 Pro Max");
+  assert.equal(status.connectionType, "Wireless");
+  assert.equal(status.ui?.statusNote, undefined);
+  assert.equal(status.dpi, 1200);
+  assert.equal(status.pollingRateHz, 2000);
+  assert.equal(client.maxDpi(), 36000);
+  // The continuous scale would read code 1 as 0.7 mm ("Low").
+  assert.equal(status.liftOffDistance, "Medium");
+  assert.equal(status.liftOffScale, undefined);
+  assert.equal(status.angleSnapping, false);
+  // -30 degrees is stored but rotation is off, so the sensor is not rotated.
+  assert.equal(status.angleTuning, 0);
+  assert.equal(status.ui?.angleTuningWritable, true);
+  assert.equal(status.atkSensorMode, 1);
+  assert.equal(status.atkAntiMistouchMs, null);
+  assert.equal(status.atkDongleLight, undefined);
+  assert.equal(status.longRangeMode, false);
+  // The stored effect is Breathing, but the light is switched off.
+  assert.deepEqual([status.dpiLedMode, status.dpiLedBrightness, status.dpiLedSpeed], [0, 0, 1]);
+  assert.deepEqual(status.dpiStageColors, ["#00ff00"]);
+  assert.equal(status.activeProfile, 1);
+  assert.equal(status.atkProfileCount, 4);
+  assert.deepEqual(status.atkButtonMappings?.map(({ id, keyClass }) => [id, keyClass]), [
+    ["left", 1], ["right", 1], ["middle", 1], ["back", 1], ["forward", 1], ["bottom", ATK_BUTTON_CLASS.macro],
+  ]);
+  assert.equal(status.ui?.dpiStageEditor?.maxStages, 8);
+  assert.equal(status.ui?.dpiStageEditor?.dpiValues?.at(-1), 36000);
+  assert.ok(!status.ui?.dpiStageEditor?.dpiValues?.includes(30050));
+});
+
+test("F1 Pro Max straight-line correction never touches the sensor rotation row", async () => {
+  // The generic path stored this switch at 0x00bd, which turned on the -30
+  // degree rotation this mouse had stored.
+  const { fake, client, sent } = f1ProMax(
+    hexFrame("08 00 00 a9 0a 00 55 00 55 03 52 00 55 00 55 e9"),
+    hexFrame("08 00 00 a9 0a 00 55 00 55 03 52 01 54 00 55 e9"),
+  );
+  assert.equal(await client.setAngleSnapping(true), true);
+  assert.deepEqual(Array.from(wrote(fake).subarray(2, 15)), [0, 0xa9, 10, 0, 0x55, 0, 0x55, 3, 0x52, 1, 0x54, 0, 0x55]);
+  assert.ok(sent().every((frame) => !(frame[0] === 0x07 && frame[3] === 0xbd)));
+});
+
+test("F1 Pro Max lift-off uses discrete 0.7, 1 and 2 mm codes", async () => {
+  for (const [level, code] of [["Low", 3], ["Medium", 1], ["High", 2]] as const) {
+    const { fake, client } = f1ProMax(reply(0x08, 0x000a, [code, 0x55 - code]));
+    assert.equal(await client.setLiftOffDistance(level), level);
+    assert.deepEqual(Array.from(wrote(fake).subarray(2, 7)), [0, 10, 2, code, 0x55 - code]);
+  }
+});
+
+test("F1 Pro Max offers ATK HUB's debounce and sleep lists", async () => {
+  const { client } = f1ProMax(...F1_PRO_MAX_STATUS.slice(1));
+  await client.readStatus();
+  assert.deepEqual(client.getDebounceOptions(), [0, 1, 2, 4, 8, 15, 20]);
+  assert.deepEqual(client.getSleepOptions(), [30, 60, 120, 180, 300, 1200, 1500, 1800]);
+});
+
+test("F1 Pro Max sensor mode keeps the sensor-sleep pairs and sends no profile bounce", async () => {
+  const { fake, client, sent } = f1ProMax(
+    hexFrame("08 00 00 b5 06 01 54 03 52 01 54 00 00 00 00 8b"),
+    hexFrame("08 00 00 b5 06 01 54 03 52 02 53 00 00 00 00 8b"),
+  );
+  assert.equal(await client.setAtkSensorMode(2), 2);
+  assert.deepEqual(Array.from(wrote(fake).subarray(2, 11)), [0, 0xb5, 6, 1, 0x54, 3, 0x52, 2, 0x53]);
+  assert.ok(sent().every((frame) => frame[0] !== 0x0f));
+});
+
+test("F1 Pro Max switches its DPI light off through the enabled flag", async () => {
+  // Captured: after an Off write the mouse still reports Breathing (02 53).
+  const { fake, client } = f1ProMax(
+    hexFrame("08 00 00 4c 08 02 53 10 45 05 50 01 54 00 00 9d"),
+    hexFrame("08 00 00 4c 08 02 53 10 45 03 52 00 55 00 00 9d"),
+  );
+  await client.setDpiLighting(0, 0, 1);
+  assert.deepEqual(Array.from(wrote(fake).subarray(2, 13)), [0, 0x4c, 8, 0, 0, 0x10, 0x45, 3, 0x52, 0, 0x55]);
+});
+
+test("F1 Pro Max rotation writes signed degrees plus the switch", async () => {
+  for (const [degrees, row] of [[-5, [0xfb, 0x5a, 1, 0x54]], [0, [0, 0x55, 0, 0x55]]] as const) {
+    const { fake, client } = f1ProMax(reply(0x08, 0x00bd, [...row]));
+    assert.equal(await client.setAngleTuning(degrees), degrees);
+    assert.deepEqual(Array.from(wrote(fake).subarray(2, 9)), [0, 0xbd, 4, ...row]);
+  }
+});
+
+test("F1 Pro Max switches profiles and edits eight stages, colours and buttons", async () => {
+  const profile = f1ProMax(reply(0x0f, 0, []), reply(0x0e, 0, [1]));
+  assert.equal(await profile.client.setR1ActiveProfile(2), 2);
+
+  const color = f1ProMax(
+    hexFrame("08 00 00 00 06 10 45 01 54 00 55 00 00 00 00 40"),
+    hexFrame("08 00 00 2c 08 00 ff 00 56 ff ff 00 57 00 00 67"),
+    reply(0x08, 0x002c, [0x12, 0x34, 0x56, 0xb9, 0xff, 0xff, 0x00, 0x57]),
+  );
+  assert.equal(await color.client.setDpiStageColor(0, "#123456"), "#123456");
+  assert.deepEqual(Array.from(wrote(color.fake).subarray(5, 13)), [0x12, 0x34, 0x56, 0xb9, 0xff, 0xff, 0x00, 0x57]);
+
+  const bottom = hexFrame("08 00 00 70 08 01 10 00 44 06 00 ff 50 00 00 23");
+  const button = f1ProMax(bottom, reply(0x08, 0x0070, [1, 0x10, 0, 0x44, 1, 4, 0, 0x50]));
+  assert.equal((await button.client.setR1ButtonAssignment(5, "middle-click")).label, "Middle click");
+  assert.deepEqual(Array.from(wrote(button.fake).subarray(2, 13)), [0, 0x70, 8, 1, 0x10, 0, 0x44, 1, 4, 0, 0x50]);
+});
+
+test("F1 Pro Max refuses the settings its receiver and firmware do not have", async () => {
+  await assert.rejects(f1ProMax().client.setDongleLight(1), /not available/);
+  await assert.rejects(f1ProMax().client.setAntiMistouchMs(100), /not available/);
+});
