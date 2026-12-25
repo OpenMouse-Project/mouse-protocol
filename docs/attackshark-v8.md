@@ -15,7 +15,8 @@ Both expose the config collection at usage page `0xff02`, usage `0x02`, report 8
 
 Read-only requests (`0x01`, `0x12`, `0x08`) over WebHID on the cable returned:
 
-- Handshake: `CID = 0x7c`, `MID = 0x05`, `type = 0x03` (wired 8,000 Hz)
+- Handshake: `CID = 0x7c`, `MID = 0x05`, `type = 0x03` (wired 8,000 Hz); the
+  receiver answers the same with `type = 0x05`
 - Version: `03 03`
 - Polling rate byte: `0x01` (1,000 Hz); six DPI stages; active stage 0
 - DPI stages at flash 12, in four-byte sealed fields:
@@ -49,6 +50,9 @@ Each write was confirmed in Attack Shark's own software afterwards:
   mode (flash 185) and the angle (flash 189, -30 to 30 degrees) were written.
   These are the V2 Air's fields. Attack Shark's software does not tie the 20K
   scan rate to another setting.
+- 2.4 GHz receiver: Motion Sync, angle snapping, ripple control, Competitive
+  Mode, sleep, debounce, a DPI stage color and a side button were written.
+- Sensor mode switches to Corded by itself on the cable and at 2,000 Hz.
 - Cable: the sixth DPI stage was written to 42,000 and to 30,100, the first value
   stored with the doubling bits.
 
@@ -57,9 +61,10 @@ samples, and the DPI (1,600 to 800) and polling rate (1,000 to 2,000 Hz) round
 trips read back and restore. Battery read 100% there, and 95% charging on the
 cable.
 
+A receiver whose mouse has not answered the handshake follows the V8S profile, so
+DPI, sleep, lift-off and factory reset writes are refused until it answers.
+
 ## Not verified
 
 - Lift-off height and factory reset are not offered, because they have not been
   checked on a V8.
-- Automatic Corded sensor mode (on the cable, or from 2,000 Hz) is assumed to
-  match the V2 Air.
