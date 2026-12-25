@@ -1,4 +1,5 @@
 import { LamzuAtlantisHidClient } from "../lamzu-atlantis/hid.ts";
+import type { MouseStatus } from "../mouse-types.ts";
 import { ScyroxHidClient } from "../scyrox/hid.ts";
 import type { LamzuAtlantisProduct } from "@openmouse/protocol/lamzu";
 import {
@@ -185,7 +186,7 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     }
   }
 
-  /** The generic DPI layout reads back as stored on a V8 without changing its DPI, so do not guess. */
+  /** Without an answer the V8S profile applies, and its writes read back as stored on a V8 too, so do not guess. */
   private async requireReceiverIdentified(): Promise<void> {
     await this.ensureReceiverIdentified();
     if (
@@ -193,7 +194,7 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
       && !this.resolvedSpec()
       && !this.attackSharkIdentitySettled
     ) {
-      throw new Error("The mouse did not identify itself, so its DPI was not changed. Move the mouse and try again.");
+      throw new Error("The mouse did not identify itself, so nothing was changed. Move the mouse and try again.");
     }
   }
 
@@ -231,6 +232,16 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
 
   protected override supportsSeparateDpiAxes(): boolean {
     return this.resolvedSpec()?.supportsSeparateDpiAxes === true;
+  }
+
+  /** A mouse that woke up during a failed read can identify itself on the next one, so skip the retry delay. */
+  override async readStatus(live = false): Promise<MouseStatus> {
+    try {
+      return await super.readStatus(live);
+    } catch (error) {
+      this.nextAttackSharkIdentifyAt = 0;
+      throw error;
+    }
   }
 
   override async setSensorMode(mode: "Eco" | "High" | "Ultra"): Promise<"Eco" | "High" | "Ultra"> {
@@ -274,11 +285,28 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     return await super.setDpiStageValue(stage, dpi);
   }
 
+  override async setSleepTimeout(seconds: number): Promise<number> {
+    await this.requireReceiverIdentified();
+    return await super.setSleepTimeout(seconds);
+  }
+
+  override async setLiftOffScale(code: number): Promise<number> {
+    await this.requireReceiverIdentified();
+    return await super.setLiftOffScale(code);
+  }
+
+  override async factoryReset(): Promise<void> {
+    await this.requireReceiverIdentified();
+    await super.factoryReset();
+  }
+
   /** Undefined without separate axes: OpenMouse routes every stage edit here when it is callable. */
   get setDpiStageAxes(): ((stage: number, x: number, y: number) => Promise<{ x: number; y: number }>) | undefined {
     if (!this.supportsSeparateDpiAxes()) return undefined;
     return async (stage, x, y) => {
-      await this.ensureReceiverIdentified();
+      await this.requireReceiverIdentified();
+      // The caller can keep this function while the receiver is paired with another mouse.
+      if (!this.supportsSeparateDpiAxes()) throw new Error("This mouse does not support separate X/Y DPI axes.");
       return await this.writeStageAxes(stage, x, y);
     };
   }

@@ -336,6 +336,22 @@ test("a DPI write that identifies the receiver clears cached generic status", as
   assert.equal(focused.ui?.dpiStageEditor?.maxDpi, 60000);
 });
 
+test("a live read survives an identification that keeps the display name", async () => {
+  const fakeDevice = Object.assign(device(0xf517, "ATTACK SHARK V2 Air"), {
+    opened: false,
+    async open() { this.opened = true; },
+    async close() { this.opened = false; },
+    addEventListener() {},
+    removeEventListener() {},
+  }) as unknown as HIDDevice;
+  const client = new MockV2AirClient(fakeDevice);
+  client.failIdentify = true;
+  await client.readStatus();
+  client.failIdentify = false;
+  (client as unknown as { nextAttackSharkIdentifyAt: number }).nextAttackSharkIdentifyAt = 0;
+  assert.equal((await client.readStatus(true)).name, "Attack Shark V2 Air");
+});
+
 test("V2 Air rejects manual sensor mode changes when locked on wired or >= 2000 Hz wireless", async () => {
   const wired = new MockV2AirClient(device(0xf515, "V2 Air"));
   await assert.rejects(wired.setSensorMode("Eco"), /locked to Corded over a wired connection/);

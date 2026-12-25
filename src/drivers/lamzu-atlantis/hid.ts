@@ -457,7 +457,8 @@ export class LamzuAtlantisHidClient {
         // identify() so subclasses with their own handshake retry here too.
         const named = this.displayName();
         await this.identify();
-        if (this.displayName() === named) return await this.readLiveStatus(this.lastStatus);
+        // Identification can drop the cache without changing the name.
+        if (this.lastStatus && this.displayName() === named) return await this.readLiveStatus(this.lastStatus);
         // Newly identified: a full read publishes the model's own limits.
       }
 

@@ -40,6 +40,7 @@ class FakeV8 extends EventTarget {
   readonly flash = new Uint8Array(FLASH.sensor3955DpiValues + 64).fill(0xff);
   readonly writes: number[] = [];
   answersHandshake = true;
+  mid = 0x05;
 
   constructor(readonly productId = 0xf515, readonly productName = "V8") {
     super();
@@ -62,7 +63,7 @@ class FakeV8 extends EventTarget {
     else if (command === COMMAND.writeFlashData) {
       this.writes.push(address);
       this.flash.set(body.subarray(5, 5 + body[4]!), address);
-    } else if (command === 0x01) reply.set(bytes("18 f2 fa 53 7c 05 03"), 5);
+    } else if (command === 0x01) reply.set([0x18, 0xf2, 0xfa, 0x53, 0x7c, this.mid, 0x03], 5);
     else if (command === COMMAND.batteryLevel) reply.set([60, 0, 0x0f, 0x61], 5);
     else if (command === COMMAND.readVersionId) reply.set([3, 3], 5);
     reply[15] = (0x55 - reply.reduce((sum, byte) => sum + byte, 8)) & 0xff;
@@ -176,12 +177,48 @@ test("the V8's 20K scan rate, sensor mode and angle writes land in their own fie
   await assert.rejects(client.setAngleTuning(31), /between -30 and 30/);
 });
 
-test("a receiver that does not identify its mouse refuses DPI writes", async () => {
+test("a receiver that does not identify its mouse refuses model-dependent writes", async () => {
   const fake = new FakeV8(...RECEIVER);
   fake.answersHandshake = false;
   const client = new AttackSharkCompxHidClient(hid(fake));
   // Flash 6912 is erased but writable on a V8, so a write there would read back as stored.
   await assert.rejects(client.setDpiStageValue(0, 800), /did not identify itself/);
   await assert.rejects(client.setDpi(800), /did not identify itself/);
+  // These follow the V8S until the mouse answers, and a V8 differs in all three.
+  await assert.rejects(client.setSleepTimeout(120), /did not identify itself/);
+  await assert.rejects(client.setLiftOffScale(2), /did not identify itself/);
+  await assert.rejects(client.factoryReset(), /did not identify itself/);
+  assert.deepEqual(fake.writes, []);
+});
+
+test("a V8 is identified before a write that depends on its model", async () => {
+  const fake = new FakeV8(...RECEIVER);
+  const client = new AttackSharkCompxHidClient(hid(fake));
+  await assert.rejects(client.factoryReset(), /does not expose a settings restore/);
+  await assert.rejects(client.setLiftOffScale(2), /does not expose a lift-off scale/);
+  assert.equal(await client.setSleepTimeout(120), 120);
+  assert.deepEqual(fake.writes, [FLASH.sleepTime]);
+});
+
+test("a V8 that misses the first handshake is read on the next attempt", async () => {
+  const fake = new FakeV8(...RECEIVER);
+  fake.answersHandshake = false;
+  const client = new AttackSharkCompxHidClient(hid(fake));
+  await assert.rejects(client.readStatus());
+  fake.answersHandshake = true;
+  assert.equal((await client.readStatus()).name, "Attack Shark V8");
+});
+
+test("an axes setter kept from another mouse does not write to a V8", async () => {
+  const fake = new FakeV8(...RECEIVER);
+  fake.mid = 0x13;
+  const client = new AttackSharkCompxHidClient(hid(fake));
+  await client.setTurboMode(false);
+  const kept = client.setDpiStageAxes!;
+  await client.close();
+  await client.open();
+  fake.mid = 0x05;
+  fake.writes.length = 0;
+  await assert.rejects(kept(0, 1200, 2400), /does not support separate X\/Y DPI axes/);
   assert.deepEqual(fake.writes, []);
 });
