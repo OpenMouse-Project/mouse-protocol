@@ -663,6 +663,44 @@ test("SCIMITAR retries onboard hydration after a partial lighting read", async (
   assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 04 00 01 02 03"));
 });
 
+test("SCIMITAR blocks effect writes while lighting layers are incomplete but still applies brightness", async () => {
+  const resources: Record<number, Uint8Array> = { ...SCIMITAR_RESOURCES };
+  delete resources[0x6d72];
+  const { device, resources: live } = scimitar({ resources });
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+
+  await assert.rejects(client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: "Static",
+    color: "#0000ff",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+  }), /lighting layers could not be read completely/);
+  assert.equal(live[0x6d72], undefined);
+
+  await client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: null,
+    color: null,
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+    brightness: 33,
+    brightnessLevels: [0, 33, 66, 100],
+  });
+  assert.equal(live[0x6d72], undefined);
+});
+
 test("SCIMITAR setLiftOffDistance writes 2/3/4, verifies read-back, and rejects mismatches", async () => {
   const { device, sent, state } = scimitar();
   const client = new CorsairBragiHidClient(device);

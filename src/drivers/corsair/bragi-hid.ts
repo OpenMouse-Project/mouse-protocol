@@ -138,6 +138,8 @@ export class CorsairBragiHidClient {
   private lastActiveStageColor = "#ffffff";
   /** True after onboard profile state has been read (or attempted) on this client instance. */
   private onboardHydrated = false;
+  /** True when an onboard profile exists but its lighting list or layers did not all load. */
+  private lightingIncomplete = false;
   /** True after a verified lighting-layer write until `reloadHardwareMode` succeeds. */
   private pendingLightingReload = false;
 
@@ -417,6 +419,10 @@ export class CorsairBragiHidClient {
         && !mouse.resourceAccess?.softwareMode
       ) {
         await this.hydrateOnboardState(slot, mouse);
+      }
+
+      if (this.lightingIncomplete && (next.mode != null || next.color != null || next.speed != null)) {
+        throw new Error("The mouse's lighting layers could not be read completely. Reconnect the mouse and try again.");
       }
 
       const zoneDefs = mouse.lightingZones ?? [];
@@ -902,6 +908,7 @@ export class CorsairBragiHidClient {
     slot = this.lastSlot,
   ): void {
     this.onboardHydrated = onboard?.lightingComplete === true;
+    this.lightingIncomplete = Boolean(this.lastMouse?.onboardProfileFs && onboard?.lightingComplete !== true);
     this.lastStages = onboard?.stages ?? [];
     this.lastSettingsResourceId = onboard?.settingsResourceId ?? null;
     let remembered = dedicatedZoneMemory.get(this.device);
