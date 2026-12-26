@@ -220,6 +220,7 @@ function nativeX11WithReadBack(options: { asleep?: boolean; writeResult?: number
   };
   let staged: number | null = null;
   let staleReads = 0;
+  let ackModel = 0x55;
   const device = {
     vendorId: 0x1d57,
     productId: 0xfa60,
@@ -235,7 +236,7 @@ function nativeX11WithReadBack(options: { asleep?: boolean; writeResult?: number
       if ([0x04, 0x05, 0x06, 0x08, 0x09].includes(reportId)) {
         const result = options.writeResult ?? 0;
         if (result === 0 && reportId !== 0x09) reports.set(reportId, [reportId, ...bytes]);
-        push([0x55, 0x50, result, reportId]);
+        if (ackModel === 0x55) push([0x55, 0x50, result, reportId]);
       }
       return Promise.resolve();
     },
@@ -253,7 +254,10 @@ function nativeX11WithReadBack(options: { asleep?: boolean; writeResult?: number
     addEventListener(_type: string, listener: Listener) { listeners.add(listener); },
     removeEventListener(_type: string, listener: Listener) { listeners.delete(listener); },
   } as unknown as HIDDevice;
-  const announce = (model: number) => push([model, 0x40, 0x01, 0x50]);
+  const announce = (model: number) => {
+    ackModel = model;
+    push([model, 0x40, 0x01, 0x50]);
+  };
   return { device, sent, announce, reports, staleReads: () => staleReads };
 }
 
@@ -573,7 +577,10 @@ test("X3 motion sync on the shared receiver keeps its burst after an X11 was rea
   announce(0x4d);
   sent.length = 0;
   assert.equal(await client.setMotionSync(true), true);
-  assert.deepEqual(sent.map(({ reportId }) => reportId), [0x0c, 0x04, 0x05, 0x06, 0x08]);
+  assert.deepEqual(
+    sent.filter(({ reportId }) => reportId !== 0xa0).map(({ reportId }) => reportId),
+    [0x0c, 0x04, 0x05, 0x06, 0x08],
+  );
 });
 
 test("an X11 edit before any status read fetches the live table first", async () => {

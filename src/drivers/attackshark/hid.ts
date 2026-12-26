@@ -77,12 +77,21 @@ import {
 import {
   buildX3Burst,
   buildX3MacroChunks,
+  decodeX3Buttons,
+  decodeX3Polling,
+  decodeX3Power,
+  decodeX3Sensor,
+  decodeX3Version,
   defaultX3Settings,
   X3_BUTTON_OPTIONS,
   X3_BUTTON_SLOT,
+  X3_DEFAULT_COLORS,
   X3_FACTORY_BUTTONS,
   X3_MACRO_GAP_MS,
+  X3_REPORT,
   x3ActionLabel,
+  x3DpiToRaw,
+  x3EnabledMask,
   x3ParseActionLabel,
   type X3MacroEvent,
   parseX3Battery,
@@ -95,6 +104,7 @@ import {
   type X3PollingHz,
   type X3Rgb,
   type X3Settings,
+  type X3Slot,
 } from "../../compx/x3-config.ts";
 
 // Attack Shark mice ship from multiple OEMs with different VIDs and protocols:
@@ -505,7 +515,7 @@ function x11ReceiverQueue(productId: number) {
 export function resetAttackSharkX11RuntimeState(): void {
   x11RuntimeStates.clear();
   x11Receivers.clear();
-  x3States.clear();
+  resetAttackSharkX3State();
 }
 
 const PAW3395_WIRELESS_QUERY_WAIT_MS = 320;
@@ -571,18 +581,69 @@ const X3_PIDS: ReadonlySet<number> = new Set([0xfa60, 0xfa61]);
 const X3_POLLING_RATES: X3PollingHz[] = [125, 250, 500, 1000];
 const X3_SLEEP_STEP_S = 30;
 const X3_LOD = ["Low", "High"] as const;
+const X3_DEFAULT_BUTTONS: Readonly<Record<string, string>> = {
+  Left: "Left Click",
+  Right: "Right Click",
+  Middle: "Middle Click",
+  Forward: "Forward",
+  Back: "Backward",
+  DPI: "DPI Cycle",
+};
+const X3_SHARED_FAMILY = "attackshark-1d57";
+const X3_AMBIGUOUS_MODELS: ReadonlySet<number> = new Set([0x10, 0x4d, 0x85]);
 
 interface X3State {
   settings: X3Settings;
-  battery: { percent: number; voltageMv: number; charging: boolean; at: number } | null;
+  battery: { percent: number; voltageMv: number | null; charging: boolean; at: number } | null;
+  firmware: string | null;
+  loaded: boolean;
+  verified: boolean;
+  written: boolean;
+  hasSensor: boolean;
+  hasPower: boolean;
+  hasPolling: boolean;
+  hasButtons: boolean;
+  probeFailed: boolean;
+  activityAt: number;
+  lastLoadAttemptAt: number;
+  firmwareAttemptAt: number;
+}
+
+function x3EnabledSlots(s: Pick<X3Settings, "dpiStages" | "enabledMask">): number[] {
+  const mask = x3EnabledMask(s);
+  const slots: number[] = [];
+  for (let i = 0; i < X3_MAX_STAGES; i++) {
+    if ((mask & (1 << i)) !== 0) slots.push(i);
+  }
+  return slots;
 }
 
 const x3States = new Map<number, X3State>();
+let x3DeviceStates = new WeakMap<HIDDevice, X3State>();
+
+function createX3State(): X3State {
+  return {
+    settings: defaultX3Settings(),
+    battery: null,
+    firmware: null,
+    loaded: false,
+    verified: false,
+    written: false,
+    hasSensor: false,
+    hasPower: false,
+    hasPolling: false,
+    hasButtons: false,
+    probeFailed: false,
+    activityAt: 0,
+    lastLoadAttemptAt: 0,
+    firmwareAttemptAt: 0,
+  };
+}
 
 function x3StateFor(productId: number): X3State {
   let state = x3States.get(productId);
   if (!state) {
-    state = { settings: defaultX3Settings(), battery: null };
+    state = createX3State();
     x3States.set(productId, state);
   }
   return state;
@@ -590,6 +651,7 @@ function x3StateFor(productId: number): X3State {
 
 export function resetAttackSharkX3State(): void {
   x3States.clear();
+  x3DeviceStates = new WeakMap();
 }
 
 const rgbToHex = (c: X3Rgb): string => `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
@@ -732,12 +794,22 @@ export class AttackSharkHidClient {
   private listening = false;
 
   private readonly x3BurstGapMs: number | undefined;
+  private readonly x3WriteRetries: number;
+  /** Per-client shared-PID model override (never shared across other receivers on the same PID). */
+  private sharedModelSelection: string | null = null;
 
   constructor(
     device: HIDDevice,
-    options: { batteryWaitMs?: number; receiverWriteGapMs?: number; x3BurstGapMs?: number; x11QueryWaitMs?: number } = {},
+    options: {
+      batteryWaitMs?: number;
+      receiverWriteGapMs?: number;
+      x3BurstGapMs?: number;
+      x3WriteRetries?: number;
+      x11QueryWaitMs?: number;
+    } = {},
   ) {
     this.x3BurstGapMs = options.x3BurstGapMs;
+    this.x3WriteRetries = options.x3WriteRetries ?? (options.x3BurstGapMs === 0 ? 1 : 4);
     this.device = device;
     this.family = detectFamily(device);
     this.batteryWaitMs = options.batteryWaitMs ?? X11_BATTERY_WAIT_MS;
@@ -808,12 +880,58 @@ export class AttackSharkHidClient {
   }
 
   private get x3Active(): boolean {
-    return this.family === "1d57-x11"
-      && X3_PIDS.has(this.device.productId)
-      && this.receiverModelId === X3_MODEL_ID
-      && (this.nativeConfig
-        || x11ConfigReportBytes(this.device) !== null
-        || x11RebuiltConfigCollection(this.device));
+    if (this.family !== "1d57-x11" || !X3_PIDS.has(this.device.productId)) return false;
+    const reachable = this.nativeConfig
+      || x11ConfigReportBytes(this.device) !== null
+      || x11RebuiltConfigCollection(this.device);
+    if (!reachable) return false;
+    const override = this.sharedModelSelection;
+    if (override === "Attack Shark X3") return true;
+    if (override !== null) return false;
+    return this.receiverModelId === X3_MODEL_ID;
+  }
+
+  private get sharedModelOverride(): string | null {
+    return this.family === "1d57-x11" ? this.sharedModelSelection : null;
+  }
+
+  private attackSharkSharedModelFamily(): string | undefined {
+    if (this.family !== "1d57-x11" || !X3_PIDS.has(this.device.productId)) return undefined;
+    if (this.receiverModelId !== null && !X3_AMBIGUOUS_MODELS.has(this.receiverModelId)) return undefined;
+    return X3_SHARED_FAMILY;
+  }
+
+  getSharedModelFamily(): string | null {
+    return this.attackSharkSharedModelFamily() ?? null;
+  }
+
+  setSharedModel(modelName: string | null): void {
+    if (this.family !== "1d57-x11" || !X3_PIDS.has(this.device.productId)) return;
+    const normalized = modelName || null;
+    if (this.sharedModelSelection === normalized) return;
+    const previous = this.sharedModelSelection;
+    this.sharedModelSelection = normalized;
+    this.paw3395SessionId += 1;
+    this.lastStatus = null;
+    if (normalized === "Attack Shark X3") {
+      if (previous !== null) x3DeviceStates.delete(this.device);
+    } else if (normalized === null && previous === "Attack Shark X3") {
+      // Keep the device's own X3 cache when returning to Auto so Auto never
+      // falls back to an older PID-wide entry (nor clears another receiver's cache).
+    } else {
+      x3DeviceStates.delete(this.device);
+    }
+  }
+
+  private x3State(): X3State {
+    const existing = x3DeviceStates.get(this.device);
+    if (existing) return existing;
+    if (this.sharedModelSelection === "Attack Shark X3") {
+      const state = createX3State();
+      x3DeviceStates.set(this.device, state);
+      return state;
+    }
+    return x3StateFor(this.device.productId);
   }
 
   static isSupported(device: HIDDevice): boolean {
@@ -838,11 +956,41 @@ export class AttackSharkHidClient {
       packet[0] = event.reportId;
       packet.set(data, 1);
     }
-    if (packet[0] === BATTERY_REPORT_ID && packet[1] === 0x10 && this.x3Active) {
+    if (packet[0] === BATTERY_REPORT_ID && (packet[1] === 0x00 || packet[1] === 0x10 || packet[1] === 0x4d) && this.x3Active) {
+      // Preserve an explicit 0x4d identification across 0x10 battery frames, while still
+      // recording an incoming 0x4d model id if the user later reverts override to Auto.
+      if (packet[1] === X3_MODEL_ID) {
+        x11RuntimeFor(this.device.productId).modelId = packet[1];
+      }
+      const state = this.x3State();
+      if (packet[2] === 0x40 || packet[2] === 0x41 || packet[2] === 0x10) {
+        state.activityAt = Date.now();
+      }
+      if (packet[2] === 0x10) {
+        const hwStage = packet[3] - 1;
+        const activeStage = x3EnabledSlots(state.settings).indexOf(hwStage);
+        if (activeStage >= 0 && activeStage < state.settings.dpiStages.length) {
+          state.settings.activeStage = activeStage;
+          if (this.lastStatus) {
+            this.lastStatus = {
+              ...this.lastStatus,
+              dpi: state.settings.dpiStages[state.settings.activeStage] ?? this.lastStatus.dpi,
+              activeDpiStage: state.settings.activeStage,
+            };
+          }
+        }
+        return;
+      }
+      if (packet[1] === 0x00) return;
       const battery = parseX3Battery(packet);
       if (battery) {
-        const entry = { percent: battery.percent, voltageMv: Math.round(battery.voltage * 1000), charging: battery.charging, at: Date.now() };
-        x3StateFor(this.device.productId).battery = entry;
+        const entry = {
+          percent: battery.percent,
+          voltageMv: battery.voltage > 0 ? Math.round(battery.voltage * 1000) : null,
+          charging: battery.charging,
+          at: Date.now(),
+        };
+        state.battery = entry;
         if (this.lastStatus) {
           this.lastStatus = {
             ...this.lastStatus,
@@ -959,6 +1107,7 @@ export class AttackSharkHidClient {
   }
 
   displayName(): string {
+    if (this.sharedModelOverride) return this.sharedModelOverride;
     // The shared 0xfa60 receiver names its paired mouse only through the
     // model id in its messages; prefer that once one has arrived.
     const identified = this.receiverModel;
@@ -1065,10 +1214,21 @@ export class AttackSharkHidClient {
     const paw3395Session = this.paw3395SessionId;
     await this.open();
     if (this.x3Active) {
-      const state = x3StateFor(this.device.productId);
-      if (this.isWireless() && this.lastStatus === null && state.battery) {
+      const state = this.x3State();
+      if (this.isWireless() && this.lastStatus === null
+        && (this.sharedModelOverride === "Attack Shark X3" || this.receiverModelId === 0x10)
+        && (!state.battery || Date.now() - state.battery.at >= X11_BATTERY_TTL_MS)) {
         await this.waitForFreshBattery(() => state.battery?.at ?? 0);
       }
+      const now = Date.now();
+      const needsSettings = !state.loaded && !state.written
+        && (!state.probeFailed || state.activityAt > state.lastLoadAttemptAt || now - state.lastLoadAttemptAt >= 3_000);
+      const needsFirmware = state.loaded && !state.firmware
+        && (state.activityAt > state.firmwareAttemptAt || now - state.firmwareAttemptAt >= 3_000);
+      if (needsSettings || needsFirmware) {
+        await this.exclusive(() => this.loadX3State(paw3395Session));
+      }
+      this.assertX3Session(paw3395Session);
       return this.readX3Status();
     }
 
@@ -1139,6 +1299,7 @@ export class AttackSharkHidClient {
       name: this.displayName(),
       ui: {
         family: "attackshark",
+        sharedModelFamily: this.attackSharkSharedModelFamily(),
         settingsReady: this.family === "1d57"
           || this.family === "25a7"
           || (this.family === "1d57-x11" && this.x11ConfigReachable),
@@ -1490,6 +1651,32 @@ export class AttackSharkHidClient {
   }
 
   async assignX11Macro(button: string, events: readonly X11MacroEvent[], playback = 0, repeats = 1, name = ""): Promise<void> {
+    if (this.x3Active) {
+      const slot = X3_BUTTON_SLOT[button];
+      if (slot === undefined) throw new RangeError(`Unknown X3 button: ${button}`);
+      const pages = buildX11MacroReports(slot + 1, events, playback, repeats, name);
+      const gap = this.x3BurstGapMs ?? (this.isWireless() ? X3_RECEIVER_GAP_MS : X3_MACRO_GAP_MS);
+      const session = this.paw3395SessionId;
+      await this.exclusive(async () => {
+        this.assertX3Session(session);
+        const state = this.x3State();
+        if (!state.loaded && !state.written) {
+          await this.loadX3State(session);
+          this.assertX3Session(session);
+          if (!state.loaded && this.hasPartialX3Read(state)) {
+            throw new Error("The Attack Shark X3 did not finish loading its current settings; wake the mouse and try again.");
+          }
+        }
+        this.assertX3LeftClick(state.settings.buttons, slot, [0x12, 0, slot + 1]);
+        for (const page of pages) {
+          this.assertX3Session(session);
+          await this.run(() => this.sendX3FeatureReport(X11_MACRO_REPORT_ID, page.subarray(1), session));
+          await this.delay(gap);
+        }
+        await this.writeX3Burst((s) => { s.buttons[slot] = [0x12, 0, slot + 1]; }, session);
+      });
+      return;
+    }
     const slot = X11_BUTTON_SLOTS[button];
     if (!this.x11ReadBack || slot === undefined) throw new Error("This mouse button does not support an X11 macro.");
     const pages = buildX11MacroReports(slot + 1, events, playback, repeats, name);
@@ -1639,7 +1826,14 @@ export class AttackSharkHidClient {
         return value;
       });
     }
-    if (this.x3Active) return this.setDpiStageValue(x3StateFor(this.device.productId).settings.activeStage, dpi);
+    if (this.x3Active) {
+      x3DpiToRaw(dpi);
+      await this.applyX3((s) => {
+        this.requireX3Stage(s, s.activeStage);
+        s.dpiStages[s.activeStage] = dpi;
+      });
+      return dpi;
+    }
     return this.editX11(async (state) => {
       const value = nearestX11Dpi(dpi);
       state.stages[state.activeStage - 1] = value;
@@ -1660,6 +1854,10 @@ export class AttackSharkHidClient {
       });
     }
     if (this.x3Active) {
+      if (!Number.isInteger(stage) || stage < 0 || stage >= X3_MAX_STAGES) {
+        throw new RangeError(`This mouse has no DPI stage ${stage + 1}.`);
+      }
+      x3DpiToRaw(dpi);
       await this.applyX3((s) => {
         this.requireX3Stage(s, stage);
         s.dpiStages[stage] = dpi;
@@ -1756,36 +1954,206 @@ export class AttackSharkHidClient {
     if (!this.x3Active) throw new Error("This setting is only available on the Attack Shark X3.");
   }
 
+  private assertX3Session(session: number): void {
+    if (this.paw3395SessionId !== session || !this.x3Active) {
+      throw new Error("The selected mouse model changed while communicating with the Attack Shark X3.");
+    }
+  }
+
+  private assertX3LeftClick(buttons: readonly X3Slot[], slot: number, replacement: X3Slot): void {
+    const next = buttons.map((b): X3Slot => [b[0], b[1], b[2]]);
+    next[slot] = replacement;
+    if (!Object.values(X3_BUTTON_SLOT).some((idx) => next[idx][0] === 0x02)) {
+      throw new Error("X3 needs at least one slot set to Left click");
+    }
+  }
+
   private requireX3Stage(s: X3Settings, stage: number): void {
     if (!Number.isInteger(stage) || stage < 0 || stage >= s.dpiStages.length) {
       throw new RangeError(`This mouse has no DPI stage ${stage + 1}.`);
     }
   }
 
-  private async applyX3(change: (settings: X3Settings) => void): Promise<void> {
-    const state = x3StateFor(this.device.productId);
+  /** Retry transient Windows HID SetFeature STALLs (`err=31`) up to `x3WriteRetries` attempts. */
+  private async sendX3FeatureReport(
+    reportId: number,
+    data: Uint8Array<ArrayBuffer>,
+    session = this.paw3395SessionId,
+  ): Promise<void> {
+    const backoff = this.x3BurstGapMs === 0 ? 0 : 150;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < this.x3WriteRetries; attempt++) {
+      this.assertX3Session(session);
+      try {
+        await this.device.sendFeatureReport(reportId, data);
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt + 1 < this.x3WriteRetries && backoff > 0) await this.delay(backoff);
+      }
+    }
+    throw lastError;
+  }
+
+  private async queryX3Report<T>(
+    reportId: number,
+    length: number,
+    flag: number,
+    decode: (bytes: Uint8Array) => T | null,
+    session = this.paw3395SessionId,
+  ): Promise<T | null> {
+    const request = new Uint8Array([reportId, length, 0x00, flag, 0x00, 0x00, 0x00]);
+    const wireless = this.isWireless();
+    const wait = this.x11QueryWaitMs ?? (wireless ? X11_RECEIVER_QUERY_WAIT_MS : X11_WIRED_QUERY_WAIT_MS);
+    const attempts = wireless && this.x11QueryWaitMs === undefined ? X11_RECEIVER_QUERY_ATTEMPTS : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      this.assertX3Session(session);
+      try {
+        await this.run(() => this.sendX3FeatureReport(X11_QUERY_REPORT_ID, request, session));
+        await this.delay(wait);
+        this.assertX3Session(session);
+        const ready = this.copyView(await this.run(() => this.device.receiveFeatureReport(X11_QUERY_REPORT_ID)));
+        if (x11QueryReady(ready)) {
+          this.assertX3Session(session);
+          const data = this.copyView(await this.run(() => this.device.receiveFeatureReport(reportId)));
+          return decode(data);
+        }
+      } catch {
+        this.assertX3Session(session);
+        // Retry on transient HID errors during wireless wake/stall.
+      }
+    }
+    return null;
+  }
+
+  private hasPartialX3Read(state: X3State): boolean {
+    return !state.loaded && (state.hasSensor || state.hasPower || state.hasPolling || state.hasButtons);
+  }
+
+  private async loadX3State(session = this.paw3395SessionId): Promise<void> {
+    const state = this.x3State();
+    const stale = (): boolean => session !== this.paw3395SessionId || !this.x3Active;
+    if (stale()) return;
+    const now = Math.max(Date.now(), state.activityAt);
+
+    if (state.loaded) {
+      if (!state.firmware) {
+        state.firmwareAttemptAt = now;
+        const firmware = await this.queryX3Report(X11_VERSION_REPORT_ID, 8, 0x01, decodeX3Version, session);
+        if (stale()) return;
+        if (firmware) state.firmware = firmware;
+      }
+      return;
+    }
+
+    state.lastLoadAttemptAt = now;
+
+    if (!state.hasSensor) {
+      const sensor = await this.queryX3Report(X3_REPORT.sensor, 56, 0x01, decodeX3Sensor, session);
+      if (stale()) return;
+      if (!sensor) {
+        state.probeFailed = true;
+        return;
+      }
+      Object.assign(state.settings, sensor);
+      state.hasSensor = true;
+    }
+    if (!state.hasPower) {
+      const power = await this.queryX3Report(X3_REPORT.power, 15, 0x01, decodeX3Power, session);
+      if (stale()) return;
+      if (power) {
+        Object.assign(state.settings, power);
+        state.hasPower = true;
+      }
+    }
+    if (!state.hasPolling) {
+      const polling = await this.queryX3Report(X3_REPORT.polling, 9, 0x01, decodeX3Polling, session);
+      if (stale()) return;
+      if (polling !== null) {
+        state.settings.pollingHz = polling;
+        state.hasPolling = true;
+      }
+    }
+    if (!state.hasButtons) {
+      const buttons = await this.queryX3Report(X3_REPORT.buttons, 59, 0x01, decodeX3Buttons, session);
+      if (stale()) return;
+      if (buttons) {
+        state.settings.buttons = buttons;
+        state.hasButtons = true;
+      }
+    }
+    if (!state.firmware) {
+      state.firmwareAttemptAt = now;
+      const firmware = await this.queryX3Report(X11_VERSION_REPORT_ID, 8, 0x01, decodeX3Version, session);
+      if (stale()) return;
+      if (firmware) state.firmware = firmware;
+    }
+    state.loaded = state.hasSensor && state.hasPower && state.hasPolling && state.hasButtons;
+    state.verified = state.loaded || state.written;
+    state.probeFailed = !state.loaded;
+  }
+
+  private async writeX3Burst(change: (settings: X3Settings) => void, session = this.paw3395SessionId): Promise<void> {
+    this.assertX3Session(session);
+    const state = this.x3State();
+    if (!state.loaded && !state.written) {
+      await this.loadX3State(session);
+      this.assertX3Session(session);
+      if (!state.loaded && this.hasPartialX3Read(state)) {
+        throw new Error("The Attack Shark X3 did not finish loading its current settings; wake the mouse and try again.");
+      }
+    }
     const next = structuredClone(state.settings);
     change(next);
     const burst = buildX3Burst(next);
     const gap = this.x3BurstGapMs ?? (this.isWireless() ? X3_RECEIVER_GAP_MS : X3_WIRED_GAP_MS);
-    await this.run(async () => {
-      for (const report of burst) {
-        const payload = new Uint8Array(report.length - 1);
-        payload.set(report.subarray(1));
-        await this.device.sendFeatureReport(report[0], payload);
-        await this.delay(gap);
+    try {
+      await this.run(async () => {
+        for (const report of burst) {
+          this.assertX3Session(session);
+          const payload = new Uint8Array(report.length - 1);
+          payload.set(report.subarray(1));
+          await this.sendX3FeatureReport(report[0], payload, session);
+          await this.delay(gap);
+        }
+      });
+    } catch (error) {
+      if (this.paw3395SessionId === session && this.x3Active) {
+        state.loaded = false;
+        state.hasSensor = false;
+        state.hasPower = false;
+        state.hasPolling = false;
+        state.hasButtons = false;
+        state.verified = false;
+        state.written = false;
+        state.probeFailed = true;
+        state.lastLoadAttemptAt = 0;
       }
-    });
+      throw error;
+    }
+    this.assertX3Session(session);
     state.settings = next;
+    state.written = true;
+    state.verified = true;
     if (this.lastStatus) this.lastStatus = { ...this.lastStatus, ...this.x3Fields(next) };
+  }
+
+  private async applyX3(change: (settings: X3Settings) => void): Promise<void> {
+    const session = this.paw3395SessionId;
+    await this.exclusive(() => this.writeX3Burst(change, session));
   }
 
   private x3Fields(s: X3Settings): Partial<MouseStatus> {
     const count = Math.min(s.dpiStages.length, X3_MAX_STAGES);
+    const slots = x3EnabledSlots(s);
+    const dpiStageColors = Array.from({ length: count }, (_, i) => {
+      const slot = slots[i] ?? i;
+      return rgbToHex(s.stageColors[slot] ?? X3_DEFAULT_COLORS[slot] ?? [255, 0, 0]);
+    });
     return {
       dpi: s.dpiStages[s.activeStage] ?? 0,
       dpiStages: [...s.dpiStages],
-      dpiStageColors: s.stageColors.slice(0, count).map(rgbToHex),
+      dpiStageColors,
       activeDpiStage: s.activeStage,
       pollingRateHz: s.pollingHz,
       liftOffDistance: X3_LOD[s.lod],
@@ -1793,6 +2161,7 @@ export class AttackSharkHidClient {
       angleSnapping: s.angleSnap,
       motionSync: s.motionSync,
       sleepTimeout: s.sleepMinutes * 60,
+      deepSleepMinutes: s.deepSleepMinutes,
       debounceMs: s.debounceMs,
       ...this.x3Buttons(s),
     };
@@ -1806,22 +2175,33 @@ export class AttackSharkHidClient {
       buttonMappings[name] = label ?? "Custom (read-only)";
       if (!label) fixedButtons.push(name);
     }
-    return { buttonMappings, buttonOptions: [...X3_BUTTON_OPTIONS], fixedButtons };
+    return {
+      buttonMappings,
+      buttonOptions: [...X3_BUTTON_OPTIONS],
+      defaultButtonMappings: { ...X3_DEFAULT_BUTTONS },
+      fixedButtons,
+    };
   }
 
   private readX3Status(): MouseStatus {
-    const state = x3StateFor(this.device.productId);
+    const state = this.x3State();
     const battery = state.battery && freshBattery(state.battery.percent, state.battery.at) !== null ? state.battery : null;
     return this.lastStatus = {
       brand: this.deviceBrand(),
       name: this.displayName(),
       ui: {
         family: "attackshark",
+        sharedModelFamily: this.attackSharkSharedModelFamily(),
         settingsReady: true,
+        valuesVerified: state.verified,
+        x11MacroBindings: true,
         hideUnsupportedPollingRates: true,
         hideProcessingCard: false,
         showAdvancedSection: true,
         forceShowBattery: this.isWireless(),
+        statusNote: this.isWireless() && !state.verified
+          ? "Wake the mouse to load its wireless settings."
+          : undefined,
         dpiStageEditor: {
           maxStages: X3_MAX_STAGES,
           countEditable: true,
@@ -1838,7 +2218,7 @@ export class AttackSharkHidClient {
       supportedLiftOffDistances: [...X3_LOD],
       activeProfile: null,
       connectionType: this.isWireless() ? "Wireless" : "Wired",
-      firmware: [],
+      firmware: state.firmware ? [state.firmware] : [],
     } as MouseStatus;
   }
 
@@ -1898,13 +2278,27 @@ export class AttackSharkHidClient {
     if (index === undefined) throw new RangeError(`Unknown X3 button: ${button}`);
     const slot = x3ParseActionLabel(action);
     if (!slot) throw new RangeError(`${action} is not an X3 button action.`);
-    await this.applyX3((s) => { s.buttons[index] = slot; });
+    await this.applyX3((s) => {
+      this.assertX3LeftClick(s.buttons, index, slot);
+      s.buttons[index] = slot;
+    });
   }
 
   async setX11KeyboardShortcut(button: string, modifiers: number, usage: number): Promise<void> {
+    if (!Number.isInteger(usage) || usage < 4 || usage > 0xe7 || !Number.isInteger(modifiers) || modifiers < 0 || modifiers > 15) {
+      throw new RangeError("Invalid X11 button or keyboard shortcut.");
+    }
+    if (this.x3Active) {
+      const slot = X3_BUTTON_SLOT[button];
+      if (slot === undefined) throw new RangeError(`Unknown X3 button: ${button}`);
+      await this.applyX3((s) => {
+        this.assertX3LeftClick(s.buttons, slot, [0x11, modifiers, usage]);
+        s.buttons[slot] = [0x11, modifiers, usage];
+      });
+      return;
+    }
     const slot = X11_BUTTON_SLOTS[button];
-    if (!this.x11ReadBack || slot === undefined || !Number.isInteger(usage) || usage < 4 || usage > 0xe7
-      || !Number.isInteger(modifiers) || modifiers < 0 || modifiers > 15) {
+    if (!this.x11ReadBack || slot === undefined) {
       throw new RangeError("Invalid X11 button or keyboard shortcut.");
     }
     await this.editX11Buttons((actions) => { actions[slot] = [0x11, modifiers, usage]; });
@@ -1945,13 +2339,48 @@ export class AttackSharkHidClient {
     await this.applyX3((s) => { s.buttons = X3_FACTORY_BUTTONS.map((b) => [...b] as unknown as X3Settings["buttons"][number]); });
   }
 
+  /**
+   * Restore the vendor web driver's default X3 settings (matching szslxd-tech.com
+   * `deviceNo === 77` `resetToDefaultSettings`: `dpiX3`, `gw`, `parameterX3`, and
+   * factory button map) via the standard 0C/04/05/06/08 burst while preserving
+   * `sensorBase` and `powerBase` so unknown hardware bytes stay untouched.
+   */
+  async resetProfile(): Promise<void> {
+    this.requireX3();
+    await this.applyX3((s) => {
+      s.dpiStages = [800, 1600, 2400, 3200, 5000, 26000];
+      s.enabledMask = 0x3f;
+      s.activeStage = 0;
+      s.stageColors = X3_DEFAULT_COLORS.map((c) => [...c] as unknown as X3Settings["stageColors"][number]);
+      s.lod = 0;
+      s.ripple = false;
+      s.angleSnap = false;
+      s.motionSync = false;
+      s.pollingHz = 500;
+      s.sleepMinutes = 1;
+      s.deepSleepMinutes = 1;
+      s.debounceMs = 4;
+      s.buttons = X3_FACTORY_BUTTONS.map((b) => [...b] as unknown as X3Settings["buttons"][number]);
+    });
+  }
+
   async uploadMacro(macro: { slot?: number; events: readonly X3MacroEvent[] }): Promise<void> {
     this.requireX3();
     const chunks = buildX3MacroChunks(macro.events, macro.slot ?? 2);
-    await this.run(async () => {
+    const gap = this.x3BurstGapMs ?? X3_MACRO_GAP_MS;
+    const session = this.paw3395SessionId;
+    await this.exclusive(async () => {
       for (const chunk of chunks) {
-        await this.device.sendFeatureReport(chunk[0], chunk.slice(1));
-        await this.delay(this.x3BurstGapMs ?? X3_MACRO_GAP_MS);
+        this.assertX3Session(session);
+        const payload = !this.isWireless() && chunk.length < 64
+          ? (() => {
+            const padded = new Uint8Array(63);
+            padded.set(chunk.subarray(1));
+            return padded;
+          })()
+          : chunk.slice(1);
+        await this.run(() => this.sendX3FeatureReport(chunk[0], payload, session));
+        await this.delay(gap);
       }
     });
   }
@@ -1995,12 +2424,23 @@ export class AttackSharkHidClient {
       });
     }
     this.requireX3();
+    if (!Number.isInteger(count) || count < 1 || count > X3_MAX_STAGES) {
+      throw new RangeError(`This mouse has 1 to ${X3_MAX_STAGES} DPI stages.`);
+    }
     await this.applyX3((s) => {
-      if (!Number.isInteger(count) || count < 1 || count > X3_MAX_STAGES) {
-        throw new RangeError(`This mouse has 1 to ${X3_MAX_STAGES} DPI stages.`);
-      }
+      const prevSlots = x3EnabledSlots(s);
+      const prevColors = Array.from({ length: X3_MAX_STAGES }, (_, i) => s.stageColors[i] ?? X3_DEFAULT_COLORS[i] ?? [255, 0, 0]);
+      const kept = prevSlots.slice(0, count);
       const last = s.dpiStages[s.dpiStages.length - 1] ?? 800;
       s.dpiStages = Array.from({ length: count }, (_, i) => s.dpiStages[i] ?? last);
+      s.stageColors = Array.from({ length: X3_MAX_STAGES }, (_, i) => (
+        i < kept.length
+          ? prevColors[kept[i]]
+          : kept.includes(i)
+            ? (X3_DEFAULT_COLORS[i] ?? [255, 0, 0])
+            : prevColors[i]
+      ));
+      s.enabledMask = (1 << count) - 1;
       s.activeStage = Math.min(s.activeStage, count - 1);
     });
     return count;
@@ -2031,7 +2471,8 @@ export class AttackSharkHidClient {
     this.requireX3();
     await this.applyX3((s) => {
       this.requireX3Stage(s, stage);
-      s.stageColors[stage] = rgb;
+      const slot = x3EnabledSlots(s)[stage] ?? stage;
+      s.stageColors[slot] = rgb;
     });
     return color.toLowerCase();
   }
@@ -2052,8 +2493,8 @@ export class AttackSharkHidClient {
       return seconds;
     }
     this.requireX3();
-    if (!Number.isInteger(seconds) || seconds % X3_SLEEP_STEP_S !== 0) {
-      throw new RangeError("Sleep time must be a multiple of 30 seconds.");
+    if (!Number.isInteger(seconds) || seconds % X3_SLEEP_STEP_S !== 0 || seconds < X3_SLEEP_STEP_S || seconds > 1800) {
+      throw new RangeError("Sleep time must be a multiple of 30 seconds (0.5 to 30 minutes).");
     }
     await this.applyX3((s) => { s.sleepMinutes = seconds / 60; });
     return seconds;
@@ -2069,6 +2510,9 @@ export class AttackSharkHidClient {
       return minutes;
     }
     this.requireX3();
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) {
+      throw new RangeError("X3 deep sleep must be 1..60 minutes");
+    }
     await this.applyX3((s) => { s.deepSleepMinutes = minutes; });
     return minutes;
   }
@@ -2081,7 +2525,7 @@ export class AttackSharkHidClient {
       if (!this.x11LastPower) throw new Error("Load X11 settings to read its deep sleep timeout.");
       return this.x11LastPower.deepSleepMinutes;
     }
-    return x3StateFor(this.device.productId).settings.deepSleepMinutes;
+    return this.x3State().settings.deepSleepMinutes;
   }
 
   getDebounceMaxMs(): number {
