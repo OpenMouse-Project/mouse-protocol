@@ -73,9 +73,10 @@ function matchMidModel(mid: number): EweadnCompxModelSpec | undefined {
  * mouse through CompX's 0x01 handshake instead; a wired enumeration that
  * already carries the model token ("EWEADN Z7 …") settles without one.
  *
- * Captured 2026-12-26 on the Z7 behind its dongle: the handshake identity and
- * the legacy flash layout are hardware-verified; writes and rate changes still
- * need a hardware pass one by one (see docs/eweadn-z7.md).
+ * Captured 2026-12-26 on the Z7 behind its dongle: the handshake identity, the
+ * legacy flash layout and the sealed-write path are hardware-verified, every
+ * field the sweep touched accepted its write and read back the stored byte
+ * (see docs/eweadn-z7.md).
  */
 export class EweadnCompxHidClient extends ScyroxHidClient {
   private eweadnIdentitySettled = false;

@@ -117,7 +117,18 @@ class FakeZ7 extends EventTarget {
     const reply = new Uint8Array(16);
     reply.set(body.subarray(0, 5));
     if (command === COMMAND.readFlashData) reply.set(this.flash.subarray(address, address + body[4]!), 5);
-    else if (command === 0x01) reply.set([0x59, 0x7e, 0x47, 0x68, 0x29, 0x08, 0x05, 0, 0, 0], 5);
+    else if (command === COMMAND.writeFlashData) {
+      // CompX firmware stores a field only when its payload seals to 0x55; an
+      // unsealed write is ignored, so the driver's read-back fails just like
+      // the 2026-12-26 hardware sweep showed a bad field failing.
+      const len = body[4]!;
+      const values = body.subarray(5, 5 + len);
+      // The payload arrives sealed; storing value and checksum together is
+      // what keeps the field intact for the driver's read-back.
+      let sum = 0;
+      for (const byte of values) sum = (sum + byte) & 0xff;
+      if (sum === 0x55) this.flash.set(values, address);
+    } else if (command === 0x01) reply.set([0x59, 0x7e, 0x47, 0x68, 0x29, 0x08, 0x05, 0, 0, 0], 5);
     else if (command === COMMAND.batteryLevel) reply.set([55, 0, 0x0f, 0x61], 5);
     else if (command === COMMAND.readVersionId) reply.set([3, 1], 5);
     reply[15] = (0x55 - reply.reduce((sum, byte) => sum + byte, 8)) & 0xff;
@@ -267,6 +278,53 @@ test("closing forgets the receiver identity so the next open asks the paired mou
   assert.equal(client.displayName(), "EWEADN Mouse");
   await client.identifyForTest();
   assert.equal(client.requestCount, 2);
+});
+
+test("the identified Z7 stores every write the 2026-12-26 hardware sweep verified", async () => {
+  const fake = new FakeZ7();
+  const client = new EweadnCompxHidClient(fake as unknown as HIDDevice);
+  await client.readStatus();
+
+  // The sweep wrote each field on the live mouse and the read-back matched.
+  assert.equal(await client.setPollingRate(4000), 4000);
+  assert.equal(fake.flash[FLASH.reportRate], 0x20);
+
+  assert.equal(await client.setLiftOffScale(2), 2);
+  assert.equal(fake.flash[FLASH.liftOffDistance], 2);
+
+  assert.equal(await client.setDebounceTime(4), 4);
+  assert.equal(fake.flash[FLASH.debounceTime], 4);
+
+  // The V8S profile mirrors the sleep timer into the performance timer.
+  assert.equal(await client.setSleepTimeout(40), 40);
+  assert.equal(fake.flash[FLASH.sleepTime], 4);
+  assert.equal(fake.flash[FLASH.performanceTime], 4);
+
+  assert.equal(await client.setMotionSync(false), false);
+  assert.equal(fake.flash[FLASH.motionSync], 0);
+  assert.equal(await client.setAngleSnapping(false), false);
+  assert.equal(fake.flash[FLASH.angleSnapping], 0);
+  assert.equal(await client.setRippleControl(false), false);
+  assert.equal(fake.flash[FLASH.rippleControl], 0);
+
+  // Angle tuning switches its state byte on, then stores the degrees.
+  assert.equal(await client.setAngleTuning(2), 2);
+  assert.equal(fake.flash[FLASH.angleTuneState], 1);
+
+  // Legacy 4-byte stage records and the sealed colour records.
+  assert.equal(await client.setDpiStageValue(0, 800), 800);
+  assert.deepEqual(
+    [...fake.flash.subarray(FLASH.dpiValues, FLASH.dpiValues + 4)],
+    [0x0f, 0x0f, 0x00, 0x37],
+  );
+  assert.equal(await client.setDpiStageColor(1, "#123456"), "#123456");
+  assert.deepEqual(
+    [...fake.flash.subarray(FLASH.dpiStageColors + 4, FLASH.dpiStageColors + 7)],
+    [0x12, 0x34, 0x56],
+  );
+
+  assert.equal(await client.setActiveDpiStage(0), 0);
+  assert.equal(fake.flash[FLASH.currentDpi], 0);
 });
 
 test("an unknown MID or a foreign CID keeps the generic EWEADN identity", async () => {

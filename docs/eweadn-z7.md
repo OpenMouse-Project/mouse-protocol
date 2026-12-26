@@ -48,10 +48,15 @@ read path was already proven on hardware.
 **Verification status.** The dongle enumeration, the config collection
 (`0xFF02`/`0x02`, 17-byte reports, report id `0x08`), the handshake reply, and
 the full read path (battery, profile, firmware, polling rate, stages, colors,
-advanced fields) are confirmed on hardware by the 2026-12-26 capture. Writes
-and rate changes are not yet verified on a Z7. The Z7 has no product page on
-eweadn.com, so the 30,000-DPI ceiling rests on the capture alone; if a vendor
-tool later proves a higher one, it is a one-line change in the driver spec. Any
-control that misbehaves on real hardware should be corrected against a fresh
-capture (see `capture-z7.ps1` and `capture-z7-flash.ps1` in the workspace used
-for the initial probe).
+advanced fields) are confirmed on hardware by the 2026-12-26 capture. The write
+path was hardware-swept the same day with every original value restored after
+each test: polling-rate field (0), lift-off (10), debounce (169), sleep timer
+(173), motion sync (171), angle snapping (175), ripple control (177), lights
+off while moving (179), performance state (181), high performance (185), angle
+tuning state (191), active stage (4), a legacy DPI stage record (12) and a
+stage colour (44) all accepted sealed `writeFlashData` payloads and read back
+the stored byte. The Z7 has no product page on eweadn.com, so the 30,000-DPI
+ceiling rests on the capture alone; if a vendor tool later proves a higher one,
+it is a one-line change in the driver spec. Any control that misbehaves on real
+hardware should be corrected against a fresh capture (see `capture-z7.ps1` and
+`capture-z7-flash.ps1` in the workspace used for the initial probe).
