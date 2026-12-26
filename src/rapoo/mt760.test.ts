@@ -102,7 +102,8 @@ test("blocks that disagree or hold impossible values are rejected", () => {
     return next;
   };
   assert.equal(decodeRapooMt760Settings(change(14, 7)), null, "eight stages");
-  assert.equal(decodeRapooMt760Settings(change(16, 3)), null, "active stage past the last one");
+  assert.equal(decodeRapooMt760Settings(change(16, 7)), null, "an eighth active stage");
+  assert.equal(decodeRapooMt760Settings(change(16, 3))?.activeStage, 3, "a stage switched off can be the active one");
   assert.equal(decodeRapooMt760Settings(change(0, 0)), null, "0 DPI in an enabled stage");
   assert.equal(decodeRapooMt760Settings(change(0, 81)), null, "4050 DPI in an enabled stage");
 

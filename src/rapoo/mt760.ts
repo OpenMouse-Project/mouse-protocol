@@ -99,7 +99,10 @@ export interface RapooMt760Settings {
   storedStages: number[];
   /** How many of them the DPI button cycles through. */
   stageCount: number;
-  /** Zero based. */
+  /**
+   * Zero based. It can be past `stageCount` if the DPI button was pressed while
+   * the count was being lowered; moving it to an enabled stage repairs that.
+   */
   activeStage: number;
   /** Null for a code this mouse is not known to use. */
   receiverHz: number | null;
@@ -113,7 +116,7 @@ export function decodeRapooMt760Settings({ polling, dpi }: RapooMt760Blocks): Ra
 
   const stageCount = dpi[COUNT_OFFSET] + 1;
   const activeStage = dpi[ACTIVE_STAGE_OFFSET];
-  if (stageCount > RAPOO_MT760_DPI.stages || activeStage >= stageCount) return null;
+  if (stageCount > RAPOO_MT760_DPI.stages || activeStage >= RAPOO_MT760_DPI.stages) return null;
 
   const storedStages = Array.from({ length: RAPOO_MT760_DPI.stages }, (_, stage) =>
     (dpi[stage * 2] | (dpi[stage * 2 + 1] << 8)) * RAPOO_MT760_DPI.step);
@@ -176,7 +179,9 @@ export function rapooMt760StageCountWrite(blocks: RapooMt760Blocks, count: numbe
   if (!Number.isInteger(count) || count < 1 || count > RAPOO_MT760_DPI.stages) {
     throw new RangeError(`Unsupported Rapoo MT760 DPI stage count: ${count}`);
   }
-  if (!decodeRapooMt760Settings(blocks)) throw new Error("The Rapoo MT760 settings are not valid.");
+  const settings = decodeRapooMt760Settings(blocks);
+  if (!settings) throw new Error("The Rapoo MT760 settings are not valid.");
+  if (settings.activeStage >= count) throw new RangeError("The active Rapoo MT760 DPI stage must be moved first.");
   const next = blocks.dpi.slice();
   next[COUNT_OFFSET] = count - 1;
   const write = dpiBlockWrite(blocks, next);

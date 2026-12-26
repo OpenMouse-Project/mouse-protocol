@@ -349,7 +349,7 @@ test("a sleeping mouse is reported, asked once per refresh, and read again when 
 
 test("settings the driver cannot make sense of are not called silence", async () => {
   const { mouse, client } = connect();
-  mouse.memory[ACTIVE_STAGE - BASE] = 5;
+  mouse.memory[ACTIVE_STAGE - BASE] = 7;
   const status = await client.readStatus();
   assert.equal(status.ui?.settingsReady, false);
   assert.equal(status.dpiStages, undefined);
@@ -381,6 +381,20 @@ test("a DPI button press between the two stage count writes is undone", async ()
   assert.equal(status.activeDpiStage, 1);
 });
 
+test("a DPI button press just before the count write does not strand the active stage", async () => {
+  const { mouse, client } = connect();
+  const before = mouse.writes.length;
+  mouse.onCommand = (frame) => {
+    // The mouse holds the new count, with a stage above it in use.
+    if (frame[1] === 0xa5 && frame[3] === 0x38) mouse.memory[ACTIVE_STAGE - BASE] = 2;
+  };
+  assert.equal(await client.setDpiStageCount(2), 2);
+  assert.deepEqual(mouse.writes.slice(before).map((frame) => frame[3]), [0x38, 0x48]);
+  const status = await client.readStatus();
+  assert.deepEqual(status.dpiStages, [1000, 1200]);
+  assert.equal(status.activeDpiStage, 1);
+});
+
 test("a stage count the button keeps undoing gives up", async () => {
   const { mouse, client } = connect();
   await client.setActiveDpiStage(2);
@@ -404,6 +418,22 @@ test("closing waits for the commands under way and stays closed", async () => {
   await closed;
   assert.equal(mouse.opened, false);
   await settle();
+  assert.equal(mouse.opened, false);
+});
+
+test("closing waits for an open under way", async () => {
+  const { mouse, client } = connect();
+  let finish = (): void => {};
+  mouse.open = async () => {
+    await new Promise<void>((resolve) => { finish = resolve; });
+    mouse.opened = true;
+  };
+  const opened = client.open();
+  const closed = client.close();
+  await settle();
+  finish();
+  await opened;
+  await closed;
   assert.equal(mouse.opened, false);
 });
 

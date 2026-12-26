@@ -130,13 +130,19 @@ export class RapooMt760HidClient {
   /** Calls `onChange` when the mouse reports a DPI change by itself. */
   startNotifications(onChange?: () => void): Promise<boolean> {
     return this.run(async () => {
-      await this.open();
+      await this.openDevice();
       this.onChange = onChange ?? null;
       return true;
     });
   }
 
-  async open(): Promise<void> {
+  /** Queued, or a close during it would leave the device open. */
+  open(): Promise<void> {
+    return this.run(() => this.openDevice());
+  }
+
+  /** Only from `run`. */
+  private async openDevice(): Promise<void> {
     if (!RapooMt760HidClient.isSupported(this.device)) {
       throw new Error("The Rapoo MT760 configuration collection is unavailable.");
     }
@@ -165,7 +171,7 @@ export class RapooMt760HidClient {
 
   readStatus(): Promise<MouseStatus> {
     return this.run(async () => {
-      await this.open();
+      await this.openDevice();
       const native = this.nativeTransport();
       const settings = native ? await this.readSettings(native) : null;
       return this.status(settings, native !== null);
@@ -190,13 +196,14 @@ export class RapooMt760HidClient {
       for (let write = 0; write < STAGE_COUNT_WRITES; write += 1) {
         // The stage in use may be one of those switched off. Then it moves
         // first, and again if the DPI button brings it back in between.
-        const { stageCount } = await this.apply((blocks, { activeStage }) =>
-          Number.isInteger(count) && count >= 1 && activeStage >= count
+        const { stageCount, activeStage } = await this.apply((blocks, before) =>
+          Number.isInteger(count) && count >= 1 && before.activeStage >= count
             ? rapooMt760ActiveStageWrite(blocks, count - 1)
             : rapooMt760StageCountWrite(blocks, count));
-        if (stageCount === count) return count;
+        // A press just before the count write can leave it on one switched off.
+        if (stageCount === count && activeStage < count) return count;
       }
-      throw new Error("The Rapoo MT760 stage count was not changed: its DPI button kept moving the active stage.");
+      throw new Error("The Rapoo MT760 stage count could not be set: its DPI button kept moving the active stage.");
     });
   }
 
@@ -321,7 +328,7 @@ export class RapooMt760HidClient {
     if (!this.wireless) throw new Error("The Rapoo MT760 is read-only over the cable. Use its 2.4 GHz receiver.");
     const native = this.nativeTransport();
     if (!native) throw new Error("Changing Rapoo MT760 settings needs OpenMouse Bridge.");
-    await this.open();
+    await this.openDevice();
 
     const before = await this.readBlocks(native);
     if (typeof before === "string") throw new Error(FAILURE_NOTES[before]);
