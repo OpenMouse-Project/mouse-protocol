@@ -67,6 +67,11 @@ test("a reply from another slot or for another command is not the answer", () =>
   assert.ok(corsairBragiIsReplyTo(request, frame(0x01, 0x02, 0x00, 0x6f, 0x05)));
   assert.ok(!corsairBragiIsReplyTo(request, frame(0x00, 0x02, 0x00, 0x6f, 0x05)));
   assert.ok(!corsairBragiIsReplyTo(request, frame(0x01, 0x01, 0x00)));
+  // Short sibling-interface reports (e.g. 6-byte boot mouse motion packets) and
+  // frames with upper bits set in byte 0 (e.g. echoed requests) must never match.
+  const setReq = encode.setBrightness(0, 0, 128);
+  assert.ok(!corsairBragiIsReplyTo(setReq, new Uint8Array([0x00, 0x01, 0x00, 0x00, 0x00, 0x00])));
+  assert.ok(!corsairBragiIsReplyTo(setReq, frame(0x08, 0x01, 0x00)));
 });
 
 // GET replies below follow ckb-next / OpenRGB / OpenLinkHub; none was captured yet.

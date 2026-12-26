@@ -61,6 +61,8 @@ interface FakeOptions {
   hardwareModeRefusesSets?: boolean;
   /** Answers a resource's first write packet with status 5; `attempt` counts that resource's writes from 1. */
   refuseWrite?: (resourceId: number, attempt: number) => boolean;
+  /** Optional noise input reports injected right before every real reply (simulates multiplexed mouse/keyboard interfaces). */
+  noiseReports?: Array<{ reportId: number; data: Uint8Array }>;
   /** Leave the live DPI alone on the return to hardware mode. */
   keepsLiveDpi?: boolean;
 }
@@ -189,7 +191,12 @@ function fakeDevice(options: FakeOptions = {}) {
           ? [slot, command, 0x05]
           : [slot, command, 0x00, value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff, (value >>> 24) & 0xff]);
       }
-      setTimeout(() => listeners.forEach((listener) => listener({ reportId: 0, data: new DataView(reply.buffer) } as HIDInputReportEvent)), 1);
+      setTimeout(() => {
+        for (const noise of options.noiseReports ?? []) {
+          listeners.forEach((listener) => listener({ reportId: noise.reportId, data: new DataView(noise.data.buffer, noise.data.byteOffset, noise.data.byteLength) } as HIDInputReportEvent));
+        }
+        listeners.forEach((listener) => listener({ reportId: 0, data: new DataView(reply.buffer) } as HIDInputReportEvent));
+      }, 1);
     },
   };
   return { device: device as unknown as HIDDevice, sent, state, resources };
@@ -596,6 +603,166 @@ test("SCIMITAR handles multi-layer onboard profiles: dedicated zone Off/On, shar
   await client.setLighting({ ...beforeAll.lightingZones![0]!, mode: "Static", color: "#0000ff" });
   assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 01 00"));
   assert.deepEqual(resources[0x6d76], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 02 01 02"));
+});
+
+test("SCIMITAR fresh clients remember a disabled dedicated layer's zone and reject unknown ownership", async () => {
+  const multiResources: Record<number, Uint8Array> = {
+    ...SCIMITAR_RESOURCES,
+    0x6d99: hexBytes("69 6c 02 00 08 00 72 6d 08 00 76 6d"),
+    0x6d72: hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"),
+    0x6d76: hexBytes("02 a4 02 04 00 00 00 02 01 02"),
+  };
+  const { device, resources } = scimitar({ resources: multiResources });
+  const client = new CorsairBragiHidClient(device);
+  const initial = await client.readStatus();
+  await client.setLighting({ ...initial.lightingZones![1]!, mode: "Off" });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 00"));
+
+  const fresh = new CorsairBragiHidClient(device);
+  await fresh.setLighting({ ...initial.lightingZones![1]!, mode: "Static", color: "#00ff00" });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 ff 00 01 00"));
+  assert.deepEqual(resources[0x6d76], hexBytes("02 a4 02 04 00 00 00 02 01 02"), "shared layer untouched by fresh dedicated Logo edit");
+
+  const unknown = scimitar({
+    resources: {
+      ...multiResources,
+      0x6d72: hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 00"),
+    },
+  });
+  const unknownClient = new CorsairBragiHidClient(unknown.device);
+  await assert.rejects(
+    unknownClient.setLighting({ ...initial.lightingZones![1]!, mode: "Static", color: "#00ff00" }),
+    /cannot tell which zone this Logo lighting layer belongs to/,
+  );
+  assert.deepEqual(unknown.resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 00"));
+});
+
+test("SCIMITAR retries onboard hydration after a partial lighting read", async () => {
+  const resources: Record<number, Uint8Array> = { ...SCIMITAR_RESOURCES };
+  const missingLayer = resources[0x6d72]!;
+  delete resources[0x6d72];
+  const { device, resources: live } = scimitar({ resources });
+  const client = new CorsairBragiHidClient(device);
+  const initial = await client.readStatus();
+  assert.equal(initial.dpi, 800);
+  assert.equal(live[0x6d72], undefined);
+
+  live[0x6d72] = missingLayer;
+  await client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: "Static",
+    color: "#0000ff",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+  });
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 04 00 01 02 03"));
+});
+
+test("SCIMITAR blocks effect writes while lighting layers are incomplete but still applies brightness", async () => {
+  const resources: Record<number, Uint8Array> = {
+    ...SCIMITAR_RESOURCES,
+    0x6d99: hexBytes("69 6c 02 00 08 00 72 6d 08 00 76 6d"),
+    0x6d72: hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"),
+  };
+  delete resources[0x6d76];
+  const { device, resources: live, state } = scimitar({ resources });
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+
+  await assert.rejects(client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: "Static",
+    color: "#0000ff",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+  }), /lighting layers could not be read completely/);
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
+  assert.equal(live[0x6d76], undefined);
+
+  await client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: null,
+    color: null,
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+    brightness: 33,
+    brightnessLevels: [0, 33, 66, 100],
+  });
+  assert.equal(state[0x02], 330);
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
+  assert.equal(live[0x6d76], undefined);
+
+  // Brightness change retaining the displayed Static colour and global Off both succeed without rewriting layers.
+  await client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: "Static",
+    color: "#ff0000",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+    brightness: 66,
+    brightnessLevels: [0, 33, 66, 100],
+  });
+  assert.equal(state[0x02], 660);
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
+
+  await client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: "Off",
+    color: "#ff0000",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+    brightness: 66,
+    brightnessLevels: [0, 33, 66, 100],
+  });
+  assert.equal(state[0x02], 0);
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
+});
+
+test("SCIMITAR keeps brightness requests working when the profile read fails", async () => {
+  const { device, resources, state } = scimitar({ resources: {} });
+  const client = new CorsairBragiHidClient(device);
+  await client.readStatus();
+  await client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static"],
+    mode: "Static",
+    color: "#0000ff",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: [],
+    speeds: [],
+    speed: null,
+    brightness: 33,
+    brightnessLevels: [0, 33, 66, 100],
+  });
+  assert.equal(state[0x02], 330);
+  assert.deepEqual(resources[0x6d72], undefined);
 });
 
 test("SCIMITAR setLiftOffDistance writes 2/3/4, verifies read-back, and rejects mismatches", async () => {
@@ -1133,4 +1300,120 @@ test("through the 0x2b00 receiver the mouse in slot 1 answers like the cable, wi
   assert.equal(status.liftOffDistance, "Low");
   assert.equal(status.angleSnapping, false);
   assert.deepEqual(status.firmware, ["Firmware 7.8.11", "Mode: hardware (onboard settings)", "Product id 0x2b22 in receiver slot 1", "Lighting brightness 30 %", "Active DPI stage 1"]);
+});
+
+test("SCIMITAR ignores interleaved 6-byte boot mouse and numbered keyboard reports on multiplexed bridges", async () => {
+  const bootMouseSetLookalike = new Uint8Array([0x00, 0x01, 0x00, 0x00, 0x00, 0x00]);
+  const bootMouseGetLookalike = new Uint8Array([0x00, 0x02, 0x00, 0x00, 0x00, 0x00]);
+  const keyboardReport = new Uint8Array(64);
+  keyboardReport.set([0x00, 0x01, 0x00]);
+  const { device, state, resources } = scimitar({
+    resources: SCIMITAR_RESOURCES,
+    noiseReports: [
+      { reportId: 0, data: bootMouseSetLookalike },
+      { reportId: 0, data: bootMouseGetLookalike },
+      { reportId: 1, data: keyboardReport },
+    ],
+  });
+  const client = new CorsairBragiHidClient(device);
+  const status = await client.readStatus();
+  assert.equal(status.dpi, 800);
+  assert.equal(status.lightingZones?.length, 5);
+
+  await client.setLighting({ ...status.lightingZones![0]!, mode: "Off" });
+  assert.equal(state[0x02], 0);
+  await client.setLighting({ ...status.lightingZones![0]!, mode: "Static", color: "#00ff00" });
+  assert.equal(state[0x02], 1000);
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 ff 00 04 00 01 02 03"));
+});
+
+test("SCIMITAR fresh client lazily hydrates onboard lighting and resolves zones by name without readStatus()", async () => {
+  const { device, state, resources } = scimitar({ resources: SCIMITAR_RESOURCES });
+
+  // Simulate a host (e.g. OpenMouse Desktop) creating a brand-new client for each write
+  // and omitting hardwareZoneId / brightness.
+  const allZonesClient = new CorsairBragiHidClient(device);
+  await allZonesClient.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: "Static",
+    color: "#0000ff",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+  });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 04 00 01 02 03"));
+  assert.equal(resources[0x0001]![13], 0xff);
+  assert.equal(state[0x03], 1);
+
+  // Another fresh client editing Side by zone name alone (no hardwareZoneId).
+  const sideClient = new CorsairBragiHidClient(device);
+  await sideClient.setLighting({
+    zone: "Side",
+    modes: ["Off", "Static"],
+    mode: "Static",
+    color: "#00ff80",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: [],
+    speeds: [],
+    speed: null,
+  });
+  assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 ff 00 00 04 00 01 02 03"));
+  assert.equal(resources[0x0001]![3], 0x00);
+  assert.equal(resources[0x0001]![8], 0xff);
+  assert.equal(resources[0x0001]![13], 0x80);
+
+  // Fresh client with an all-zones brightness-only request (mode/color/speed null)
+  // whose brightness already matches hardware must not overwrite existing layers/zones.
+  const spectrumResources = {
+    ...SCIMITAR_RESOURCES,
+    0x6d72: hexBytes("02 a4 03 04 00 00 00 02 01 02"),
+  };
+  const noopBright = scimitar({ resources: spectrumResources });
+  await new CorsairBragiHidClient(noopBright.device).setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: null,
+    color: null,
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+    brightness: 100,
+    brightnessLevels: [0, 33, 66, 100],
+  });
+  assert.deepEqual(noopBright.resources[0x6d72], hexBytes("02 a4 03 04 00 00 00 02 01 02"));
+
+  // Fresh client with a named-zone brightness-only request (mode/color/speed null)
+  // updates brightness without re-enabling a disabled Logo or repainting Side.
+  await new CorsairBragiHidClient(noopBright.device).setLighting({
+    zone: "Logo",
+    modes: ["Off", "Spectrum"],
+    mode: null,
+    color: null,
+    color2: null,
+    colorModes: [],
+    dualColorModes: [],
+    reactiveModes: [],
+    speeds: [],
+    speed: null,
+    brightness: 33,
+    brightnessLevels: [0, 33, 66, 100],
+  });
+  assert.equal(noopBright.state[0x02], 330);
+  assert.deepEqual(noopBright.resources[0x6d72], hexBytes("02 a4 03 04 00 00 00 02 01 02"));
+
+  // Fresh client switching DPI stage lazily hydrates onboard stages and updates live X/Y DPI.
+  const stageClient = new CorsairBragiHidClient(device);
+  assert.equal(await stageClient.setActiveDpiStage(2), 2);
+  assert.equal(state[0x4f], 2);
+  assert.equal(state[0x21], 3000);
+  assert.equal(state[0x22], 3000);
 });
