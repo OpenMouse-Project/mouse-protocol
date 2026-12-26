@@ -40,6 +40,7 @@ class FakeV8 extends EventTarget {
   readonly flash = new Uint8Array(FLASH.sensor3955DpiValues + 64).fill(0xff);
   readonly writes: number[] = [];
   answersHandshake = true;
+  cid = 0x7c;
   mid = 0x05;
 
   constructor(readonly productId = 0xf515, readonly productName = "V8") {
@@ -63,7 +64,7 @@ class FakeV8 extends EventTarget {
     else if (command === COMMAND.writeFlashData) {
       this.writes.push(address);
       this.flash.set(body.subarray(5, 5 + body[4]!), address);
-    } else if (command === 0x01) reply.set([0x18, 0xf2, 0xfa, 0x53, 0x7c, this.mid, 0x03], 5);
+    } else if (command === 0x01) reply.set([0x18, 0xf2, 0xfa, 0x53, this.cid, this.mid, 0x03], 5);
     else if (command === COMMAND.batteryLevel) reply.set([60, 0, 0x0f, 0x61], 5);
     else if (command === COMMAND.readVersionId) reply.set([3, 3], 5);
     reply[15] = (0x55 - reply.reduce((sum, byte) => sum + byte, 8)) & 0xff;
@@ -207,6 +208,39 @@ test("a V8 that misses the first handshake is read on the next attempt", async (
   await assert.rejects(client.readStatus());
   fake.answersHandshake = true;
   assert.equal((await client.readStatus()).name, "Attack Shark V8");
+});
+
+test("a receiver that answers an empty identity is asked again once the V8 wakes", async () => {
+  const fake = new FakeV8(...RECEIVER);
+  fake.cid = 0;
+  fake.mid = 0;
+  const client = new AttackSharkCompxHidClient(hid(fake));
+  await assert.rejects(client.readStatus());
+  await assert.rejects(client.setDpi(800), /did not identify itself/);
+  assert.deepEqual(fake.writes, []);
+
+  const awake = new AttackSharkCompxHidClient(hid(fake));
+  await assert.rejects(awake.readStatus());
+  fake.cid = 0x7c;
+  fake.mid = 0x05;
+  assert.equal((await awake.readStatus()).name, "Attack Shark V8");
+});
+
+test("a mouse the receiver names but the driver does not know refuses model-dependent writes", async () => {
+  const fake = new FakeV8(...RECEIVER);
+  fake.mid = 0x7f;
+  const client = new AttackSharkCompxHidClient(hid(fake));
+  await assert.rejects(client.setDpiStageValue(0, 800), /does not recognise this mouse/);
+  await assert.rejects(client.setDpi(800), /does not recognise this mouse/);
+  await assert.rejects(client.setDpiStageCount(5), /does not recognise this mouse/);
+  await assert.rejects(client.setSleepTimeout(120), /does not recognise this mouse/);
+  await assert.rejects(client.setLiftOffScale(2), /does not recognise this mouse/);
+  await assert.rejects(client.factoryReset(), /does not recognise this mouse/);
+  assert.deepEqual(fake.writes, []);
+  // Settings every model shares stay available.
+  await client.setMotionSync(true);
+  await client.setPollingRate(2000);
+  assert.deepEqual(fake.writes, [FLASH.motionSync, FLASH.reportRate]);
 });
 
 test("an axes setter kept from another mouse does not write to a V8", async () => {

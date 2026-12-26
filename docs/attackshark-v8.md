@@ -61,8 +61,11 @@ samples, and the DPI (1,600 to 800) and polling rate (1,000 to 2,000 Hz) round
 trips read back and restore. Battery read 100% there, and 95% charging on the
 cable.
 
-A receiver whose mouse has not answered the handshake follows the V8S profile, so
-DPI, sleep, lift-off and factory reset writes are refused until it answers.
+A receiver whose mouse is not identified follows the V8S profile, so DPI, sleep,
+lift-off and factory reset writes are refused. That covers a mouse that has not
+answered the handshake and one whose CID/MID is not listed. An empty reply (CID 0,
+MID 0), which other CompX receivers can give without an awake mouse, counts as no
+answer and is asked again; it has not been seen on a V8.
 
 ## Not verified
 

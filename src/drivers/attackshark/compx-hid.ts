@@ -143,9 +143,14 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
       // - V8:        0x7c / 0x05 / 0x05 (2.4 GHz), 0x03 (wired 8K)
       // Unknown identities stay under the generic name.
       const identity = scyroxDecodeHandshake(reply);
+      // A receiver without an awake mouse can answer CID 0 / MID 0, so ask again later.
+      if (!identity || (identity.cid === 0 && identity.mid === 0)) {
+        this.nextAttackSharkIdentifyAt = Date.now() + IDENTIFY_RETRY_MS;
+        return;
+      }
       this.attackSharkIdentitySettled = true;
       const previousModel = this.resolvedSpec();
-      this.identifiedSpec = identity?.cid === ATTACK_SHARK_CID
+      this.identifiedSpec = identity.cid === ATTACK_SHARK_CID
         ? (matchMidModel(identity.mid) ?? null)
         : null;
       if (this.resolvedSpec() !== previousModel) this.invalidateStatus();
@@ -186,16 +191,13 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     }
   }
 
-  /** Without an answer the V8S profile applies, and its writes read back as stored on a V8 too, so do not guess. */
+  /** Without a known model the V8S profile applies, and its writes read back as stored on a V8 too, so do not guess. */
   private async requireReceiverIdentified(): Promise<void> {
     await this.ensureReceiverIdentified();
-    if (
-      this.device.productId === ATTACK_SHARK_COMPX_RECEIVER_PID
-      && !this.resolvedSpec()
-      && !this.attackSharkIdentitySettled
-    ) {
-      throw new Error("The mouse did not identify itself, so nothing was changed. Move the mouse and try again.");
-    }
+    if (this.device.productId !== ATTACK_SHARK_COMPX_RECEIVER_PID || this.resolvedSpec()) return;
+    throw new Error(this.attackSharkIdentitySettled
+      ? "OpenMouse does not recognise this mouse, so nothing was changed."
+      : "The mouse did not identify itself, so nothing was changed. Move the mouse and try again.");
   }
 
   protected override turboModeAddress(): number | null {
