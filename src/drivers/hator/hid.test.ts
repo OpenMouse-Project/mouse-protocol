@@ -6,7 +6,7 @@ import { DEVICE_DRIVERS, createSupportedClient, deviceBrand } from "../registry.
 import { SUPPORTED_HID_FILTERS } from "../vendors.ts";
 import { HatorHidClient } from "./hid.ts";
 
-/** Flash 0 to 189, read from a Quasar 3 Ultra 8K behind 0x379a:0x0cec. */
+/** Flash 0 to 188, read from a Quasar 3 Ultra 8K behind 0x379a:0x0cec. */
 const FLASH = Buffer.from(
   "4015064f0451005500550352070700470f0f00371313002f171700271f1f00173f3f00d73f3f00d73f3f00d7"
   + "ffff00570000ff56ff00ff5700ff0056ff00005600ffff57ff00ff57ff00ff57025310450154" + "0055"
@@ -111,4 +111,26 @@ test("the backlight reads, writes and turns off the way Hator's configurator doe
   await assert.rejects(client.setLighting({ ...live, brightness: 0 }));
   await assert.rejects(client.setLighting({ ...live, color: "red" }));
   assert.deepEqual([...fake.flash], before);
+});
+
+test("a failed backlight read-back does not leave the old value cached", async () => {
+  const fake = new FakeQuasar();
+  const client = new HatorHidClient(asDevice(fake));
+  const captured = (await client.readStatus()).lighting!;
+  const lit = { ...captured, mode: "Neon" as const };
+  for (const write of [() => client.setLighting(lit), () => client.setLightsOffWhileMoving(true)]) {
+    const send = fake.sendReport.bind(fake);
+    // The write lands, but the read-back comes back with a broken seal.
+    fake.sendReport = async (id, data) => {
+      const reading = new Uint8Array(data as ArrayBuffer)[0] === COMMAND.readFlashData;
+      if (reading) fake.flash[168]! ^= 0xff;
+      await send(id, data);
+      if (reading) fake.flash[168]! ^= 0xff;
+    };
+    await assert.rejects(write());
+    fake.sendReport = send;
+  }
+  const live = (await client.readStatus(true)).lighting!;
+  assert.equal(live.mode, "Neon");
+  assert.equal(live.lightsOffWhileMoving, true);
 });

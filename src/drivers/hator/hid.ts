@@ -49,6 +49,8 @@ export class HatorHidClient extends LamzuAtlantisHidClient {
       throw new Error("Hator lighting needs a #rrggbb colour, a speed of 1 to 10 and a brightness of 10 to 100%.");
     }
     return await this.transaction(async () => {
+      // Drop the cached value first: a failed read-back must not leave it looking current.
+      this.patch({ lighting: undefined });
       await this.writeField(LIGHT.state, [effect === undefined ? 0 : 1]);
       if (effect !== undefined) {
         const value = Number.parseInt(rgb!, 16);
@@ -57,7 +59,7 @@ export class HatorHidClient extends LamzuAtlantisHidClient {
         ]);
       }
       const stored = await this.readLighting();
-      if (stored) this.patch({ lighting: stored });
+      this.patch({ lighting: stored });
       const kept = stored?.mode === mode && (effect === undefined
         || (stored.color === color!.toLowerCase() && stored.speed === speed && stored.brightness === brightness));
       if (!stored || !kept) throw new Error("The mouse did not keep the requested lighting.");
@@ -67,9 +69,10 @@ export class HatorHidClient extends LamzuAtlantisHidClient {
 
   async setLightsOffWhileMoving(enabled: boolean): Promise<boolean> {
     return await this.transaction(async () => {
+      this.patch({ lighting: undefined });
       await this.writeField(LIGHT.offWhileMoving, [enabled ? 1 : 0]);
       const stored = await this.readLighting();
-      if (stored) this.patch({ lighting: stored });
+      this.patch({ lighting: stored });
       if (stored?.lightsOffWhileMoving !== enabled) {
         throw new Error("The mouse did not keep the lighting-off-while-moving setting.");
       }

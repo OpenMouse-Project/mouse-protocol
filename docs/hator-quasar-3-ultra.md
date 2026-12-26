@@ -21,7 +21,7 @@ looks like a later revision. Those ids are not claimed here either.
 Observed on hardware, read-only, through this driver: polling rate, DPI stages
 and colours, active stage, lift-off, debounce, sleep, motion sync, angle
 snapping, ripple, performance mode, DPI light, buttons, battery and firmware.
-The settings bytes read at flash 0 to 189 are the fixture in
+The settings bytes read at flash 0 to 188 are the fixture in
 `src/drivers/hator/hid.test.ts`.
 
 Taken from the configurator's Quasar 3 ULTRA entry and its CompX client, not
