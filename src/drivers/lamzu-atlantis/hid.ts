@@ -334,7 +334,8 @@ export class LamzuAtlantisHidClient {
     this.listener = (event: HIDInputReportEvent) => {
       if (event.reportId !== REPORT_ID || !this.pending) return;
       const view = event.data;
-      this.pending(new Uint8Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)));
+      const body = new Uint8Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength));
+      this.pending(body);
     };
     this.device.addEventListener("inputreport", this.listener);
   }
@@ -1382,8 +1383,13 @@ export class LamzuAtlantisHidClient {
   }
 
   /** Unqueued: the caller already holds the transaction lock. */
-  protected async request(command: number, address = 0, payload: readonly number[] = []): Promise<Uint8Array> {
-    return await this.exchange(command, address, payload);
+  protected async request(
+    command: number,
+    address = 0,
+    payload: readonly number[] = [],
+    options?: { timeoutMs?: number; attempts?: number },
+  ): Promise<Uint8Array> {
+    return await this.exchange(command, address, payload, options);
   }
 
   private async exchange(
