@@ -50,6 +50,14 @@ import {
 import { COOLERMASTER_PRODUCT_IDS } from "@openmouse/protocol/coolermaster";
 import { FANTECH_COMPX_PRODUCT_IDS } from "@openmouse/protocol/fantech";
 import { PWNAGE_PRODUCT_IDS } from "@openmouse/protocol/pwnage";
+import { A4techHidClient } from "./a4tech/a4tech-hid.ts";
+import {
+  A4TECH_LEGACY_USAGE_PAGE,
+  A4TECH_R90_PLUS_PRODUCT_ID,
+  A4TECH_REPORT_ID,
+  A4TECH_USAGE_PAGE,
+  A4TECH_VENDOR_ID,
+} from "@openmouse/protocol/a4tech";
 import { BLOODY_PRODUCT_IDS } from "../bloody/index.ts";
 import { KMART_PRODUCT_IDS, KMART_RECEIVER_PRODUCT_ID, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
 import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
@@ -185,10 +193,33 @@ test("Darmoshark M5 V2 wired and 8KPL receiver route to DarmosharkHidClient with
   }
 });
 
+test("A4Tech Bloody R90 Plus routes to A4techHidClient on usage page 0xff30 without clashing with Bloody", () => {
+  assert.equal(VENDOR_ID.a4tech, A4TECH_VENDOR_ID);
+  assert.deepEqual(
+    SUPPORTED_HID_FILTERS.filter((filter) => filter.vendorId === A4TECH_VENDOR_ID && (
+      filter.usagePage === A4TECH_USAGE_PAGE || filter.usagePage === A4TECH_LEGACY_USAGE_PAGE
+    )),
+    [
+      { vendorId: A4TECH_VENDOR_ID, productId: 0xfa38, usagePage: A4TECH_USAGE_PAGE },
+      { vendorId: A4TECH_VENDOR_ID, productId: A4TECH_R90_PLUS_PRODUCT_ID, usagePage: A4TECH_LEGACY_USAGE_PAGE },
+    ],
+  );
+  const r90Plus = {
+    vendorId: A4TECH_VENDOR_ID,
+    productId: A4TECH_R90_PLUS_PRODUCT_ID,
+    collections: [collection(A4TECH_LEGACY_USAGE_PAGE, 0x40, { feature: [A4TECH_REPORT_ID], input: [A4TECH_REPORT_ID] })],
+    addEventListener() {},
+  } as unknown as HIDDevice;
+  const client = createSupportedClient(r90Plus)!;
+  assert.ok(client instanceof A4techHidClient);
+  assert.equal(deviceBrand(client), "A4Tech");
+  assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(r90Plus)).length, 1);
+});
+
 const DEVICES_DIR = dirname(fileURLToPath(import.meta.url));
 
 const REPORT_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0x09, 0x0e, 0x0f, 0x10, 0x11, 0x20, 0x51, 0xa0, 0xa1, 0xb3, 0xb4, 0xb5];
-const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff13, 0xff1c, 0xff32, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffb5, 0xffc0, 0xffc1, 0xffc2, 0xffff];
+const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff13, 0xff1c, 0xff30, 0xff32, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffb5, 0xffc0, 0xffc1, 0xffc2, 0xffff];
 // Usage 4 is the Corsair config collection; 0x61 is VIA raw HID; 0xc7 is
 // Ryunix telemetry; 0x0e is Rapoo's 0xBA configuration channel; 0x4b on the
 // LED page is the Thermaltake Iris config collection.
