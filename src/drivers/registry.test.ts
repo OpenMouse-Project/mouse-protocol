@@ -23,6 +23,7 @@ import { LamzuAtlantisHidClient } from "./lamzu-atlantis/hid.ts";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "./vendors.ts";
 import { LAMZU_ATLANTIS_PRODUCTS, LAMZU_PRODUCTS } from "@openmouse/protocol/lamzu";
 import { SCYROX_PRODUCTS } from "@openmouse/protocol/scyrox";
+import { HATOR_PRODUCTS } from "@openmouse/protocol/hator";
 import { ZAOPIN_PRODUCTS } from "@openmouse/protocol/zaopin";
 import { REDRAGON_COMPX_PRODUCTS } from "@openmouse/protocol/redragon";
 import { HITSCAN_PRODUCTS, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
@@ -283,6 +284,7 @@ function candidateProductIds(): number[] {
     // Scyrox's ids live in the codec package, not under src/drivers/, so the
     // source scan below would not find them.
     ...SCYROX_PRODUCTS.keys(),
+    ...HATOR_PRODUCTS.keys(),
     ...ZAOPIN_PRODUCTS.keys(),
     ...REDRAGON_COMPX_PRODUCTS.keys(),
     // Likewise defined in src/hitscan/.
