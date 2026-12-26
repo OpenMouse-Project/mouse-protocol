@@ -1,0 +1,24 @@
+{
+  "model": "Rapoo MT760",
+  "device": "24ae:1870",
+  "connection": "2.4 GHz receiver",
+  "system": "Chrome 156 WebHID on Linux",
+  "note": "Reports received while the DPI button was pressed: 1350, 1000 and 1200 DPI. Nothing was sent.",
+  "reports": [
+    {
+      "at": "2026-11-02T21:35:42.713Z",
+      "reportId": 187,
+      "data": "b00146050126"
+    },
+    {
+      "at": "2026-11-02T21:35:45.888Z",
+      "reportId": 187,
+      "data": "b001e8030126"
+    },
+    {
+      "at": "2026-11-02T21:35:47.883Z",
+      "reportId": 187,
+      "data": "b001b0040126"
+    }
+  ]
+}

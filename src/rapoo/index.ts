@@ -52,6 +52,7 @@
 
 export const RAPOO_VENDOR_ID = 0x24ae;
 
+export * from "./mt760.js";
 export * from "./vt2.js";
 
 /** The 2.4 GHz receiver's configuration interface. */

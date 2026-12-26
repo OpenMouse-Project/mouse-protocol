@@ -179,6 +179,7 @@ import {
 import {
   RAPOO_CONFIG_USAGE,
   RAPOO_CONFIG_USAGE_PAGE,
+  RAPOO_MT760_PRODUCT_IDS,
   RAPOO_PRODUCT_IDS,
   RAPOO_VENDOR_ID,
   RAPOO_VT2_PRODUCT_IDS,
@@ -1150,7 +1151,7 @@ export const AMKETTE_XS_FLOW_HID_FILTERS: HIDDeviceFilter[] = [{
 }, { vendorId: AMKETTE_XS_FLOW_VENDOR_ID, productId: AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID }];
 
 export const RAPOO_HID_FILTERS: HIDDeviceFilter[] = [
-  ...[...RAPOO_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_CONFIG_USAGE })),
+  ...[...RAPOO_PRODUCT_IDS, ...RAPOO_MT760_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_CONFIG_USAGE })),
   ...[...RAPOO_VT2_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_VT2_USAGE })),
 ].map((filter) => ({ ...filter, vendorId: RAPOO_VENDOR_ID, usagePage: RAPOO_CONFIG_USAGE_PAGE }));
 
