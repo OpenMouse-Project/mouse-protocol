@@ -75,6 +75,7 @@ checklist.
 | Motospeed | `@openmouse/protocol/motospeed` |
 | moddoMOUSE | `@openmouse/protocol/moddo` |
 | Ninjutso | `@openmouse/protocol/ninjutso` |
+| Ninjutso Sora (original, 2022) | `@openmouse/protocol/kmart` |
 | Orbital | `@openmouse/protocol/orbital` |
 | RAWM | `@openmouse/protocol/rawm` |
 | Pulsar / GravaStar | `@openmouse/protocol/pulsar` |

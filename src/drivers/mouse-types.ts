@@ -4,6 +4,7 @@
  * stays free of brand-specific branching.
  */
 import type { AtkDeviceFeatures } from "./atk/device-catalog.generated.js";
+import type { KmartMacroPlayback } from "../kmart/index.js";
 import type { LeobogGm3Macro } from "../leobog/index.js";
 import type { Rival650ButtonMappings } from "../steelseries/rival650.js";
 import type { AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
@@ -544,10 +545,17 @@ export interface MouseStatus {
   incottFireKeyTimes?: number | null;
   incottFireKeyIntervalMs?: number | null;
   /**
-   * GM3 onboard macros. The device answers no read for them, so this is the
-   * driver's own copy of what it uploaded; null entries are empty slots.
+   * GM3 and original Ninjutso Sora onboard macros. The device answers no read
+   * for them, so this is the driver's own copy of what it uploaded; null entries are empty slots.
    */
   leobogMacros?: Array<LeobogGm3Macro | null> | null;
+  /** How each onboard macro slot plays when its button is pressed (original Ninjutso Sora); null entries are unknown. */
+  macroPlayback?: Array<KmartMacroPlayback | null> | null;
+  /**
+   * Everything the driver knows about a mouse that cannot report its settings,
+   * for a backup. Pass it back to the client's `restoreSettings`.
+   */
+  savedSettings?: string;
   signalStrength?: number | null;
   motionSync?: boolean | null;
   /** On-device DPI stages, where supported (Teevolution, Ninjutso, …). */
