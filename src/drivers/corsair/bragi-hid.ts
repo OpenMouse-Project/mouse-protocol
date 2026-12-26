@@ -421,14 +421,6 @@ export class CorsairBragiHidClient {
         await this.hydrateOnboardState(slot, mouse);
       }
 
-      if (
-        this.lightingIncomplete
-        && this.lastLightingLayers.length > 0
-        && (next.mode != null || next.color != null || next.speed != null)
-      ) {
-        throw new Error("The mouse's lighting layers could not be read completely. Reconnect the mouse and try again.");
-      }
-
       const zoneDefs = mouse.lightingZones ?? [];
       const matchedZoneDef = next.hardwareZoneId != null
         ? zoneDefs[next.hardwareZoneId - 1]
@@ -484,6 +476,9 @@ export class CorsairBragiHidClient {
           ? null
           : (next.color ?? this.lastSideColor ?? this.lastNonZeroSideColor).toLowerCase();
         if (explicitBrightnessChange && nextSideColor === this.lastSideColor) return;
+        if (this.lightingIncomplete) {
+          throw new Error("The mouse's lighting layers could not be read completely. Reconnect the mouse and try again.");
+        }
         const { backup } = await this.stripProfileIndicatorOverride(slot, true);
         try {
           await this.reloadHardwareMode(slot, nextSideColor);
@@ -573,6 +568,10 @@ export class CorsairBragiHidClient {
       const sideChanged = syncSideColor !== undefined && syncSideColor !== this.lastSideColor;
 
       if (!layerChanged && !sideChanged && !this.pendingLightingReload) return;
+
+      if (this.lightingIncomplete) {
+        throw new Error("The mouse's lighting layers could not be read completely. Reconnect the mouse and try again.");
+      }
 
       const { backup } = syncSideColor !== undefined
         ? await this.stripProfileIndicatorOverride(slot, false)

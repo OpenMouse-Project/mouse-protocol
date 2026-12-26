@@ -670,7 +670,7 @@ test("SCIMITAR blocks effect writes while lighting layers are incomplete but sti
     0x6d72: hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"),
   };
   delete resources[0x6d76];
-  const { device, resources: live } = scimitar({ resources });
+  const { device, resources: live, state } = scimitar({ resources });
   const client = new CorsairBragiHidClient(device);
   await client.readStatus();
 
@@ -703,12 +703,48 @@ test("SCIMITAR blocks effect writes while lighting layers are incomplete but sti
     brightness: 33,
     brightnessLevels: [0, 33, 66, 100],
   });
+  assert.equal(state[0x02], 330);
   assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
   assert.equal(live[0x6d76], undefined);
+
+  // Brightness change retaining the displayed Static colour and global Off both succeed without rewriting layers.
+  await client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: "Static",
+    color: "#ff0000",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+    brightness: 66,
+    brightnessLevels: [0, 33, 66, 100],
+  });
+  assert.equal(state[0x02], 660);
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
+
+  await client.setLighting({
+    zone: "All zones",
+    modes: ["Off", "Static", "Spectrum"],
+    mode: "Off",
+    color: "#ff0000",
+    color2: null,
+    colorModes: ["Static"],
+    dualColorModes: [],
+    reactiveModes: ["Spectrum"],
+    speeds: [1, 2, 3],
+    speed: null,
+    brightness: 66,
+    brightnessLevels: [0, 33, 66, 100],
+  });
+  assert.equal(state[0x02], 0);
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
 });
 
 test("SCIMITAR keeps brightness requests working when the profile read fails", async () => {
-  const { device, resources } = scimitar({ resources: {} });
+  const { device, resources, state } = scimitar({ resources: {} });
   const client = new CorsairBragiHidClient(device);
   await client.readStatus();
   await client.setLighting({
@@ -725,6 +761,7 @@ test("SCIMITAR keeps brightness requests working when the profile read fails", a
     brightness: 33,
     brightnessLevels: [0, 33, 66, 100],
   });
+  assert.equal(state[0x02], 330);
   assert.deepEqual(resources[0x6d72], undefined);
 });
 
