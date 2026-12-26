@@ -98,6 +98,71 @@ selection, stage-count editing, and the full DPI/rate ranges are not claimed
 as tested. Sanitized driver traces and restoration results are in
 `captures/atk-x1-pro-max/`.
 
+## Verified ATK F1 Pro Max
+
+ATK HUB 3.2.38 maps CID/MID `2,37` to the F1 Pro Max with PAW3950, on the same
+controller as the X1 Pro Max above. The mouse was already recognized from the
+catalog, but the generic path wrote two settings to the wrong place:
+
+- **Straight-line correction** went to the second pair of the `00bd` row. On
+  this mouse that pair is the sensor-rotation switch. The test unit had
+  `e2 73 00 55` stored there (-30 degrees, off), so turning straight-line
+  correction on would have rotated the sensor by 30 degrees. The switch is the
+  pair at offset 6 of the `00a9` row.
+- **Lift-off** was written with the continuous-scale codes 1, 4 and 11, and
+  read back on that scale. This mouse has the discrete codes `3 = 0.7 mm`,
+  `1 = 1 mm`, `2 = 2 mm`.
+
+Hardware verification on 2026-12-25 drove the actual `AtkHidClient` through a
+native HID adapter implementing its WebHID-shaped transport.
+
+| Connection | VID:PID | Product | USB bcdDevice | Mouse firmware |
+| --- | --- | --- | --- | --- |
+| Cable | `373b:1015` | ATK F1 PRO MAX | `0301` | 3.01 |
+| 8K receiver | `373b:101b` | ATK Mouse 8K Dongle | `0216` | 3.01 |
+
+The following were written, confirmed by driver readback and restored on
+**each connection**:
+
+- active-stage DPI, polling setting, all three lift-off codes, debounce, sleep,
+  Motion Sync, ripple control and straight-line correction, with the `00bd` row
+  unchanged by the last one;
+- sensor modes 0, 1 and 2, keeping the sensor-sleep pairs in bytes 0-3;
+- sensor rotation at 7, -5 and 0 degrees;
+- eight DPI stages, a 36,000 DPI value and a colour on stage 8, stage selection,
+  and back to one stage;
+- DPI light Steady, Breathing and Off. After Off the mouse keeps reporting the
+  previous effect pair, so Off is carried by the enabled flag alone, as on the
+  VXE R1 Pro;
+- a remap of the bottom button with its neighbour preserved, and the refusal to
+  remove the last Left click;
+- profile 1 -> 2 -> 1. The first read after the switch already returned the new
+  bank.
+
+Long-range mode was exercised over the receiver only and is hidden on the cable.
+
+Afterwards the settings, colour, lighting, button and rotation rows matched a
+backup taken before the test. DPI, lift-off and debounce written over the
+receiver also survived unplugging it and were then read over the cable.
+
+In a separate check with no cable attached, 1,250 DPI, 2 mm lift-off, 8 ms
+debounce and a bottom-button remap were written over the receiver, and the
+mouse was switched off for about ten seconds and on again. All four were kept,
+so this mouse does not need the A9 Ultimate's profile bounce.
+
+Not covered:
+
+- The receiver's RGB light. `373b:101b` answers command `15` with an error
+  status; ATK HUB drives it with `18`/`19` instead, so the driver reports no
+  dongle light for this mouse.
+- Macros. A button already bound to one is read and reported, not editable.
+- ATK HUB also writes the sleep time to the sensor-sleep pair at `00b7`. This
+  driver changes only `00ad`, as on the other models. Whether the difference
+  affects sleeping was not measured.
+- Physical polling frequency.
+
+Driver traces are in `captures/atk-f1-pro-max/`. They contain no RF identifier.
+
 ## Verified ATK A9 Plus Nearlink
 
 ATK HUB 3.2.27 maps CID/MID `2,83` on `373b:1115` to "ATK A9 Plus NK" with

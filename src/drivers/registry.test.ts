@@ -23,6 +23,7 @@ import { LamzuAtlantisHidClient } from "./lamzu-atlantis/hid.ts";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "./vendors.ts";
 import { LAMZU_ATLANTIS_PRODUCTS, LAMZU_PRODUCTS } from "@openmouse/protocol/lamzu";
 import { SCYROX_PRODUCTS } from "@openmouse/protocol/scyrox";
+import { HATOR_PRODUCTS } from "@openmouse/protocol/hator";
 import { ZAOPIN_PRODUCTS } from "@openmouse/protocol/zaopin";
 import { REDRAGON_COMPX_PRODUCTS } from "@openmouse/protocol/redragon";
 import { HITSCAN_PRODUCTS, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
@@ -50,7 +51,7 @@ import { COOLERMASTER_PRODUCT_IDS } from "@openmouse/protocol/coolermaster";
 import { FANTECH_COMPX_PRODUCT_IDS } from "@openmouse/protocol/fantech";
 import { PWNAGE_PRODUCT_IDS } from "@openmouse/protocol/pwnage";
 import { BLOODY_PRODUCT_IDS } from "../bloody/index.ts";
-import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
+import { KMART_PRODUCT_IDS, KMART_RECEIVER_PRODUCT_ID, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
 import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
 import {
   REDGEAR_X13_VENDOR_ID,
@@ -150,9 +151,12 @@ test("Kmart picker filters use the protocol identity constants", () => {
   assert.equal(VENDOR_ID.kmart, KMART_VENDOR_ID);
   assert.deepEqual(
     SUPPORTED_HID_FILTERS.filter((filter) => filter.vendorId === KMART_VENDOR_ID),
-    KMART_PRODUCT_IDS.map((productId) => ({
-      vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
-    })),
+    [
+      ...KMART_PRODUCT_IDS.map((productId) => ({
+        vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
+      })),
+      { vendorId: KMART_VENDOR_ID, productId: KMART_RECEIVER_PRODUCT_ID, usagePage: 0x0001, usage: 0x0000 },
+    ],
   );
 });
 
@@ -283,6 +287,7 @@ function candidateProductIds(): number[] {
     // Scyrox's ids live in the codec package, not under src/drivers/, so the
     // source scan below would not find them.
     ...SCYROX_PRODUCTS.keys(),
+    ...HATOR_PRODUCTS.keys(),
     ...ZAOPIN_PRODUCTS.keys(),
     ...REDRAGON_COMPX_PRODUCTS.keys(),
     // Likewise defined in src/hitscan/.
