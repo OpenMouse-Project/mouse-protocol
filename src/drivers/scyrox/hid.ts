@@ -19,6 +19,14 @@ const HANDSHAKE_COMMAND = 0x01;
 const IDENTIFY_RETRY_MS = 30_000;
 
 /**
+ * Other brands re-enumerate on these product ids under their own USB names:
+ * Attack Shark's CompX mice and EWEADN's Z7 both sit on the V8S ids. Those
+ * devices belong to the brand's own driver, and the registry is first-match,
+ * so a name from another CompX brand keeps Scyrox off the id.
+ */
+const FOREIGN_COMPX_NAME = /\b(?:ATTACK\s+SHARK|EWEADN)\b/i;
+
+/**
  * Scyrox's CompX generation: the V8S mouse (wired 0x3554:0xf515) and its
  * "Turbo 8k" dongle (0x3554:0xf517). The Atlantis client does the talking —
  * same report-8 transport, same flash fields, same per-field sealing — with
@@ -109,6 +117,7 @@ export class ScyroxHidClient extends LamzuAtlantisHidClient {
   }
 
   static override isSupported(device: HIDDevice): boolean {
+    if (FOREIGN_COMPX_NAME.test(device.productName ?? "")) return false;
     return scyroxProduct(device.vendorId, device.productId) !== undefined
       && LamzuAtlantisHidClient.hasConfigCollection(device);
   }
