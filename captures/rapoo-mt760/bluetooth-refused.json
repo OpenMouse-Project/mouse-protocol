@@ -1,0 +1,48 @@
+{
+  "model": "Rapoo MT760",
+  "device": "24ae:3412",
+  "connection": "Bluetooth Low Energy",
+  "system": "macOS 27",
+  "date": "2026-12-25",
+  "mouseFirmware": "0.1.1.4, as read through the receiver",
+  "collection": "ff00:000e, report ba, 20 data bytes each way",
+  "note": "Two rounds of read-only queries. Every write failed with IOHIDDeviceSetReport 0xE00002BC and GET_REPORT(Input) returned zeros. The input reports only repeated the request; the one for version ff was not seen in round 2.",
+  "queries": [
+    {
+      "query": "version, a5",
+      "request": "baa5a3000000000000000000000000000000000000",
+      "inputReport": "baa5a3000000000000000000000000000000000000",
+      "getReport": "ba0000000000000000000000000000000000000000"
+    },
+    {
+      "query": "version, ff",
+      "request": "baffa3000000000000000000000000000000000000",
+      "inputReport": "baffa3000000000000000000000000000000000000",
+      "getReport": "ba0000000000000000000000000000000000000000"
+    },
+    {
+      "query": "battery, a5",
+      "request": "baa5aa000000000000000000000000000000000000",
+      "inputReport": "baa5aa000000000000000000000000000000000000",
+      "getReport": "ba0000000000000000000000000000000000000000"
+    },
+    {
+      "query": "battery, ff",
+      "request": "baffaa000000000000000000000000000000000000",
+      "inputReport": "baffaa000000000000000000000000000000000000",
+      "getReport": "ba0000000000000000000000000000000000000000"
+    },
+    {
+      "query": "12 bytes at 0x638, a5",
+      "request": "baa5a40c3806000000000000000000000000000000",
+      "inputReport": "baa5a40c3806000000000000000000000000000000",
+      "getReport": "ba0000000000000000000000000000000000000000"
+    },
+    {
+      "query": "12 bytes at 0x638, ff",
+      "request": "baffa40c3806000000000000000000000000000000",
+      "inputReport": "baffa40c3806000000000000000000000000000000",
+      "getReport": "ba0000000000000000000000000000000000000000"
+    }
+  ]
+}

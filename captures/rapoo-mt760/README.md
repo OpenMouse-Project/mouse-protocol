@@ -1,6 +1,6 @@
 # Rapoo MT760 captures
 
-Raw traffic of one Rapoo MT760, firmware unknown, between 2026-10-16 and
+Raw traffic of one Rapoo MT760, mouse firmware 0.1.1.4 and receiver 1.0.0.0, between 2026-10-16 and
 2026-12-25. Requests include the report id `ba`; answers are exactly the bytes
 the mouse returned to `GET_REPORT(Input)`. Device paths and the USB serial
 string were left out.
@@ -12,6 +12,7 @@ string were left out.
 | `receiver-polling-write.json` | The same for 1000 to 500 Hz |
 | `receiver-notifications.json` | The `0xBB` reports a browser receives |
 | `receiver-macos-driver.json` | Answer timing, and every write made with this driver through Bridge |
+| `bluetooth-refused.json` | The queries the mouse refuses over Bluetooth |
 | `wired-reads.json` | Battery and DPI over the cable |
 
 The tests in `src/rapoo/mt760.test.ts` use these bytes. See

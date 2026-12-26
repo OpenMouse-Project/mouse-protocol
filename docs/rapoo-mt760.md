@@ -9,8 +9,8 @@ map, DPI unit and answer length.
 | 2.4 GHz receiver | `24ae:1870` | `a5` | Battery, DPI stages, polling rate; all but the battery can be changed |
 | Cable | `24ae:4500` | `ff` | Same values, read-only |
 
-The receiver was tested on a physical MT760 with this driver, OpenMouse Bridge
-and the OpenMouse panel on macOS. The cable was only read with a standalone tool.
+Both connections were tested on a physical MT760 with this driver, OpenMouse
+Bridge and the OpenMouse panel on macOS.
 
 ## Transport
 
@@ -90,8 +90,8 @@ the same position. It runs this driver on `node-hid`, which has no
 
 | | Measured on the mouse | Not measured |
 | --- | --- | --- |
-| Receiver | Battery, DPI table, active stage and polling reads. DPI writes to the active stage and to an inactive one. Active stage and stage count written and read back. 125, 250, 500 and 1000 Hz written and read back. One DPI change and 1000 to 500 Hz also survived a power cycle, so both are stored on the device. | The real report rate; whether the active stage and the stage count survive a power cycle |
-| Cable | Battery and DPI table reads | The polling block; any write; this driver |
+| Receiver | Battery, DPI table, active stage and polling reads. DPI writes to the active stage and to an inactive one. Active stage and stage count written and read back. 125, 250, 500 and 1000 Hz written and read back. A DPI change, 1000 to 500 Hz, the active stage and the stage count also survived a power cycle, so all are stored on the device. The panel recovers after sleep and after the receiver is plugged in again. | The real report rate |
+| Cable | Battery, DPI table and polling reads | Any write |
 
 Not known, and so not offered:
 
@@ -99,6 +99,11 @@ Not known, and so not offered:
 - the charge state: byte 1 of the battery answer was `01` on the receiver and on
   the cable;
 - the firmware version;
-- Bluetooth (`24ae:3412`).
+- Bluetooth (`24ae:3412`). It has the same collection, but on Linux and macOS the
+  mouse refused every query to it and only echoed them back. It also did not
+  offer the GATT service Rapoo's desktop driver looks for. Rapoo ties Bluetooth
+  programming to a firmware update, and publishes 0.1.4.4 while the mouse tested
+  has 0.1.1.4; whether that is the cause was not tested. Rapoo's web driver has
+  no Bluetooth path for this mouse.
 
 The vendor driver declares no macro support for this mouse.
