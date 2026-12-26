@@ -5,6 +5,7 @@ import {
   REDGEAR_X13_USAGE,
 } from "../redgear/index.ts";
 import { PWNAGE_PRODUCT_IDS, PWNAGE_VENDOR_ID } from "../pwnage/index.ts";
+import { HATOR_PRODUCTS, HATOR_VENDOR_ID } from "../hator/index.ts";
 import {
   ASUS_OMNI_PRODUCT_ID,
   ASUS_OMNI_USAGE_PAGE,
@@ -50,7 +51,7 @@ import {
 } from "../glorious-model-i/index.ts";
 import { EGG_WE_HID_FILTERS } from "./endgame/egg-we-control.ts";
 import { HITSCAN_PRODUCTS, HITSCAN_VENDOR_ID, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
-import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
+import { KMART_PRODUCT_IDS, KMART_RECEIVER_PRODUCT_ID, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
 import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
 import { VAXEE_PRODUCT_IDS, VAXEE_USAGE, VAXEE_USAGE_PAGE, VAXEE_VENDOR_ID } from "@openmouse/protocol/vaxee";
 import {
@@ -178,6 +179,7 @@ import {
 import {
   RAPOO_CONFIG_USAGE,
   RAPOO_CONFIG_USAGE_PAGE,
+  RAPOO_MT760_PRODUCT_IDS,
   RAPOO_PRODUCT_IDS,
   RAPOO_VENDOR_ID,
   RAPOO_VT2_PRODUCT_IDS,
@@ -259,6 +261,7 @@ export const VENDOR_ID = {
   ajazz: 0x1a2c,
   vaxee: VAXEE_VENDOR_ID,
   kmart: KMART_VENDOR_ID,
+  hator: HATOR_VENDOR_ID,
   eightBitDo: EIGHTBITDO_VENDOR_ID,
   asus: ASUS_VENDOR_ID,
   ryunix: RYUNIX_VENDOR_ID,
@@ -1148,7 +1151,7 @@ export const AMKETTE_XS_FLOW_HID_FILTERS: HIDDeviceFilter[] = [{
 }, { vendorId: AMKETTE_XS_FLOW_VENDOR_ID, productId: AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID }];
 
 export const RAPOO_HID_FILTERS: HIDDeviceFilter[] = [
-  ...[...RAPOO_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_CONFIG_USAGE })),
+  ...[...RAPOO_PRODUCT_IDS, ...RAPOO_MT760_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_CONFIG_USAGE })),
   ...[...RAPOO_VT2_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_VT2_USAGE })),
 ].map((filter) => ({ ...filter, vendorId: RAPOO_VENDOR_ID, usagePage: RAPOO_CONFIG_USAGE_PAGE }));
 
@@ -1166,9 +1169,13 @@ export const BLOODY_HID_FILTERS: HIDDeviceFilter[] = BLOODY_PRODUCT_IDS.map((pro
   vendorId: BLOODY_VENDOR_ID, productId, usagePage: 0xff00,
 }));
 
-export const KMART_HID_FILTERS: HIDDeviceFilter[] = KMART_PRODUCT_IDS.map((productId) => ({
-  vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
-}));
+export const KMART_HID_FILTERS: HIDDeviceFilter[] = [
+  ...KMART_PRODUCT_IDS.map((productId) => ({
+    vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
+  })),
+  // The Sora's DPI-button report arrives on a separate interface of the receiver, which the browser only grants if a filter matches it.
+  { vendorId: KMART_VENDOR_ID, productId: KMART_RECEIVER_PRODUCT_ID, usagePage: 0x0001, usage: 0x0000 },
+];
 
 /** 8BitDo Retro R8 receiver: its 0xFF00 vendor collection only, never the mouse/keyboard ones. */
 export const EIGHTBITDO_HID_FILTERS: HIDDeviceFilter[] = EIGHTBITDO_PRODUCT_IDS.map((productId) => ({
@@ -1327,6 +1334,8 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   // verified transport. Re-evaluate with a per-interface collection dump if an
   // ATK mouse ever fails to appear in the picker.
   { vendorId: VENDOR_ID.atk, usagePage: 0xff02, usage: 2 },
+  ...[...HATOR_PRODUCTS.keys()].map((productId) => (
+    { vendorId: VENDOR_ID.hator, productId, usagePage: 0xff02, usage: 2 })),
   ...ATK_VENDOR_PAGE_PRODUCT_IDS.flatMap((productId) => [
     { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff04, usage: 2 },
     { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff05, usage: 1 },
