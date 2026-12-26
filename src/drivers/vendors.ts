@@ -5,6 +5,7 @@ import {
   REDGEAR_X13_USAGE,
 } from "../redgear/index.ts";
 import { PWNAGE_PRODUCT_IDS, PWNAGE_VENDOR_ID } from "../pwnage/index.ts";
+import { HATOR_PRODUCTS, HATOR_VENDOR_ID } from "../hator/index.ts";
 import {
   ASUS_OMNI_PRODUCT_ID,
   ASUS_OMNI_USAGE_PAGE,
@@ -259,6 +260,7 @@ export const VENDOR_ID = {
   ajazz: 0x1a2c,
   vaxee: VAXEE_VENDOR_ID,
   kmart: KMART_VENDOR_ID,
+  hator: HATOR_VENDOR_ID,
   eightBitDo: EIGHTBITDO_VENDOR_ID,
   asus: ASUS_VENDOR_ID,
   ryunix: RYUNIX_VENDOR_ID,
@@ -1327,6 +1329,8 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   // verified transport. Re-evaluate with a per-interface collection dump if an
   // ATK mouse ever fails to appear in the picker.
   { vendorId: VENDOR_ID.atk, usagePage: 0xff02, usage: 2 },
+  ...[...HATOR_PRODUCTS.keys()].map((productId) => (
+    { vendorId: VENDOR_ID.hator, productId, usagePage: 0xff02, usage: 2 })),
   ...ATK_VENDOR_PAGE_PRODUCT_IDS.flatMap((productId) => [
     { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff04, usage: 2 },
     { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff05, usage: 1 },

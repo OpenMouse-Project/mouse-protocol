@@ -324,6 +324,10 @@
       "types": "./dist/scyrox/index.d.ts",
       "import": "./dist/scyrox/index.js"
     },
+    "./hator": {
+      "types": "./dist/hator/index.d.ts",
+      "import": "./dist/hator/index.js"
+    },
     "./zaopin": {
       "types": "./dist/zaopin/index.d.ts",
       "import": "./dist/zaopin/index.js"

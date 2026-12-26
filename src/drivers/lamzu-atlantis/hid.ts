@@ -1289,7 +1289,7 @@ export class LamzuAtlantisHidClient {
     return lamzuAtlantisDecodeAngleTuning(angle[0] ?? 0);
   }
 
-  private patch(changes: Partial<MouseStatus>): void {
+  protected patch(changes: Partial<MouseStatus>): void {
     if (this.lastStatus) this.lastStatus = { ...this.lastStatus, ...changes };
   }
 
@@ -1304,7 +1304,7 @@ export class LamzuAtlantisHidClient {
     return (await this.readField(address, 1))[0] ?? 0;
   }
 
-  private async writeField(address: number, values: readonly number[]): Promise<void> {
+  protected async writeField(address: number, values: readonly number[]): Promise<void> {
     await this.write(address, lamzuAtlantisSealField([...values]));
   }
 
@@ -1324,7 +1324,7 @@ export class LamzuAtlantisHidClient {
     return field.subarray(0, length);
   }
 
-  private async readRaw(address: number, length: number): Promise<Uint8Array> {
+  protected async readRaw(address: number, length: number): Promise<Uint8Array> {
     if (length > MAX_PAYLOAD) throw new Error("A CompX flash read spans at most 10 bytes.");
     const payload = await this.exchange(COMMAND.readFlashData, address, new Array(length).fill(0));
     return payload.subarray(0, length);
