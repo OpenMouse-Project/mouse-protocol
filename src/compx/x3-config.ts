@@ -33,6 +33,10 @@ export interface X3Settings {
   deepSleepMinutes: number;
   debounceMs: number;
   buttons: X3Slot[];
+  /** Last read-back 0x04 report so unknown bytes (e.g. byte 49 indication type) survive writes. */
+  sensorBase?: Uint8Array;
+  /** Last read-back 0x05 report so lighting/reserved bytes survive writes. */
+  powerBase?: Uint8Array;
 }
 
 export const X3_DEFAULT_COLORS: readonly X3Rgb[] = [
@@ -128,29 +132,53 @@ export function buildX3Sensor(s: X3Settings): Uint8Array {
   const count = s.dpiStages.length;
   if (count < 1) throw new RangeError("X3 needs at least one DPI stage");
   const out = header(X3_REPORT.sensor, 56);
+  const base = s.sensorBase
+    && s.sensorBase.length >= 52
+    && s.sensorBase[0] === X3_REPORT.sensor
+    && (s.sensorBase[1] === 0x38 || s.sensorBase[1] === 0x3a)
+    ? s.sensorBase
+    : null;
+  if (base) {
+    out.set(base.subarray(0, 56));
+    out[0] = X3_REPORT.sensor;
+    out[1] = 56;
+    out[2] = 0x01;
+    out.fill(0, 8, 24);
+  } else {
+    out[49] = 0x01;
+  }
+  const mask = x3EnabledMask(s) & 0xff;
+  const slots: number[] = [];
+  for (let bit = 0; bit < X3_MAX_STAGES; bit++) {
+    if ((mask & (1 << bit)) !== 0) slots.push(bit);
+  }
+  const activePos = s.activeStage % count;
+  const activeSlot = slots[activePos] ?? activePos;
   out[3] = s.lod ? 1 : 0;
   out[4] = s.ripple ? 1 : 0;
-  out[5] = x3EnabledMask(s) & 0xff;
+  out[5] = mask;
   out[6] = s.angleSnap ? 1 : 0;
   out[7] = s.motionSync ? 1 : 0;
   s.dpiStages.slice(0, X3_MAX_STAGES).forEach((dpi, i) => {
     const raw = x3DpiToRaw(dpi);
-    out[8 + i] = raw & 0xff;
-    out[16 + i] = raw >> 8;
+    const slot = slots[i] ?? i;
+    out[8 + slot] = raw & 0xff;
+    out[16 + slot] = raw >> 8;
   });
-  out[24] = (s.activeStage % count) + 1;
+  out[24] = activeSlot + 1;
   s.stageColors.slice(0, X3_MAX_STAGES).forEach((c, i) => {
     for (let k = 0; k < 3; k++) {
       if (!Number.isInteger(c[k]) || c[k] < 0 || c[k] > 255) throw new RangeError("X3 colour channel must be 0..255");
       out[25 + 3 * i + k] = c[k];
     }
   });
-  out[49] = 0x01;
   putBe16(out, 50, sum(out, 3, 49));
   return out;
 }
 
-export function buildX3Power(s: Pick<X3Settings, "sleepMinutes" | "deepSleepMinutes" | "debounceMs">): Uint8Array {
+export function buildX3Power(
+  s: Pick<X3Settings, "sleepMinutes" | "deepSleepMinutes" | "debounceMs" | "powerBase">,
+): Uint8Array {
   const sleepRaw = Math.round(s.sleepMinutes * 2);
   if (sleepRaw < 1 || sleepRaw > 60) throw new RangeError("X3 sleep must be 0.5..30 minutes");
   const deep = s.deepSleepMinutes;
@@ -158,10 +186,25 @@ export function buildX3Power(s: Pick<X3Settings, "sleepMinutes" | "deepSleepMinu
   const debounceRaw = Math.trunc(s.debounceMs / 2);
   if (debounceRaw < 1 || debounceRaw > 25) throw new RangeError("X3 debounce must be 2..51 ms");
   const out = header(X3_REPORT.power, 15);
-  out[3] = 0;
-  out[4] = (deep & 0xf0) | 0x03;
-  out[5] = ((deep & 0x0f) << 4) | 0x08;
-  out[8] = 0xff;
+  const base = s.powerBase
+    && s.powerBase.length >= 13
+    && s.powerBase[0] === X3_REPORT.power
+    && (s.powerBase[1] === 0x0f || s.powerBase[1] === 0x11)
+    ? s.powerBase
+    : null;
+  if (base) {
+    out.set(base.subarray(0, 15));
+    out[0] = X3_REPORT.power;
+    out[1] = 15;
+    out[2] = 0x01;
+    out[4] = (deep & 0xf0) | (base[4] & 0x0f);
+    out[5] = ((deep & 0x0f) << 4) | (base[5] & 0x0f);
+  } else {
+    out[3] = 0;
+    out[4] = (deep & 0xf0) | 0x03;
+    out[5] = ((deep & 0x0f) << 4) | 0x08;
+    out[8] = 0xff;
+  }
   out[9] = sleepRaw;
   out[10] = debounceRaw;
   putBe16(out, 11, sum(out, 3, 10));
@@ -279,13 +322,141 @@ export function x3VoltageToPercent(voltage: number): number {
   return 0;
 }
 
-export function parseX3Battery(data: Uint8Array): X3Battery | null {
-  if (data.length < 5 || data[0] !== 0x03 || data[1] !== 0x10) return null;
-  const voltage = f(data[2] / 16);
-  return { rawByte: data[2], voltage, percent: x3VoltageToPercent(voltage), charging: (data[3] & 0x02) !== 0 };
+function normalizeX3Report(reportId: number, lengthByte: number, data: Uint8Array): Uint8Array | null {
+  const validLen = (v: number): boolean => v === lengthByte || v === lengthByte + 2;
+  if (data[0] === reportId && validLen(data[1])) return data;
+  if (validLen(data[0])) {
+    const full = new Uint8Array(data.length + 1);
+    full[0] = reportId;
+    full.set(data, 1);
+    return full;
+  }
+  return null;
 }
 
-export const X3_BUTTON_SLOT: Readonly<Record<string, number>> = { Left: 0, Right: 1, Middle: 2, Forward: 6, Back: 7 };
+export function decodeX3Sensor(data: Uint8Array): (Pick<
+  X3Settings,
+  "dpiStages" | "enabledMask" | "activeStage" | "stageColors" | "lod" | "ripple" | "angleSnap" | "motionSync"
+> & { sensorBase: Uint8Array }) | null {
+  const r = normalizeX3Report(X3_REPORT.sensor, 0x38, data);
+  if (!r || r.length < 52 || r[2] !== 0x01) return null;
+  if (sum(r, 3, 49) !== ((r[50] << 8) | r[51])) return null;
+  // PAW3311/R1 firmware uses byte 6 bit 5 (0x20) as a DPI double flag, whereas
+  // PAW3395 X3 stores boolean angle-snap and motion-sync flags (0 or 1).
+  if ((r[6] & ~1) !== 0 || (r[7] & ~1) !== 0) return null;
+  const enabledMask = r[5];
+  const dpiStages: number[] = [];
+  const enabledIndices: number[] = [];
+  for (let i = 0; i < X3_MAX_STAGES; i++) {
+    if ((enabledMask & (1 << i)) === 0) continue;
+    const dpi = x3RawToDpi(((r[16 + i] << 8) | r[8 + i]) & 0xffff);
+    if (dpi < X3_DPI_MIN || dpi > X3_DPI_MAX) return null;
+    dpiStages.push(dpi);
+    enabledIndices.push(i);
+  }
+  if (dpiStages.length === 0) return null;
+  const hwActive = Math.max(0, r[24] - 1);
+  const activePos = enabledIndices.indexOf(hwActive);
+  const stageColors: X3Rgb[] = Array.from({ length: X3_MAX_STAGES }, (_, i) => [
+    r[25 + 3 * i],
+    r[25 + 3 * i + 1],
+    r[25 + 3 * i + 2],
+  ] as const);
+  const sensorBase = new Uint8Array(56);
+  sensorBase.set(r.subarray(0, 56));
+  sensorBase[1] = 0x38;
+  return {
+    dpiStages,
+    enabledMask,
+    activeStage: activePos >= 0 ? activePos : 0,
+    stageColors,
+    lod: r[3] ? 1 : 0,
+    ripple: r[4] !== 0,
+    angleSnap: r[6] === 1,
+    motionSync: r[7] === 1,
+    sensorBase,
+  };
+}
+
+export function decodeX3Power(
+  data: Uint8Array,
+): (Pick<X3Settings, "sleepMinutes" | "deepSleepMinutes" | "debounceMs"> & { powerBase: Uint8Array }) | null {
+  const r = normalizeX3Report(X3_REPORT.power, 0x0f, data);
+  if (!r || r.length < 13 || r[2] !== 0x01) return null;
+  if (sum(r, 3, 10) !== ((r[11] << 8) | r[12])) return null;
+  const sleepRaw = r[9];
+  const deepSleepMinutes = (r[4] & 0xf0) | (r[5] >> 4);
+  const debounceRaw = r[10];
+  if (sleepRaw < 1 || sleepRaw > 60 || deepSleepMinutes < 1 || deepSleepMinutes > 60 || debounceRaw < 1 || debounceRaw > 25) {
+    return null;
+  }
+  const powerBase = new Uint8Array(15);
+  powerBase.set(r.subarray(0, 15));
+  powerBase[1] = 0x0f;
+  return {
+    sleepMinutes: sleepRaw / 2,
+    deepSleepMinutes,
+    debounceMs: debounceRaw * 2,
+    powerBase,
+  };
+}
+
+export function decodeX3Polling(data: Uint8Array): X3PollingHz | null {
+  const r = normalizeX3Report(X3_REPORT.polling, 0x09, data);
+  if (!r || r.length < 5 || r[2] !== 0x01) return null;
+  const code = r[3];
+  if (((code ^ r[4]) & 0xff) !== 0xff) return null;
+  for (const [hz, c] of Object.entries(POLLING_CODES)) {
+    if (c === code) return Number(hz) as X3PollingHz;
+  }
+  return null;
+}
+
+export function decodeX3Buttons(data: Uint8Array): X3Slot[] | null {
+  const r = normalizeX3Report(X3_REPORT.buttons, 0x3b, data);
+  if (!r || r.length < 59 || r[2] !== 0x01) return null;
+  if (sum(r, 3, 56) !== ((r[57] << 8) | r[58])) return null;
+  return Array.from({ length: X3_BUTTON_SLOTS }, (_, i) => [r[3 + 3 * i], r[3 + 3 * i + 1], r[3 + 3 * i + 2]] as const);
+}
+
+export function decodeX3Version(data: Uint8Array): string | null {
+  const r = data[0] === 0x0b && (data[1] === 0x08 || data[1] === 0x0a)
+    ? data
+    : (data[0] === 0x08 || data[0] === 0x0a)
+      ? Uint8Array.of(0x0b, ...data)
+      : null;
+  if (!r || r.length < 8 || r[2] !== 0x01) return null;
+  if (r[6] !== 0 || r[7] !== 0) return `Firmware ${r[6]}.${r[7].toString().padStart(2, "0")}`;
+  return null;
+}
+
+export function parseX3Battery(data: Uint8Array): X3Battery | null {
+  if (data.length < 5 || data[0] !== 0x03 || (data[1] !== 0x10 && data[1] !== 0x4d)) return null;
+  if (data[2] !== 0x40 && data[2] !== 0x41) return null;
+  const state = data[3];
+  const level = data[4];
+  const charging = (state & 0x02) !== 0;
+  let percent: number;
+  if (state === 0x02) {
+    percent = 100;
+  } else if (level <= 10) {
+    percent = level * 10;
+  } else if (data[1] === 0x4d && level <= 100) {
+    percent = level;
+  } else {
+    return null;
+  }
+  return { rawByte: level, voltage: 0, percent, charging };
+}
+
+export const X3_BUTTON_SLOT: Readonly<Record<string, number>> = {
+  Left: 0,
+  Right: 1,
+  Middle: 2,
+  Forward: 6,
+  Back: 7,
+  DPI: 3,
+};
 export const X3_MACRO_LABEL = "Macro";
 
 const NAMED_ACTIONS: ReadonlyArray<readonly [string, number]> = [
@@ -299,17 +470,29 @@ const NAMED_ACTIONS: ReadonlyArray<readonly [string, number]> = [
   ["Fire Button", X3_ACTION.fire],
   ["Scroll Up", X3_ACTION.scrollUp],
   ["Scroll Down", X3_ACTION.scrollDown],
+  ["Tilt Left", 0x0b],
+  ["Tilt Right", 0x0c],
   ["DPI Cycle", X3_ACTION.dpiCycle],
   ["DPI+", X3_ACTION.dpiUp],
   ["DPI-", X3_ACTION.dpiDown],
   ["Easy Aim", X3_ACTION.easyAim],
   ["Media Player", X3_ACTION.mediaPlayer],
+  ["Previous Track", 0x16],
   ["Next Track", X3_ACTION.nextTrack],
   ["Play/Pause", X3_ACTION.playPause],
+  ["Stop", 0x19],
   ["Mute", X3_ACTION.mute],
   ["Volume Up", X3_ACTION.volumeUp],
+  ["Volume Down", 0x1c],
+  ["Calculator", 0x1d],
+  ["Email", 0x1e],
+  ["Browser Forward", 0x20],
+  ["Browser Back", 0x21],
+  ["Browser Stop", 0x22],
   ["My Computer", X3_ACTION.myComputer],
+  ["Browser Refresh", 0x24],
   ["Browser Home", X3_ACTION.browserHome],
+  ["Browser Search", 0x26],
 ];
 
 export const X3_BUTTON_OPTIONS: readonly string[] = [...NAMED_ACTIONS.map(([l]) => l), X3_MACRO_LABEL];
@@ -317,6 +500,11 @@ export const X3_BUTTON_OPTIONS: readonly string[] = [...NAMED_ACTIONS.map(([l]) 
 const MODS: ReadonlyArray<readonly [string, number]> = [["Ctrl", 1], ["Shift", 2], ["Alt", 4], ["Win", 8]];
 const NAMED_KEYS: ReadonlyArray<readonly [string, number]> = [
   ["Enter", 0x28], ["Esc", 0x29], ["Backspace", 0x2a], ["Tab", 0x2b], ["Space", 0x2c],
+  ["-", 0x2d], ["=", 0x2e], ["[", 0x2f], ["]", 0x30], ["\\", 0x31],
+  [";", 0x33], ["'", 0x34], ["`", 0x35], [",", 0x36], [".", 0x37], ["/", 0x38],
+  ["CapsLock", 0x39], ["PrintScreen", 0x46], ["ScrollLock", 0x47], ["Pause", 0x48],
+  ["Insert", 0x49], ["Home", 0x4a], ["PageUp", 0x4b], ["Delete", 0x4c],
+  ["End", 0x4d], ["PageDown", 0x4e], ["Right", 0x4f], ["Left", 0x50], ["Down", 0x51], ["Up", 0x52],
 ];
 
 function keyCode(name: string): number | undefined {

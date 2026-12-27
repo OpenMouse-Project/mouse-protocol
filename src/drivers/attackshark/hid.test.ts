@@ -12,6 +12,7 @@ import {
 } from "./hid.ts";
 import { deviceBrand } from "../registry.ts";
 import { VortexSeriesHidClient } from "../vortexseries/hid.ts";
+import { buildX3Burst, defaultX3Settings } from "../../compx/x3-config.ts";
 
 function device(vendorId: number, usagePage = 0xffff): HIDDevice {
   return {
@@ -220,6 +221,7 @@ function nativeX11WithReadBack(options: { asleep?: boolean; writeResult?: number
   };
   let staged: number | null = null;
   let staleReads = 0;
+  let ackModel = 0x55;
   const device = {
     vendorId: 0x1d57,
     productId: 0xfa60,
@@ -235,7 +237,7 @@ function nativeX11WithReadBack(options: { asleep?: boolean; writeResult?: number
       if ([0x04, 0x05, 0x06, 0x08, 0x09].includes(reportId)) {
         const result = options.writeResult ?? 0;
         if (result === 0 && reportId !== 0x09) reports.set(reportId, [reportId, ...bytes]);
-        push([0x55, 0x50, result, reportId]);
+        if (ackModel === 0x55) push([0x55, 0x50, result, reportId]);
       }
       return Promise.resolve();
     },
@@ -253,7 +255,10 @@ function nativeX11WithReadBack(options: { asleep?: boolean; writeResult?: number
     addEventListener(_type: string, listener: Listener) { listeners.add(listener); },
     removeEventListener(_type: string, listener: Listener) { listeners.delete(listener); },
   } as unknown as HIDDevice;
-  const announce = (model: number) => push([model, 0x40, 0x01, 0x50]);
+  const announce = (model: number) => {
+    ackModel = model;
+    push([model, 0x40, 0x01, 0x50]);
+  };
   return { device, sent, announce, reports, staleReads: () => staleReads };
 }
 
@@ -563,7 +568,7 @@ test("an X11 DPI write is dropped when another mouse takes the receiver during t
 test("X3 motion sync on the shared receiver keeps its burst after an X11 was read", async () => {
   resetAttackSharkX11DpiState();
   resetAttackSharkX11RuntimeState();
-  const { device, sent, announce } = nativeX11WithReadBack();
+  const { device, sent, announce, reports } = nativeX11WithReadBack();
   const client = new AttackSharkHidClient(device, {
     batteryWaitMs: 0, receiverWriteGapMs: 0, x11QueryWaitMs: 50, x3BurstGapMs: 0,
   });
@@ -571,9 +576,15 @@ test("X3 motion sync on the shared receiver keeps its burst after an X11 was rea
   announce(0x55);
   await client.readX11Configuration();
   announce(0x4d);
+  for (const report of buildX3Burst(defaultX3Settings()).slice(1)) {
+    reports.set(report[0], [...report]);
+  }
   sent.length = 0;
   assert.equal(await client.setMotionSync(true), true);
-  assert.deepEqual(sent.map(({ reportId }) => reportId), [0x0c, 0x04, 0x05, 0x06, 0x08]);
+  assert.deepEqual(
+    sent.filter(({ reportId }) => reportId !== 0xa0).map(({ reportId }) => reportId),
+    [0x0c, 0x04, 0x05, 0x06, 0x08],
+  );
 });
 
 test("an X11 edit before any status read fetches the live table first", async () => {
@@ -915,7 +926,7 @@ test("the receiver's model id names the mouse, never the PID", async () => {
   assert.equal(identified.batteryPercent, null);
 
   // With no battery scale to wait for, a named X3 skips the battery wait.
-  const patient = new AttackSharkHidClient(unit, { batteryWaitMs: 10_000 });
+  const patient = new AttackSharkHidClient(unit, { batteryWaitMs: 10_000, x11QueryWaitMs: 0 });
   const started = Date.now();
   await patient.readStatus();
   assert.ok(Date.now() - started < 1_000);
