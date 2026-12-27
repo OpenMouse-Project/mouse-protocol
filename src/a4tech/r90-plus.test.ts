@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -29,6 +30,7 @@ import {
   a4techOscarLabelFromSlot,
   a4techParseOscarBounds,
   a4techR90PlusButtonMappings,
+  a4techR90PlusDefaultButtonMappings,
   a4techR90PlusParseBatteryReport,
   a4techR90PlusParseConfigPage,
   a4techR90PlusParseProfilePage,
@@ -38,6 +40,28 @@ import {
   a4techR90PlusPollingRate,
   a4techR90PlusSensitivityRequest,
 } from "./index.ts";
+
+const factoryPages: Record<"0x1f" | "0x20", string[]> = JSON.parse(
+  readFileSync(new URL("../../captures/a4tech-bloody-r90-plus/factory-reset.json", import.meta.url), "utf8"),
+).pages;
+
+function factoryWords(page: "0x1f" | "0x20"): number[] {
+  return factoryPages[page].join(" ").split(" ").map((word) => parseInt(word, 16));
+}
+
+function factoryImage() {
+  const words = factoryWords("0x20");
+  return a4techOscarDecodeImage(words.slice(0, a4techOscarImageWordLength(words)!));
+}
+
+function shootSequences(words: readonly number[]): (number[] | string)[] {
+  return words.slice(words[11]!, words[11]! + 22).map((word) => {
+    if ((word & 0xc000) !== 0xc000) return [word];
+    const start = word & 0x3fff;
+    const end = words.indexOf(A4TECH_OSCAR_OP.MACRO_END, start);
+    return start < words[11]! && end >= 0 && end < words[11]! ? words.slice(start, end + 1) : "lost";
+  });
+}
 
 /** Reply to `0x1f` captured from a real Bloody R90 Plus (`09da:56dc`, 2.4 GHz receiver). */
 const R90_PLUS_INFO_REPLY = Uint8Array.from([
@@ -292,6 +316,7 @@ test("Bloody R90 Plus Oscar image round-trips button remaps and onboard macros",
   }
   buttons[3] = a4techOscarActionFromLabel("Volume Up")!;
   buttons[4] = a4techOscarActionFromLabel("F5")!;
+  buttons[9] = a4techOscarActionFromLabel("Double Click")!;
   buttons[8] = a4techOscarEncodeMacro({
     name: "Burst",
     repeat: "hold",
@@ -387,6 +412,45 @@ test("Bloody R90 Plus preserves SLED tail and w[13] pointer on real firmware lay
   const decoded = a4techOscarDecodeImage(encoded.slice(0, len!));
   assert.deepEqual(decoded.sledTail, sledTail);
   assert.equal(decoded.sledPointerOffset, 15);
+});
+
+test("the factory button image re-encodes to the same macros, shoot table, and profiles", () => {
+  const words = factoryWords("0x20");
+  const encoded = a4techOscarEncodeImage(factoryImage());
+  assert.deepEqual(encoded.slice(16, words[7]), words.slice(16, words[7]));
+  encoded[0] = A4TECH_OSCAR_MAGIC;
+  const decoded = a4techOscarDecodeImage(encoded.slice(0, a4techOscarImageWordLength(encoded)!));
+  assert.deepEqual(decoded.profiles, factoryImage().profiles);
+});
+
+test("the factory shoot mode macros survive remaps, macros, and a shrinking image", () => {
+  const factory = shootSequences(factoryWords("0x20"));
+  assert.deepEqual(factory.slice(1, 4).map((sequence) => sequence.length), [8, 12, 16]);
+
+  const remapped = factoryImage();
+  remapped.profiles[0]!.buttons[4] = a4techOscarActionFromLabel("Mute")!;
+  assert.deepEqual(shootSequences(a4techOscarEncodeImage(remapped)), factory);
+
+  const grown = factoryImage();
+  grown.profiles[0]!.buttons[8] = a4techOscarEncodeMacro({
+    name: "Grow",
+    repeat: 5,
+    events: [
+      { kind: "key", code: 0x06, press: true, delayMs: 20 },
+      { kind: "key", code: 0x06, press: false, delayMs: 20 },
+    ],
+  });
+  const grownWords = a4techOscarEncodeImage(grown);
+  assert.deepEqual(shootSequences(grownWords), factory);
+
+  grownWords[0] = A4TECH_OSCAR_MAGIC;
+  const shrunk = a4techOscarDecodeImage(grownWords.slice(0, a4techOscarImageWordLength(grownWords)!));
+  shrunk.profiles[0]!.buttons[8] = a4techOscarActionFromLabel("Disabled")!;
+  assert.deepEqual(shootSequences(a4techOscarEncodeImage(shrunk)), factory);
+});
+
+test("the default button assignments match a factory reset", () => {
+  assert.deepEqual(a4techR90PlusDefaultButtonMappings(), a4techR90PlusButtonMappings(factoryImage()));
 });
 
 test("a4techOscarDecodeMacro rejects slots with non-STOP release sequences", () => {

@@ -45,8 +45,9 @@ RX: 07 02 00 1f 20 1c 00 00
    - 250 Hz checksum: `(0x041c, 0x4b0d)`
    - 125 Hz checksum: `(0x0420, 0x4b85)`
 4. Commit marker: `07 2f 01 1f 00 00 00 00 a4 a4`
-5. Apply config: `07 13 00 00 80 00 00 00 c3`
-6. Lock flash: `07 20 00 00 00 00 00 00`
+5. Read the page back and compare it with the written words. On a mismatch or a failed transfer the original page is written back, with up to five attempts.
+6. Apply config: `07 13 00 00 80 00 00 00 c3`
+7. Lock flash: `07 20 00 00 00 00 00 00`
 
 ### Key Response / Debounce (`0x0c` and profile block `0x2000..0x224f`)
 Captured in `BloodyR90Plus(Naraka).pcapng` (`1 ms` ↔ `5 ms`):
@@ -57,8 +58,9 @@ Captured in `BloodyR90Plus(Naraka).pcapng` (`1 ms` ↔ `5 ms`):
   1. Unlock flash (`07 20 00 00 00 00 00 01`)
   2. Write 37 chunks (`07 2f 79 20 00 80 00 00 ...` through `07 2f 79 22 40 80 00 00 ...`)
   3. Commit marker (`07 2f 01 20 00 00 00 00 a4 a4`)
-  4. Lock flash (`07 20 00 00 00 00 00 00`)
-  5. Live RAM update (`07 0c 00 00 00 00 00 00 00 80 <ms> 00`)
+  4. Read the block back and compare it, with the same restore as page `0x1f`
+  5. Lock flash (`07 20 00 00 00 00 00 00`)
+  6. Live RAM update (`07 0c 00 00 00 00 00 00 00 80 <ms> 00`)
 - Exposed via `readStatus().debounceMs` and `setDebounceTime(ms)` (`1..18 ms`).
 
 ### Passive Battery Telemetry (`IN Report 7`, types `0x09` and `0x19`)
@@ -77,8 +79,8 @@ Verified against both live captures (`BloodyR90Plus(Naraka)2.pcapng` / Chrome We
 
 ### Button Remapping & Onboard Macros (Oscar Flash Image `0x2000..0x2700`)
 Verified against `BloodyWorkShop8.exe` (`Oc_major::Compile` `VA 0x00619B60`, `Oc_assembler::AssembleLine` `VA 0x0060CA14`, `Iom_flash::WriteOscarFlash` `VA 0x0043B1E8`) and live `07 05` bounds (`startAddr = 0x2000`, `endAddr = 0x2700`, `1792` words):
-- Header `w[0..15]`: `w[0] = 0xA4A4` (written last), `w[2..3]` dual 16-bit checksums over `w[4..N-1]`, `w[4] = ((P - 1) << 8) | activeProfile`, `w[5]` options, `w[6] = debounceMs`, `w[7]` mouse button root table, `w[8]` wheel root table, `w[9]` keyboard root table (`N = w[9] + P`), `w[10]` backlight, `w[11]` 22-word shoot table, `w[12] = 0xFFFF`.
+- Header `w[0..15]`: `w[0] = 0xA4A4` (written last), `w[2..3]` dual 16-bit checksums over `w[4..N-1]`, `w[4] = ((P - 1) << 8) | activeProfile`, `w[5]` options, `w[6] = debounceMs`, `w[7]` mouse button root table, `w[8]` wheel root table, `w[9]` keyboard root table (`N = w[9] + P`), `w[10]` backlight, `w[11]` 22-word shoot table, `w[12] = 0xFFFF`. After a factory reset, entries 1 to 3 of the shoot table are `0xC000 | wordOffset` pointers to macros of 8, 12, and 16 words at the end of the bytecode pool, so they move with the image (`captures/a4tech-bloody-r90-plus/factory-reset.json`).
 - Each profile stores `24 × 2` words (`[press, release]`): `0x262E` (`Disabled`), inline 16-bit Oscar opcode (`0x25xx`/`0x24xx` mouse, `0x21xx`/`0x20xx` key, `0x23xx`/`0x22xx` modifier, `0x34xx`/`0x30xx` consumer media, `0x2624..0x262A` DPI/Profile), or `0xC000 | wordOffset` pointing into the bytecode pool starting at `w[0x10]` (`0x2010`), terminated by `0x262F`.
-- Physical R90 Plus button slots (`keyMask = 0x071F`): `0` Left, `1` Right, `2` Middle, `3` Back, `4` Forward, `8` Button 1, `9` Button N, `10` Button 3.
+- Physical R90 Plus button slots (`keyMask = 0x071F`): `0` Left, `1` Right, `2` Middle, `3` Back, `4` Forward, `8` Button 1, `9` Button N, `10` Button 3. A factory reset assigns DPI +, DPI -, and Cycle Profiles to the last three.
 - Macro modes: `once` (`[...body, 0x262F]` / `0x262E`), `hold` (`[...body, rgoto(-L), 0x262F]` / `0x262D`), `toggle` (`[0x2621, ...body, rgoto(-L), 0x262F]` / `0x262E`), delays encoded as `0x2701..0x27FF` (seconds) + `0x2801..0x2BE7` (milliseconds).
 - Exposed via `readStatus().buttonMappings` / `buttonOptions` / `defaultButtonMappings`, `setButtonMapping()`, `getMacros()`, `setMacro()`, and `clearMacro()` (`ui.aresonMacros = true`).

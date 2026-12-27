@@ -70,6 +70,7 @@ export interface A4TechOscarImage {
   options: number;
   debounceMs: number;
   shootTable22: number[];
+  shootMacros?: (number[] | null)[];
   profiles: A4TechOscarProfile[];
   /** Optional raw SLED section trailing `rootKb + profileCount` (internal pointers relocated on resize). */
   sledTail?: number[];
@@ -107,9 +108,9 @@ export const A4TECH_R90_PLUS_BUTTONS: readonly A4TechR90PlusButtonDef[] = [
   { label: "Middle", index: 2, defaultAction: "Middle Click" },
   { label: "Back", index: 3, defaultAction: "Backward" },
   { label: "Forward", index: 4, defaultAction: "Forward" },
-  { label: "Button 1", index: 8, defaultAction: "Disabled" },
-  { label: "Button N", index: 9, defaultAction: "Double Click" },
-  { label: "Button 3", index: 10, defaultAction: "Triple Click" },
+  { label: "Button 1", index: 8, defaultAction: "DPI +" },
+  { label: "Button N", index: 9, defaultAction: "DPI -" },
+  { label: "Button 3", index: 10, defaultAction: "Cycle Profiles" },
 ] as const;
 
 const DOUBLE_CLICK_SEQ: readonly number[] = [
@@ -515,6 +516,11 @@ export function a4techOscarDecodeImage(words: readonly number[]): A4TechOscarIma
   for (let i = 0; i < 22; i += 1) {
     shootTable22.push((words[rootShoot + i] ?? A4TECH_OSCAR_OP.NULL) & 0xffff);
   }
+  const shootMacros = shootTable22.map((word) => {
+    if ((word & 0xc000) !== 0xc000) return null;
+    const sequence = decodeSlotWords(words, word);
+    return sequence.at(-1) === A4TECH_OSCAR_OP.MACRO_END ? sequence : null;
+  });
 
   const profiles: A4TechOscarProfile[] = [];
   for (let p = 0; p < profileCount; p += 1) {
@@ -558,6 +564,7 @@ export function a4techOscarDecodeImage(words: readonly number[]): A4TechOscarIma
     options,
     debounceMs,
     shootTable22,
+    shootMacros,
     profiles,
     ...(sledTail && sledTail.length > 0 ? { sledTail, sledPointerOffset, sledOrigin: baseEnd } : {}),
   };
@@ -615,11 +622,14 @@ export function a4techOscarEncodeImage(
     return table;
   });
 
+  const compiledShootTable = Array.from({ length: 22 }, (_, i) => {
+    const macro = image.shootMacros?.[i];
+    return macro ? emitSlot(macro) : (image.shootTable22[i] ?? A4TECH_OSCAR_OP.NULL) & 0xffff;
+  });
+
   // 2. Shoot table (22 words).
   const rootShoot = words.length;
-  for (let i = 0; i < 22; i += 1) {
-    words.push((image.shootTable22[i] ?? A4TECH_OSCAR_OP.NULL) & 0xffff);
-  }
+  words.push(...compiledShootTable);
 
   // 3. Backlight table (2 words/profile).
   const rootBacklight = words.length;

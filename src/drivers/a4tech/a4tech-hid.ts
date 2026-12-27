@@ -4,6 +4,7 @@ import {
   A4TECH_LEGACY_PAYLOAD_LENGTH,
   A4TECH_LEGACY_REPORT_LENGTH,
   A4TECH_LEGACY_USAGE_PAGE,
+  A4TECH_OSCAR_MAGIC,
   A4TECH_PAYLOAD_LENGTH,
   A4TECH_PRODUCT_IDS,
   A4TECH_R36_ULTRA_FAMILY,
@@ -73,6 +74,20 @@ const USAGE_PAGES = new Set<number>(A4TECH_USAGE_PAGES);
 const STATUS_WAIT_MS = 150;
 /** How long a status request waits before retrying (`0xFF32`). */
 const STATUS_ATTEMPTS = 4;
+const LEGACY_FLASH_VERIFY_ATTEMPTS = 3;
+const LEGACY_FLASH_RESTORE_ATTEMPTS = 5;
+const LEGACY_FLASH_RETRY_MS = 50;
+
+async function withRetries<T>(attempts: number, action: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await action();
+    } catch (err) {
+      if (attempt >= attempts) throw err;
+      await new Promise((resolve) => setTimeout(resolve, LEGACY_FLASH_RETRY_MS));
+    }
+  }
+}
 
 function hasUsagePage(collections: readonly HIDCollectionInfo[], usagePage: number): boolean {
   return (
@@ -659,6 +674,37 @@ export class A4techHidClient {
         0xa4,
       ),
     );
+    const expected = [A4TECH_OSCAR_MAGIC, ...padded.slice(1)];
+    await withRetries(LEGACY_FLASH_VERIFY_ATTEMPTS, async () => {
+      const stored = await this.readLegacyFlashWords(page, expected.length);
+      if (expected.some((word, index) => word !== stored[index])) {
+        throw new Error(`Bloody R90 Plus flash page 0x${page.toString(16)} did not store the written data.`);
+      }
+    });
+  }
+
+  private async readLegacyFlashWords(page: number, length: number): Promise<number[]> {
+    await this.write(legacyFrame(A4TECH_REPORT_ID, A4TECH_COMMAND.unlock, ...A4TECH_UNLOCK_PAYLOAD));
+    const words = new Array<number>(length).fill(0);
+    for (let offset = 0; offset < length; offset += A4TECH_R90_PLUS_READ_CHUNK_WORDS) {
+      const reply = await this.exchange(
+        A4TECH_COMMAND.memoryRead,
+        ...a4techMemoryReadRequest((page << 8) + offset, 28),
+      );
+      if (reply.length < A4TECH_LEGACY_REPORT_LENGTH) {
+        throw new Error("The Bloody R90 Plus returned an incomplete flash page.");
+      }
+      const data = a4techMemoryReadReply(reply);
+      if (!data) continue;
+      for (let i = 0; i < A4TECH_R90_PLUS_READ_CHUNK_WORDS && offset + i < length; i += 1) {
+        words[offset + i] = data[i * 2]! | (data[i * 2 + 1]! << 8);
+      }
+    }
+    return words;
+  }
+
+  private async unlockLegacyFlash(): Promise<void> {
+    await this.exchange(A4TECH_COMMAND.flashLock, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01);
   }
 
   private async writeLegacyFlashWithRollback(
@@ -673,7 +719,7 @@ export class A4techHidClient {
       let unlocked = false;
       try {
         // Unlock flash (`07 20 ... 01`) inside try so lock and live-RAM rollback run if unlock fails.
-        await this.exchange(A4TECH_COMMAND.flashLock, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01);
+        await this.unlockLegacyFlash();
         unlocked = true;
         await this.writeLegacyFlashPage(page, patchedWords);
         if (afterCommit) await afterCommit();
@@ -685,13 +731,16 @@ export class A4techHidClient {
             const rollback = originalWords.slice();
             rollback[0] = 0xffff;
             rollback[1] = 0xffff;
-            await this.writeLegacyFlashPage(page, rollback);
+            await withRetries(LEGACY_FLASH_RESTORE_ATTEMPTS, async () => {
+              await this.unlockLegacyFlash();
+              await this.writeLegacyFlashPage(page, rollback);
+            });
             if (afterCommit) await afterCommit();
           }
-          if (onRollback) await onRollback();
         } catch {
           // Preserve the original write failure.
         }
+        await onRollback?.().catch(() => undefined);
         throw err;
       }
     } catch (err) {

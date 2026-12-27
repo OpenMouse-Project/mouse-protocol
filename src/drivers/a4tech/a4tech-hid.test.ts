@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -25,6 +26,14 @@ import {
   a4techBlockChecksums,
 } from "@openmouse/protocol/a4tech";
 import { A4techHidClient } from "./a4tech-hid.ts";
+
+const factoryPages: Record<"0x1f" | "0x20", string[]> = JSON.parse(
+  readFileSync(new URL("../../../captures/a4tech-bloody-r90-plus/factory-reset.json", import.meta.url), "utf8"),
+).pages;
+
+function factoryWords(page: "0x1f" | "0x20"): number[] {
+  return factoryPages[page].join(" ").split(" ").map((word) => parseInt(word, 16));
+}
 
 const PROFILE = 0x0438;
 const LEVEL_COUNT = 4;
@@ -125,7 +134,7 @@ function fakeDevice(options: { code?: number; pollingCode?: number; family?: num
   };
 }
 
-function fakeR90PlusDevice(options: { dpiCode?: number; pollingCode?: number; family?: number; debounceMs?: number; oscar?: boolean } = {}) {
+function fakeR90PlusDevice(options: { dpiCode?: number; pollingCode?: number; family?: number; debounceMs?: number; oscar?: boolean; factory?: boolean } = {}) {
   const sent: Uint8Array[] = [];
   const page1f = new Array<number>(A4TECH_R90_PLUS_PAGE_WORDS).fill(0);
   page1f[0] = 0xa4a4;
@@ -148,8 +157,14 @@ function fakeR90PlusDevice(options: { dpiCode?: number; pollingCode?: number; fa
   page1f[2] = sum;
   page1f[3] = weighted;
 
-  const page20 = new Array<number>(options.oscar ? A4TECH_R90_PLUS_DEFAULT_MAX_WORDS : A4TECH_R90_PLUS_PROFILE_WORDS).fill(0);
-  if (options.oscar) {
+  if (options.factory) page1f.splice(0, page1f.length, ...factoryWords("0x1f"));
+
+  const page20 = new Array<number>(options.oscar || options.factory ? A4TECH_R90_PLUS_DEFAULT_MAX_WORDS : A4TECH_R90_PLUS_PROFILE_WORDS).fill(0);
+  if (options.factory) {
+    factoryWords("0x20").forEach((word, index) => {
+      page20[index] = word;
+    });
+  } else if (options.oscar) {
     const buttons = Array.from({ length: 24 }, () => ({ press: [] as number[], release: [] as number[] }));
     for (const def of A4TECH_R90_PLUS_BUTTONS) {
       buttons[def.index] = a4techOscarActionFromLabel(def.defaultAction)!;
@@ -507,7 +522,7 @@ test("Bloody R90 Plus remaps buttons and writes/reads/clears onboard Oscar macro
   assert.equal(initial.ui?.aresonMacros, true);
   assert.equal(initial.buttonMappings?.["Left"], "Left Click");
   assert.equal(initial.buttonMappings?.["Forward"], "Forward");
-  assert.equal(initial.buttonMappings?.["Button N"], "Double Click");
+  assert.equal(initial.buttonMappings?.["Button N"], "DPI -");
 
   // Guard against unbinding the sole Left Click button.
   await assert.rejects(() => client.setButtonMapping("Left", "Disabled"), RangeError);
@@ -548,7 +563,7 @@ test("Bloody R90 Plus remaps buttons and writes/reads/clears onboard Oscar macro
   // Clear macro restores default action.
   await client.clearMacro("Button 1");
   const afterClear = await client.readStatus();
-  assert.equal(afterClear.buttonMappings?.["Button 1"], "Disabled");
+  assert.equal(afterClear.buttonMappings?.["Button 1"], "DPI +");
   const clearedMacros = await client.getMacros();
   assert.equal(clearedMacros[btn1Idx], null);
 });
@@ -619,7 +634,7 @@ test("A4techHidClient resetButtonMappings restores defaults and getMacros preser
   await client.resetButtonMappings();
   const status = await client.readStatus();
   assert.equal(status.buttonMappings?.["Forward"], "Forward");
-  assert.equal(status.buttonMappings?.["Button 1"], "Disabled");
+  assert.equal(status.buttonMappings?.["Button 1"], "DPI +");
   assert.equal((await client.getMacros())[btn1Idx], null);
 });
 
@@ -671,4 +686,82 @@ test("A4techHidClient rolls back profile page 0x20 with 0xa4a4 marker on mid-wri
   assert.equal(page20[0], 0xa4a4);
   const status = await client.readStatus();
   assert.equal(status.buttonMappings?.["Forward"], "Forward");
+});
+
+type R90Fake = ReturnType<typeof fakeR90PlusDevice>;
+
+function onFlashWrite(fake: R90Fake, decide: (index: number) => "store" | "lose" | "fail") {
+  const send = fake.device.sendFeatureReport.bind(fake.device);
+  let index = 0;
+  fake.device.sendFeatureReport = async (reportId: number, data: BufferSource) => {
+    if ((data as Uint8Array)[0] !== A4TECH_COMMAND.configBlock) return send(reportId, data);
+    const outcome = decide(index);
+    index += 1;
+    if (outcome === "fail") throw new Error("Simulated USB failure");
+    if (outcome === "store") await send(reportId, data);
+  };
+}
+
+const r90PlusChanges: Array<[string, number, (client: A4techHidClient) => Promise<unknown>]> = [
+  ["setDpi", 9, (client) => client.setDpi(1600)],
+  ["setPollingRate", 9, (client) => client.setPollingRate(250)],
+  ["setButtonMapping", 39, (client) => client.setButtonMapping("Forward", "Mute")],
+  ["setDebounceTime", 39, (client) => client.setDebounceTime(7)],
+];
+
+function assertFactoryFlash(fake: R90Fake, message: string) {
+  assert.equal(fake.page1f[0], A4TECH_OSCAR_MAGIC, message);
+  assert.deepEqual(fake.page1f.slice(2), factoryWords("0x1f").slice(2), message);
+  assert.equal(fake.page20[0], A4TECH_OSCAR_MAGIC, message);
+  assert.deepEqual(fake.page20.slice(2, 608), factoryWords("0x20").slice(2), message);
+}
+
+test("Bloody R90 Plus reset keeps a factory-fresh button layout", async () => {
+  const fake = fakeR90PlusDevice({ factory: true });
+  const client = new A4techHidClient(fake.device as unknown as HIDDevice);
+  const factory = await client.readStatus();
+  assert.equal(factory.buttonMappings?.["Button 1"], "DPI +");
+  assert.equal(factory.buttonMappings?.["Button N"], "DPI -");
+  assert.equal(factory.buttonMappings?.["Button 3"], "Cycle Profiles");
+  assert.deepEqual(factory.defaultButtonMappings, factory.buttonMappings);
+
+  const words = factoryWords("0x20");
+  await client.resetButtonMappings();
+  assert.deepEqual(fake.page20.slice(16, words[7]), words.slice(16, words[7]));
+
+  await client.setButtonMapping("Button 1", "Mute");
+  await client.setButtonMapping("Button 3", "Disabled");
+  await client.resetButtonMappings();
+  assert.deepEqual((await client.readStatus()).buttonMappings, factory.buttonMappings);
+  assert.deepEqual(fake.page20.slice(16, words[7]), words.slice(16, words[7]));
+});
+
+for (const [name, writes, change] of r90PlusChanges) {
+  test(`Bloody R90 Plus ${name} restores the page when a flash write is lost without an error`, async () => {
+    for (let lost = 0; lost < writes; lost += 1) {
+      const fake = fakeR90PlusDevice({ factory: true });
+      onFlashWrite(fake, (index) => (index === lost ? "lose" : "store"));
+      const outcome = await change(new A4techHidClient(fake.device as unknown as HIDDevice)).then(() => "stored", () => "refused");
+      if (outcome === "refused") assertFactoryFlash(fake, `${name}, write ${lost}`);
+      const status = await new A4techHidClient(fake.device as unknown as HIDDevice).readStatus();
+      assert.ok(status.buttonMappings, `${name}, write ${lost}`);
+    }
+  });
+
+  test(`Bloody R90 Plus ${name} restores the page after several failed writes in a row`, async () => {
+    for (let first = 0; first < writes; first += 1) {
+      const fake = fakeR90PlusDevice({ factory: true });
+      onFlashWrite(fake, (index) => (index >= first && index < first + 4 ? "fail" : "store"));
+      await assert.rejects(() => change(new A4techHidClient(fake.device as unknown as HIDDevice)), /Simulated USB failure/);
+      assertFactoryFlash(fake, `${name}, write ${first}`);
+    }
+  });
+}
+
+test("Bloody R90 Plus restores the live DPI even when the flash page cannot be restored", async () => {
+  const fake = fakeR90PlusDevice({ factory: true });
+  onFlashWrite(fake, () => "fail");
+  await assert.rejects(() => new A4techHidClient(fake.device as unknown as HIDDevice).setDpi(1600), /Simulated USB failure/);
+  const live = fake.sent.filter((frame) => frame[1] === A4TECH_COMMAND.sensitivity).at(-1)!;
+  assert.deepEqual([...live.slice(8, 14)], [0x04, 0x00, 0x16, 0x16, 0x00, 0x02]);
 });
