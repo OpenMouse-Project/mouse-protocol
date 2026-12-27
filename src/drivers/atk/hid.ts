@@ -343,6 +343,11 @@ export class AtkHidClient {
     return this.product === ATK_PRODUCTS["1,3"];
   }
 
+  /** ATK F1 V3 Ultimate+ (CID 1, MID 62): PAW3955Master on the 0x1278 8K dongle. */
+  private isF1V3UltimatePlus(): boolean {
+    return this.product === ATK_PRODUCTS["1,62"];
+  }
+
   /**
    * The A9 Ultimate answers the receiver online command 0x03 through its
    * shared 8K dongle. Command 0x06 pairing status is only queried on the R1
@@ -357,12 +362,12 @@ export class AtkHidClient {
     return this.isF1Ultimate() || this.usesA9UltimateReceiverTelemetry();
   }
 
-  /** A9 Ultimate reads dongle lighting over its receiver; other models keep their old status. */
-  private async readA9DongleLight(): Promise<number | null | undefined> {
+  /** A9 Ultimate and F1 V3 Ultimate+ read dongle lighting over their receiver; other models keep their old status. */
+  private async readAtkDongleLight(): Promise<number | null | undefined> {
     // The F1 Pro Max's 373b:101b receiver answers command 0x15 with an error
     // status: its RGB light uses commands 0x18/0x19, which are not implemented.
     if (this.isF1ProMax()) return undefined;
-    if (!this.isA9Ultimate()) return this.dongleLightCache;
+    if (!this.isA9Ultimate() && !this.isF1V3UltimatePlus()) return this.dongleLightCache;
     if (!this.isWireless()) return undefined;
     return await this.readDongleLight().catch(() => null);
   }
@@ -469,7 +474,7 @@ export class AtkHidClient {
     const receiver = this.usesR1LiveSettings() || this.usesA9UltimateReceiverTelemetry()
       ? await this.readR1ReceiverInfo().catch(() => null)
       : null;
-    const dongleLight = await this.readA9DongleLight();
+    const dongleLight = await this.readAtkDongleLight();
     const angleTuning = angle ? weUnpackScalarPair(angle[0], angle[1]) : null;
     const angleSnapping = angle ? weUnpackScalarPair(angle[2], angle[3]) : null;
     const sensor = this.sensorKey();
