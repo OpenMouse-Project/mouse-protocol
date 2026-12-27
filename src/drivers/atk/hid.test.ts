@@ -2283,6 +2283,33 @@ test("F1 V3 Ultimate+ reads dongle light over the receiver and stays unread on c
   assert.equal((wired as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x15), false);
 });
 
+test("F1 V3 Ultimate+ writes dongle light over the receiver and rejects cable", async () => {
+  const receiver = device(0x1278, "Wireless mouse 8k dongle-L");
+  const raw = receiver as unknown as FakeAtkDevice;
+  raw.ignoredCommands.add(0x14);
+  raw.replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x15, 0, [0x03]),
+  ];
+  const client = new AtkHidClient(receiver);
+  assert.equal(await client.setDongleLight(3), 3);
+  const sent = raw.sent.find(({ data }) => data[0] === 0x14)!;
+  assert.deepEqual(
+    [...sent.data],
+    "14 00 00 00 0a 03 00 00 00 00 00 00 00 00 00 2c".split(" ").map((b) => parseInt(b, 16)),
+    "matches the captured mode-3 frame in captures/atk-f1-v3-ultimate-plus/receiver.json",
+  );
+  assert.equal(raw.sent.some(({ data }) => data[0] === 0x15), true, "write is confirmed by the 0x15 getter");
+  await assert.rejects(client.setDongleLight(4), /between 0 and 3/);
+
+  const wired = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0, [0x01, 0x3e])];
+  await assert.rejects(
+    new AtkHidClient(wired).setDongleLight(2),
+    /Dongle lighting is not available on this connection/,
+  );
+});
+
 test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
   const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
   (fake as unknown as FakeAtkDevice).replies = [reply(0x15, 0x0000, [])];
