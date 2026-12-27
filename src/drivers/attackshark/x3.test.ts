@@ -1114,3 +1114,67 @@ test("X3 isolates Auto receivers, invalidates settings on reconnect, and keeps s
   r1Client.setSharedModel("Attack Shark X3");
   assert.equal((await r1Client.readStatus()).pollingRateHz, 1000);
 });
+
+test("X3 puts a button back on its own macro when Macro is picked again", async () => {
+  fresh();
+  const { unit, sent, push } = fakeDevice(0xfa60);
+  const client = new AttackSharkHidClient(unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  await client.open();
+  push([0x03, 0x4d, 0x50, 0x00, 0x06]);
+  const buttonBytes = (slot: number) => sent.filter((s) => s.reportId === 0x08).at(-1)!.data.slice(2 + 3 * slot, 5 + 3 * slot);
+
+  for (const [button, slot] of [["Right", 1], ["Middle", 2], ["DPI", 3], ["Forward", 6], ["Back", 7]] as const) {
+    await client.assignX11Macro(button, [{ usage: 0x04, down: true, delayMs: 20 }, { usage: 0x04, down: false, delayMs: 20 }]);
+    assert.deepEqual(buttonBytes(slot), [0x12, 0x00, slot + 1]);
+    await client.setButtonMapping(button, "Mute");
+    assert.deepEqual(buttonBytes(slot), [0x1a, 0x00, 0x00]);
+    await client.setButtonMapping(button, "Macro");
+    assert.deepEqual(buttonBytes(slot), [0x12, 0x00, slot + 1]);
+  }
+});
+
+test("X3 asks again when a settings reply is damaged or not ready", async (t) => {
+  for (const reportId of [0x04, 0x05, 0x06, 0x08]) {
+    for (const damage of ["status", "data"] as const) {
+      for (const badReplies of [1, 2, 3]) {
+        fresh();
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        try {
+          const { unit, sent, push } = fakeDevice(0xfa60);
+          const receive = unit.receiveFeatureReport.bind(unit);
+          let left = badReplies;
+          unit.receiveFeatureReport = async (id: number) => {
+            const view = await receive(id);
+            if (id !== reportId || left === 0) return view;
+            left--;
+            const bytes = new Uint8Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength));
+            if (damage === "status") bytes[2] = 0x02;
+            else bytes[3] ^= 0xff;
+            return new DataView(bytes.buffer);
+          };
+          const client = new AttackSharkHidClient(unit, { batteryWaitMs: 0, x3BurstGapMs: 0 });
+          await client.open();
+          push([0x03, 0x4d, 0x50, 0x00, 0x06]);
+          let settled = false;
+          const write = client.setPollingRate(500).then(() => "written", (error: Error) => error.message).finally(() => { settled = true; });
+          while (!settled) {
+            t.mock.timers.tick(520);
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+          const outcome = await write;
+          const label = `report ${reportId} ${damage} x${badReplies}`;
+          const writes = sent.filter((s) => s.reportId !== 0xa0).length;
+          if (badReplies < 3) {
+            assert.equal(outcome, "written", label);
+            assert.equal(writes, 5, label);
+          } else {
+            assert.match(outcome, /wake the mouse and try again/, label);
+            assert.equal(writes, 0, label);
+          }
+        } finally {
+          t.mock.timers.reset();
+        }
+      }
+    }
+  }
+});
