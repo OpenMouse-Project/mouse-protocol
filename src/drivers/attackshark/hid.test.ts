@@ -12,6 +12,7 @@ import {
 } from "./hid.ts";
 import { deviceBrand } from "../registry.ts";
 import { VortexSeriesHidClient } from "../vortexseries/hid.ts";
+import { buildX3Burst, defaultX3Settings } from "../../compx/x3-config.ts";
 
 function device(vendorId: number, usagePage = 0xffff): HIDDevice {
   return {
@@ -567,7 +568,7 @@ test("an X11 DPI write is dropped when another mouse takes the receiver during t
 test("X3 motion sync on the shared receiver keeps its burst after an X11 was read", async () => {
   resetAttackSharkX11DpiState();
   resetAttackSharkX11RuntimeState();
-  const { device, sent, announce } = nativeX11WithReadBack();
+  const { device, sent, announce, reports } = nativeX11WithReadBack();
   const client = new AttackSharkHidClient(device, {
     batteryWaitMs: 0, receiverWriteGapMs: 0, x11QueryWaitMs: 50, x3BurstGapMs: 0,
   });
@@ -575,6 +576,9 @@ test("X3 motion sync on the shared receiver keeps its burst after an X11 was rea
   announce(0x55);
   await client.readX11Configuration();
   announce(0x4d);
+  for (const report of buildX3Burst(defaultX3Settings()).slice(1)) {
+    reports.set(report[0], [...report]);
+  }
   sent.length = 0;
   assert.equal(await client.setMotionSync(true), true);
   assert.deepEqual(

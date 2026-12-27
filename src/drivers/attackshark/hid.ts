@@ -1660,10 +1660,10 @@ export class AttackSharkHidClient {
       await this.exclusive(async () => {
         this.assertX3Session(session);
         const state = this.x3State();
-        if (!state.loaded && !state.written) {
+        if (!state.loaded) {
           await this.loadX3State(session);
           this.assertX3Session(session);
-          if (!state.loaded && this.hasPartialX3Read(state)) {
+          if (!state.loaded) {
             throw new Error("The Attack Shark X3 did not finish loading its current settings; wake the mouse and try again.");
           }
         }
@@ -2026,10 +2026,6 @@ export class AttackSharkHidClient {
     return null;
   }
 
-  private hasPartialX3Read(state: X3State): boolean {
-    return !state.loaded && (state.hasSensor || state.hasPower || state.hasPolling || state.hasButtons);
-  }
-
   private async loadX3State(session = this.paw3395SessionId): Promise<void> {
     const state = this.x3State();
     const stale = (): boolean => session !== this.paw3395SessionId || !this.x3Active;
@@ -2096,10 +2092,10 @@ export class AttackSharkHidClient {
   private async writeX3Burst(change: (settings: X3Settings) => void, session = this.paw3395SessionId): Promise<void> {
     this.assertX3Session(session);
     const state = this.x3State();
-    if (!state.loaded && !state.written) {
+    if (!state.loaded) {
       await this.loadX3State(session);
       this.assertX3Session(session);
-      if (!state.loaded && this.hasPartialX3Read(state)) {
+      if (!state.loaded) {
         throw new Error("The Attack Shark X3 did not finish loading its current settings; wake the mouse and try again.");
       }
     }

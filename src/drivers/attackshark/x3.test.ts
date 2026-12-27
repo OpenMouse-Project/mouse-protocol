@@ -8,8 +8,11 @@ import { buildX3Burst, defaultX3Settings } from "../../compx/x3-config.ts";
 type Sent = { reportId: number; data: number[] };
 type Listener = (event: { reportId: number; data: DataView }) => void;
 
-function fakeDevice(productId: number, collections: unknown[] = [], failAt = -1) {
+function fakeDevice(productId: number, collections: unknown[] = [], failAt = -1, options: { asleep?: boolean } = {}) {
   const sent: Sent[] = [];
+  const defaults = buildX3Burst(defaultX3Settings());
+  const reports = new Map<number, Uint8Array>(defaults.slice(1).map((r) => [r[0], r]));
+  let staged = 0;
   let listener: Listener | undefined;
   let attempts = 0;
   const unit = {
@@ -22,10 +25,20 @@ function fakeDevice(productId: number, collections: unknown[] = [], failAt = -1)
     close() { return Promise.resolve(); },
     sendFeatureReport(reportId: number, data: BufferSource) {
       attempts++;
-      sent.push({ reportId, data: [...new Uint8Array(data as ArrayBuffer)] });
+      const bytes = [...new Uint8Array(data as ArrayBuffer)];
+      sent.push({ reportId, data: bytes });
+      if (reportId === 0xa0) staged = bytes[0];
       return attempts - 1 === failAt ? Promise.reject(new Error("write failed")) : Promise.resolve();
     },
-    receiveFeatureReport() { return Promise.reject(new Error("no read-back")); },
+    receiveFeatureReport(reportId: number) {
+      if (options.asleep) return Promise.reject(new Error("no read-back"));
+      if (reportId === 0xa0) {
+        return Promise.resolve(new DataView(Uint8Array.of(0xa0, reports.has(staged) ? 0x01 : 0x00, 0, 0, 0, 0, 0, 0).buffer));
+      }
+      const rep = reports.get(reportId);
+      if (reportId === staged && rep) return Promise.resolve(new DataView(rep.buffer.slice(0)));
+      return Promise.reject(new Error("no read-back"));
+    },
     addEventListener(_type: string, l: Listener) { listener = l; },
     removeEventListener() { listener = undefined; },
   } as unknown as HIDDevice;
@@ -52,7 +65,7 @@ const fresh = () => {
 
 async function namedX3(productId = 0xfa60, failAt = -1, collections: unknown[] = []) {
   const device = fakeDevice(productId, collections, failAt);
-  const client = new AttackSharkHidClient(device.unit, { batteryWaitMs: 0, x3BurstGapMs: 0 });
+  const client = new AttackSharkHidClient(device.unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
   await client.open();
   device.push([0x03, 0x4d, 0x50, 0x00, 0x06]);
   return { ...device, client };
@@ -176,8 +189,8 @@ test("X3 state is kept per product id", async () => {
 
 test("a failed X3 burst stops, reports the error and keeps the saved state", async () => {
   fresh();
-  // Fail on 0x06 after 3 initial 0xa0 probe attempts + 0x0c, 0x04, 0x05.
-  const { client, sent } = await namedX3(0xfa60, 6);
+  // Fail on 0x06 after 5 initial 0xa0 reads (0x04, 0x05, 0x06, 0x08, 0x0b) + 0x0c, 0x04, 0x05.
+  const { client, sent } = await namedX3(0xfa60, 8);
   await assert.rejects(() => client.setPollingRate(500), /write failed/);
   assert.deepEqual(sent.filter((s) => s.reportId !== 0xa0).map((s) => s.reportId), [0x0c, 0x04, 0x05, 0x06]);
   assert.equal((await client.readStatus()).pollingRateHz, 1000);
@@ -972,4 +985,21 @@ test("X3 preserves device cache when returning to Auto, loads before burst, and 
   assert.equal(st4.activeDpiStage, 1);
   assert.equal(st4.dpiStages?.[0], 800);
   assert.equal(st4.dpiStages?.[1], 1200);
+});
+
+test("X3 refuses writes when the initial 0x04 settings read fails", async () => {
+  fresh();
+  const { unit, sent, push } = fakeDevice(0xfa60, [], -1, { asleep: true });
+  const client = new AttackSharkHidClient(unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  await client.open();
+  push([0x03, 0x4d, 0x50, 0x00, 0x06]);
+  assert.equal((await client.readStatus()).ui?.valuesVerified, false);
+  await assert.rejects(() => client.setPollingRate(500), /wake the mouse and try again/);
+  await assert.rejects(() => client.setDpi(1200), /wake the mouse and try again/);
+  await assert.rejects(
+    () => client.assignX11Macro("Forward", [{ kind: "key", usage: 0x04, down: true, delayMs: 20 }]),
+    /wake the mouse and try again/,
+  );
+  assert.equal(sent.filter((s) => s.reportId !== 0xa0).length, 0);
+  assert.equal((await client.readStatus()).ui?.valuesVerified, false);
 });
