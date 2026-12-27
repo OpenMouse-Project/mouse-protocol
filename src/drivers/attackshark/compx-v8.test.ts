@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { AttackSharkCompxHidClient } from "./compx-hid.ts";
 import { ScyroxHidClient } from "../scyrox/hid.ts";
-import { createSupportedClient } from "../registry.ts";
+import { DEVICE_DRIVERS, createSupportedClient } from "../registry.ts";
 import {
   LAMZU_ATLANTIS_COMMAND as COMMAND,
   LAMZU_ATLANTIS_FLASH as FLASH,
@@ -265,4 +265,35 @@ test("an axes setter kept from another mouse does not write to a V8", async () =
   fake.writes.length = 0;
   await assert.rejects(kept(0, 1200, 2400), /does not support separate X\/Y DPI axes/);
   assert.deepEqual(fake.writes, []);
+});
+
+test("exactly one driver claims each mouse on the ids Attack Shark and Scyrox share", () => {
+  for (const [productId, name, brand] of [
+    [0xf515, "V8", "Attack Shark"],
+    [0xf515, "V2 Air", "Attack Shark"],
+    [0xf515, "RS3 ULTRA", "Attack Shark"],
+    [...RECEIVER, "Attack Shark"],
+    [0xf515, "SCYROX V8S", "Scyrox"],
+    [0xf517, "Scyrox Turbo 8k Dongle", "Scyrox"],
+  ] as const) {
+    const claims = DEVICE_DRIVERS.filter((driver) => driver.supports(hid(new FakeV8(productId, name))));
+    assert.deepEqual(claims.map((driver) => driver.brand), [brand], name);
+  }
+});
+
+test("a new receiver client sets the color of the V8's sixth stage", async () => {
+  const fake = new FakeV8(...RECEIVER);
+  const client = new AttackSharkCompxHidClient(hid(fake));
+  assert.equal(await client.setDpiStageColor(5, "#00ff00"), "#00ff00");
+  assert.deepEqual(fake.writes, [FLASH.dpiStageColors + 5 * 4]);
+  await assert.rejects(client.setDpiStageColor(6, "#00ff00"), /no DPI stage 7/);
+  assert.equal(fake.writes.length, 1);
+});
+
+test("a receiver mouse the driver does not know keeps its five stage colors", async () => {
+  const fake = new FakeV8(...RECEIVER);
+  fake.mid = 0x6e;
+  const client = new AttackSharkCompxHidClient(hid(fake));
+  assert.equal(await client.setDpiStageColor(4, "#00ff00"), "#00ff00");
+  await assert.rejects(client.setDpiStageColor(5, "#00ff00"), /no DPI stage 6/);
 });

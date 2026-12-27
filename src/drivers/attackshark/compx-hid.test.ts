@@ -148,7 +148,6 @@ test("Attack Shark keeps the V8S control implementation under its own identity",
   assert.equal(client.getDpiOptions().at(-1), 50000);
   assert.equal(client.getDebounceMaxMs(), 15);
   assert.equal(AttackSharkCompxHidClient.prototype.setButtonMapping, ScyroxHidClient.prototype.setButtonMapping);
-  assert.equal(AttackSharkCompxHidClient.prototype.setDpiStageColor, ScyroxHidClient.prototype.setDpiStageColor);
   assert.equal(AttackSharkCompxHidClient.prototype.setProfile, ScyroxHidClient.prototype.setProfile);
 });
 

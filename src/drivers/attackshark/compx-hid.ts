@@ -276,6 +276,11 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     return await super.setDpiLighting(mode, brightness, speed);
   }
 
+  override async setDpiStageColor(stage: number, color: string): Promise<string> {
+    await this.ensureReceiverIdentified();
+    return await super.setDpiStageColor(stage, color);
+  }
+
   /** The paired mouse decides which flash region a stage is written to. */
   override async setDpi(dpi: number): Promise<number> {
     await this.requireReceiverIdentified();
