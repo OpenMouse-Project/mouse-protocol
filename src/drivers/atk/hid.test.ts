@@ -2249,6 +2249,40 @@ test("A9 Ultimate clears cached status when a post-write confirmation fails", as
   assert.equal((sensorClient as unknown as { lastStatus: unknown }).lastStatus, null);
 });
 
+test("F1 V3 Ultimate+ reads dongle light over the receiver and stays unread on cable", async () => {
+  const receiver = device(0x1278, "Wireless mouse 8k dongle-L");
+  (receiver as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x15, 0, [0x02]),
+  ];
+  const client = new AtkHidClient(receiver) as unknown as {
+    identify(): Promise<void>;
+    readAtkDongleLight(): Promise<number | null | undefined>;
+  };
+  await client.identify();
+  assert.equal(await client.readAtkDongleLight(), 2);
+  assert.equal((receiver as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x15), true);
+
+  const unanswered = device(0x1278, "Wireless mouse 8k dongle-L");
+  (unanswered as unknown as FakeAtkDevice).replies = [reply(0x10, 0, [0x01, 0x3e])];
+  const noReply = new AtkHidClient(unanswered) as unknown as {
+    identify(): Promise<void>;
+    readAtkDongleLight(): Promise<number | null | undefined>;
+  };
+  await noReply.identify();
+  assert.equal(await noReply.readAtkDongleLight(), null, "a failed read must not fall back to a cached mode");
+
+  const wired = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0, [0x01, 0x3e])];
+  const wiredClient = new AtkHidClient(wired) as unknown as {
+    identify(): Promise<void>;
+    readAtkDongleLight(): Promise<number | null | undefined>;
+  };
+  await wiredClient.identify();
+  assert.equal(await wiredClient.readAtkDongleLight(), undefined);
+  assert.equal((wired as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x15), false);
+});
+
 test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
   const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
   (fake as unknown as FakeAtkDevice).replies = [reply(0x15, 0x0000, [])];
