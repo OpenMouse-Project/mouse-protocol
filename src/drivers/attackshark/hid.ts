@@ -2005,7 +2005,8 @@ export class AttackSharkHidClient {
         if (x11QueryReady(ready)) {
           this.assertX3Session(session);
           const data = this.copyView(await this.run(() => this.device.receiveFeatureReport(reportId)));
-          return decode(data);
+          const decoded = decode(data);
+          if (decoded !== null) return decoded;
         }
       } catch {
         this.assertX3Session(session);
@@ -2280,7 +2281,7 @@ export class AttackSharkHidClient {
     this.requireX3();
     const index = X3_BUTTON_SLOT[button];
     if (index === undefined) throw new RangeError(`Unknown X3 button: ${button}`);
-    const slot = x3ParseActionLabel(action);
+    const slot = x3ParseActionLabel(action, index + 1);
     if (!slot) throw new RangeError(`${action} is not an X3 button action.`);
     await this.applyX3((s) => {
       this.assertX3LeftClick(s.buttons, index, slot);
