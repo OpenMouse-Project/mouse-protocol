@@ -384,7 +384,7 @@ export class A4techHidClient {
       if (mapped !== action) {
         throw new Error(`Bloody R90 Plus button remap did not persist (expected ${action}, got ${mapped ?? "none"}).`);
       }
-      this.legacyMacroMeta.delete(button);
+      this.legacyMacroMeta.delete(`${image.activeProfile}:${button}`);
       return mapped;
     });
   }
@@ -430,7 +430,7 @@ export class A4techHidClient {
       const profile = image.profiles[image.activeProfile] ?? image.profiles[0]!;
       return A4TECH_R90_PLUS_BUTTONS.map((def) => {
         const slot = profile.buttons[def.index] ?? { press: [], release: [] };
-        const cached = this.legacyMacroMeta.get(def.label);
+        const cached = this.legacyMacroMeta.get(`${image.activeProfile}:${def.label}`);
         if (cached && a4techOscarSlotsEqual(cached.slot, slot)) {
           return {
             name: cached.macro.name,
@@ -486,7 +486,7 @@ export class A4techHidClient {
       if (!a4techOscarSlotsEqual(confirmedSlot, slot)) {
         throw new Error("Bloody R90 Plus macro write did not persist.");
       }
-      this.legacyMacroMeta.set(button, {
+      this.legacyMacroMeta.set(`${image.activeProfile}:${button}`, {
         macro: snapshot,
         slot,
       });
@@ -730,13 +730,15 @@ export class A4techHidClient {
       await this.setLegacyFlashLock(false);
       await store(patchedWords);
     } catch (err) {
+      let restored = !touched;
       if (touched) {
-        await withRetries(LEGACY_FLASH_RESTORE_ATTEMPTS, async () => {
+        restored = await withRetries(LEGACY_FLASH_RESTORE_ATTEMPTS, async () => {
           await this.setLegacyFlashLock(false).catch(() => undefined);
           await store([0xffff, 0xffff, ...originalWords.slice(2)]);
-        }).catch(() => undefined);
+          return true;
+        }).catch(() => false);
       }
-      await onRollback?.().catch(() => undefined);
+      if (restored) await onRollback?.().catch(() => undefined);
       if (!locked) await this.setLegacyFlashLock(true).catch(() => undefined);
       throw err;
     }

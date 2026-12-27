@@ -17,7 +17,9 @@ import {
   A4TECH_R90_PLUS_DEFAULT_MAX_WORDS,
   A4TECH_R90_PLUS_PROFILE_WORDS,
   a4techOscarActionFromLabel,
+  a4techOscarDecodeImage,
   a4techOscarEncodeImage,
+  a4techOscarImageWordLength,
   A4TECH_R90_PLUS_PRODUCT_ID,
   A4TECH_REPORT_ID,
   A4TECH_REPORT_LENGTH,
@@ -758,12 +760,29 @@ for (const [name, writes, change] of r90PlusChanges) {
   });
 }
 
-test("Bloody R90 Plus restores the live DPI even when the flash page cannot be restored", async () => {
+test("Bloody R90 Plus skips live DPI rollback when flash recovery fails", async () => {
   const fake = fakeR90PlusDevice({ factory: true });
   onFlashWrite(fake, () => "fail");
   await assert.rejects(() => new A4techHidClient(fake.device as unknown as HIDDevice).setDpi(1600), /Simulated USB failure/);
-  const live = fake.sent.filter((frame) => frame[1] === A4TECH_COMMAND.sensitivity).at(-1)!;
-  assert.deepEqual([...live.slice(8, 14)], [0x04, 0x00, 0x16, 0x16, 0x00, 0x02]);
+  const liveWrites = fake.sent.filter((frame) => frame[1] === A4TECH_COMMAND.sensitivity);
+  assert.equal(liveWrites.length, 1);
+  assert.deepEqual([...liveWrites[0]!.slice(8, 14)], [0x04, 0x00, 0x24, 0x24, 0x00, 0x02]);
+});
+
+test("Bloody R90 Plus restores live DPI when flash unlock fails before writing", async () => {
+  const fake = fakeR90PlusDevice({ factory: true });
+  const send = fake.device.sendFeatureReport.bind(fake.device);
+  fake.device.sendFeatureReport = async (reportId: number, data: BufferSource) => {
+    const bytes = data as Uint8Array;
+    if (bytes[0] === A4TECH_COMMAND.flashLock && bytes[6] === 0x01) {
+      throw new Error("Simulated flash unlock failure");
+    }
+    return send(reportId, data);
+  };
+  await assert.rejects(() => new A4techHidClient(fake.device as unknown as HIDDevice).setDpi(1600), /Simulated flash unlock failure/);
+  const liveWrites = fake.sent.filter((frame) => frame[1] === A4TECH_COMMAND.sensitivity);
+  assert.equal(liveWrites.length, 2);
+  assert.deepEqual([...liveWrites.at(-1)!.slice(8, 14)], [0x04, 0x00, 0x16, 0x16, 0x00, 0x02]);
 });
 
 test("Bloody R90 Plus reads flash back only after locking it", async () => {
@@ -815,4 +834,51 @@ test("Bloody R90 Plus restores the page while the mouse rejects every reply", as
       assertFactoryFlash(fake, `${name}, write ${failed}`);
     }
   }
+});
+
+test("Bloody R90 Plus scopes cached macro metadata by activeProfile", async () => {
+  const { device, page20 } = fakeR90PlusDevice({ oscar: true });
+  const readImage = () => a4techOscarDecodeImage(page20.slice(0, a4techOscarImageWordLength(page20)!));
+  const writeImage = (image: ReturnType<typeof a4techOscarDecodeImage>) => {
+    const encoded = a4techOscarEncodeImage(image);
+    encoded[0] = A4TECH_OSCAR_MAGIC;
+    page20.fill(0);
+    for (let i = 0; i < encoded.length; i += 1) page20[i] = encoded[i]!;
+  };
+
+  const base = readImage();
+  writeImage({
+    ...base,
+    profileCount: 2,
+    activeProfile: 0,
+    profiles: [structuredClone(base.profiles[0]!), structuredClone(base.profiles[0]!)],
+  });
+
+  const client = new A4techHidClient(device as unknown as HIDDevice);
+  const btn1Def = A4TECH_R90_PLUS_BUTTONS.find((b) => b.label === "Button 1")!;
+  const btn1Idx = A4TECH_R90_PLUS_BUTTONS.indexOf(btn1Def);
+
+  await client.setMacro("Button 1", {
+    name: "Profile 0 Macro",
+    repeat: 3,
+    events: [
+      { kind: "mouse", code: 0x01, press: true, delayMs: 20 },
+      { kind: "mouse", code: 0x01, press: false, delayMs: 20 },
+    ],
+  });
+  assert.equal((await client.getMacros())[btn1Idx]?.name, "Profile 0 Macro");
+
+  // Switch to profile 1 with identical macro bytecode on Button 1: profile 0's cached name must not leak.
+  const afterWrite = readImage();
+  afterWrite.profiles[1]!.buttons[btn1Def.index] = structuredClone(afterWrite.profiles[0]!.buttons[btn1Def.index]!);
+  afterWrite.activeProfile = 1;
+  writeImage(afterWrite);
+  assert.equal((await client.getMacros())[btn1Idx]?.name, "Button 1");
+
+  // Remapping Button 1 on profile 1 must not evict profile 0's cached metadata.
+  await client.setButtonMapping("Button 1", "Mute");
+  const backToProfile0 = readImage();
+  backToProfile0.activeProfile = 0;
+  writeImage(backToProfile0);
+  assert.equal((await client.getMacros())[btn1Idx]?.name, "Profile 0 Macro");
 });
