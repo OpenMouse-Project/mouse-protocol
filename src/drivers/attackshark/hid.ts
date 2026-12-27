@@ -77,6 +77,7 @@ import {
 import {
   buildX3Burst,
   buildX3MacroChunks,
+  buildX3Sensor,
   decodeX3Buttons,
   decodeX3Polling,
   decodeX3Power,
@@ -906,8 +907,9 @@ export class AttackSharkHidClient {
     this.sharedModelSelection = normalized;
     this.paw3395SessionId += 1;
     this.lastStatus = null;
-    const stayedX3 = (normalized === "Attack Shark X3" && previous === null)
-      || (normalized === null && previous === "Attack Shark X3");
+    const stayedX3 = ((normalized === "Attack Shark X3" && previous === null)
+      || (normalized === null && previous === "Attack Shark X3"))
+      && this.receiverModelId === X3_MODEL_ID;
     if (!stayedX3) this.x3SessionState = null;
   }
 
@@ -2095,8 +2097,19 @@ export class AttackSharkHidClient {
     const gap = this.x3BurstGapMs ?? (this.isWireless() ? X3_RECEIVER_GAP_MS : X3_WIRED_GAP_MS);
     try {
       await this.run(async () => {
-        for (const report of burst) {
+        for (const rawReport of burst) {
           this.assertX3Session(session);
+          let report = rawReport;
+          if (
+            report[0] === X3_REPORT.sensor
+            && !changedActiveStage
+            && state.stageEventSeq !== stageSeqBefore
+            && state.settings.activeStage >= 0
+            && state.settings.activeStage < next.dpiStages.length
+          ) {
+            next.activeStage = state.settings.activeStage;
+            report = buildX3Sensor(next);
+          }
           const payload = new Uint8Array(report.length - 1);
           payload.set(report.subarray(1));
           await this.sendX3FeatureReport(report[0], payload, session);

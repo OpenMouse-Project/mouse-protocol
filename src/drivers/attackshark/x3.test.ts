@@ -1029,6 +1029,8 @@ test("X3 isolates Auto receivers, invalidates settings on reconnect, and keeps s
   let staged = 0;
   let listener: Listener | undefined;
   let onWrite06: (() => void) | null = null;
+  let onWrite0c: (() => void) | null = null;
+  let lastSensor04Payload: number[] = [];
   const dev = {
     vendorId: 0x1d57,
     productId: 0xfa61,
@@ -1040,6 +1042,12 @@ test("X3 isolates Auto receivers, invalidates settings on reconnect, and keeps s
     sendFeatureReport(reportId: number, data: BufferSource) {
       const bytes = [...new Uint8Array(data as ArrayBuffer)];
       if (reportId === 0xa0) staged = bytes[0];
+      if (reportId === 0x0c && onWrite0c) {
+        const fn = onWrite0c;
+        onWrite0c = null;
+        fn();
+      }
+      if (reportId === 0x04) lastSensor04Payload = bytes;
       if (reportId === 0x06 && onWrite06) {
         const fn = onWrite06;
         onWrite06 = null;
@@ -1084,4 +1092,25 @@ test("X3 isolates Auto receivers, invalidates settings on reconnect, and keeps s
   };
   await second.setActiveDpiStage(4);
   assert.equal((await second.readStatus()).activeDpiStage, 4);
+
+  // 5. Notification arriving after 0x0c (before 0x04) rebuilds the 0x04 report with the new stage.
+  onWrite0c = () => {
+    listener?.({ reportId: 0, data: new DataView(Uint8Array.of(0x03, 0x00, 0x10, 0x02, 0x00).buffer) });
+  };
+  await second.setAngleSnapping(true);
+  assert.equal(lastSensor04Payload[23], 2);
+  assert.equal((await second.readStatus()).activeDpiStage, 1);
+
+  // 6. Explicit X3 -> Auto on an R1 (0x10) receiver -> explicit X3 invalidates cached X3 settings.
+  fresh();
+  const r1Dev = fakeDevice(0xfa60);
+  const r1Client = new AttackSharkHidClient(r1Dev.unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  await r1Client.open();
+  r1Dev.push([0x03, 0x10, 0x40, 0x01, 0x08]);
+  r1Client.setSharedModel("Attack Shark X3");
+  await r1Client.setPollingRate(250);
+  assert.equal((await r1Client.readStatus()).pollingRateHz, 250);
+  r1Client.setSharedModel(null);
+  r1Client.setSharedModel("Attack Shark X3");
+  assert.equal((await r1Client.readStatus()).pollingRateHz, 1000);
 });
