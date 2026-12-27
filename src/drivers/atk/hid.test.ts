@@ -2249,6 +2249,33 @@ test("A9 Ultimate clears cached status when a post-write confirmation fails", as
   assert.equal((sensorClient as unknown as { lastStatus: unknown }).lastStatus, null);
 });
 
+test("F1 V3 Ultimate+ status publishes sensor mode and dongle light", async () => {
+  const fake = device(0x1278, "Wireless mouse 8k dongle-L");
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x04, 0, [0x2d, 0x01]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x01, 0x54, 0x00, 0x55]),
+    reply(0x08, 0x1b00, atkPackDpiStageForSensor("PAW3955Master", 800, 800)!),
+    reply(0x12, 0, [0x02, 0x02]),
+    reply(0x08, 0x000a, wePackScalarPair(1)),
+    reply(0x08, 0x00a9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55]),
+    reply(0x08, 0x00b5, [0x01, 0x54, 0x03, 0x52, 0x01, 0x54]),
+    reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
+    reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]),
+    reply(0x15, 0, [0x02]),
+  ];
+
+  const status = await new AtkHidClient(fake).readStatus();
+  assert.equal(status.name, "ATK F1 V3 Ultimate+");
+  assert.equal(status.atkSensorMode, 1);
+  assert.deepEqual(status.atkReceiver, {
+    online: true, status: 1, rfId: "CCBBAA", pairingStatus: null, pairingSecondsRemaining: null,
+  });
+  assert.equal(status.atkDongleLight, 2);
+  assert.equal(status.atkAntiMistouchMs, null);
+  assert.equal((fake as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x08 && data[2] === 0x00 && data[3] === 0xb5), true);
+});
+
 test("F1 V3 Ultimate+ reads dongle light over the receiver and stays unread on cable", async () => {
   const receiver = device(0x1278, "Wireless mouse 8k dongle-L");
   (receiver as unknown as FakeAtkDevice).replies = [

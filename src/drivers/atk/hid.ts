@@ -457,7 +457,7 @@ export class AtkHidClient {
     const firmware = await this.readFirmware();
     const liftOffDistance = await this.read(REGISTER.liftOffDistance, 2);
     const advanced = await this.read(REGISTER.advanced, ADVANCED_LENGTH);
-    const f1Extras = this.isF1Ultimate() || this.hasVerifiedFullSettings()
+    const f1Extras = this.isF1Ultimate() || this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus()
       ? await this.readF1Extras().catch(() => null)
       : null;
     const angle = await this.read(REGISTER.angle, ANGLE_LENGTH).catch(() => null);
