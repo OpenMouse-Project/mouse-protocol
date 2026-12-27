@@ -74,7 +74,7 @@ const USAGE_PAGES = new Set<number>(A4TECH_USAGE_PAGES);
 const STATUS_WAIT_MS = 150;
 /** How long a status request waits before retrying (`0xFF32`). */
 const STATUS_ATTEMPTS = 4;
-const LEGACY_FLASH_VERIFY_ATTEMPTS = 3;
+const LEGACY_FLASH_READ_ATTEMPTS = 3;
 const LEGACY_FLASH_RESTORE_ATTEMPTS = 5;
 const LEGACY_FLASH_RETRY_MS = 50;
 
@@ -674,13 +674,14 @@ export class A4techHidClient {
         0xa4,
       ),
     );
-    const expected = [A4TECH_OSCAR_MAGIC, ...padded.slice(1)];
-    await withRetries(LEGACY_FLASH_VERIFY_ATTEMPTS, async () => {
-      const stored = await this.readLegacyFlashWords(page, expected.length);
-      if (expected.some((word, index) => word !== stored[index])) {
-        throw new Error(`Bloody R90 Plus flash page 0x${page.toString(16)} did not store the written data.`);
-      }
-    });
+  }
+
+  private async verifyLegacyFlashPage(page: number, written: readonly number[]): Promise<void> {
+    const expected = [A4TECH_OSCAR_MAGIC, ...written.slice(1)];
+    const stored = await this.readLegacyFlashWords(page, expected.length);
+    if (expected.some((word, index) => word !== stored[index])) {
+      throw new Error(`Bloody R90 Plus flash page 0x${page.toString(16)} did not store the written data.`);
+    }
   }
 
   private async readLegacyFlashWords(page: number, length: number): Promise<number[]> {
@@ -703,8 +704,8 @@ export class A4techHidClient {
     return words;
   }
 
-  private async unlockLegacyFlash(): Promise<void> {
-    await this.exchange(A4TECH_COMMAND.flashLock, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01);
+  private async setLegacyFlashLock(locked: boolean): Promise<void> {
+    await this.exchange(A4TECH_COMMAND.flashLock, 0x00, 0x00, 0x00, 0x00, 0x00, locked ? 0x00 : 0x01);
   }
 
   private async writeLegacyFlashWithRollback(
@@ -714,44 +715,30 @@ export class A4techHidClient {
     afterCommit?: () => Promise<void>,
     onRollback?: () => Promise<void>,
   ): Promise<void> {
-    let primaryError: unknown = null;
+    let touched = false;
+    let locked = false;
+    const store = async (words: readonly number[]) => {
+      touched = true;
+      locked = false;
+      await this.writeLegacyFlashPage(page, words);
+      if (afterCommit) await afterCommit();
+      await withRetries(LEGACY_FLASH_READ_ATTEMPTS, () => this.setLegacyFlashLock(true));
+      locked = true;
+      await withRetries(LEGACY_FLASH_READ_ATTEMPTS, () => this.verifyLegacyFlashPage(page, words));
+    };
     try {
-      let unlocked = false;
-      try {
-        // Unlock flash (`07 20 ... 01`) inside try so lock and live-RAM rollback run if unlock fails.
-        await this.unlockLegacyFlash();
-        unlocked = true;
-        await this.writeLegacyFlashPage(page, patchedWords);
-        if (afterCommit) await afterCommit();
-      } catch (err) {
-        primaryError = err;
-        // Best-effort rollback of the original page (if unlocked) and live RAM state.
-        try {
-          if (unlocked) {
-            const rollback = originalWords.slice();
-            rollback[0] = 0xffff;
-            rollback[1] = 0xffff;
-            await withRetries(LEGACY_FLASH_RESTORE_ATTEMPTS, async () => {
-              await this.unlockLegacyFlash();
-              await this.writeLegacyFlashPage(page, rollback);
-            });
-            if (afterCommit) await afterCommit();
-          }
-        } catch {
-          // Preserve the original write failure.
-        }
-        await onRollback?.().catch(() => undefined);
-        throw err;
-      }
+      await this.setLegacyFlashLock(false);
+      await store(patchedWords);
     } catch (err) {
-      primaryError = err;
-      throw err;
-    } finally {
-      try {
-        await this.exchange(A4TECH_COMMAND.flashLock, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
-      } catch (lockErr) {
-        if (primaryError === null) throw lockErr;
+      if (touched) {
+        await withRetries(LEGACY_FLASH_RESTORE_ATTEMPTS, async () => {
+          await this.setLegacyFlashLock(false).catch(() => undefined);
+          await store([0xffff, 0xffff, ...originalWords.slice(2)]);
+        }).catch(() => undefined);
       }
+      await onRollback?.().catch(() => undefined);
+      if (!locked) await this.setLegacyFlashLock(true).catch(() => undefined);
+      throw err;
     }
   }
 

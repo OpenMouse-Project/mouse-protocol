@@ -765,3 +765,54 @@ test("Bloody R90 Plus restores the live DPI even when the flash page cannot be r
   const live = fake.sent.filter((frame) => frame[1] === A4TECH_COMMAND.sensitivity).at(-1)!;
   assert.deepEqual([...live.slice(8, 14)], [0x04, 0x00, 0x16, 0x16, 0x00, 0x02]);
 });
+
+test("Bloody R90 Plus reads flash back only after locking it", async () => {
+  for (const [name, , change] of r90PlusChanges) {
+    const fake = fakeR90PlusDevice({ factory: true });
+    await change(new A4techHidClient(fake.device as unknown as HIDDevice));
+    let unlocked = false;
+    for (const frame of fake.sent) {
+      if (frame[1] === A4TECH_COMMAND.flashLock) unlocked = frame[7] === 0x01;
+      if (frame[1] === A4TECH_COMMAND.memoryRead) assert.equal(unlocked, false, name);
+    }
+    assert.equal(unlocked, false, name);
+  }
+});
+
+test("Bloody R90 Plus accepts a page that reads back correctly on the next attempt", async () => {
+  const fake = fakeR90PlusDevice({ factory: true });
+  const receive = fake.device.receiveFeatureReport.bind(fake.device);
+  let wrong = 0;
+  fake.device.receiveFeatureReport = async (reportId: number) => {
+    const reply = await receive(reportId);
+    const committed = fake.sent.some((frame) => frame[1] === A4TECH_COMMAND.configBlock && frame[2] === 0x01);
+    if (committed && wrong < 2 && fake.sent.at(-1)![1] === A4TECH_COMMAND.memoryRead) {
+      wrong += 1;
+      reply.setUint8(20, reply.getUint8(20) ^ 0xff);
+    }
+    return reply;
+  };
+  assert.equal(await new A4techHidClient(fake.device as unknown as HIDDevice).setDpi(1600), 1600);
+  assert.equal(fake.sent.filter((frame) => frame[1] === A4TECH_COMMAND.configBlock && frame[2] === 0x01).length, 1);
+});
+
+test("Bloody R90 Plus restores the page while the mouse rejects every reply", async () => {
+  for (const [name, writes, change] of r90PlusChanges) {
+    for (let failed = 0; failed < writes; failed += 1) {
+      const fake = fakeR90PlusDevice({ factory: true });
+      const receive = fake.device.receiveFeatureReport.bind(fake.device);
+      let silent = false;
+      fake.device.receiveFeatureReport = async (reportId: number) => {
+        if (silent) throw new Error("Simulated missing reply");
+        return receive(reportId);
+      };
+      onFlashWrite(fake, (index) => {
+        if (index !== failed) return "store";
+        silent = true;
+        return "fail";
+      });
+      await assert.rejects(() => change(new A4techHidClient(fake.device as unknown as HIDDevice)), /Simulated USB failure/);
+      assertFactoryFlash(fake, `${name}, write ${failed}`);
+    }
+  }
+});

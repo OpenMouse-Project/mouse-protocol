@@ -45,9 +45,9 @@ RX: 07 02 00 1f 20 1c 00 00
    - 250 Hz checksum: `(0x041c, 0x4b0d)`
    - 125 Hz checksum: `(0x0420, 0x4b85)`
 4. Commit marker: `07 2f 01 1f 00 00 00 00 a4 a4`
-5. Read the page back and compare it with the written words. On a mismatch or a failed transfer the original page is written back, with up to five attempts.
-6. Apply config: `07 13 00 00 80 00 00 00 c3`
-7. Lock flash: `07 20 00 00 00 00 00 00`
+5. Apply config: `07 13 00 00 80 00 00 00 c3`
+6. Lock flash: `07 20 00 00 00 00 00 00`
+7. Read the page back and compare it with the written words. On a mismatch or a failed transfer the original page is written back, with up to five attempts.
 
 ### Key Response / Debounce (`0x0c` and profile block `0x2000..0x224f`)
 Captured in `BloodyR90Plus(Naraka).pcapng` (`1 ms` ↔ `5 ms`):
@@ -58,8 +58,8 @@ Captured in `BloodyR90Plus(Naraka).pcapng` (`1 ms` ↔ `5 ms`):
   1. Unlock flash (`07 20 00 00 00 00 00 01`)
   2. Write 37 chunks (`07 2f 79 20 00 80 00 00 ...` through `07 2f 79 22 40 80 00 00 ...`)
   3. Commit marker (`07 2f 01 20 00 00 00 00 a4 a4`)
-  4. Read the block back and compare it, with the same restore as page `0x1f`
-  5. Lock flash (`07 20 00 00 00 00 00 00`)
+  4. Lock flash (`07 20 00 00 00 00 00 00`)
+  5. Read the block back and compare it, with the same restore as page `0x1f`
   6. Live RAM update (`07 0c 00 00 00 00 00 00 00 80 <ms> 00`)
 - Exposed via `readStatus().debounceMs` and `setDebounceTime(ms)` (`1..18 ms`).
 

@@ -449,6 +449,28 @@ test("the factory shoot mode macros survive remaps, macros, and a shrinking imag
   assert.deepEqual(shootSequences(a4techOscarEncodeImage(shrunk)), factory);
 });
 
+test("shoot table pointers without a macro are cleared instead of growing the image", () => {
+  const words = factoryWords("0x20");
+  const rootShoot = words[11]!;
+  words[rootShoot + 2] = 0xc000 | rootShoot;
+  words[rootShoot + 3] = 0xc000 | (rootShoot + 4);
+  let { sum, weighted } = a4techBlockChecksums(words);
+  words[2] = sum;
+  words[3] = weighted;
+  let image = a4techOscarDecodeImage(words.slice(0, a4techOscarImageWordLength(words)!));
+  const lengths: number[] = [];
+  for (const action of ["Mute", "Forward", "Mute"]) {
+    image.profiles[0]!.buttons[4] = a4techOscarActionFromLabel(action)!;
+    const encoded = a4techOscarEncodeImage(image);
+    encoded[0] = A4TECH_OSCAR_MAGIC;
+    lengths.push(encoded.length);
+    assert.deepEqual(encoded.slice(encoded[11]! + 2, encoded[11]! + 4), [A4TECH_OSCAR_OP.NULL, A4TECH_OSCAR_OP.NULL]);
+    image = a4techOscarDecodeImage(encoded.slice(0, a4techOscarImageWordLength(encoded)!));
+  }
+  assert.equal(lengths[2], lengths[0]);
+  assert.ok(lengths[0]! <= 672);
+});
+
 test("the default button assignments match a factory reset", () => {
   assert.deepEqual(a4techR90PlusDefaultButtonMappings(), a4techR90PlusButtonMappings(factoryImage()));
 });

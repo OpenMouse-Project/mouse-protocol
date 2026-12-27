@@ -624,7 +624,10 @@ export function a4techOscarEncodeImage(
 
   const compiledShootTable = Array.from({ length: 22 }, (_, i) => {
     const macro = image.shootMacros?.[i];
-    return macro ? emitSlot(macro) : (image.shootTable22[i] ?? A4TECH_OSCAR_OP.NULL) & 0xffff;
+    if (macro) return emitSlot(macro);
+    const word = (image.shootTable22[i] ?? A4TECH_OSCAR_OP.NULL) & 0xffff;
+    const danglingPointer = word !== 0xffff && (word & 0xc000) === 0xc000;
+    return danglingPointer ? A4TECH_OSCAR_OP.NULL : word;
   });
 
   // 2. Shoot table (22 words).
