@@ -659,12 +659,19 @@ const KEY_ACTIONS: ReadonlyArray<readonly [name: string, bytes: readonly number[
   [`Key ${name}`, [KEY_TYPE, 0x00, usage, 0x00]] as const);
 
 /** Every action `redragonM690ProEncodeButtonAction` accepts, in display order. */
-export const REDRAGON_M690_PRO_BUTTON_OPTIONS: readonly string[] = [
+export const REDRAGON_M910_KS_BUTTON_OPTIONS: readonly string[] = [
   ...FIXED_ACTIONS.map(([name]) => name),
   ...MEDIA_KEYS.map(([name]) => name),
   ...SHORTCUT_ACTIONS.map(([name]) => name),
   ...KEY_ACTIONS.map(([name]) => name),
 ];
+
+const M910_KS_ONLY_ACTIONS: ReadonlySet<string> = new Set([
+  "DPI loop", "Double click", "Scroll up", "Scroll down", "Lighting switch", "Polling rate switch",
+]);
+
+export const REDRAGON_M690_PRO_BUTTON_OPTIONS: readonly string[] =
+  REDRAGON_M910_KS_BUTTON_OPTIONS.filter((name) => !M910_KS_ONLY_ACTIONS.has(name));
 
 export function redragonM690ProEncodeButtonAction(action: string): number[] {
   const fixed = [...FIXED_ACTIONS, ...SHORTCUT_ACTIONS, ...KEY_ACTIONS].find(([name]) => name === action);

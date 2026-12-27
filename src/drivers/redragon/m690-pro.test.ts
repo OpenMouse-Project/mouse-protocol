@@ -618,6 +618,7 @@ test("identifies Redragon M910-KS (2876), uses its DPI table, and decodes/writes
   assert.equal(status.buttonMappings, undefined);
   assert.equal(status.lighting?.mode, "Spectrum");
   assert.equal(status.lighting?.modes.length, 10);
+  assert.deepEqual(status.lighting?.modes.filter((mode) => !status.lighting?.brightnessModes?.includes(mode)), ["Chase", "Off"]);
   assert.equal(status.lighting?.color, "#ff0000");
 
   // Config writes on M910-KS write only 0x21 and never overwrite the 0x22 button bank.
@@ -714,4 +715,68 @@ test("decodes and remaps the Redragon M910-KS 9-button layout when the button ba
   assert.deepEqual([...fake.banks.get(0x22)!.subarray(0x28, 0x2c)], [0x50, 0x06, 0x00, 0x00]);
   assert.deepEqual([...fake.banks.get(0x22)!.subarray(0x14, 0x18)], [0x31, 0x01, 0x32, 0x02]);
   await assert.rejects(mouse.setButtonMapping("Left (1)", "Disabled"), /Left click/);
+});
+
+for (const [name, prepare] of [
+  ["whose identify answer Chrome cannot read", (fake: FakeM690Pro) => { fake.chromeReads = true; }],
+  ["that answered identify with zeros", (fake: FakeM690Pro) => { fake.deviceId = "\0\0\0\0"; }],
+  ["that lost the identify answer", (fake: FakeM690Pro) => {
+    const receive = fake.receiveFeatureReport.bind(fake);
+    let lost = false;
+    fake.receiveFeatureReport = async (reportId: number) => {
+      if (!lost && reportId === REDRAGON_M690_PRO_COMMAND_REPORT_ID) {
+        lost = true;
+        throw new Error("Failed to receive the feature report.");
+      }
+      return await receive(reportId);
+    };
+  }],
+] as const) {
+  test(`never writes an empty button bank to an M910-KS ${name}`, async () => {
+    const fake = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID, { config: M910_KS_RECEIVER_CONFIG });
+    fake.deviceId = "2876";
+    fake.banks.set(0x22, Uint8Array.from(M910_KS_EMPTY_BUTTONS));
+    prepare(fake);
+    const mouse = client(fake);
+    assert.equal(await mouse.setPollingRate(500), 500);
+    const status = await mouse.readStatus();
+    assert.equal(status.pollingRateHz, 500);
+    assert.equal(status.buttonMappings, undefined);
+    await assert.rejects(mouse.setButtonMapping("Fire (8)", "Disabled"), /does not return its current button assignments|no button/);
+    assert.deepEqual(fake.blockWrites.map((frame) => frame[1]), [0x21]);
+  });
+}
+
+test("asks an M910-KS that connected asleep for its model again", async () => {
+  const fake = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID, { config: M910_KS_RECEIVER_CONFIG });
+  fake.banks.set(0x22, Uint8Array.from(M910_KS_FACTORY_BUTTONS));
+  fake.deviceId = "\0\0\0\0";
+  fake.linked = false;
+  const mouse = client(fake);
+  await mouse.readStatus();
+  fake.deviceId = "2876";
+  fake.linked = true;
+  const status = await mouse.readStatus();
+  assert.equal(status.name, "Redragon M910-KS");
+  assert.equal(status.lighting?.modes.length, 10);
+  await mouse.setButtonMapping("Back (5)", "Disabled");
+  assert.deepEqual([...fake.banks.get(0x22)!.subarray(0x1c, 0x20)], [0x50, 0x01, 0x00, 0x00]);
+});
+
+test("offers the M910-KS button actions only on the M910-KS", async () => {
+  const extra = ["DPI loop", "Double click", "Scroll up", "Scroll down", "Lighting switch", "Polling rate switch"];
+  const m690 = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID);
+  const m690Mouse = client(m690);
+  const m690Options = (await m690Mouse.readStatus()).buttonOptions ?? [];
+  assert.equal(m690Options.length, 139);
+  assert.deepEqual(extra.filter((action) => m690Options.includes(action)), []);
+  await assert.rejects(m690Mouse.setButtonMapping("Fire (8)", "Polling rate switch"), /no button action "Polling rate switch"/);
+  assert.equal(m690.blockWrites.length, 0);
+
+  const m910 = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID, { config: M910_KS_RECEIVER_CONFIG });
+  m910.deviceId = "2876";
+  m910.banks.set(0x22, Uint8Array.from(M910_KS_FACTORY_BUTTONS));
+  const m910Options = (await client(m910).readStatus()).buttonOptions ?? [];
+  assert.equal(m910Options.length, 145);
+  assert.deepEqual(extra.filter((action) => !m910Options.includes(action)), []);
 });

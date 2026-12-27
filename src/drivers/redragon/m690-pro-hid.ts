@@ -3,6 +3,7 @@ import {
   REDRAGON_M690_PRO_BLOCK_REPORT_ID,
   REDRAGON_M690_PRO_BUTTONS,
   REDRAGON_M690_PRO_BUTTON_OPTIONS,
+  REDRAGON_M910_KS_BUTTON_OPTIONS,
   REDRAGON_M690_PRO_BUTTONS_LENGTH,
   REDRAGON_M690_PRO_BUTTONS_TRAILER,
   REDRAGON_M690_PRO_CMD_IDENTIFY,
@@ -309,7 +310,7 @@ export class RedragonM690ProHidClient {
     const linked = wireless ? await this.readLink() : true;
     const config = redragonM690ProDecodeConfig(block, this.dpiLabels);
     const buttonBlock = await this.readButtons();
-    const buttonsReadable = !this.m910ks || !redragonM690ProIsEmptyButtonBlock(buttonBlock);
+    const buttonsReadable = !redragonM690ProIsEmptyButtonBlock(buttonBlock);
     const buttons = buttonsReadable
       ? redragonM690ProDecodeButtons(buttonBlock, this.m910ks ? REDRAGON_M910_KS_BUTTONS : REDRAGON_M690_PRO_BUTTONS)
       : null;
@@ -357,9 +358,9 @@ export class RedragonM690ProHidClient {
       activeProfile: null,
       ...(buttons ? {
         buttonMappings: buttons,
-        buttonOptions: [...REDRAGON_M690_PRO_BUTTON_OPTIONS],
+        buttonOptions: [...this.buttonOptions()],
         fixedButtons: Object.entries(buttons)
-          .filter(([, action]) => !REDRAGON_M690_PRO_BUTTON_OPTIONS.includes(action))
+          .filter(([, action]) => !this.buttonOptions().includes(action))
           .map(([button]) => button),
       } : {}),
       lighting: this.m910ks ? this.m910ksLighting(block) : this.lighting(config),
@@ -588,8 +589,12 @@ export class RedragonM690ProHidClient {
    */
   async setButtonMapping(button: string, action: string): Promise<void> {
     await this.writeButtons((block) => {
-      if (this.m910ks && redragonM690ProIsEmptyButtonBlock(block)) {
-        throw new Error("This Redragon M910-KS does not return its current button assignments on read; button remapping is skipped to avoid overwriting existing bindings.");
+      const model = this.modelName ?? this.product().name;
+      if (redragonM690ProIsEmptyButtonBlock(block)) {
+        throw new Error(`This Redragon ${model} does not return its current button assignments on read; button remapping is skipped to avoid overwriting existing bindings.`);
+      }
+      if (!this.buttonOptions().includes(action)) {
+        throw new Error(`The Redragon ${model} has no button action "${action}".`);
       }
       const layout = this.m910ks ? REDRAGON_M910_KS_BUTTONS : REDRAGON_M690_PRO_BUTTONS;
       const next = redragonM690ProWithButtonAction(block, button, action, layout);
@@ -598,6 +603,10 @@ export class RedragonM690ProHidClient {
       }
       return next;
     });
+  }
+
+  private buttonOptions(): readonly string[] {
+    return this.m910ks ? REDRAGON_M910_KS_BUTTON_OPTIONS : REDRAGON_M690_PRO_BUTTON_OPTIONS;
   }
 
   private m910ksLighting(block: Uint8Array): MouseLighting {
@@ -647,6 +656,7 @@ export class RedragonM690ProHidClient {
       speed: speed !== null && speed < SPEEDS.length ? speed + 1 : DEFAULT_SPEED,
       brightness: BRIGHTNESS_PERCENT[brightness - 1] ?? DEFAULT_BRIGHTNESS,
       brightnessLevels: [...BRIGHTNESS_PERCENT],
+      brightnessModes: M910_KS_LIGHTING_MODES.filter((name) => name !== MODE_CHASE && name !== MODE_OFF),
     };
   }
 
@@ -719,7 +729,7 @@ export class RedragonM690ProHidClient {
         this.modelName = "M910-KS";
         this.dpiLabels = REDRAGON_M910_KS_DPI_LABELS;
       }
-      if (idReply || this.shortAnswers === false) this.identified = true;
+      if (idReply?.[2] || this.shortAnswers === false) this.identified = true;
     } else {
       this.identified = true;
     }
@@ -797,7 +807,8 @@ export class RedragonM690ProHidClient {
    * with its trailer, both rewritten whole even when only one changed. On the
    * M910-KS, settings and buttons are written independently (its 0x22 button
    * bank reads back all zeros on firmware 0117, so rewriting it on a settings
-   * change would wipe or fail read-back).
+   * change would wipe or fail read-back). An all-zero button bank is never
+   * written, because the model is unknown while identify is unreadable.
    */
   private async writeBlocks(
     changeConfig: ((block: Uint8Array) => Uint8Array) | null,
@@ -850,9 +861,13 @@ export class RedragonM690ProHidClient {
       }
       const config = (changeConfig ?? ((block: Uint8Array) => block))(await this.readConfig());
       const buttons = (changeButtons ?? ((block: Uint8Array) => block))(await this.readButtons());
+      const buttonsReadable = !redragonM690ProIsEmptyButtonBlock(buttons);
       await this.sendBlock(redragonM690ProEncodeBlockWrite(config, REDRAGON_M690_PRO_CONFIG_LENGTH));
-      await this.sendBlock(redragonM690ProEncodeBlockWrite(buttons, REDRAGON_M690_PRO_BUTTONS_LENGTH, REDRAGON_M690_PRO_BUTTONS_TRAILER));
-      const [configBack, buttonsBack] = [await this.readConfig(), await this.readButtons()];
+      if (buttonsReadable) {
+        await this.sendBlock(redragonM690ProEncodeBlockWrite(buttons, REDRAGON_M690_PRO_BUTTONS_LENGTH, REDRAGON_M690_PRO_BUTTONS_TRAILER));
+      }
+      const configBack = await this.readConfig();
+      const buttonsBack = buttonsReadable ? await this.readButtons() : buttons;
       if (!sameBytes(configBack, config) || !sameBytes(buttonsBack, buttons)) {
         throw new Error("The Redragon M690 PRO did not keep the new settings (read-back differs).");
       }
