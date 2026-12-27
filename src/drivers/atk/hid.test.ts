@@ -1372,6 +1372,28 @@ test("the A9 Ultimate identity names the mouse on its wired and 8K receiver path
   }
 });
 
+test("F1 V3 Ultimate+ receiver telemetry reads online status", async () => {
+  const fake = device(0x1278, "Wireless mouse 8k dongle-L");
+  const transport = fake as unknown as FakeAtkDevice;
+  transport.replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]),
+  ];
+  const client = new AtkHidClient(fake);
+  assert.deepEqual(await client.readR1ReceiverInfo(), {
+    online: true,
+    status: 1,
+    rfId: "CCBBAA",
+    pairingStatus: null,
+    pairingSecondsRemaining: null,
+  });
+  assert.deepEqual(transport.sent.map(({ data }) => data[0]), [0x10, 0x03]);
+
+  const wired = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0, [0x01, 0x3e])];
+  await assert.rejects(new AtkHidClient(wired).readR1ReceiverInfo(), /supported wireless receiver/);
+});
+
 test("A9 Ultimate wireless receiver telemetry reads online status without R1 pairing", async () => {
   const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
   const transport = fake as unknown as FakeAtkDevice;
