@@ -90,6 +90,10 @@
       "types": "./dist/gearhub/ry6601.d.ts",
       "import": "./dist/gearhub/ry6601.js"
     },
+    "./gearhub/sprime": {
+      "types": "./dist/gearhub/sprime.d.ts",
+      "import": "./dist/gearhub/sprime.js"
+    },
     "./angry-miao": {
       "types": "./dist/angry-miao/index.d.ts",
       "import": "./dist/angry-miao/index.js"
