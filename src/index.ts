@@ -1,5 +1,6 @@
 export * as hecate from "./hecate/index.js";
 export * as a4tech from "./a4tech/index.js";
+export * as aoc from "./aoc/index.js";
 export * as atk from "./atk/index.js";
 export * as aula from "./aula/index.js";
 export * as hitscan from "./hitscan/index.js";

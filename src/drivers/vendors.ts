@@ -170,6 +170,12 @@ import {
 } from "@openmouse/protocol/ryunix";
 import { AMKETTE_XS_PRODUCT_IDS, AMKETTE_XS_USAGE } from "@openmouse/protocol/amkette";
 import {
+  AOC_GM210_PRODUCT_IDS,
+  AOC_GM210_USAGE,
+  AOC_GM210_USAGE_PAGE,
+  AOC_VENDOR_ID,
+} from "../aoc/index.ts";
+import {
   AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID,
   AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
   AMKETTE_XS_FLOW_USAGE,
@@ -270,6 +276,8 @@ export const VENDOR_ID = {
   amkette: RYUNIX_VENDOR_ID,
   // The first-generation XS Flow is a different chip with its own vendor id.
   amketteXsFlow: AMKETTE_XS_FLOW_VENDOR_ID,
+  // AOC GM210 Tri-Mode shares OnMicro's 0x32C2 vendor id; disjoint by PID and usage page (0xFF0F).
+  aoc: AOC_VENDOR_ID,
   rapoo: RAPOO_VENDOR_ID,
   motospeed: MOTOSPEED_VENDOR_ID,
   pulsar: 0x3710,
@@ -1150,6 +1158,14 @@ export const AMKETTE_XS_FLOW_HID_FILTERS: HIDDeviceFilter[] = [{
   usage: AMKETTE_XS_FLOW_USAGE,
 }, { vendorId: AMKETTE_XS_FLOW_VENDOR_ID, productId: AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID }];
 
+/** AOC GM210 Tri-Mode (OnMicro OM6239 / BYKC-V10): report 0x0E on vendor collection 0xFF0F:0x0001. */
+export const AOC_HID_FILTERS: HIDDeviceFilter[] = AOC_GM210_PRODUCT_IDS.map((productId) => ({
+  vendorId: AOC_VENDOR_ID,
+  productId,
+  usagePage: AOC_GM210_USAGE_PAGE,
+  usage: AOC_GM210_USAGE,
+}));
+
 export const RAPOO_HID_FILTERS: HIDDeviceFilter[] = [
   ...[...RAPOO_PRODUCT_IDS, ...RAPOO_MT760_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_CONFIG_USAGE })),
   ...[...RAPOO_VT2_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_VT2_USAGE })),
@@ -1396,6 +1412,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...RYUNIX_HID_FILTERS,
   ...AMKETTE_XS_HID_FILTERS,
   ...AMKETTE_XS_FLOW_HID_FILTERS,
+  ...AOC_HID_FILTERS,
   ...RAPOO_HID_FILTERS,
   { vendorId: VENDOR_ID.coolermaster, usagePage: COOLERMASTER_USAGE_PAGE, usage: COOLERMASTER_USAGE },
   ...MM712_PRODUCT_IDS.map((productId) => ({
