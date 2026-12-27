@@ -96,11 +96,16 @@ const VXE_R1_COMPX_MOUSE_PID = 0xf58f;
 // ATK HUB's generic "NK Mouse Dongle" / "NK mouse NANO dongle" NearLink
 // receivers (0x10c9 and 0x133f, used by A9 NearLink and VXE R1 SE+ HyperCore).
 const NEARLINK_RECEIVER_PIDS: ReadonlySet<number> = new Set([0x10c9, 0x133f]);
+// "Wireless mouse 8k dongle-L" for the F1 V3 Ultimate+ (0x1278), sharing the
+// 16-byte WE frames on 0xff02:0x02 with the R1 telemetry transport.
+const ATK_F1_V3_8K_RECEIVER_PID = 0x1278;
 // Known ATK receivers under VID 0x373b: VXE R1 1K dongle (0x1085),
-// MAD 8K Dongle (0x1040, paired with MAD R / MAD R Major+), and NearLink dongles.
+// MAD 8K Dongle (0x1040, paired with MAD R / MAD R Major+), F1 V3 8K dongle
+// (0x1278), and NearLink dongles.
 const ATK_RECEIVER_PIDS: ReadonlySet<number> = new Set([
   VXE_R1_RECEIVER_PID,
   0x1040,
+  ATK_F1_V3_8K_RECEIVER_PID,
   ...NEARLINK_RECEIVER_PIDS,
 ]);
 const R1_SETTINGS_LENGTH = 4;
