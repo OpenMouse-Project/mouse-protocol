@@ -357,9 +357,11 @@ export class AtkHidClient {
     return this.isA9Ultimate() && this.isWireless();
   }
 
-  /** Dongle LED control: existing F1 Ultimate support plus the A9 Ultimate receiver. */
+  /** Dongle LED control: F1 Ultimate, A9 Ultimate and F1 V3 Ultimate+ receivers. */
   private supportsDongleLight(): boolean {
-    return this.isF1Ultimate() || this.usesA9UltimateReceiverTelemetry();
+    return this.isF1Ultimate()
+      || this.usesA9UltimateReceiverTelemetry()
+      || (this.isF1V3UltimatePlus() && this.isWireless());
   }
 
   /** A9 Ultimate and F1 V3 Ultimate+ read dongle lighting over their receiver; other models keep their old status. */
@@ -1785,9 +1787,10 @@ export class AtkHidClient {
 
   /**
    * Dongle LED effect (0 off, 1 polling, 2 battery, 3 low battery). Supported
-   * by F1 Ultimate and the A9 Ultimate through their shared 8K dongle; wired
-   * A9 has no receiver to drive. F1 keeps its optimistic last-write mirror,
-   * while A9 reads the receiver's 0x15 getter when refreshing status.
+   * by F1 Ultimate, the A9 Ultimate and the F1 V3 Ultimate+ through their 8K
+   * receivers; wired connections have no receiver LED to drive. F1 Ultimate
+   * 2.0 keeps its optimistic last-write mirror, while A9 Ultimate and F1 V3
+   * Ultimate+ confirm writes with the receiver's 0x15 getter.
    */
   async setDongleLight(mode: number): Promise<number> {
     await this.identify();
@@ -1798,7 +1801,7 @@ export class AtkHidClient {
     if (!frame) throw new Error("Dongle light mode must be between 0 and 3.");
     await this.send(frame);
     await delay(WRITE_SETTLE_MS);
-    if (this.isA9Ultimate()) {
+    if (this.isA9Ultimate() || this.isF1V3UltimatePlus()) {
       let confirmed: number | null;
       try {
         confirmed = await this.readBackUntil(
