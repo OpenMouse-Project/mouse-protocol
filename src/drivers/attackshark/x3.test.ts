@@ -1003,3 +1003,85 @@ test("X3 refuses writes when the initial 0x04 settings read fails", async () => 
   assert.equal(sent.filter((s) => s.reportId !== 0xa0).length, 0);
   assert.equal((await client.readStatus()).ui?.valuesVerified, false);
 });
+
+test("X3 isolates Auto receivers, invalidates settings on reconnect, and keeps stage events during bursts", async () => {
+  fresh();
+  // 1. Two Auto-identified 0xfa60 receivers do not share loaded X3 settings.
+  const a = await namedX3(0xfa60);
+  const b = await namedX3(0xfa60);
+  await a.client.setPollingRate(250);
+  assert.equal((await b.client.readStatus()).pollingRateHz, 1000);
+  assert.equal((await a.client.readStatus()).pollingRateHz, 250);
+
+  // 2. Closing a client and opening a replacement client on the same HIDDevice re-reads live settings.
+  const base04 = buildX3Burst(defaultX3Settings())[1];
+  let live04 = base04.slice();
+  const buildWithStage = (hwStage: number): Uint8Array => {
+    const r = base04.slice();
+    r[24] = hwStage;
+    let sum = 0;
+    for (let i = 3; i <= 49; i++) sum += r[i];
+    r[50] = (sum >> 8) & 0xff;
+    r[51] = sum & 0xff;
+    return r;
+  };
+  const defaults = new Map<number, Uint8Array>(buildX3Burst(defaultX3Settings()).slice(1).map((r) => [r[0], r]));
+  let staged = 0;
+  let listener: Listener | undefined;
+  let onWrite06: (() => void) | null = null;
+  const dev = {
+    vendorId: 0x1d57,
+    productId: 0xfa61,
+    productName: "USB Gaming Mouse",
+    collections: [],
+    opened: false,
+    open() { (this as { opened: boolean }).opened = true; return Promise.resolve(); },
+    close() { (this as { opened: boolean }).opened = false; return Promise.resolve(); },
+    sendFeatureReport(reportId: number, data: BufferSource) {
+      const bytes = [...new Uint8Array(data as ArrayBuffer)];
+      if (reportId === 0xa0) staged = bytes[0];
+      if (reportId === 0x06 && onWrite06) {
+        const fn = onWrite06;
+        onWrite06 = null;
+        fn();
+      }
+      return Promise.resolve();
+    },
+    receiveFeatureReport(reportId: number) {
+      if (reportId === 0xa0) {
+        return Promise.resolve(new DataView(Uint8Array.of(0xa0, defaults.has(staged) ? 0x01 : 0x00, 0, 0, 0, 0, 0, 0).buffer));
+      }
+      const rep = staged === 0x04 ? live04 : defaults.get(reportId);
+      if (reportId === staged && rep) return Promise.resolve(new DataView(rep.buffer.slice(0)));
+      return Promise.reject(new Error("unstaged"));
+    },
+    addEventListener(_t: string, l: Listener) { listener = l; },
+    removeEventListener() { listener = undefined; },
+  } as unknown as HIDDevice;
+
+  live04 = buildWithStage(2); // 0-based stage 1
+  const first = new AttackSharkHidClient(dev, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  first.setSharedModel("Attack Shark X3");
+  assert.equal((await first.readStatus()).activeDpiStage, 1);
+  await first.close();
+
+  // Physical DPI button moved to stage 3 (0-based 2) while disconnected.
+  live04 = buildWithStage(3);
+  const second = new AttackSharkHidClient(dev, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  second.setSharedModel("Attack Shark X3");
+  assert.equal((await second.readStatus()).activeDpiStage, 2);
+
+  // 3. Unrelated burst preserves a physical DPI-stage notification received mid-burst.
+  onWrite06 = () => {
+    listener?.({ reportId: 0, data: new DataView(Uint8Array.of(0x03, 0x00, 0x10, 0x04, 0x00).buffer) });
+  };
+  await second.setMotionSync(true);
+  assert.equal((await second.readStatus()).activeDpiStage, 3);
+
+  // 4. Intentional setActiveDpiStage wins over a competing notification mid-burst.
+  onWrite06 = () => {
+    listener?.({ reportId: 0, data: new DataView(Uint8Array.of(0x03, 0x00, 0x10, 0x01, 0x00).buffer) });
+  };
+  await second.setActiveDpiStage(4);
+  assert.equal((await second.readStatus()).activeDpiStage, 4);
+});

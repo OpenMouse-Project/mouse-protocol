@@ -926,7 +926,7 @@ test("the receiver's model id names the mouse, never the PID", async () => {
   assert.equal(identified.batteryPercent, null);
 
   // With no battery scale to wait for, a named X3 skips the battery wait.
-  const patient = new AttackSharkHidClient(unit, { batteryWaitMs: 10_000 });
+  const patient = new AttackSharkHidClient(unit, { batteryWaitMs: 10_000, x11QueryWaitMs: 0 });
   const started = Date.now();
   await patient.readStatus();
   assert.ok(Date.now() - started < 1_000);
