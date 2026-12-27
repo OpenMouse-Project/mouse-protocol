@@ -473,7 +473,9 @@ export class AtkHidClient {
     const a9PerformanceMode = this.isA9PlusNearlink()
       ? await this.readPerformanceMode()
       : undefined;
-    const receiver = this.usesR1LiveSettings() || this.usesA9UltimateReceiverTelemetry()
+    const receiver = this.usesR1LiveSettings()
+      || this.usesA9UltimateReceiverTelemetry()
+      || (this.isF1V3UltimatePlus() && this.isWireless())
       ? await this.readR1ReceiverInfo().catch(() => null)
       : null;
     const dongleLight = await this.readAtkDongleLight();
@@ -1186,7 +1188,7 @@ export class AtkHidClient {
   async readR1ReceiverInfo(): Promise<NonNullable<MouseStatus["atkReceiver"]>> {
     await this.identify();
     const r1 = this.isR1() && this.usesR1LiveSettings();
-    if (!r1 && !this.usesA9UltimateReceiverTelemetry()) {
+    if (!r1 && !this.usesA9UltimateReceiverTelemetry() && !(this.isF1V3UltimatePlus() && this.isWireless())) {
       throw new Error("Receiver telemetry is available only through a supported wireless receiver.");
     }
     const onlineReply = await this.exchange(
