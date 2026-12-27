@@ -243,6 +243,16 @@ test("a mouse the receiver names but the driver does not know refuses model-depe
   assert.deepEqual(fake.writes, [FLASH.motionSync, FLASH.reportRate]);
 });
 
+test("a receiver offers the axes setter before the first read, so a V2 Air keeps its Y value", async () => {
+  // OpenMouse Desktop looks for the setter on a client it has not opened yet.
+  const fake = new FakeV8(...RECEIVER);
+  fake.mid = 0x13;
+  const setter = new AttackSharkCompxHidClient(hid(fake)).setDpiStageAxes;
+  assert.equal(typeof setter, "function");
+  assert.deepEqual(await setter!(0, 1000, 1600), { x: 1000, y: 1600 });
+  assert.deepEqual(fake.writes, [FLASH.sensor3955DpiValues]);
+});
+
 test("an axes setter kept from another mouse does not write to a V8", async () => {
   const fake = new FakeV8(...RECEIVER);
   fake.mid = 0x13;

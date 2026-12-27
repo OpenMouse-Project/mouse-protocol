@@ -307,9 +307,15 @@ export class AttackSharkCompxHidClient extends ScyroxHidClient {
     await super.factoryReset();
   }
 
-  /** Undefined without separate axes: OpenMouse routes every stage edit here when it is callable. */
+  /**
+   * Undefined without separate axes: OpenMouse routes every stage edit here when it is callable.
+   * Desktop looks for it on a client it has not opened, so a receiver offers it until the mouse is identified.
+   */
   get setDpiStageAxes(): ((stage: number, x: number, y: number) => Promise<{ x: number; y: number }>) | undefined {
-    if (!this.supportsSeparateDpiAxes()) return undefined;
+    const unidentified = this.device.productId === ATTACK_SHARK_COMPX_RECEIVER_PID
+      && !this.resolvedSpec()
+      && !this.attackSharkIdentitySettled;
+    if (!this.supportsSeparateDpiAxes() && !unidentified) return undefined;
     return async (stage, x, y) => {
       await this.requireReceiverIdentified();
       // The caller can keep this function while the receiver is paired with another mouse.
