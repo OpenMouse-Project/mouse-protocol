@@ -95,6 +95,7 @@ export class EweadnCompxHidClient extends ScyroxHidClient {
 
   protected override async identify(): Promise<void> {
     if (this.eweadnIdentitySettled || Date.now() < this.nextEweadnIdentifyAt) return;
+    const before = this.effectiveSpec();
     // A wired enumeration that already carries the model token needs no handshake.
     const named = matchWiredModel(this.device.productName);
     if (named) {
@@ -119,6 +120,7 @@ export class EweadnCompxHidClient extends ScyroxHidClient {
     } catch {
       this.nextEweadnIdentifyAt = Date.now() + IDENTIFY_RETRY_MS;
     }
+    if (this.effectiveSpec() !== before) this.invalidateStatus();
   }
 
   private resolvedSpec(): EweadnCompxModelSpec | null {
@@ -137,6 +139,17 @@ export class EweadnCompxHidClient extends ScyroxHidClient {
   private effectiveSpec(): EweadnCompxModelSpec | null {
     const guessed = !this.eweadnIdentitySettled && this.identifyAttempted ? COMPX_MODELS[0] : null;
     return this.resolvedSpec() ?? guessed;
+  }
+
+  /** Layout-dependent writes need the handshake choice first, so they do not use the wrong flash region. */
+  override async setDpi(dpi: number): Promise<number> {
+    await this.transaction(() => this.identify());
+    return await super.setDpi(dpi);
+  }
+
+  override async setDpiStageValue(stage: number, dpi: number): Promise<number> {
+    await this.transaction(() => this.identify());
+    return await super.setDpiStageValue(stage, dpi);
   }
 
   protected override product(): LamzuAtlantisProduct | undefined {

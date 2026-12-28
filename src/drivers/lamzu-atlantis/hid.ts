@@ -151,6 +151,12 @@ export class LamzuAtlantisHidClient {
     return this.productOverride ?? lamzuAtlantisProduct(this.device.vendorId, this.device.productId);
   }
 
+  /** Drop cached status after a subclass changes the device's effective profile. */
+  protected invalidateStatus(): void {
+    this.lastStatus = null;
+    this.stagesY = [];
+  }
+
   /**
    * The rate bytes are per-family: the same byte means different rates on
    * different CompX generations (0x10 is 1,000 Hz on a Lamzu receiver and
@@ -448,7 +454,7 @@ export class LamzuAtlantisHidClient {
         // identify() so subclasses with their own handshake retry here too.
         const named = this.displayName();
         await this.identify();
-        if (this.displayName() === named) return await this.readLiveStatus(this.lastStatus);
+        if (this.lastStatus && this.displayName() === named) return await this.readLiveStatus(this.lastStatus);
         // Newly identified: a full read publishes the model's own limits.
       }
 
