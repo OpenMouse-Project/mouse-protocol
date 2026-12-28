@@ -2271,7 +2271,7 @@ test("A9 Ultimate clears cached status when a post-write confirmation fails", as
   assert.equal((sensorClient as unknown as { lastStatus: unknown }).lastStatus, null);
 });
 
-test("F1 V3 Ultimate+ status publishes sensor mode and dongle light", async () => {
+test("F1 V3 Ultimate+ status publishes sensor mode, anti-mistouch and dongle light", async () => {
   const fake = device(0x1278, "Wireless mouse 8k dongle-L");
   (fake as unknown as FakeAtkDevice).replies = [
     reply(0x10, 0, [0x01, 0x3e]),
@@ -2282,6 +2282,7 @@ test("F1 V3 Ultimate+ status publishes sensor mode and dongle light", async () =
     reply(0x08, 0x000a, wePackScalarPair(1)),
     reply(0x08, 0x00a9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55]),
     reply(0x08, 0x00b5, [0x01, 0x54, 0x03, 0x52, 0x01, 0x54]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x0a, 0x4b, 0x80, 0xd5]),
     reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
     reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]),
     reply(0x15, 0, [0x02]),
@@ -2294,7 +2295,7 @@ test("F1 V3 Ultimate+ status publishes sensor mode and dongle light", async () =
     online: true, status: 1, rfId: "CCBBAA", pairingStatus: null, pairingSecondsRemaining: null,
   });
   assert.equal(status.atkDongleLight, 2);
-  assert.equal(status.atkAntiMistouchMs, null);
+  assert.equal(status.atkAntiMistouchMs, 100);
   assert.equal((fake as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x08 && data[2] === 0x00 && data[3] === 0xb5), true);
 });
 
@@ -2387,6 +2388,25 @@ test("F1 V3 Ultimate+ setAngleSnapping writes the advanced straight-line flag", 
 
   assert.equal(await new AtkHidClient(fake).setAngleSnapping(true), true);
   assert.deepEqual(Array.from(wrote(fake).subarray(5, 15)).slice(6, 8), [1, 84]);
+});
+
+test("F1 V3 Ultimate+ anti-mistouch patches the system row pair", async () => {
+  const fake = device(0x1278, "Wireless mouse 8k dongle-L");
+  const before = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x0a, 0x4b, 0x80, 0xd5];
+  const after = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x64, 0xf1, 0x80, 0xd5];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, before),
+    reply(0x08, 0x0000, after),
+  ];
+
+  const client = new AtkHidClient(fake);
+  assert.equal(await client.setAntiMistouchMs(1000), 1000);
+  const write = wrote(fake);
+  assert.deepEqual([write[2], write[3], write[4]], [0x00, 0x00, 10]);
+  assert.deepEqual(Array.from(write.subarray(5, 15)), after);
+  assert.equal((fake as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x0f), false);
+  await assert.rejects(client.setAntiMistouchMs(1010), /up to 1000 ms/);
 });
 
 test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
