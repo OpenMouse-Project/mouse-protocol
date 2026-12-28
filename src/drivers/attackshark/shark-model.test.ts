@@ -130,6 +130,12 @@ test("the stored settings tell an R1, X3 and X6 apart, and anything unclear stay
   assert.equal(sharkModelFromSettings(buttons(0x0d, 0x3c), bytes(X6[0x04])), null);
   assert.equal(sharkModelFromSettings(buttons(0x0d, 0x01), bytes(R1[0x04])), null);
   assert.equal(sharkModelFromSettings(buttons(0x3c, 0x01), bytes(X3[0x04])), null);
+  for (const [value, name] of [[0x00, null], [0x01, "X3"], [0x03, "X3"], [0x04, null], [0xff, null]] as const) {
+    const table = bytes(X3[0x04]);
+    table[49] = value;
+    assert.equal(sharkModelFromSettings(buttons(0x3c, 0x3c), checked(table)), name);
+    assert.equal(sharkModelFromSettings(buttons(0x0e, 0x3c), table), name && "X6");
+  }
   const flagged = bytes(X3[0x04]);
   flagged[6] = 0x20;
   assert.equal(sharkModelFromSettings(buttons(0x3c, 0x3c), checked(flagged)), null);
@@ -338,6 +344,48 @@ test("choosing X3 repairs a low overwritten table too, so the X3 is recognised a
     push(0x10, 0x40, 0x01, 0x06);
     assert.equal((await later.readX11Configuration()).name, "Attack Shark X3");
   }
+});
+
+test("going back from a chosen model to automatic offers the settings check again", async () => {
+  const { client, reports } = await paired(X3);
+  reports.set(0x04, OVERWRITTEN_TABLE);
+  assert.equal((await client.readX11Configuration()).name, NEUTRAL);
+  client.setSharedModel("Attack Shark X3");
+  await client.readStatus();
+  await client.setDpiStageValue(0, 1000);
+  client.setSharedModel(null);
+  assert.equal((await client.readStatus()).ui?.x11ConfigurationAvailable, true);
+  assert.equal((await client.readX11Configuration()).name, "Attack Shark X3");
+});
+
+test("a settings check that outlives its connection is not applied to the next one", async () => {
+  const { client, device, push, reports } = await paired(X3);
+  const receive = device.receiveFeatureReport.bind(device);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let reached = () => {};
+  const waiting = new Promise<void>((resolve) => { reached = resolve; });
+  device.receiveFeatureReport = async (reportId: number) => {
+    const reply = await receive(reportId);
+    if (reportId === 0x04) {
+      reached();
+      await held;
+    }
+    return reply;
+  };
+  const stale = client.readX11Configuration().catch(() => null);
+  await waiting;
+  await client.close();
+  device.receiveFeatureReport = receive;
+  for (const [id, text] of Object.entries(R1)) reports.set(Number(id), bytes(text));
+  await client.open();
+  push(0x10, 0x40, 0x01, 0x06);
+  release();
+  assert.notEqual((await stale)?.name, "Attack Shark X3");
+  const status = await client.readStatus();
+  assert.equal(status.name, NEUTRAL);
+  assert.equal(status.ui?.x11ConfigurationAvailable, true);
+  assert.equal((await client.readX11Configuration()).name, "Attack Shark R1");
 });
 
 test("choosing X3 repairs an overwritten X6 as well, so the X6 is recognised again", async () => {

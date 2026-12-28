@@ -815,6 +815,7 @@ export class AttackSharkHidClient {
   private x3SessionState: X3State | null = null;
   private sharkChecked = false;
   private modelHeard = false;
+  private connectionId = 0;
 
   constructor(
     device: HIDDevice,
@@ -951,7 +952,8 @@ export class AttackSharkHidClient {
   private async identifyShark(): Promise<void> {
     const productId = this.device.productId;
     const runtime = x11RuntimeFor(productId);
-    const wanted = () => this.sharkCheckable;
+    const session = this.paw3395SessionId;
+    const wanted = () => this.sharkCheckable && this.paw3395SessionId === session;
     const ask = (reportId: number) => this.queryX11Report(reportId, undefined, true, wanted).catch(() => null);
     await this.exclusive(async () => {
       const buttonReport = await ask(X11_BUTTON_REPORT_ID);
@@ -1004,6 +1006,7 @@ export class AttackSharkHidClient {
     if (this.sharedModelSelection === normalized) return;
     const wasX3 = this.x3Active;
     this.sharedModelSelection = normalized;
+    this.sharkChecked = false;
     this.paw3395SessionId += 1;
     this.lastStatus = null;
     if (!wasX3 || !this.x3Active) this.x3SessionState = null;
@@ -1172,6 +1175,7 @@ export class AttackSharkHidClient {
     this.x11ActivityAt = null;
     this.sharkChecked = false;
     this.modelHeard = false;
+    this.connectionId += 1;
     this.paw3395SessionId += 1;
     this.paw3395State = createPaw3395WirelessState();
     this.x3SessionState = null;
@@ -1307,6 +1311,7 @@ export class AttackSharkHidClient {
   async readStatus(readX11Configuration = false): Promise<MouseStatus> {
     let paw3395Session = this.paw3395SessionId;
     await this.open();
+    const connection = this.connectionId;
     const waitingSince = Date.now();
     // A rebuilt config collection is writable only for a named model, and only
     // a receiver message names it: wait for one before deciding.
@@ -1318,14 +1323,14 @@ export class AttackSharkHidClient {
     }
     if (readX11Configuration && this.sharkCheckable) await this.identifyShark();
     if (readX11Configuration && this.r1Unread) await this.exclusive(() => this.x11DpiForEdit());
-    if (this.listening) paw3395Session = this.paw3395SessionId;
+    if (this.connectionId === connection) paw3395Session = this.paw3395SessionId;
     if (this.x3Active) {
       const state = this.x3State();
       if (this.isWireless() && this.lastStatus === null
         && (this.sharedModelOverride === "Attack Shark X3" || this.receiverModelId === 0x10)
         && (!state.battery || Date.now() - state.battery.at >= X11_BATTERY_TTL_MS)) {
         await this.waitForFreshBattery(() => state.battery?.at ?? 0);
-        if (this.listening && !this.x3Active) return this.readStatus(readX11Configuration);
+        if (this.connectionId === connection && !this.x3Active) return this.readStatus(readX11Configuration);
       }
       const now = Date.now();
       const needsSettings = !state.loaded && !state.written

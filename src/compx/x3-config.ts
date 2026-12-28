@@ -346,6 +346,7 @@ export function sharkModelFromSettings(buttons: readonly X3Slot[], dpiTable: Uin
   const fifth = buttons[4][0];
   const ninth = buttons[8][0];
   if (dpiTable[49] === 0x02) return fifth === 0x3c && ninth !== 0x3c ? "R1" : null;
+  if (dpiTable[49] !== 0x01 && dpiTable[49] !== 0x03) return null;
   if (ninth !== 0x3c || ((dpiTable[6] | dpiTable[7]) & ~1) !== 0) return null;
   if (fifth === 0x3c) return "X3";
   return fifth === 0x0e ? "X6" : null;

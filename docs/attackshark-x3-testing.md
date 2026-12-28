@@ -85,7 +85,7 @@ mouse again before it writes.
 |---|---|---|---|
 | R1 | `3c` | not `3c` | `02` |
 | X3 | `3c` | `3c` | `01` or `03` |
-| X6 | `0e` | `3c` | `01` |
+| X6 | `0e` | `3c` | `01` or `03` (only `01` seen so far) |
 
 All signs have to agree. Anything else keeps the neutral name, and DPI stays locked until the
 user chooses the model. An X6 whose slot 4 was remapped also stays unnamed. The table is based on read-backs from three R1, two X3 and one X6, so
