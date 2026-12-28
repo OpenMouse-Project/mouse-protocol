@@ -480,6 +480,9 @@ export class AtkHidClient {
       ? await this.readR1ReceiverInfo().catch(() => null)
       : null;
     const dongleLight = await this.readAtkDongleLight();
+    const f1V3LongRangeMode = this.isF1V3UltimatePlus()
+      ? await this.readLongRangeMode().catch(() => undefined)
+      : undefined;
     const angleTuning = angle ? weUnpackScalarPair(angle[0], angle[1]) : null;
     const angleSnapping = angle ? weUnpackScalarPair(angle[2], angle[3]) : null;
     const sensor = this.sensorKey();
@@ -562,7 +565,7 @@ export class AtkHidClient {
       rippleControl: advanced[8] === 1,
       // ATK HUB offers no performance-mode switch for the R1 Pro.
       performanceMode: this.isR1Pro() ? undefined : r1Extras?.performanceMode ?? a9PerformanceMode,
-      longRangeMode: r1Extras?.longRangeMode ?? a9Extras?.longRangeMode,
+      longRangeMode: r1Extras?.longRangeMode ?? a9Extras?.longRangeMode ?? f1V3LongRangeMode,
       atkSensorMode: f1Extras?.sensorMode ?? null,
       atkAntiMistouchMs: f1Extras?.antiMistouchMs ?? null,
       atkDongleLight: dongleLight,
@@ -1582,8 +1585,9 @@ export class AtkHidClient {
     }
 
     const receiver = this.usesVerifiedR1ProMaxReceiverTransport();
-    const atkReceiver = this.hasVerifiedFullSettings() && this.isWireless();
-    if (!this.usesVerifiedR1WiredTransport() && !receiver && !atkReceiver) {
+    const f1V3 = this.isF1V3UltimatePlus();
+    const atkReceiver = (this.hasVerifiedFullSettings() || f1V3) && this.isWireless();
+    if (!this.usesVerifiedR1WiredTransport() && !receiver && !atkReceiver && !f1V3) {
       throw new Error("Long-range mode is not available on this connection.");
     }
 
