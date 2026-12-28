@@ -91,6 +91,7 @@ export class FinalmouseHidClient {
   private telemetry: FinalmouseTelemetry = {};
   private reportRevision = 0;
   private dpiRevision = 0;
+  private dpiQueue: Promise<unknown> = Promise.resolve();
   private listenerAttached = false;
   private readonly reportWaiters = new Set<() => void>();
 
@@ -339,6 +340,12 @@ export class FinalmouseHidClient {
 
   async setDpi(dpi: number): Promise<number> {
     if (!Number.isInteger(dpi) || dpi < DPI_MIN || dpi > DPI_MAX) throw new Error(`${this.displayName()} DPI must be between 50 and 26,000.`);
+    const write = this.dpiQueue.then(() => this.applyDpi(dpi));
+    this.dpiQueue = write.catch(() => undefined);
+    return write;
+  }
+
+  private async applyDpi(dpi: number): Promise<number> {
     const revision = this.dpiRevision;
     await this.writeU16(FINALMOUSE_COMMAND.dpi, dpi);
     // A Falcon can acknowledge a different value (1550 requested, 1500 applied).
