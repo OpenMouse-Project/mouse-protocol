@@ -453,6 +453,7 @@ test("X11 button reset allows remapping after a restored snapshot when the map c
   await assert.rejects(reopened.setButtonMapping("Forward", "Volume Up"), /Reset to default/);
   assert.deepEqual(sent.map(({ reportId }) => reportId), [0xa0]);
 
+  announce(0x55);
   await reopened.resetButtonMappings();
   await reopened.setButtonMapping("Forward", "Volume Up");
   assert.deepEqual(sent.map(({ reportId }) => reportId), [0xa0, 0x08, 0xa0, 0x08]);
@@ -704,6 +705,35 @@ test("X11 read-back requests keep the receiver gap from config writes, both ways
     const gap = times[index] - times[index - 1];
     assert.ok(gap >= receiverWriteGapMs, `Reports ${index} and ${index + 1} were only ${gap} ms apart`);
   }
+});
+
+test("the two reads that identify an R1, X3 or X6 are 2 s apart, later ones 1 s", async (t) => {
+  resetAttackSharkX11DpiState();
+  resetAttackSharkX11RuntimeState();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10_000 });
+  const { device, sent, announce, reports } = nativeX11WithReadBack();
+  for (const report of buildX3Burst(defaultX3Settings()).slice(1)) reports.set(report[0], [...report]);
+  const times: number[] = [];
+  const send = device.sendFeatureReport.bind(device);
+  device.sendFeatureReport = (reportId: number, data: BufferSource) => {
+    times.push(Date.now());
+    return send(reportId, data);
+  };
+  const client = new AttackSharkHidClient(device, { batteryWaitMs: 0 });
+  await client.open();
+  announce(0x10);
+  let name = "";
+  const loading = client.readX11Configuration().then((status) => { name = status.name; });
+  for (let elapsed = 0; elapsed < 12_000 && !name; elapsed += 10) {
+    await setImmediate();
+    t.mock.timers.tick(10);
+  }
+  await loading;
+  assert.equal(name, "Attack Shark X3");
+  assert.deepEqual(sent.slice(0, 5).map(({ data }) => data[0]), [0x08, 0x04, 0x05, 0x06, 0x0b]);
+  const gaps = times.slice(1, 5).map((time, index) => time - times[index]);
+  assert.ok(gaps[0] >= 2_000, `the identifying reads were ${gaps[0]} ms apart`);
+  assert.ok(gaps.slice(1).every((gap) => gap >= 1_000), `later reads were ${gaps.slice(1)} ms apart`);
 });
 
 test("a different model behind the same receiver drops the cached X11 table", async () => {
@@ -1103,7 +1133,7 @@ test("Bridge on Windows: models with no established frame shape still stay read-
   const status = await client.readStatus();
   assert.equal(status.name, "Attack Shark mouse (2.4 GHz receiver)");
   assert.equal(status.ui?.settingsReady, false);
-  await assert.rejects(() => client.setDpi(800), /not reachable from a browser/);
+  await assert.rejects(() => client.setDpi(800), /look the same to the receiver/);
   assert.deepEqual(sent, []);
 });
 

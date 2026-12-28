@@ -352,7 +352,7 @@ export function sharkModelFromSettings(buttons: readonly X3Slot[], dpiTable: Uin
 }
 
 export function acceptsX3Settings(buttons: readonly X3Slot[], dpiTable: Uint8Array): boolean {
-  return dpiTable[49] !== 0x02 || (buttons[4][0] === 0x3c && buttons[8][0] === 0x3c);
+  return dpiTable[49] !== 0x02 || buttons[8][0] === 0x3c;
 }
 
 export function decodeX3Sensor(data: Uint8Array): (Pick<

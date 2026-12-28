@@ -60,7 +60,7 @@ The X3 path activates when one of these names the mouse as an X3:
 - the USB product string on the cable (see below)
 - the stored settings, read once per connection (see below)
 - the user's own choice via `setSharedModel` (`sharedModelFamily: "attackshark-1d57"`). It is
-  ignored while the receiver reports a model ID that belongs to another mouse, such as `0x55`.
+  ignored while the receiver reports a model ID other than `0x10`, because that ID already names the mouse.
 
 ### USB product string (cable only)
 
@@ -77,7 +77,9 @@ Chromium on Linux may put the maker in front (`Beken X3 Mouse`). The receiver al
 ### Stored settings (receiver, model ID `0x10`)
 
 `readX11Configuration()` and `readStatus(true)` ask for `0x08` and then `0x04`, 2 s apart.
-A plain `readStatus()` never asks, so battery polls stay free of requests.
+A plain `readStatus()` never asks, so battery polls stay free of requests. After an X3 was read once,
+later connections show its last known settings with `valuesVerified: false`, and every edit reads the
+mouse again before it writes.
 
 | Mouse | `0x08` slot 4 | `0x08` slot 8 | `0x04` byte 49 |
 |---|---|---|---|
@@ -86,7 +88,7 @@ A plain `readStatus()` never asks, so battery polls stay free of requests.
 | X6 | `0e` | `3c` | `01` |
 
 All signs have to agree. Anything else keeps the neutral name, and DPI stays locked until the
-user chooses the model. The table is based on read-backs from three R1, two X3 and one X6, so
+user chooses the model. An X6 whose slot 4 was remapped also stays unnamed. The table is based on read-backs from three R1, two X3 and one X6, so
 reports from more units are welcome.
 
 - R1: DPI edits use the X11 table format, up to 18,000 DPI, and always start from a fresh read.
@@ -96,8 +98,10 @@ reports from more units are welcome.
 ### DPI table overwritten by an earlier version
 
 Up to 0.94.0, a DPI edit on Linux could write the X11 table to an R1, X3 or X6. Such an X3 keeps
-the neutral name because byte 49 now reads `02`. Choosing X3 shows the X3 defaults, and the next
-change writes a complete X3 table.
+the neutral name because byte 49 now reads `02`. After choosing X3, the next change writes a complete
+X3 table with byte 49 back at `01`, and the mouse is recognised again. The X3 defaults are shown when
+the overwritten table cannot be read as an X3 table. An overwritten X6 can be repaired the same way by
+choosing X3, which was tested against recorded reports only.
 
 ## Reports (all feature reports, report id first)
 
@@ -125,7 +129,7 @@ when `col3` activity arrives or after 3 s.
 Before read-back succeeds (or when read-back is unavailable on a transport),
 the driver tracks local settings with `valuesVerified: false`; once read-back succeeds or a
 write lands, `valuesVerified` becomes `true`. Every write sends the burst `0C, 04, 05, 06, 08`
-preserving read-back unknown bytes (`sensorBase[49]`, `powerBase[3..8]`). Both wired `0xfa61`
+preserving read-back unknown bytes (`sensorBase[49]` unless it is `02`, `powerBase[3..8]`). Both wired `0xfa61`
 and 2.4 GHz `0xfa60` hardware round-trips (DPI, polling, LOD, sensor toggles, sleep, deep
 sleep, debounce, `Ctrl+X` shortcut, and timed `X11` macro chunk `0x09`) are verified end-to-end.
 
@@ -147,7 +151,7 @@ wired pacing is still unvalidated on our hardware either way.
   media, My Computer, Browser Home, Off, Macro, and keyboard shortcuts typed as
   `Ctrl+Shift+Alt+Win+<key>` (A-Z, 0-9, F1-F12, Enter, Esc, Backspace, Tab, Space).
 - Slots 4, 5 and 8 (factory `3C` Mode/BT switch, `0F`, `3C`) are never touched;
-  their physical controls/firmware flags should not be overwritten. At least one slot must stay Left Click.
+  their physical controls/firmware flags should not be overwritten. Both resets leave them alone too. At least one slot must stay Left Click.
 - Macros: legacy simple key macros (`uploadMacro({events})`, up to 50 events,
   slot 2 only, then `setButtonMapping(button, "Macro")`) and timed X11-format
   macros (`assignX11Macro(button, events, playback, repeats, name)`, delays
