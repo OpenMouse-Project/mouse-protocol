@@ -96,11 +96,16 @@ const VXE_R1_COMPX_MOUSE_PID = 0xf58f;
 // ATK HUB's generic "NK Mouse Dongle" / "NK mouse NANO dongle" NearLink
 // receivers (0x10c9 and 0x133f, used by A9 NearLink and VXE R1 SE+ HyperCore).
 const NEARLINK_RECEIVER_PIDS: ReadonlySet<number> = new Set([0x10c9, 0x133f]);
+// "Wireless mouse 8k dongle-L" for the F1 V3 Ultimate+ (0x1278), sharing the
+// 16-byte WE frames on 0xff02:0x02 with the R1 telemetry transport.
+const ATK_F1_V3_8K_RECEIVER_PID = 0x1278;
 // Known ATK receivers under VID 0x373b: VXE R1 1K dongle (0x1085),
-// MAD 8K Dongle (0x1040, paired with MAD R / MAD R Major+), and NearLink dongles.
+// MAD 8K Dongle (0x1040, paired with MAD R / MAD R Major+), F1 V3 8K dongle
+// (0x1278), and NearLink dongles.
 const ATK_RECEIVER_PIDS: ReadonlySet<number> = new Set([
   VXE_R1_RECEIVER_PID,
   0x1040,
+  ATK_F1_V3_8K_RECEIVER_PID,
   ...NEARLINK_RECEIVER_PIDS,
 ]);
 const R1_SETTINGS_LENGTH = 4;
@@ -330,12 +335,17 @@ export class AtkHidClient {
    * 0x00bd angle row, which newer firmware uses for rotation instead.
    */
   private usesAdvancedStraightLine(): boolean {
-    return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate();
+    return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate() || this.isF1V3UltimatePlus();
   }
 
   /** ATK A9 Ultimate (CID 1, MID 3): PAW3950Ultra with the newer 0xff02 row layout. */
   private isA9Ultimate(): boolean {
     return this.product === ATK_PRODUCTS["1,3"];
+  }
+
+  /** ATK F1 V3 Ultimate+ (CID 1, MID 62): PAW3955Master on the 0x1278 8K dongle. */
+  private isF1V3UltimatePlus(): boolean {
+    return this.product === ATK_PRODUCTS["1,62"];
   }
 
   /**
@@ -347,17 +357,19 @@ export class AtkHidClient {
     return this.isA9Ultimate() && this.isWireless();
   }
 
-  /** Dongle LED control: existing F1 Ultimate support plus the A9 Ultimate receiver. */
+  /** Dongle LED control: F1 Ultimate, A9 Ultimate and F1 V3 Ultimate+ receivers. */
   private supportsDongleLight(): boolean {
-    return this.isF1Ultimate() || this.usesA9UltimateReceiverTelemetry();
+    return this.isF1Ultimate()
+      || this.usesA9UltimateReceiverTelemetry()
+      || (this.isF1V3UltimatePlus() && this.isWireless());
   }
 
-  /** A9 Ultimate reads dongle lighting over its receiver; other models keep their old status. */
-  private async readA9DongleLight(): Promise<number | null | undefined> {
+  /** A9 Ultimate and F1 V3 Ultimate+ read dongle lighting over their receiver; other models keep their old status. */
+  private async readAtkDongleLight(): Promise<number | null | undefined> {
     // The F1 Pro Max's 373b:101b receiver answers command 0x15 with an error
     // status: its RGB light uses commands 0x18/0x19, which are not implemented.
     if (this.isF1ProMax()) return undefined;
-    if (!this.isA9Ultimate()) return this.dongleLightCache;
+    if (!this.isA9Ultimate() && !this.isF1V3UltimatePlus()) return this.dongleLightCache;
     if (!this.isWireless()) return undefined;
     return await this.readDongleLight().catch(() => null);
   }
@@ -373,6 +385,7 @@ export class AtkHidClient {
 
   getDebounceMaxMs(): number {
     return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate()
+      || this.isF1V3UltimatePlus()
       ? R1_DEBOUNCE_MAX_MS
       : DEBOUNCE_MAX_MS;
   }
@@ -445,7 +458,7 @@ export class AtkHidClient {
     const firmware = await this.readFirmware();
     const liftOffDistance = await this.read(REGISTER.liftOffDistance, 2);
     const advanced = await this.read(REGISTER.advanced, ADVANCED_LENGTH);
-    const f1Extras = this.isF1Ultimate() || this.hasVerifiedFullSettings()
+    const f1Extras = this.isF1Ultimate() || this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus()
       ? await this.readF1Extras().catch(() => null)
       : null;
     const angle = await this.read(REGISTER.angle, ANGLE_LENGTH).catch(() => null);
@@ -461,10 +474,12 @@ export class AtkHidClient {
     const a9PerformanceMode = this.isA9PlusNearlink()
       ? await this.readPerformanceMode()
       : undefined;
-    const receiver = this.usesR1LiveSettings() || this.usesA9UltimateReceiverTelemetry()
+    const receiver = this.usesR1LiveSettings()
+      || this.usesA9UltimateReceiverTelemetry()
+      || (this.isF1V3UltimatePlus() && this.isWireless())
       ? await this.readR1ReceiverInfo().catch(() => null)
       : null;
-    const dongleLight = await this.readA9DongleLight();
+    const dongleLight = await this.readAtkDongleLight();
     const angleTuning = angle ? weUnpackScalarPair(angle[0], angle[1]) : null;
     const angleSnapping = angle ? weUnpackScalarPair(angle[2], angle[3]) : null;
     const sensor = this.sensorKey();
@@ -1174,7 +1189,7 @@ export class AtkHidClient {
   async readR1ReceiverInfo(): Promise<NonNullable<MouseStatus["atkReceiver"]>> {
     await this.identify();
     const r1 = this.isR1() && this.usesR1LiveSettings();
-    if (!r1 && !this.usesA9UltimateReceiverTelemetry()) {
+    if (!r1 && !this.usesA9UltimateReceiverTelemetry() && !(this.isF1V3UltimatePlus() && this.isWireless())) {
       throw new Error("Receiver telemetry is available only through a supported wireless receiver.");
     }
     const onlineReply = await this.exchange(
@@ -1624,7 +1639,7 @@ export class AtkHidClient {
   /**
    * Sensor mode (@0x00b5) and anti-mistouch (system row bytes 6-7), read
    * independently so one unreadable row never hides the other. Shared by F1
-   * Ultimate, A9 Ultimate and, for the sensor mode, F1 Pro Max.
+   * Ultimate, A9 Ultimate and, for the sensor mode, F1 Pro Max and F1 V3 Ultimate+.
    */
   private async readF1Extras(): Promise<{
     sensorMode: number | null;
@@ -1645,15 +1660,16 @@ export class AtkHidClient {
     };
   }
 
-  /** Write one sensor mode and require readback; F1 Ultimate, A9 Ultimate and F1 Pro Max. */
+  /** Write one sensor mode and require readback; F1 Ultimate, A9 Ultimate, F1 Pro Max and F1 V3 Ultimate+. */
   async setAtkSensorMode(mode: number): Promise<number> {
     await this.identify();
-    if (!this.isF1Ultimate() && !this.hasVerifiedFullSettings()) {
+    const keepsSensorSleep = this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus();
+    if (!this.isF1Ultimate() && !keepsSensorSleep) {
       throw new Error("Sensor modes are not available on this connection.");
     }
     const row = atkPackSensorMode(mode);
     if (!row) throw new Error("Sensor mode must be 0, 1, or 2.");
-    if (this.hasVerifiedFullSettings()) {
+    if (keepsSensorSleep) {
       // Preserve bytes 0-3, the sensor-sleep switch and time (the live row can
       // carry [1,0x54] instead of HUB's [0,0x55]), and only replace the mode
       // pair. Hold the
@@ -1775,9 +1791,10 @@ export class AtkHidClient {
 
   /**
    * Dongle LED effect (0 off, 1 polling, 2 battery, 3 low battery). Supported
-   * by F1 Ultimate and the A9 Ultimate through their shared 8K dongle; wired
-   * A9 has no receiver to drive. F1 keeps its optimistic last-write mirror,
-   * while A9 reads the receiver's 0x15 getter when refreshing status.
+   * by F1 Ultimate, the A9 Ultimate and the F1 V3 Ultimate+ through their 8K
+   * receivers; wired connections have no receiver LED to drive. F1 Ultimate
+   * 2.0 keeps its optimistic last-write mirror, while A9 Ultimate and F1 V3
+   * Ultimate+ confirm writes with the receiver's 0x15 getter.
    */
   async setDongleLight(mode: number): Promise<number> {
     await this.identify();
@@ -1788,7 +1805,7 @@ export class AtkHidClient {
     if (!frame) throw new Error("Dongle light mode must be between 0 and 3.");
     await this.send(frame);
     await delay(WRITE_SETTLE_MS);
-    if (this.isA9Ultimate()) {
+    if (this.isA9Ultimate() || this.isF1V3UltimatePlus()) {
       let confirmed: number | null;
       try {
         confirmed = await this.readBackUntil(

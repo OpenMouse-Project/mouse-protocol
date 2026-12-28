@@ -166,6 +166,15 @@ test("the F1 Ultimate 2.0 identity selects PAW3950Ultra and no R1 family", () =>
   assert.equal(ATK_SENSORS.PAW3950Ultra.maxDpi, 42000);
 });
 
+test("the F1 V3 Ultimate+ identity selects PAW3955Master", () => {
+  assert.deepEqual(ATK_PRODUCTS["1,62"], {
+    brand: "ATK",
+    model: "F1 V3 Ultimate+",
+    sensor: "PAW3955Master",
+    verified: true,
+  });
+});
+
 test("both A9 Mini + identities select PAW3955 Master and no R1 family", () => {
   const verifiedByCidMid: Record<string, boolean> = { "1,31": false, "1,52": true };
   for (const [cidMid, verified] of Object.entries(verifiedByCidMid)) {

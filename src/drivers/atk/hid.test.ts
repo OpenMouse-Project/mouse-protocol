@@ -1372,6 +1372,28 @@ test("the A9 Ultimate identity names the mouse on its wired and 8K receiver path
   }
 });
 
+test("F1 V3 Ultimate+ receiver telemetry reads online status", async () => {
+  const fake = device(0x1278, "Wireless mouse 8k dongle-L");
+  const transport = fake as unknown as FakeAtkDevice;
+  transport.replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]),
+  ];
+  const client = new AtkHidClient(fake);
+  assert.deepEqual(await client.readR1ReceiverInfo(), {
+    online: true,
+    status: 1,
+    rfId: "CCBBAA",
+    pairingStatus: null,
+    pairingSecondsRemaining: null,
+  });
+  assert.deepEqual(transport.sent.map(({ data }) => data[0]), [0x10, 0x03]);
+
+  const wired = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0, [0x01, 0x3e])];
+  await assert.rejects(new AtkHidClient(wired).readR1ReceiverInfo(), /supported wireless receiver/);
+});
+
 test("A9 Ultimate wireless receiver telemetry reads online status without R1 pairing", async () => {
   const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
   const transport = fake as unknown as FakeAtkDevice;
@@ -2249,6 +2271,124 @@ test("A9 Ultimate clears cached status when a post-write confirmation fails", as
   assert.equal((sensorClient as unknown as { lastStatus: unknown }).lastStatus, null);
 });
 
+test("F1 V3 Ultimate+ status publishes sensor mode and dongle light", async () => {
+  const fake = device(0x1278, "Wireless mouse 8k dongle-L");
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x04, 0, [0x2d, 0x01]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x01, 0x54, 0x00, 0x55]),
+    reply(0x08, 0x1b00, atkPackDpiStageForSensor("PAW3955Master", 800, 800)!),
+    reply(0x12, 0, [0x02, 0x02]),
+    reply(0x08, 0x000a, wePackScalarPair(1)),
+    reply(0x08, 0x00a9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55]),
+    reply(0x08, 0x00b5, [0x01, 0x54, 0x03, 0x52, 0x01, 0x54]),
+    reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
+    reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]),
+    reply(0x15, 0, [0x02]),
+  ];
+
+  const status = await new AtkHidClient(fake).readStatus();
+  assert.equal(status.name, "ATK F1 V3 Ultimate+");
+  assert.equal(status.atkSensorMode, 1);
+  assert.deepEqual(status.atkReceiver, {
+    online: true, status: 1, rfId: "CCBBAA", pairingStatus: null, pairingSecondsRemaining: null,
+  });
+  assert.equal(status.atkDongleLight, 2);
+  assert.equal(status.atkAntiMistouchMs, null);
+  assert.equal((fake as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x08 && data[2] === 0x00 && data[3] === 0xb5), true);
+});
+
+test("F1 V3 Ultimate+ reads dongle light over the receiver and stays unread on cable", async () => {
+  const receiver = device(0x1278, "Wireless mouse 8k dongle-L");
+  (receiver as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x15, 0, [0x02]),
+  ];
+  const client = new AtkHidClient(receiver) as unknown as {
+    identify(): Promise<void>;
+    readAtkDongleLight(): Promise<number | null | undefined>;
+  };
+  await client.identify();
+  assert.equal(await client.readAtkDongleLight(), 2);
+  assert.equal((receiver as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x15), true);
+
+  const unanswered = device(0x1278, "Wireless mouse 8k dongle-L");
+  (unanswered as unknown as FakeAtkDevice).replies = [reply(0x10, 0, [0x01, 0x3e])];
+  const noReply = new AtkHidClient(unanswered) as unknown as {
+    identify(): Promise<void>;
+    readAtkDongleLight(): Promise<number | null | undefined>;
+  };
+  await noReply.identify();
+  assert.equal(await noReply.readAtkDongleLight(), null, "a failed read must not fall back to a cached mode");
+
+  const wired = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0, [0x01, 0x3e])];
+  const wiredClient = new AtkHidClient(wired) as unknown as {
+    identify(): Promise<void>;
+    readAtkDongleLight(): Promise<number | null | undefined>;
+  };
+  await wiredClient.identify();
+  assert.equal(await wiredClient.readAtkDongleLight(), undefined);
+  assert.equal((wired as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x15), false);
+});
+
+test("F1 V3 Ultimate+ writes dongle light over the receiver and rejects cable", async () => {
+  const receiver = device(0x1278, "Wireless mouse 8k dongle-L");
+  const raw = receiver as unknown as FakeAtkDevice;
+  raw.ignoredCommands.add(0x14);
+  raw.replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x15, 0, [0x03]),
+  ];
+  const client = new AtkHidClient(receiver);
+  assert.equal(await client.setDongleLight(3), 3);
+  const sent = raw.sent.find(({ data }) => data[0] === 0x14)!;
+  assert.deepEqual(
+    [...sent.data],
+    "14 00 00 00 0a 03 00 00 00 00 00 00 00 00 00 2c".split(" ").map((b) => parseInt(b, 16)),
+    "matches the captured mode-3 frame in captures/atk-f1-v3-ultimate-plus/receiver.json",
+  );
+  assert.equal(raw.sent.some(({ data }) => data[0] === 0x15), true, "write is confirmed by the 0x15 getter");
+  await assert.rejects(client.setDongleLight(4), /between 0 and 3/);
+
+  const wired = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (wired as unknown as FakeAtkDevice).replies = [reply(0x10, 0, [0x01, 0x3e])];
+  await assert.rejects(
+    new AtkHidClient(wired).setDongleLight(2),
+    /Dongle lighting is not available on this connection/,
+  );
+});
+
+test("F1 V3 Ultimate+ angle snapping follows the advanced row, not the angle group", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x04, 0, [0x2d, 0x01]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x01, 0x54, 0x00, 0x55]),
+    reply(0x08, 0x1b00, atkPackDpiStageForSensor("PAW3955Master", 800, 800)!),
+    reply(0x12, 0, [0x02, 0x02]),
+    reply(0x08, 0x000a, wePackScalarPair(1)),
+    reply(0x08, 0x00a9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x01, 0x54, 0x00, 0x55]),
+    reply(0x08, 0x00b5, [0x01, 0x54, 0x03, 0x52, 0x01, 0x54]),
+    reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
+  ];
+
+  const status = await new AtkHidClient(fake).readStatus();
+  assert.equal(status.angleSnapping, true);
+});
+
+test("F1 V3 Ultimate+ setAngleSnapping writes the advanced straight-line flag", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x00a9, [0x01, 0x54, 0x01, 0x54, 0xb4, 0xa1, 0x00, 0x55, 0x00, 0x55]),
+    reply(0x08, 0x00a9, [0x01, 0x54, 0x01, 0x54, 0xb4, 0xa1, 0x01, 0x54, 0x00, 0x55]),
+  ];
+
+  assert.equal(await new AtkHidClient(fake).setAngleSnapping(true), true);
+  assert.deepEqual(Array.from(wrote(fake).subarray(5, 15)).slice(6, 8), [1, 84]);
+});
+
 test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
   const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
   (fake as unknown as FakeAtkDevice).replies = [reply(0x15, 0x0000, [])];
@@ -2793,3 +2933,51 @@ test("F1 Pro Max refuses the settings its receiver and firmware do not have", as
   await assert.rejects(f1ProMax().client.setDongleLight(1), /not available/);
   await assert.rejects(f1ProMax().client.setAntiMistouchMs(100), /not available/);
 });
+
+const F1_V3_ULTIMATE_PLUS_LINKS = [
+  ["cable", 0x12a7, "ATK F1 V3 ULTIMATE+"],
+  ["receiver", 0x1278, "Wireless mouse 8k dongle-L"],
+] as const;
+
+for (const [link, productId, productName] of F1_V3_ULTIMATE_PLUS_LINKS) {
+  const connect = (...replies: number[][]) => {
+    const fake = device(productId, productName);
+    (fake as unknown as FakeAtkDevice).replies = [reply(0x10, 0, [0x01, 0x3e]), ...replies];
+    return { fake, client: new AtkHidClient(fake) };
+  };
+
+  test(`F1 V3 Ultimate+ sensor modes write ATK HUB's frames on the ${link}`, async () => {
+    for (const [mode, frame] of [
+      [0, "07 00 00 b5 06 01 54 03 52 00 55 00 00 00 00 8c"],
+      [2, "07 00 00 b5 06 01 54 03 52 02 53 00 00 00 00 8c"],
+    ] as const) {
+      const { fake, client } = connect(
+        reply(0x08, 0x00b5, [0x01, 0x54, 0x03, 0x52, 0x01, 0x54]),
+        reply(0x08, 0x00b5, [0x01, 0x54, 0x03, 0x52, mode, 0x55 - mode]),
+      );
+      assert.equal(await client.setAtkSensorMode(mode), mode);
+      assert.deepEqual(Array.from(wrote(fake)), hexFrame(frame));
+      assert.ok((fake as unknown as FakeAtkDevice).sent.every(({ data }) => data[0] !== 0x0f));
+    }
+  });
+
+  test(`F1 V3 Ultimate+ straight-line correction writes ATK HUB's frame on the ${link}`, async () => {
+    const { fake, client } = connect(
+      reply(0x08, 0x00a9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55]),
+      reply(0x08, 0x00a9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x01, 0x54, 0x00, 0x55]),
+    );
+    assert.equal(await client.setAngleSnapping(true), true);
+    const writes = (fake as unknown as FakeAtkDevice).sent.filter(({ data }) => data[0] === 0x07);
+    assert.deepEqual(writes.map(({ data }) => Array.from(data)), [hexFrame("07 00 00 a9 0a 00 55 00 55 03 52 01 54 00 55 ea")]);
+  });
+
+  test(`F1 V3 Ultimate+ accepts ATK HUB's 20 ms debounce on the ${link}`, async () => {
+    const { fake, client } = connect(
+      reply(0x08, 0x00a9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55]),
+      reply(0x08, 0x00a9, [0x14, 0x41, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55]),
+    );
+    assert.equal(await client.setDebounceTime(20), 20);
+    assert.equal(client.getDebounceMaxMs(), 20);
+    assert.deepEqual(Array.from(wrote(fake)), hexFrame("07 00 00 a9 0a 14 41 00 55 03 52 00 55 00 55 ea"));
+  });
+}
