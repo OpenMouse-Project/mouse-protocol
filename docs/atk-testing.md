@@ -176,8 +176,7 @@ CID/MID `1,62` is the F1 V3 Ultimate+ with PAW3955Master.
 both connections. The driver tests compare these writes with it:
 
 - **Sensor mode** is the pair at offset 4 of the `00b5` row. The four bytes in
-  front of it hold the sensor sleep and are kept. It was recorded on the cable
-  only.
+  front of it hold the sensor sleep and are kept.
 - **Straight-line correction** is the pair at offset 6 of the `00a9` row, as on
   the F1 Pro Max. The `00bd` row, which holds the sensor rotation there, is not
   written.
