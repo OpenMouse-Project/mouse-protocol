@@ -2359,6 +2359,36 @@ test("F1 V3 Ultimate+ writes dongle light over the receiver and rejects cable", 
   );
 });
 
+test("F1 V3 Ultimate+ angle snapping follows the advanced row, not the angle group", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x04, 0, [0x2d, 0x01]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x01, 0x54, 0x00, 0x55]),
+    reply(0x08, 0x1b00, atkPackDpiStageForSensor("PAW3955Master", 800, 800)!),
+    reply(0x12, 0, [0x02, 0x02]),
+    reply(0x08, 0x000a, wePackScalarPair(1)),
+    reply(0x08, 0x00a9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x01, 0x54, 0x00, 0x55]),
+    reply(0x08, 0x00b5, [0x01, 0x54, 0x03, 0x52, 0x01, 0x54]),
+    reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
+  ];
+
+  const status = await new AtkHidClient(fake).readStatus();
+  assert.equal(status.angleSnapping, true);
+});
+
+test("F1 V3 Ultimate+ setAngleSnapping writes the advanced straight-line flag", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x00a9, [0x01, 0x54, 0x01, 0x54, 0xb4, 0xa1, 0x00, 0x55, 0x00, 0x55]),
+    reply(0x08, 0x00a9, [0x01, 0x54, 0x01, 0x54, 0xb4, 0xa1, 0x01, 0x54, 0x00, 0x55]),
+  ];
+
+  assert.equal(await new AtkHidClient(fake).setAngleSnapping(true), true);
+  assert.deepEqual(Array.from(wrote(fake).subarray(5, 15)).slice(6, 8), [1, 84]);
+});
+
 test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
   const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
   (fake as unknown as FakeAtkDevice).replies = [reply(0x15, 0x0000, [])];
