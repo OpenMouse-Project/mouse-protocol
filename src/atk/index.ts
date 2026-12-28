@@ -1116,6 +1116,28 @@ export function atkDecodeAntiMistouch(value: number, checksum: number): number |
   return value * ATK_ANTI_MISTOUCH_STEP_MS;
 }
 
+/**
+ * DPI quick toggle lives in the system row at 0x0000, bytes 8-9, next to
+ * anti-mistouch. ATK HUB stores it as a value/checksum pair holding 0 (off)
+ * or 128 (on) on the F1 V3 Ultimate+, as captured on both connections.
+ */
+export const ATK_DPI_QUICK_TOGGLE_OFFSET = 8;
+const ATK_DPI_QUICK_TOGGLE_ON_VALUE = 128;
+
+/** Build the value/checksum pair for a DPI quick toggle state. */
+export function atkPackDpiQuickToggle(enabled: boolean): number[] {
+  const value = enabled ? ATK_DPI_QUICK_TOGGLE_ON_VALUE : 0;
+  return [value, (CHECKSUM_TOTAL - value) & 0xff];
+}
+
+/** Decode a DPI quick toggle pair, or null when invalid. */
+export function atkDecodeDpiQuickToggle(value: number, checksum: number): boolean | null {
+  if (((value + checksum) & 0xff) !== CHECKSUM_TOTAL) return null;
+  if (!Number.isInteger(value) || value < 0 || value > 0xff) return null;
+  if (value === ATK_DPI_QUICK_TOGGLE_ON_VALUE) return true;
+  return value === 0 ? false : null;
+}
+
 /** Dongle LED effect commands; modes are 0 off, 1 polling, 2 battery, 3 low battery. */
 export const ATK_DONGLE_LIGHT_COMMAND = 0x14;
 export const ATK_GET_DONGLE_LIGHT_COMMAND = 0x15;

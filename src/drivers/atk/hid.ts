@@ -37,6 +37,8 @@ import {
   atkBuildSetCurrentProfile,
   atkBuildDongleLight,
   atkDecodeAntiMistouch,
+  atkDecodeDpiQuickToggle,
+  ATK_DPI_QUICK_TOGGLE_OFFSET,
   atkDecodeDongleLightMode,
   atkDecodeLiftOff,
   atkDecodeSensorMode,
@@ -54,6 +56,7 @@ import {
   atkUnpackAtkR1MacroActions,
   atkPackSensorMode,
   atkPackAntiMistouch,
+  atkPackDpiQuickToggle,
   atkPackVxeR1LiveSetting,
   atkPackVxeR1PollingSetting,
   atkUnpackDpiStage,
@@ -569,6 +572,7 @@ export class AtkHidClient {
       atkSensorMode: f1Extras?.sensorMode ?? null,
       atkAntiMistouchMs: f1Extras?.antiMistouchMs ?? null,
       atkDongleLight: dongleLight,
+      dpiQuickToggle: f1Extras?.dpiQuickToggle ?? null,
       dpiLedMode: extras?.dpiLedMode,
       dpiLedBrightness: extras?.dpiLedBrightness,
       dpiLedSpeed: extras?.dpiLedSpeed,
@@ -1648,6 +1652,7 @@ export class AtkHidClient {
   private async readF1Extras(): Promise<{
     sensorMode: number | null;
     antiMistouchMs: number | null;
+    dpiQuickToggle: boolean | null;
   }> {
     const performance = await this.read(ATK_SENSOR_PERFORMANCE_REGISTER, 6).catch(() => null);
     const system = this.supportsAntiMistouch()
@@ -1659,6 +1664,12 @@ export class AtkHidClient {
         ? atkDecodeAntiMistouch(
           system[ATK_ANTI_MISTOUCH_OFFSET]!,
           system[ATK_ANTI_MISTOUCH_OFFSET + 1]!,
+        )
+        : null,
+      dpiQuickToggle: this.isF1V3UltimatePlus() && system
+        ? atkDecodeDpiQuickToggle(
+          system[ATK_DPI_QUICK_TOGGLE_OFFSET]!,
+          system[ATK_DPI_QUICK_TOGGLE_OFFSET + 1]!,
         )
         : null,
     };
@@ -1749,6 +1760,40 @@ export class AtkHidClient {
     }
     this.patch({ atkAntiMistouchMs: confirmed });
     if (this.isA9Ultimate()) await this.commitA9Settings();
+    return confirmed;
+  }
+
+  /**
+   * Write the DPI quick toggle as one scalar pair inside the complete
+   * 10-byte system row; F1 V3 Ultimate+. HUB stores on as 128, off as 0.
+   */
+  async setDpiQuickToggle(enabled: boolean): Promise<boolean> {
+    await this.identify();
+    if (!this.isF1V3UltimatePlus()) {
+      throw new Error("DPI quick toggle is not available on this connection.");
+    }
+    const pair = atkPackDpiQuickToggle(enabled);
+    let reread: Uint8Array;
+    try {
+      reread = await this.run(async () => {
+        const system = Array.from(await this.readUnqueued(REGISTER.system, 10));
+        system.splice(ATK_DPI_QUICK_TOGGLE_OFFSET, 2, ...pair);
+        await this.writeUnqueued(REGISTER.system, system);
+        return await this.readUnqueued(REGISTER.system, 10);
+      });
+    } catch (error) {
+      this.lastStatus = null;
+      throw error;
+    }
+    const confirmed = atkDecodeDpiQuickToggle(
+      reread[ATK_DPI_QUICK_TOGGLE_OFFSET]!,
+      reread[ATK_DPI_QUICK_TOGGLE_OFFSET + 1]!,
+    );
+    if (confirmed !== enabled) {
+      this.lastStatus = null;
+      throw new Error(`The mouse left DPI quick toggle ${confirmed ? "on" : "off"}.`);
+    }
+    this.patch({ dpiQuickToggle: confirmed });
     return confirmed;
   }
 
