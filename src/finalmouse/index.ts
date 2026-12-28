@@ -60,6 +60,7 @@ export const FINALMOUSE_SLX_DONGLE_PRODUCT_IDS = [0x0300, 0x0301] as const;
 export const FINALMOUSE_SLX_MOUSE_PRODUCT_IDS = [0x0310, 0x0311] as const;
 export const FINALMOUSE_ULX_DONGLE_PRODUCT_ID = 0x0100;
 export const FINALMOUSE_ULX_MOUSE_PRODUCT_ID = 0x0102;
+export const FINALMOUSE_FALCON_USB_PRODUCT_ID = 0x0104;
 export const FINALMOUSE_VENDOR_ID = 0x361d;
 
 const OUTPUT_REPORT_LENGTH = 63;
@@ -524,7 +525,7 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
 
   if (reportId === FINALMOUSE_REPORT.dongleInput) {
     return command === FINALMOUSE_COMMAND.dongleInfo
-      ? { dongleUsbFirmware: decodeAscii(payload, payloadLength - 1) }
+      ? { dongleUsbFirmware: decodeAscii(payload) }
       : null;
   }
 
@@ -548,10 +549,10 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
         batteryPercent: finalmouseBatteryPercent(millivolts),
       };
     }
-    case 11: return { dongleRfFirmware: decodeAscii(payload, payloadLength - 1) };
-    case 12: return { mouseFirmware: decodeAscii(payload, payloadLength - 1) };
+    case 11: return { dongleRfFirmware: decodeAscii(payload) };
+    case 12: return { mouseFirmware: decodeAscii(payload) };
     case 13: return payload.length < 1 ? null : { rssiDbm: payload[0]! > 127 ? payload[0]! - 256 : payload[0]! };
-    case 14: return { mouseSerial: decodeAscii(payload, payloadLength - 1) };
+    case 14: return { mouseSerial: decodeAscii(payload) };
     case 18: return payload.length < 1 ? null : { motionSync: payload[0] === 1 };
     case 20: return payload.length < 1 ? null : { dongleLedMode: payload[0] };
     case 21: return payload.length < 1 ? null : { liftOffDistanceMm: payload[0] };
@@ -686,8 +687,8 @@ function u32le(payload: Uint8Array): number | null {
   return (payload[0]! | (payload[1]! << 8) | (payload[2]! << 16) | (payload[3]! << 24)) >>> 0;
 }
 
-function decodeAscii(payload: Uint8Array, length: number): string {
-  if (length <= 0) return "";
-  return new TextDecoder("ascii").decode(payload.subarray(0, Math.min(length, payload.length))).replace(/[\0 ]+$/, "");
+// Falcon receiver firmware strings can fill the frame without a trailing NUL.
+function decodeAscii(payload: Uint8Array): string {
+  return new TextDecoder("ascii").decode(payload).replace(/[\0 ]+$/, "");
 }
 

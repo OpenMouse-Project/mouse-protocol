@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FinalmouseHidClient } from "./hid.ts";
+import { readFileSync } from "node:fs";
+import { FalconUsbHidClient, FinalmouseHidClient } from "./hid.ts";
 import {
   buildFinalmouseReport,
   decodeFinalmouseReport,
@@ -516,4 +517,59 @@ test("Finalmouse Starlight X dongle asks for DPI and polling rate before the pro
   assert.deepEqual(status.finalmouseIndicatorColor, { r: 1, g: 2, b: 3 });
   assert.deepEqual(status.finalmouseProfileNames, { 0: "P1", 1: "P2", 2: "P3", 3: "P4", 4: "P5" });
   assert.deepEqual(status.finalmouseProfileLeds?.[4], { id: 4, mode: 2, brightness: 200, r: 4, g: 4, b: 4 });
+});
+
+test("Blade II wired Falcon provides identity only on its vendor interface", async () => {
+  let opened = false;
+  const device = {
+    vendorId: 0x361d, productId: 0x0104, productName: "Falcon module",
+    collections: [{ usagePage: 0xff00, usage: 1 }],
+    get opened() { return opened; },
+    async open() { opened = true; },
+    async close() { opened = false; },
+  } as unknown as HIDDevice;
+  assert.ok(FalconUsbHidClient.isSupported(device));
+  assert.ok(!FinalmouseHidClient.isSupported(device));
+  assert.ok(!FalconUsbHidClient.isSupported({ ...device, collections: [] }));
+  const client = new FalconUsbHidClient(device);
+  const status = await client.readStatus();
+  assert.ok(opened);
+  assert.equal(status.name, "Zeromouse Blade II");
+  assert.equal(status.ui?.settingsReady, false);
+  assert.deepEqual(client.getDpiOptions(), []);
+  assert.ok(!("setDpi" in client));
+  await client.close();
+  assert.ok(!opened);
+});
+
+test("Blade II receiver replays captured WebHID status and DPI / rate round trips", async () => {
+  const frames = readFileSync(new URL("./blade-ii.hex", import.meta.url), "utf8")
+    .trim().split(/\s+/).map((line) => Buffer.from(line, "hex"));
+  let listener: (event: HIDInputReportEvent) => void;
+  const device = {
+    vendorId: 0x361d, productId: 0x0100, opened: true,
+    collections: [{ usagePage: 0xff00, usage: 1 }],
+    addEventListener(_: string, handler: typeof listener) { listener = handler; },
+    async sendReport(reportId: number, data: ArrayBuffer) {
+      assert.deepEqual(Buffer.from([reportId, ...new Uint8Array(data)]), frames.shift());
+      while (frames[0]?.[0] === 3 || frames[0]?.[0] === 5) {
+        const frame = frames.shift()!;
+        const data = new DataView(frame.buffer, frame.byteOffset + 1, frame.length - 1);
+        listener({ reportId: frame[0], data } as HIDInputReportEvent);
+      }
+    },
+  } as unknown as HIDDevice;
+  const client = new FinalmouseHidClient(device);
+  const status = await client.readStatus();
+  assert.equal(status.dpi, 1600);
+  assert.equal(status.pollingRateHz, 8000);
+  assert.equal(status.motionSync, true);
+  assert.equal(status.batteryVoltageMv, 3684);
+  assert.deepEqual(status.firmware, ["Mouse 8.0.4-6e96f6a", "Dongle RF 8.0.4-924165a", "Dongle USB 8.0.4-a5c5db0"]);
+  assert.equal(await client.setDpi(1550), 1500);
+  assert.equal(await client.setDpi(1500), 1500);
+  assert.equal(await client.setDpi(1600), 1600);
+  assert.equal(await client.setPollingRate(4000), 4000);
+  assert.equal(await client.setPollingRate(8000), 8000);
+  assert.equal(frames.length, 0);
 });

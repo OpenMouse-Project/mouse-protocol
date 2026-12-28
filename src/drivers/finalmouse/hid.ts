@@ -13,6 +13,7 @@ import {
   encodeFinalmouseTmrActuation,
   encodeFinalmouseTmrMsp,
   FINALMOUSE_COMMAND,
+  FINALMOUSE_FALCON_USB_PRODUCT_ID,
   FINALMOUSE_INDICATOR_MODE,
   FINALMOUSE_PROFILE,
   FINALMOUSE_REPORT,
@@ -37,10 +38,59 @@ const POLLING_RATES = [500, 1000, 2000, 4000, 8000] as const;
 const DPI_MIN = 50;
 const DPI_MAX = 26000;
 
+// The wired Falcon has only reports 2/3. Settings travel through the separate ULX receiver.
+export class FalconUsbHidClient {
+  readonly device: HIDDevice;
+
+  constructor(device: HIDDevice) {
+    this.device = device;
+  }
+
+  static isSupported(device: HIDDevice): boolean {
+    return device.vendorId === FINALMOUSE_VENDOR_ID
+      && device.productId === FINALMOUSE_FALCON_USB_PRODUCT_ID
+      && device.collections.some((c) => c.usagePage === 0xff00 && c.usage === 1);
+  }
+
+  async open(): Promise<void> {
+    if (!this.device.opened) await this.device.open();
+  }
+
+  async close(): Promise<void> {
+    if (this.device.opened) await this.device.close();
+  }
+
+  getDpiOptions(): number[] {
+    return [];
+  }
+
+  async readStatus(): Promise<MouseStatus> {
+    await this.open();
+    return {
+      brand: "Zeromouse",
+      name: "Zeromouse Blade II",
+      ui: {
+        settingsReady: false,
+        statusNote: "Connect the UltralightX dongle to read or change settings.",
+      },
+      batteryPercent: null,
+      batteryState: "Unknown",
+      dpi: 0,
+      pollingRateHz: 0,
+      liftOffDistance: null,
+      activeProfile: null,
+      connectionType: "Wired",
+      connectionDetail: this.device.productName,
+      firmware: [],
+    };
+  }
+}
+
 export class FinalmouseHidClient {
   readonly device: HIDDevice;
   private telemetry: FinalmouseTelemetry = {};
   private reportRevision = 0;
+  private dpiRevision = 0;
   private listenerAttached = false;
   private readonly reportWaiters = new Set<() => void>();
 
@@ -54,6 +104,7 @@ export class FinalmouseHidClient {
     Object.assign(this.telemetry, rest);
     if (profileNames) this.telemetry.profileNames = { ...this.telemetry.profileNames, ...profileNames };
     if (profileLeds) this.telemetry.profileLeds = { ...this.telemetry.profileLeds, ...profileLeds };
+    if (update.dpi !== undefined) this.dpiRevision += 1;
     this.reportRevision += 1;
     for (const finish of [...this.reportWaiters]) finish();
   };
@@ -288,7 +339,11 @@ export class FinalmouseHidClient {
 
   async setDpi(dpi: number): Promise<number> {
     if (!Number.isInteger(dpi) || dpi < DPI_MIN || dpi > DPI_MAX) throw new Error(`${this.displayName()} DPI must be between 50 and 26,000.`);
+    const revision = this.dpiRevision;
     await this.writeU16(FINALMOUSE_COMMAND.dpi, dpi);
+    // A Falcon can acknowledge a different value (1550 requested, 1500 applied).
+    if (!this.isSlx) await this.waitFor(() => this.dpiRevision !== revision, 75);
+    if (this.dpiRevision !== revision && this.telemetry.dpi !== undefined) return this.telemetry.dpi;
     this.telemetry.dpi = dpi;
     return dpi;
   }
