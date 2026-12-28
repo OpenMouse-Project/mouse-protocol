@@ -391,6 +391,9 @@ export function aocGm210EncodeSetActiveStages(
   stages: readonly [number, number, number, number],
   options?: AocGm210EncodeOptions,
 ): Uint8Array<ArrayBuffer> {
+  if (stages.length !== AOC_GM210_PROFILE_COUNT) {
+    throw new RangeError(`AOC GM210 active DPI stages must have exactly ${AOC_GM210_PROFILE_COUNT} entries.`);
+  }
   for (const stage of stages) {
     if (!Number.isInteger(stage) || stage < 0 || stage >= AOC_GM210_MAX_DPI_STAGES) {
       throw new RangeError(`AOC GM210 active DPI stage must be 0..7, got ${stage}.`);
@@ -520,8 +523,16 @@ export function aocGm210EncodeSetDpi(
   if (codes.length !== AOC_GM210_MAX_DPI_STAGES) {
     throw new RangeError(`AOC GM210 DPI table must have exactly ${AOC_GM210_MAX_DPI_STAGES} entries.`);
   }
+  let disabled = false;
   for (const code of codes) {
-    if (code !== 0xff && aocGm210CodeToDpi(code) === null) {
+    if (code === 0xff) {
+      disabled = true;
+      continue;
+    }
+    if (disabled) {
+      throw new RangeError("AOC GM210 DPI codes must be contiguous before disabled 0xff entries.");
+    }
+    if (aocGm210CodeToDpi(code) === null) {
       throw new RangeError(`Invalid AOC GM210 DPI code 0x${code.toString(16)}.`);
     }
   }
@@ -553,7 +564,11 @@ export function aocGm210EncodeFlashRead(
   );
 }
 
-export function aocGm210DecodeFlashRead(reply: Uint8Array, expectedLength: number): Uint8Array {
+export function aocGm210DecodeFlashRead(
+  reply: Uint8Array,
+  expectedLength: number,
+  expectedAddress?: number,
+): Uint8Array {
   const body = normalizePayload(reply);
   if (body.length < 4 + expectedLength) {
     throw new RangeError("Truncated AOC GM210 flash read reply.");
@@ -561,6 +576,14 @@ export function aocGm210DecodeFlashRead(reply: Uint8Array, expectedLength: numbe
   const op = body[0]!;
   if (op !== AOC_GM210_COMMAND.flashRead && op !== AOC_GM210_COMMAND.flashRead + AOC_GM210_DONGLE_COMMAND_OFFSET) {
     throw new RangeError(`Unexpected AOC GM210 flash read reply opcode 0x${op.toString(16)}.`);
+  }
+  if (expectedAddress !== undefined) {
+    const echoedAddress = body[1]! | (body[2]! << 8);
+    if (echoedAddress !== expectedAddress || body[3] !== expectedLength) {
+      throw new RangeError(
+        `AOC GM210 flash read reply does not match requested range 0x${expectedAddress.toString(16)}+${expectedLength}.`,
+      );
+    }
   }
   return Uint8Array.from(body.subarray(4, 4 + expectedLength));
 }

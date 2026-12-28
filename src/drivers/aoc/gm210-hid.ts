@@ -145,9 +145,12 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 export class AocGm210HidClient {
   private queue = Promise.resolve();
   private listening = false;
-  private waiter: { expectedOpcode: number; resolve: (payload: Uint8Array) => void } | null = null;
+  private waiter: {
+    expectedOpcode: number;
+    matches?: (payload: Uint8Array) => boolean;
+    resolve: (payload: Uint8Array) => void;
+  } | null = null;
   private verifiedModel: AocGm210ModelInfo | null = null;
-  private cachedLink: AocGm210DongleLinkStatus | null = null;
   private cachedConfigBlock: Uint8Array | null = null;
   private onChange: (() => void) | null = null;
 
@@ -193,7 +196,6 @@ export class AocGm210HidClient {
       this.onChange = null;
       this.waiter = null;
       this.verifiedModel = null;
-      this.cachedLink = null;
       this.cachedConfigBlock = null;
       if (this.listening) {
         this.device.removeEventListener("inputreport", this.onInputReport);
@@ -216,7 +218,6 @@ export class AocGm210HidClient {
       let link: AocGm210DongleLinkStatus | null = null;
       if (this.viaDongle) {
         link = await this.readDongleLinkUnqueued();
-        if (link) this.cachedLink = link;
       }
 
       const model = await this.ensureVerifiedModel();
@@ -234,7 +235,7 @@ export class AocGm210HidClient {
       const allDpiColors = configBlock ? aocGm210DecodeConfigBlockColors(configBlock) : null;
       const dpiStageColors = allDpiColors ? allDpiColors.slice(0, stages.length) : undefined;
 
-      const battery = link ?? this.cachedLink;
+      const battery = link;
       const batteryPercent = this.viaDongle && battery && (battery.online || battery.batteryPercent > 0)
         ? battery.batteryPercent
         : null;
@@ -386,6 +387,10 @@ export class AocGm210HidClient {
       const confirmed = aocGm210DecodeDpi(await this.exchange(aocGm210EncodeReadDpi(this.encodeOptions)));
       if (confirmed.stages.length !== count) {
         throw new Error("AOC GM210 DPI stage count did not match on read-back.");
+      }
+      const confirmedState = aocGm210DecodeState(await this.exchange(aocGm210EncodeReadState(this.encodeOptions)));
+      if (confirmedState.activeDpiStages.some((level, index) => level !== clampedLevels[index])) {
+        throw new Error("AOC GM210 active DPI stage did not match on read-back.");
       }
       return confirmed.stages.length;
     });
@@ -620,7 +625,7 @@ export class AocGm210HidClient {
       }
       return block;
     } catch {
-      return this.cachedConfigBlock;
+      return forceRefresh ? null : this.cachedConfigBlock;
     }
   }
 
@@ -628,10 +633,19 @@ export class AocGm210HidClient {
     const out = new Uint8Array(length);
     for (let offset = 0; offset < length; offset += AOC_GM210_FLASH_READ_CHUNK) {
       const chunkLen = Math.min(AOC_GM210_FLASH_READ_CHUNK, length - offset);
+      const chunkAddress = address + offset;
       const reply = await this.exchange(
-        aocGm210EncodeFlashRead(address + offset, chunkLen, this.encodeOptions),
+        aocGm210EncodeFlashRead(chunkAddress, chunkLen, this.encodeOptions),
+        (payload) => {
+          try {
+            aocGm210DecodeFlashRead(payload, chunkLen, chunkAddress);
+            return true;
+          } catch {
+            return false;
+          }
+        },
       );
-      out.set(aocGm210DecodeFlashRead(reply, chunkLen), offset);
+      out.set(aocGm210DecodeFlashRead(reply, chunkLen, chunkAddress), offset);
     }
     return out;
   }
@@ -644,6 +658,7 @@ export class AocGm210HidClient {
     label: string,
   ): Promise<Uint8Array> {
     if (bytesEqual(currentSector, nextSector)) return currentSector;
+    this.cachedConfigBlock = null;
     await this.exchange(aocGm210EncodeFlashErase(sectorAddress, this.encodeOptions));
     const fifoChunk = this.viaDongle
       ? AOC_GM210_FLASH_RECEIVER_FIFO_CHUNK
@@ -687,7 +702,7 @@ export class AocGm210HidClient {
     const body = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
     if (this.waiter) {
       const matched = aocGm210MatchesReply(body, this.waiter.expectedOpcode);
-      if (matched) {
+      if (matched && (!this.waiter.matches || this.waiter.matches(matched))) {
         const { resolve } = this.waiter;
         this.waiter = null;
         resolve(matched);
@@ -696,19 +711,19 @@ export class AocGm210HidClient {
     }
     if (this.viaDongle) {
       const link = aocGm210DecodeDongleLink(body);
-      if (link) {
-        this.cachedLink = link;
-        this.onChange?.();
-      }
+      if (link) this.onChange?.();
     }
   };
 
-  private async exchange(request: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+  private async exchange(
+    request: Uint8Array<ArrayBuffer>,
+    matches?: (payload: Uint8Array) => boolean,
+  ): Promise<Uint8Array> {
     const expectedOpcode = request[0]!;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const reply = new Promise<Uint8Array | null>((resolve) => {
-        this.waiter = { expectedOpcode, resolve };
+        this.waiter = { expectedOpcode, matches, resolve };
         timer = setTimeout(() => {
           if (this.waiter?.expectedOpcode === expectedOpcode) this.waiter = null;
           resolve(null);
