@@ -97,6 +97,7 @@ import {
   type LogitechHapticFlag,
   DEVICE_INDEX_DIRECT,
   decodeBatteryLevelState,
+  decodeBatteryVoltageState,
   decodeReportRateBitmap,
   decodeUnifiedBatteryState,
   hidppDeviceIndexCandidates,
@@ -3801,19 +3802,9 @@ export class LogitechHidppClient {
   private async readBatteryVoltage(featureIndex: number): Promise<BatteryReading> {
     const reply = await this.request(featureIndex, 0x00);
     const voltageMv = ((reply[3] ?? 0) << 8) | (reply[4] ?? 0);
-    const flags = reply[5] ?? 0;
-    const charging = (flags & 0x80) !== 0;
-    const full = charging && (flags & 0x03) === 0x02;
-    const state: BatteryReading["state"] = full
-      ? "Full"
-      : (flags & 0x10) !== 0
-        ? "Charging slowly"
-        : charging
-          ? "Charging"
-          : "Discharging";
     return {
       percent: voltageMv ? this.estimateBatteryPercent(voltageMv) : null,
-      state,
+      state: decodeBatteryVoltageState(reply[5] ?? 0),
       voltageMv: voltageMv || null,
     };
   }
