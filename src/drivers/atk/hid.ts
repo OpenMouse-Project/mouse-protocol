@@ -1633,7 +1633,7 @@ export class AtkHidClient {
 
   /** ATK HUB does not offer the scroll-wheel anti-mistouch window on the F1 Pro Max. */
   private supportsAntiMistouch(): boolean {
-    return this.isF1Ultimate() || this.isA9Ultimate();
+    return this.isF1Ultimate() || this.isA9Ultimate() || this.isF1V3UltimatePlus();
   }
 
   /**
@@ -1711,14 +1711,14 @@ export class AtkHidClient {
 
   /**
    * Write the anti-mistouch window (0 = off) as one scalar pair inside the
-   * complete 10-byte system row; F1 Ultimate and A9 Ultimate.
+   * complete 10-byte system row; F1 Ultimate, A9 Ultimate and F1 V3 Ultimate+.
    */
   async setAntiMistouchMs(milliseconds: number): Promise<number> {
     await this.identify();
     if (!this.supportsAntiMistouch()) {
       throw new Error("Anti-mistouch is not available on this connection.");
     }
-    const maxMs = this.isA9Ultimate() ? ATK_A9_ANTI_MISTOUCH_MAX_MS : ATK_ANTI_MISTOUCH_MAX_MS;
+    const maxMs = this.isA9Ultimate() || this.isF1V3UltimatePlus() ? ATK_A9_ANTI_MISTOUCH_MAX_MS : ATK_ANTI_MISTOUCH_MAX_MS;
     const pair = milliseconds > maxMs ? null : atkPackAntiMistouch(milliseconds);
     if (!pair) {
       throw new Error(`Anti-mistouch must be 0 or a multiple of 10 ms up to ${maxMs} ms.`);

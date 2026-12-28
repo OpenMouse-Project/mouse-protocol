@@ -1098,7 +1098,7 @@ export function atkDecodeSensorMode(data: Uint8Array | readonly number[]): numbe
 export const ATK_ANTI_MISTOUCH_OFFSET = 6;
 export const ATK_ANTI_MISTOUCH_STEP_MS = 10;
 export const ATK_ANTI_MISTOUCH_MAX_MS = 255 * ATK_ANTI_MISTOUCH_STEP_MS;
-/** ATK HUB caps the A9 Ultimate anti-mistouch window at 1000 ms. */
+/** ATK HUB caps the A9 Ultimate and F1 V3 Ultimate+ anti-mistouch window at 1000 ms. */
 export const ATK_A9_ANTI_MISTOUCH_MAX_MS = 1000;
 
 /** Build the value/checksum pair for an anti-mistouch time, or null. */
