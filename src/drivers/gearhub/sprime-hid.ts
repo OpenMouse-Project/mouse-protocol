@@ -12,6 +12,7 @@ import {
   LINGBAO_M1_PRO_DEFAULT_MATRIX,
   LINGBAO_M1_PRO_DPI_VALUES,
   LINGBAO_M1_PRO_MACRO_SLOTS,
+  LINGBAO_M1_PRO_MACRO_MAX_DELAY_MS,
   LINGBAO_M1_PRO_MAX_DPI_STAGES,
   LINGBAO_M1_PRO_POLLING_RATES,
   LINGBAO_M1_PRO_PRODUCT_IDS,
@@ -46,7 +47,6 @@ import {
 const FEATURE_WRITE_GAP_MS = 25;
 const BUSY_RETRY_DELAY_MS = 100;
 const BUSY_MAX_ATTEMPTS = 3;
-const STORAGE_KEY_PREFIX = "openmouse:lingbao-m1pro";
 
 interface LingbaoPersistedState {
   stages?: number[];
@@ -63,23 +63,25 @@ interface LingbaoPersistedState {
   macros?: Array<LeobogGm3Macro | null>;
 }
 
-function readPersistedState(key: string): LingbaoPersistedState | null {
-  try {
-    if (typeof localStorage === "undefined") return null;
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as LingbaoPersistedState) : null;
-  } catch {
-    return null;
-  }
-}
+// Cached state is scoped to one physical device object so two mice of the same
+// model never restore each other's DPI table, button matrix, or macros.
+const persistedStates = new WeakMap<HIDDevice, LingbaoPersistedState>();
 
-function writePersistedState(key: string, state: LingbaoPersistedState): void {
-  try {
-    if (typeof localStorage === "undefined") return;
-    localStorage.setItem(key, JSON.stringify(state));
-  } catch {
-    // Ignore storage quota or private browsing errors.
-  }
+function clonePersistedState(state: LingbaoPersistedState): LingbaoPersistedState {
+  return {
+    ...state,
+    stages: state.stages ? [...state.stages] : undefined,
+    stageColors: state.stageColors ? [...state.stageColors] : undefined,
+    buttonTable: state.buttonTable?.map((code) => [code[0], code[1], code[2]]),
+    macros: state.macros?.map((macro) =>
+      macro
+        ? {
+            name: macro.name,
+            steps: macro.steps.map((step) => ({ ...step, event: { ...step.event } })),
+          }
+        : null,
+    ),
+  };
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -132,12 +134,9 @@ export class LingbaoM1ProHidClient {
     this.restorePersistedState();
   }
 
-  private get storageKey(): string {
-    return `${STORAGE_KEY_PREFIX}:${this.device.vendorId.toString(16)}`;
-  }
-
   private restorePersistedState(): void {
-    const saved = readPersistedState(this.storageKey);
+    const stored = persistedStates.get(this.device);
+    const saved = stored ? clonePersistedState(stored) : null;
     if (!saved) return;
     if (Array.isArray(saved.stages) && saved.stages.length > 0) {
       this.stages = [...saved.stages];
@@ -167,7 +166,7 @@ export class LingbaoM1ProHidClient {
   }
 
   private persistState(): void {
-    writePersistedState(this.storageKey, {
+    persistedStates.set(this.device, clonePersistedState({
       stages: this.stages,
       stageColors: this.stageColors,
       activeStage: this.activeStage,
@@ -180,7 +179,7 @@ export class LingbaoM1ProHidClient {
       sleepMinutes: this.sleepMinutes,
       buttonTable: this.buttonTable,
       macros: this.macros,
-    });
+    }));
   }
 
   static isSupported(device: HIDDevice): boolean {
@@ -252,6 +251,10 @@ export class LingbaoM1ProHidClient {
   }
 
   async setButtonMapping(button: string, actionLabel: string): Promise<void> {
+    return this.serialize(() => this.setButtonMappingUnqueued(button, actionLabel));
+  }
+
+  private async setButtonMappingUnqueued(button: string, actionLabel: string): Promise<void> {
     if (!(button in LINGBAO_M1_PRO_BUTTON_KEY_INDEX)) {
       throw new Error(`Unknown Lingbao M1 Pro button: ${button}`);
     }
@@ -277,6 +280,10 @@ export class LingbaoM1ProHidClient {
   }
 
   async resetButtonMappings(): Promise<void> {
+    return this.serialize(() => this.resetButtonMappingsUnqueued());
+  }
+
+  private async resetButtonMappingsUnqueued(): Promise<void> {
     const defaults: LingbaoMatrixCode[] = [...LINGBAO_M1_PRO_DEFAULT_MATRIX];
     const matrixFrames = lingbaoBuildSetMatrixFrames(defaults, this.wired, this.seq);
     this.seq = (this.seq + matrixFrames.length) & 0xff;
@@ -307,6 +314,14 @@ export class LingbaoM1ProHidClient {
     name: string,
     steps: readonly LeobogGm3MacroStep[],
   ): Promise<void> {
+    return this.serialize(() => this.setMacroUnqueued(slot, name, steps));
+  }
+
+  private async setMacroUnqueued(
+    slot: number,
+    name: string,
+    steps: readonly LeobogGm3MacroStep[],
+  ): Promise<void> {
     if (!Number.isInteger(slot) || slot < 0 || slot >= LINGBAO_M1_PRO_MACRO_SLOTS) {
       throw new RangeError(`Macro slot out of range: ${slot}`);
     }
@@ -318,7 +333,11 @@ export class LingbaoM1ProHidClient {
     this.macros[slot] = steps.length > 0
       ? {
           name: name.trim() || `Macro ${slot + 1}`,
-          steps: steps.map((step) => ({ ...step, event: { ...step.event } })),
+          steps: steps.map((step) => ({
+            ...step,
+            delayMs: Math.max(0, Math.min(LINGBAO_M1_PRO_MACRO_MAX_DELAY_MS, Math.round(step.delayMs))),
+            event: { ...step.event },
+          })),
         }
       : null;
 
@@ -358,6 +377,14 @@ export class LingbaoM1ProHidClient {
     if (this.device.opened) {
       await this.device.close();
     }
+  }
+
+  private queue: Promise<unknown> = Promise.resolve();
+
+  private serialize<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(action, action);
+    this.queue = result.then(() => undefined, () => undefined);
+    return result;
   }
 
   private nextSeq(): number {
@@ -456,41 +483,57 @@ export class LingbaoM1ProHidClient {
   }
 
   async setDpi(dpi: number): Promise<number> {
-    const next = [...this.stages];
-    next[this.activeStage] = dpi;
-    await this.setDpiStages(next, this.activeStage);
-    return dpi;
+    return this.serialize(async () => {
+      const next = [...this.stages];
+      next[this.activeStage] = dpi;
+      await this.setDpiStagesUnqueued(next, this.activeStage);
+      return dpi;
+    });
   }
 
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    if (stage < 0 || stage >= this.stages.length) {
-      throw new RangeError(`DPI stage out of range: ${stage}`);
-    }
-    const next = [...this.stages];
-    next[stage] = dpi;
-    await this.setDpiStages(next, this.activeStage);
-    return dpi;
+    return this.serialize(async () => {
+      if (stage < 0 || stage >= this.stages.length) {
+        throw new RangeError(`DPI stage out of range: ${stage}`);
+      }
+      const next = [...this.stages];
+      next[stage] = dpi;
+      await this.setDpiStagesUnqueued(next, this.activeStage);
+      return dpi;
+    });
   }
 
   async setActiveDpiStage(stage: number): Promise<number> {
-    const clamped = Math.max(0, Math.min(stage, this.stages.length - 1));
-    await this.setDpiStages(this.stages, clamped);
-    return clamped;
+    return this.serialize(async () => {
+      const clamped = Math.max(0, Math.min(stage, this.stages.length - 1));
+      await this.setDpiStagesUnqueued(this.stages, clamped);
+      return clamped;
+    });
   }
 
   async setDpiStageCount(count: number): Promise<number> {
-    const clampedCount = Math.max(1, Math.min(count, LINGBAO_M1_PRO_MAX_DPI_STAGES));
-    const next = [...this.stages];
-    while (next.length < clampedCount) {
-      next.push(next[next.length - 1] ?? 1200);
-    }
-    const sliced = next.slice(0, clampedCount);
-    const nextActive = Math.min(this.activeStage, sliced.length - 1);
-    await this.setDpiStages(sliced, nextActive);
-    return clampedCount;
+    return this.serialize(async () => {
+      const clampedCount = Math.max(1, Math.min(count, LINGBAO_M1_PRO_MAX_DPI_STAGES));
+      const next = [...this.stages];
+      while (next.length < clampedCount) {
+        next.push(next[next.length - 1] ?? 1200);
+      }
+      const sliced = next.slice(0, clampedCount);
+      const nextActive = Math.min(this.activeStage, sliced.length - 1);
+      await this.setDpiStagesUnqueued(sliced, nextActive);
+      return clampedCount;
+    });
   }
 
   async setDpiStages(
+    stages: readonly number[],
+    activeStage = this.activeStage,
+    colors?: readonly string[],
+  ): Promise<void> {
+    return this.serialize(() => this.setDpiStagesUnqueued(stages, activeStage, colors));
+  }
+
+  private async setDpiStagesUnqueued(
     stages: readonly number[],
     activeStage = this.activeStage,
     colors?: readonly string[],

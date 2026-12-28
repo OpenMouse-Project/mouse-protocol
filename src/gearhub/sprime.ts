@@ -704,6 +704,9 @@ export function lingbaoBuildSetMacroFrames(
   stream.set(encodedSteps, 1);
 
   const totalPackages = Math.ceil(stream.length / LINGBAO_M1_PRO_MAX_PAYLOAD);
+  if (totalPackages > 0x0f) {
+    throw new RangeError("Macro transfer exceeds 15 packets");
+  }
   const frames: Uint8Array[] = [];
   for (let pkgIdx = 0; pkgIdx < totalPackages; pkgIdx++) {
     const start = pkgIdx * LINGBAO_M1_PRO_MAX_PAYLOAD;
