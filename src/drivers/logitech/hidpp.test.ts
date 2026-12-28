@@ -5,6 +5,7 @@ import {
   DEVICE_INDEX_DIRECT,
   DEVICE_INDEX_RECEIVER,
   decodeBatteryLevelState,
+  decodeBatteryVoltageState,
   decodeReportRateBitmap,
   decodeUnifiedBatteryState,
   hidppDeviceIndexCandidates,
@@ -140,6 +141,27 @@ test("error frames are decoded by protocol and matched to their request", () => 
 
 test("an unrecognised HID++ error still reports its raw code", () => {
   assert.match(hidppErrorMessage(0x7f), /0x7f/);
+});
+
+test("the voltage feature reports a finished charge as full and a stopped one as neither", () => {
+  const states: [number, string][] = [
+    [0x00, "Discharging"],
+    [0x20, "Discharging"],
+    [0x01, "Discharging"],
+    [0x80, "Charging"],
+    [0x88, "Charging"],
+    [0x10, "Charging slowly"],
+    [0x90, "Charging slowly"],
+    [0x81, "Full"],
+    [0x91, "Full"],
+    [0x82, "Unknown"],
+    [0x92, "Unknown"],
+    [0x83, "Unknown"],
+    [0x87, "Unknown"],
+  ];
+  for (const [flags, state] of states) {
+    assert.equal(decodeBatteryVoltageState(flags), state, `flags 0x${flags.toString(16)}`);
+  }
 });
 
 test("the two battery features use different charging enums", () => {
