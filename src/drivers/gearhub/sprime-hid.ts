@@ -64,8 +64,42 @@ interface LingbaoPersistedState {
 }
 
 // Cached state is scoped to one physical device object so two mice of the same
-// model never restore each other's DPI table, button matrix, or macros.
+// model never restore each other's DPI table, button matrix, or macros. When the
+// host exposes a stable per-device identifier, mirror it to localStorage so a
+// page reload can restore the same device's state.
+const STORAGE_KEY_PREFIX = "openmouse:lingbao-m1pro";
 const persistedStates = new WeakMap<HIDDevice, LingbaoPersistedState>();
+
+function durableStorageKey(device: HIDDevice): string | null {
+  const candidate = device as { serialNumber?: unknown; key?: unknown };
+  let identity: string | null = null;
+  if (typeof candidate.serialNumber === "string" && candidate.serialNumber.trim()) {
+    identity = candidate.serialNumber.trim();
+  } else if (typeof candidate.key === "string") {
+    const parts = candidate.key.split(":");
+    if (parts.length >= 3 && parts[2]!.trim()) identity = parts[2]!.trim();
+  }
+  return identity ? `${STORAGE_KEY_PREFIX}:${device.vendorId.toString(16)}:${identity}` : null;
+}
+
+function readDurableState(key: string): LingbaoPersistedState | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as LingbaoPersistedState) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDurableState(key: string, state: LingbaoPersistedState): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(key, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota or private browsing errors.
+  }
+}
 
 function clonePersistedState(state: LingbaoPersistedState): LingbaoPersistedState {
   return {
@@ -135,9 +169,11 @@ export class LingbaoM1ProHidClient {
   }
 
   private restorePersistedState(): void {
-    const stored = persistedStates.get(this.device);
-    const saved = stored ? clonePersistedState(stored) : null;
-    if (!saved) return;
+    const durableKey = durableStorageKey(this.device);
+    const raw = persistedStates.get(this.device) ?? (durableKey ? readDurableState(durableKey) : null);
+    if (!raw) return;
+    const saved = clonePersistedState(raw);
+    persistedStates.set(this.device, saved);
     if (Array.isArray(saved.stages) && saved.stages.length > 0) {
       this.stages = [...saved.stages];
     }
@@ -166,7 +202,7 @@ export class LingbaoM1ProHidClient {
   }
 
   private persistState(): void {
-    persistedStates.set(this.device, clonePersistedState({
+    const snapshot = clonePersistedState({
       stages: this.stages,
       stageColors: this.stageColors,
       activeStage: this.activeStage,
@@ -179,7 +215,10 @@ export class LingbaoM1ProHidClient {
       sleepMinutes: this.sleepMinutes,
       buttonTable: this.buttonTable,
       macros: this.macros,
-    }));
+    });
+    persistedStates.set(this.device, snapshot);
+    const durableKey = durableStorageKey(this.device);
+    if (durableKey) writeDurableState(durableKey, snapshot);
   }
 
   static isSupported(device: HIDDevice): boolean {
