@@ -2933,3 +2933,51 @@ test("F1 Pro Max refuses the settings its receiver and firmware do not have", as
   await assert.rejects(f1ProMax().client.setDongleLight(1), /not available/);
   await assert.rejects(f1ProMax().client.setAntiMistouchMs(100), /not available/);
 });
+
+const F1_V3_ULTIMATE_PLUS_LINKS = [
+  ["cable", 0x12a7, "ATK F1 V3 ULTIMATE+"],
+  ["receiver", 0x1278, "Wireless mouse 8k dongle-L"],
+] as const;
+
+for (const [link, productId, productName] of F1_V3_ULTIMATE_PLUS_LINKS) {
+  const connect = (...replies: number[][]) => {
+    const fake = device(productId, productName);
+    (fake as unknown as FakeAtkDevice).replies = [reply(0x10, 0, [0x01, 0x3e]), ...replies];
+    return { fake, client: new AtkHidClient(fake) };
+  };
+
+  test(`F1 V3 Ultimate+ sensor modes write ATK HUB's frames on the ${link}`, async () => {
+    for (const [mode, frame] of [
+      [0, "07 00 00 b5 06 01 54 03 52 00 55 00 00 00 00 8c"],
+      [2, "07 00 00 b5 06 01 54 03 52 02 53 00 00 00 00 8c"],
+    ] as const) {
+      const { fake, client } = connect(
+        reply(0x08, 0x00b5, [0x01, 0x54, 0x03, 0x52, 0x01, 0x54]),
+        reply(0x08, 0x00b5, [0x01, 0x54, 0x03, 0x52, mode, 0x55 - mode]),
+      );
+      assert.equal(await client.setAtkSensorMode(mode), mode);
+      assert.deepEqual(Array.from(wrote(fake)), hexFrame(frame));
+      assert.ok((fake as unknown as FakeAtkDevice).sent.every(({ data }) => data[0] !== 0x0f));
+    }
+  });
+
+  test(`F1 V3 Ultimate+ straight-line correction writes ATK HUB's frame on the ${link}`, async () => {
+    const { fake, client } = connect(
+      reply(0x08, 0x00a9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55]),
+      reply(0x08, 0x00a9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x01, 0x54, 0x00, 0x55]),
+    );
+    assert.equal(await client.setAngleSnapping(true), true);
+    const writes = (fake as unknown as FakeAtkDevice).sent.filter(({ data }) => data[0] === 0x07);
+    assert.deepEqual(writes.map(({ data }) => Array.from(data)), [hexFrame("07 00 00 a9 0a 00 55 00 55 03 52 01 54 00 55 ea")]);
+  });
+
+  test(`F1 V3 Ultimate+ accepts ATK HUB's 20 ms debounce on the ${link}`, async () => {
+    const { fake, client } = connect(
+      reply(0x08, 0x00a9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55]),
+      reply(0x08, 0x00a9, [0x14, 0x41, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55]),
+    );
+    assert.equal(await client.setDebounceTime(20), 20);
+    assert.equal(client.getDebounceMaxMs(), 20);
+    assert.deepEqual(Array.from(wrote(fake)), hexFrame("07 00 00 a9 0a 14 41 00 55 03 52 00 55 00 55 ea"));
+  });
+}

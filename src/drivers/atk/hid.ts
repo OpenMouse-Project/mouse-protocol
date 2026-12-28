@@ -385,6 +385,7 @@ export class AtkHidClient {
 
   getDebounceMaxMs(): number {
     return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate()
+      || this.isF1V3UltimatePlus()
       ? R1_DEBOUNCE_MAX_MS
       : DEBOUNCE_MAX_MS;
   }
@@ -1638,7 +1639,7 @@ export class AtkHidClient {
   /**
    * Sensor mode (@0x00b5) and anti-mistouch (system row bytes 6-7), read
    * independently so one unreadable row never hides the other. Shared by F1
-   * Ultimate, A9 Ultimate and, for the sensor mode, F1 Pro Max.
+   * Ultimate, A9 Ultimate and, for the sensor mode, F1 Pro Max and F1 V3 Ultimate+.
    */
   private async readF1Extras(): Promise<{
     sensorMode: number | null;
@@ -1659,15 +1660,16 @@ export class AtkHidClient {
     };
   }
 
-  /** Write one sensor mode and require readback; F1 Ultimate, A9 Ultimate and F1 Pro Max. */
+  /** Write one sensor mode and require readback; F1 Ultimate, A9 Ultimate, F1 Pro Max and F1 V3 Ultimate+. */
   async setAtkSensorMode(mode: number): Promise<number> {
     await this.identify();
-    if (!this.isF1Ultimate() && !this.hasVerifiedFullSettings()) {
+    const keepsSensorSleep = this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus();
+    if (!this.isF1Ultimate() && !keepsSensorSleep) {
       throw new Error("Sensor modes are not available on this connection.");
     }
     const row = atkPackSensorMode(mode);
     if (!row) throw new Error("Sensor mode must be 0, 1, or 2.");
-    if (this.hasVerifiedFullSettings()) {
+    if (keepsSensorSleep) {
       // Preserve bytes 0-3, the sensor-sleep switch and time (the live row can
       // carry [1,0x54] instead of HUB's [0,0x55]), and only replace the mode
       // pair. Hold the
