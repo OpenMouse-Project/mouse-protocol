@@ -335,7 +335,7 @@ export class AtkHidClient {
    * 0x00bd angle row, which newer firmware uses for rotation instead.
    */
   private usesAdvancedStraightLine(): boolean {
-    return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate();
+    return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate() || this.isF1V3UltimatePlus();
   }
 
   /** ATK A9 Ultimate (CID 1, MID 3): PAW3950Ultra with the newer 0xff02 row layout. */
