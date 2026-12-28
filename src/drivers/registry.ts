@@ -210,7 +210,7 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   // Scyrox rides the Atlantis client on CompX's shared vendor id; its ids are
   // disjoint from Lamzu's own table and excluded from Pulsar's catch-all
   // 0x3554 claim.
-  { brand: "Scyrox", supports: (device) => ScyroxHidClient.isSupported(device), create: (device) => new ScyroxHidClient(device), score: () => 6 },
+  { brand: "Scyrox", supports: (device) => ScyroxHidClient.isSupported(device) && !AttackSharkCompxHidClient.isSupported(device), create: (device) => new ScyroxHidClient(device), score: () => 6 },
   // Zaopin likewise: its ids are Zaopin-only and excluded from Pulsar's claim.
   { brand: "Zaopin", supports: (device) => ZaopinHidClient.isSupported(device), create: (device) => new ZaopinHidClient(device), score: () => 6 },
   { brand: "Hator", supports: (device) => HatorHidClient.isSupported(device), create: (device) => new HatorHidClient(device), score: () => 6 },
