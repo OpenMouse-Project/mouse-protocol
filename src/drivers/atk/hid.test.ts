@@ -2271,7 +2271,7 @@ test("A9 Ultimate clears cached status when a post-write confirmation fails", as
   assert.equal((sensorClient as unknown as { lastStatus: unknown }).lastStatus, null);
 });
 
-test("F1 V3 Ultimate+ status publishes sensor mode, anti-mistouch and dongle light", async () => {
+test("F1 V3 Ultimate+ status publishes sensor mode, anti-mistouch, long-range mode and dongle light", async () => {
   const fake = device(0x1278, "Wireless mouse 8k dongle-L");
   (fake as unknown as FakeAtkDevice).replies = [
     reply(0x10, 0, [0x01, 0x3e]),
@@ -2286,6 +2286,7 @@ test("F1 V3 Ultimate+ status publishes sensor mode, anti-mistouch and dongle lig
     reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
     reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]),
     reply(0x15, 0, [0x02]),
+    reply(0x17, 0, [0x01]),
   ];
 
   const status = await new AtkHidClient(fake).readStatus();
@@ -2296,6 +2297,7 @@ test("F1 V3 Ultimate+ status publishes sensor mode, anti-mistouch and dongle lig
   });
   assert.equal(status.atkDongleLight, 2);
   assert.equal(status.atkAntiMistouchMs, 100);
+  assert.equal(status.longRangeMode, true);
   assert.equal((fake as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x08 && data[2] === 0x00 && data[3] === 0xb5), true);
 });
 
@@ -2451,6 +2453,35 @@ test("A9 Ultimate long-range mode is available over the receiver and hidden on c
     new AtkHidClient(wired).setLongRangeMode(true),
     /Long-range mode is not available on this connection/,
   );
+});
+
+test("F1 V3 Ultimate+ long-range mode writes over the receiver and on cable", async () => {
+  const receiver = device(0x1278, "Wireless mouse 8k dongle-L");
+  const receiverRaw = receiver as unknown as FakeAtkDevice;
+  receiverRaw.ignoredCommands.add(0x16);
+  receiverRaw.replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x17, 0, [0x01]),
+  ];
+  const receiverClient = new AtkHidClient(receiver);
+  assert.equal(await receiverClient.setLongRangeMode(true), true);
+  const receiverFrame = receiverRaw.sent.find(({ data }) => data[0] === 0x16);
+  assert.ok(receiverFrame);
+  assert.equal(receiverFrame!.data[5], 1);
+  assert.equal((receiverClient as unknown as { lastStatus: unknown }).lastStatus, null);
+
+  const wired = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  const wiredRaw = wired as unknown as FakeAtkDevice;
+  wiredRaw.ignoredCommands.add(0x16);
+  wiredRaw.replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x17, 0, [0x00]),
+  ];
+  const wiredClient = new AtkHidClient(wired);
+  assert.equal(await wiredClient.setLongRangeMode(false), false);
+  const wiredFrame = wiredRaw.sent.find(({ data }) => data[0] === 0x16);
+  assert.ok(wiredFrame);
+  assert.equal(wiredFrame!.data[5], 0);
 });
 
 test("non-F1 ATK mice reject the F1-only setters", async () => {
