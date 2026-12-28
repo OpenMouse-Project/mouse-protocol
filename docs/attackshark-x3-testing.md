@@ -53,10 +53,51 @@ Verified on a physical Attack Shark X3 (PAW3395, firmware `1.05`,
 | Receiver | `1d57:fa60` | usage page `0x000B`, MI_02 | usage page `0x000A`, input report `0x03` |
 | Wired | `1d57:fa61` | same | same |
 
-Because `1d57:fa60` / `1d57:fa61` and model ID `0x10` are shared with the Attack Shark R1
-and X6, the X3 path activates automatically on receiver model ID `0x4d` or when the user
-explicitly selects `"Attack Shark X3"` via `setSharedModel` (`sharedModelFamily: "attackshark-1d57"`).
-Other models on the shared PIDs stay unaffected by default.
+`1d57:fa60`, `1d57:fa61` and model ID `0x10` are shared by the Attack Shark R1, X3 and X6.
+The X3 path activates when one of these names the mouse as an X3:
+
+- receiver model ID `0x4d`
+- the USB product string on the cable (see below)
+- the stored settings, read once per connection (see below)
+- the user's own choice via `setSharedModel` (`sharedModelFamily: "attackshark-1d57"`). It is
+  ignored while the receiver reports a model ID that belongs to another mouse, such as `0x55`.
+
+### USB product string (cable only)
+
+| Mouse | Product string |
+|---|---|
+| R1 | `R1mouse` |
+| X3 | `X3 Mouse` |
+| X11, firmware 1.10 | `X11 Mouse` |
+| X6 and older X11 | `USB Gaming Mouse`, names no model |
+
+Chromium on Linux may put the maker in front (`Beken X3 Mouse`). The receiver always reads
+`2.4G Wireless Device`.
+
+### Stored settings (receiver, model ID `0x10`)
+
+`readX11Configuration()` and `readStatus(true)` ask for `0x08` and then `0x04`, 2 s apart.
+A plain `readStatus()` never asks, so battery polls stay free of requests.
+
+| Mouse | `0x08` slot 4 | `0x08` slot 8 | `0x04` byte 49 |
+|---|---|---|---|
+| R1 | `3c` | not `3c` | `02` |
+| X3 | `3c` | `3c` | `01` or `03` |
+| X6 | `0e` | `3c` | `01` |
+
+All signs have to agree. Anything else keeps the neutral name, and DPI stays locked until the
+user chooses the model. The table is based on read-backs from three R1, two X3 and one X6, so
+reports from more units are welcome.
+
+- R1: DPI edits use the X11 table format, up to 18,000 DPI, and always start from a fresh read.
+- X3: full settings as described here.
+- X6: name, battery and polling rate only. Its DPI table has the X3 layout, but writes are untested.
+
+### DPI table overwritten by an earlier version
+
+Up to 0.94.0, a DPI edit on Linux could write the X11 table to an R1, X3 or X6. Such an X3 keeps
+the neutral name because byte 49 now reads `02`. Choosing X3 shows the X3 defaults, and the next
+change writes a complete X3 table.
 
 ## Reports (all feature reports, report id first)
 
@@ -127,17 +168,13 @@ when `level > 10`.
 
 The `DeviceId` table names `0x4d` as X3, but the battery packet starts
 `03 10`, the same shape as an R1 message (`0x10`). Once `0x4d` has been learned
-the library routes `03 10 xx 01 09` to the X3 battery parser. Before that, such
-a packet still reads as an R1 under automatic detection. If a real X3 emits
-`0x10` instead of `0x4d` (or connects over wired `fa61`, which sends no receiver
-messages), automatic identification leaves `fa61`/`0x10` out of the X3 write
-path, while explicit `setSharedModel("Attack Shark X3")` activates full X3 control.
+the library routes `03 10 xx 01 09` to the X3 battery parser. Every X3 seen so far
+emits `0x10`, so that ID names no model on its own. The stored settings decide, as
+described under Identity.
 
 ## Unknowns
 
-Wired identification in OpenMouse (the vendor app selects `fa61` by PID only,
-but R1 wired also uses `fa61`; the library still needs a wired identification
-source / distinguishing evidence), factory `0x3C` slots,
+Wired identification of an X6 (`USB Gaming Mouse` on `fa61`), factory `0x3C` slots,
 power byte 8 `0xFF` (the vendor emits profile byte `+0x95e` there; why the
 library hard-codes `0xFF` is unconfirmed), whether a commit is needed after a
 macro upload, LOD naming (Low = 1 mm, High = 2 mm), battery scale and
@@ -147,8 +184,8 @@ charging bit.
 
 1. Plug in the receiver (or USB cable), open OpenMouse through Bridge, export the diagnostic
    and confirm the collections include `0x000B` and `0x000A`, and confirm the device is
-   named Attack Shark X3 (model id `0x4d`) — or, if it identifies as R1 (`0x10`) or an
-   unnamed wired/wireless `0x1d57` device, select **Attack Shark X3** in the shared-model
+   named Attack Shark X3 once its settings are loaded. If it keeps the neutral name, attach the
+   raw `0x04` and `0x08` read-backs, then select **Attack Shark X3** in the shared-model
    selector (`setSharedModel("Attack Shark X3")`).
 2. Change polling to 500, 250, 125 and 1000, waiting about 3 s each, and check
    with a polling-rate tool (evhz) that it applies.

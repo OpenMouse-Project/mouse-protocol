@@ -48,6 +48,11 @@ transport as the verified M600 Pro, resolving to the receiver's documented
 X3 Pro `0x01`, X6 `0x85`) stay read-only. The X3 (`0x4d`) has its own
 protocol, see `docs/attackshark-x3-testing.md`.
 
+The list is now called `X11_CHECKED_MODELS` and decides DPI writes on every
+receiver transport, including Linux and native adapters. Without a receiver
+message that names one of these models, no DPI table is written. The R1 is the
+exception: it is named by its stored settings, as described in the X3 notes.
+
 ## Observed facts
 
 Pre-fix Bridge diagnostic (`openmouse-1d57-fa60-2026-10-04-08-48-28.json`,
