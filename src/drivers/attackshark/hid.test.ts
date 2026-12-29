@@ -105,7 +105,60 @@ test("X11 read-only client reports battery from input reports and refuses writes
   assert.equal(after.batteryPercent, 80);
   assert.equal(after.batteryState, "Discharging");
 
+  const full = new Uint8Array([0x55, 0x40, 0x02, 0x64]);
+  listeners.get("inputreport")?.({ reportId: 0x03, data: new DataView(full.buffer) });
+  const docked = await client.readStatus();
+  assert.equal(docked.batteryPercent, 100);
+  assert.equal(docked.batteryState, "Charging");
+
   await assert.rejects(() => client.setPollingRate(1000), /needs the OpenMouse Bridge or the desktop app/);
+});
+
+function listeningX11(options: { batteryWaitMs?: number } = {}) {
+  const listeners = new Set<(event: unknown) => void>();
+  const base = x11Entry(0xfa60, [[0x01, 0x80], [0x0c, 0x01]]);
+  (base.collections[1] as { inputReports: unknown[] }).inputReports = [{ reportId: 0x03, items: [] }];
+  const device = {
+    ...base, opened: false,
+    async open() { this.opened = true; },
+    async close() { this.opened = false; },
+    addEventListener(_: string, handler: (event: unknown) => void) { listeners.add(handler); },
+    removeEventListener(_: string, handler: (event: unknown) => void) { listeners.delete(handler); },
+  };
+  const say = (...bytes: number[]) => listeners.forEach((hear) => hear({ reportId: 0x03, data: new DataView(Uint8Array.from(bytes).buffer) }));
+  return { client: new AttackSharkHidClient(device as unknown as HIDDevice, options), say };
+}
+
+test("a read-only receiver waits for its own battery level, not the one of another receiver", async () => {
+  resetAttackSharkX11RuntimeState();
+  const first = listeningX11();
+  await first.client.open();
+  first.say(0x07, 0x40, 0x03, 85);
+  assert.equal((await first.client.readStatus()).batteryPercent, 85);
+
+  const second = listeningX11();
+  await second.client.open();
+  assert.equal((await second.client.readStatus()).batteryPercent, null);
+  const third = listeningX11({ batteryWaitMs: 1_000 });
+  await third.client.open();
+  const reading = third.client.readStatus();
+  third.say(0x07, 0x40, 0x01, 20);
+  assert.equal((await reading).batteryPercent, 20);
+  assert.equal((await first.client.readStatus()).batteryPercent, 85);
+  for (const { client } of [first, second, third]) await client.close();
+  resetAttackSharkX11RuntimeState();
+});
+
+test("an unknown model behind the receiver ends the wait for a battery level", async () => {
+  resetAttackSharkX11RuntimeState();
+  const { client, say } = listeningX11({ batteryWaitMs: 60_000 });
+  await client.open();
+  say(0x2b, 0x40, 0x01, 0x50);
+  const started = Date.now();
+  assert.equal((await client.readStatus()).batteryPercent, null);
+  assert.ok(Date.now() - started < 10_000);
+  await client.close();
+  resetAttackSharkX11RuntimeState();
 });
 
 test("X11 units whose battery report is hidden do not advertise a battery column", async () => {
@@ -815,6 +868,12 @@ test("Attack Shark battery reports validate their signature and percentage", () 
   assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x55, 0x40, 0x01, 73])), 73);
   assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x55, 0x40, 0x00, 73])), null);
   assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x55, 0x40, 0x01, 101])), null);
+  for (const [model, value] of [[0x55, 0x64], [0x85, 10], [0x10, 10], [0x10, 9], [0x10, 0]]) {
+    assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, model, 0x40, 0x02, value])), 100);
+  }
+  assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x10, 0x40, 0x02])), null);
+  assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x4e, 0x40, 0x02, 10])), null);
+  assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x10, 0x40, 0x04, 7])), null);
   // Delux M600 Pro on the same 0xfa60 receiver: marker 0x20 (captured at 100 %).
   assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x20, 0x40, 0x01, 0x64])), 100);
   assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x21, 0x40, 0x01, 0x64])), null);

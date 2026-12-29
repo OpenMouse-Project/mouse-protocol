@@ -815,6 +815,7 @@ export class AttackSharkHidClient {
   private x3SessionState: X3State | null = null;
   private sharkChecked = false;
   private modelHeard = false;
+  private unknownModelHeard = false;
   private connectionId = 0;
 
   constructor(
@@ -1044,6 +1045,7 @@ export class AttackSharkHidClient {
       packet.set(data, 1);
     }
     if (packet[0] === BATTERY_REPORT_ID && X11_RECEIVER_MODELS.has(packet[1])) this.modelHeard = true;
+    else if (packet[0] === BATTERY_REPORT_ID && packet[1] !== 0x00 && packet[2] === 0x40) this.unknownModelHeard = true;
     if (packet[0] === BATTERY_REPORT_ID && (packet[1] === X11_MODEL_ID || packet[1] === SHARED_SHARK_MODEL_ID)
       && (packet[2] === 0x10 || packet[2] === 0x40)) {
       this.x11ActivityAt = Date.now();
@@ -1144,7 +1146,7 @@ export class AttackSharkHidClient {
       && packet[2] === 0x50 && packet[4] === ack.reportId) ack.finish(packet[3]);
     const percent = AttackSharkHidClient.parseBatteryReport(packet);
     if (percent !== null) {
-      const charging = packet[3] === 0x03;
+      const charging = packet[3] !== 0x01;
       this.batteryPercent = percent;
       this.batteryCharging = charging;
       this.batteryAt = Date.now();
@@ -1175,6 +1177,7 @@ export class AttackSharkHidClient {
     this.x11ActivityAt = null;
     this.sharkChecked = false;
     this.modelHeard = false;
+    this.unknownModelHeard = false;
     this.connectionId += 1;
     this.paw3395SessionId += 1;
     this.paw3395State = createPaw3395WirelessState();
@@ -1880,14 +1883,18 @@ export class AttackSharkHidClient {
   }
 
   private async waitForX11Battery(runtime: X11RuntimeState): Promise<void> {
-    if (runtime.batteryPercent !== null && Date.now() - runtime.batteryAt < X11_BATTERY_TTL_MS) return;
+    const sampledAt = () => (this.x11ConfigReachable || this.paw3395Active
+      ? runtime.batteryPercent === null ? 0 : runtime.batteryAt
+      : this.batteryPercent === null ? 0 : this.batteryAt);
+    if (Date.now() - sampledAt() < X11_BATTERY_TTL_MS) return;
     // A named model whose battery scale is unchecked never yields a reading.
     if (this.receiverModel && !this.receiverModel.battery) return;
     const start = Date.now();
     const deadline = start + this.batteryWaitMs;
     while (Date.now() < deadline) {
       await this.delay(100);
-      if (runtime.batteryPercent !== null && runtime.batteryAt >= start) return;
+      if (this.unknownModelHeard && !this.modelHeard) return;
+      if (sampledAt() >= start) return;
     }
   }
 
@@ -3317,17 +3324,18 @@ export class AttackSharkHidClient {
     return new Uint8Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength));
   }
 
-  /** Check if an input report matches the battery signature (0x01 discharging, 0x03 charging). */
+  /** Check if an input report matches the battery signature (0x01 discharging, 0x02 full, 0x03 charging). */
   static isBatteryReport(data: Uint8Array): boolean {
     return data[0] === BATTERY_REPORT_ID
       && X11_RECEIVER_MODELS.get(data[1])?.battery !== undefined
       && data[2] === 0x40
-      && (data[3] === 0x01 || data[3] === 0x03);
+      && (data[3] === 0x01 || data[3] === 0x02 || data[3] === 0x03);
   }
 
   /** Extract battery percentage from a battery input report. */
   static parseBatteryReport(data: Uint8Array): number | null {
-    if (!AttackSharkHidClient.isBatteryReport(data)) return null;
+    if (data.length < 5 || !AttackSharkHidClient.isBatteryReport(data)) return null;
+    if (data[3] === 0x02) return 100;
     const value = data[4];
     if (X11_RECEIVER_MODELS.get(data[1])?.battery === "tenths") return value <= 10 ? value * 10 : null;
     return value <= 100 ? value : null;
