@@ -1399,11 +1399,10 @@ export class AttackSharkHidClient {
     const buttons = confirmedX11 ? this.x11LastButtons : null;
     const x11Processing = this.receiverModelId === X11_MODEL_ID && dpiState?.base !== undefined;
     const enabledStages = dpiState ? x11EnabledStages(dpiState) : [];
-    const batteryRuntime = this.family === "1d57-x11" ? x11RuntimeFor(this.device.productId) : null;
-    const batteryPercent = batteryRuntime
-      ? freshBattery(batteryRuntime.batteryPercent, batteryRuntime.batteryAt)
+    const batteryPercent = x11Runtime
+      ? freshBattery(x11Runtime.batteryPercent, x11Runtime.batteryAt)
       : freshBattery(this.batteryPercent, this.batteryAt);
-    const batteryCharging = batteryRuntime ? batteryRuntime.batteryCharging : this.batteryCharging;
+    const batteryCharging = x11Runtime ? x11Runtime.batteryCharging : this.batteryCharging;
 
     return this.lastStatus = {
       brand: this.deviceBrand(),
@@ -1884,7 +1883,10 @@ export class AttackSharkHidClient {
   }
 
   private async waitForX11Battery(runtime: X11RuntimeState): Promise<void> {
-    if (runtime.batteryPercent !== null && Date.now() - runtime.batteryAt < X11_BATTERY_TTL_MS) return;
+    const sampledAt = () => (this.x11ConfigReachable || this.paw3395Active
+      ? runtime.batteryPercent === null ? 0 : runtime.batteryAt
+      : this.batteryPercent === null ? 0 : this.batteryAt);
+    if (Date.now() - sampledAt() < X11_BATTERY_TTL_MS) return;
     // A named model whose battery scale is unchecked never yields a reading.
     if (this.receiverModel && !this.receiverModel.battery) return;
     const start = Date.now();
@@ -1892,7 +1894,7 @@ export class AttackSharkHidClient {
     while (Date.now() < deadline) {
       await this.delay(100);
       if (this.unknownModelHeard && !this.modelHeard) return;
-      if (runtime.batteryPercent !== null && runtime.batteryAt >= start) return;
+      if (sampledAt() >= start) return;
     }
   }
 

@@ -129,17 +129,23 @@ function listeningX11(options: { batteryWaitMs?: number } = {}) {
   return { client: new AttackSharkHidClient(device as unknown as HIDDevice, options), say };
 }
 
-test("a battery level heard once is still there for the next read-only connection", async () => {
+test("a read-only receiver waits for its own battery level, not the one of another receiver", async () => {
   resetAttackSharkX11RuntimeState();
   const first = listeningX11();
   await first.client.open();
   first.say(0x07, 0x40, 0x03, 85);
   assert.equal((await first.client.readStatus()).batteryPercent, 85);
-  await first.client.close();
 
-  const second = await listeningX11().client.readStatus();
-  assert.equal(second.batteryPercent, 85);
-  assert.equal(second.batteryState, "Charging");
+  const second = listeningX11();
+  await second.client.open();
+  assert.equal((await second.client.readStatus()).batteryPercent, null);
+  const third = listeningX11({ batteryWaitMs: 1_000 });
+  await third.client.open();
+  const reading = third.client.readStatus();
+  third.say(0x07, 0x40, 0x01, 20);
+  assert.equal((await reading).batteryPercent, 20);
+  assert.equal((await first.client.readStatus()).batteryPercent, 85);
+  for (const { client } of [first, second, third]) await client.close();
   resetAttackSharkX11RuntimeState();
 });
 
