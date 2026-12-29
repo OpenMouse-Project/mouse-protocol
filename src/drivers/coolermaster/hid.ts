@@ -3,6 +3,7 @@ import {
   COOLERMASTER_BREATHING_SPEED_MAP,
   COOLERMASTER_CMD_HANDSHAKE_1,
   COOLERMASTER_CMD_HANDSHAKE_2,
+  COOLERMASTER_CMD_READ,
   COOLERMASTER_COLOR_CYCLE_SPEED_MAP,
   COOLERMASTER_DPI_MAX,
   COOLERMASTER_DPI_MIN,
@@ -14,6 +15,10 @@ import {
   COOLERMASTER_LIGHTING_MODE_CUSTOM,
   COOLERMASTER_LIGHTING_MODE_OFF,
   COOLERMASTER_LIGHTING_MODE_STATIC,
+  COOLERMASTER_LIGHTING_PRODUCT_IDS,
+  COOLERMASTER_MM710_ANGLE_STEP,
+  COOLERMASTER_MM710_DEBOUNCE_OPTIONS,
+  COOLERMASTER_MM710_PRODUCT_ID,
   COOLERMASTER_POLLING_RATES,
   COOLERMASTER_PRODUCT_IDS,
   COOLERMASTER_PRODUCT_NAMES,
@@ -27,6 +32,7 @@ import {
   coolermasterDecodeDebounce,
   coolermasterDecodeEffectMode,
   coolermasterDecodeGeneralEffect,
+  coolermasterDecodeMm710Debounce,
   coolermasterDecodePerformance,
   coolermasterDecodePollingRate,
   coolermasterEncodeGetCustomEffect,
@@ -40,8 +46,11 @@ import {
   coolermasterEncodeSetDebounce,
   coolermasterEncodeSetEffectMode,
   coolermasterEncodeSetGeneralEffect,
+  coolermasterEncodeMm710Save,
+  coolermasterEncodeSetMm710Debounce,
   coolermasterEncodeSetPerformance,
   coolermasterEncodeSetPollingRate,
+  coolermasterIsPlausiblePerformance,
   coolermasterParseHexColor,
   coolermasterToHexColor,
   type CoolerMasterCustomEffect,
@@ -79,7 +88,7 @@ function matchesReply(request: Uint8Array, reply: Uint8Array): boolean {
 }
 
 /**
- * WebHID driver for Cooler Master mice (MM711 and compatible models).
+ * WebHID driver for the wired Cooler Master MM710 and MM711.
  */
 export class CoolerMasterHidClient {
   readonly device: HIDDevice;
@@ -106,6 +115,8 @@ export class CoolerMasterHidClient {
     }
     const waiter = this.waiter;
     if (!waiter || !matchesReply(waiter.request, reply)) return;
+    // The save commands share their second byte with other replies.
+    if (this.isMm710 && reply[0] !== waiter.request[0]) return;
     clearTimeout(waiter.timer);
     this.waiter = null;
     waiter.resolve(reply);
@@ -121,6 +132,19 @@ export class CoolerMasterHidClient {
       && hasControlCollection(device.collections);
   }
 
+  private get hasLighting(): boolean {
+    return COOLERMASTER_LIGHTING_PRODUCT_IDS.includes(this.device.productId);
+  }
+
+  private get isMm710(): boolean {
+    return this.device.productId === COOLERMASTER_MM710_PRODUCT_ID;
+  }
+
+  /** Degrees per unit of the stored sensor angle. */
+  private get angleStep(): number {
+    return this.isMm710 ? COOLERMASTER_MM710_ANGLE_STEP : 1;
+  }
+
   get pollIntervalMs(): number {
     return 30_000;
   }
@@ -134,6 +158,7 @@ export class CoolerMasterHidClient {
   }
 
   getDebounceOptions(): number[] {
+    if (this.isMm710) return [...COOLERMASTER_MM710_DEBOUNCE_OPTIONS];
     return Array.from({ length: 29 }, (_, i) => i + 4);
   }
 
@@ -167,9 +192,7 @@ export class CoolerMasterHidClient {
       await this.exchange(coolermasterEncodeHandshake()).catch(() => undefined);
 
       // Step 2: Read performance block (DPI stages, active stage, LOD, angle snap, angle tune)
-      const perfReply = await this.exchange(coolermasterEncodeGetPerformance());
-      const perf = coolermasterDecodePerformance(perfReply);
-      this.lastPerformance = perf;
+      const perf = await this.readPerformance();
 
       // Step 3: Read polling rate
       const pollingReply = await this.exchange(coolermasterEncodeGetPollingRate());
@@ -179,17 +202,21 @@ export class CoolerMasterHidClient {
       let debounceMs: number | null = null;
       try {
         const debounceReply = await this.exchange(coolermasterEncodeGetDebounce());
-        debounceMs = coolermasterDecodeDebounce(debounceReply);
+        debounceMs = this.isMm710
+          ? coolermasterDecodeMm710Debounce(debounceReply)
+          : coolermasterDecodeDebounce(debounceReply);
       } catch {
         debounceMs = null;
       }
 
       // Step 5: Read lighting
       let lighting: MouseLighting | undefined;
-      try {
-        lighting = await this.readLighting();
-      } catch {
-        lighting = undefined;
+      if (this.hasLighting) {
+        try {
+          lighting = await this.readLighting();
+        } catch {
+          lighting = undefined;
+        }
       }
 
       const name = COOLERMASTER_PRODUCT_NAMES.get(this.device.productId) ?? "Cooler Master MM711";
@@ -228,7 +255,7 @@ export class CoolerMasterHidClient {
         liftOffDistance: perf.liftOffDistance,
         supportedLiftOffDistances: ["Low", "High"],
         angleSnapping: perf.angleSnapping,
-        angleTuning: perf.angleTuning,
+        angleTuning: perf.angleTuning * this.angleStep,
         activeProfile: 1,
         connectionType: "Wired",
         firmware: [],
@@ -255,7 +282,7 @@ export class CoolerMasterHidClient {
         },
         perf.rawPayload,
       );
-      const echo = await this.exchange(writePacket);
+      const echo = await this.write(writePacket);
       const recheck = coolermasterDecodePerformance(echo);
       this.lastPerformance = recheck;
       return recheck.currentDpi;
@@ -274,7 +301,7 @@ export class CoolerMasterHidClient {
         { activeDpiStage: stage },
         perf.rawPayload,
       );
-      const echo = await this.exchange(writePacket);
+      const echo = await this.write(writePacket);
       const recheck = coolermasterDecodePerformance(echo);
       this.lastPerformance = recheck;
       return recheck.activeDpiStage;
@@ -303,7 +330,7 @@ export class CoolerMasterHidClient {
         },
         perf.rawPayload,
       );
-      const echo = await this.exchange(writePacket);
+      const echo = await this.write(writePacket);
       const recheck = coolermasterDecodePerformance(echo);
       this.lastPerformance = recheck;
       return recheck.dpiStages[stage]!;
@@ -323,7 +350,7 @@ export class CoolerMasterHidClient {
         { stageCount: count, activeDpiStage: clampedActive },
         perf.rawPayload,
       );
-      const echo = await this.exchange(writePacket);
+      const echo = await this.write(writePacket);
       const recheck = coolermasterDecodePerformance(echo);
       this.lastPerformance = recheck;
       return recheck.stageCount;
@@ -339,20 +366,32 @@ export class CoolerMasterHidClient {
     return await this.serialized(async () => {
       await this.open();
       const writePacket = coolermasterEncodeSetPollingRate(hz);
-      const echo = await this.exchange(writePacket);
+      const echo = await this.write(writePacket);
       return coolermasterDecodePollingRate(echo);
     });
   }
 
   async setDebounceTime(ms: number): Promise<number> {
+    if (this.isMm710) return await this.setMm710Debounce(ms);
     if (!Number.isInteger(ms) || ms < 1 || ms > 32) {
       throw new RangeError("Cooler Master debounce time must be an integer between 1 and 32 ms.");
     }
     return await this.serialized(async () => {
       await this.open();
       const writePacket = coolermasterEncodeSetDebounce(ms);
-      const echo = await this.exchange(writePacket);
+      const echo = await this.write(writePacket);
       return coolermasterDecodeDebounce(echo);
+    });
+  }
+
+  private async setMm710Debounce(ms: number): Promise<number> {
+    return await this.serialized(async () => {
+      const current = await this.exchange(coolermasterEncodeGetDebounce());
+      // Refuses to build on a block that does not hold a known debounce value.
+      coolermasterDecodeMm710Debounce(current);
+      return coolermasterDecodeMm710Debounce(
+        await this.write(coolermasterEncodeSetMm710Debounce(ms, current)),
+      );
     });
   }
 
@@ -366,7 +405,7 @@ export class CoolerMasterHidClient {
         { liftOffDistance: lod },
         perf.rawPayload,
       );
-      const echo = await this.exchange(writePacket);
+      const echo = await this.write(writePacket);
       const recheck = coolermasterDecodePerformance(echo);
       this.lastPerformance = recheck;
       return recheck.liftOffDistance;
@@ -380,7 +419,7 @@ export class CoolerMasterHidClient {
         { angleSnapping: enabled },
         perf.rawPayload,
       );
-      const echo = await this.exchange(writePacket);
+      const echo = await this.write(writePacket);
       const recheck = coolermasterDecodePerformance(echo);
       this.lastPerformance = recheck;
       return recheck.angleSnapping;
@@ -394,17 +433,19 @@ export class CoolerMasterHidClient {
     return await this.serialized(async () => {
       const perf = await this.ensurePerformance();
       const writePacket = coolermasterEncodeSetPerformance(
-        { angleTuning: degrees },
+        // The MM710 only stores multiples of 5 degrees; other angles go to the nearest one.
+        { angleTuning: Math.round(degrees / this.angleStep) },
         perf.rawPayload,
       );
-      const echo = await this.exchange(writePacket);
+      const echo = await this.write(writePacket);
       const recheck = coolermasterDecodePerformance(echo);
       this.lastPerformance = recheck;
-      return recheck.angleTuning;
+      return recheck.angleTuning * this.angleStep;
     });
   }
 
   async setLighting(lighting: MouseLighting): Promise<MouseLighting> {
+    if (!this.hasLighting) throw new Error("This Cooler Master mouse has no lighting.");
     if (lighting.zone && lighting.zone !== "Mouse") {
       throw new Error(`Unknown Cooler Master lighting zone: ${lighting.zone}`);
     }
@@ -577,10 +618,38 @@ export class CoolerMasterHidClient {
 
   private async ensurePerformance(): Promise<CoolerMasterPerformance> {
     await this.open();
-    if (this.lastPerformance) return this.lastPerformance;
+    return this.lastPerformance ?? await this.readPerformance();
+  }
+
+  private async readPerformance(): Promise<CoolerMasterPerformance> {
     const reply = await this.exchange(coolermasterEncodeGetPerformance());
-    this.lastPerformance = coolermasterDecodePerformance(reply);
-    return this.lastPerformance;
+    const performance = coolermasterDecodePerformance(reply);
+    if (this.isMm710 && !coolermasterIsPlausiblePerformance(performance, this.angleStep)) {
+      throw new Error("This MM710 answered with a settings layout OpenMouse does not know, so nothing was changed.");
+    }
+    this.lastPerformance = performance;
+    return performance;
+  }
+
+  /**
+   * Sends a settings block and returns the mouse's reply. An MM710 ignores
+   * writes until it gets the handshake, both after being plugged in and after a
+   * save, so each write is wrapped the way MasterPlus+ does it: handshake,
+   * write, read back, save.
+   */
+  private async write(packet: Uint8Array): Promise<Uint8Array> {
+    if (!this.isMm710) return await this.exchange(packet);
+    await this.exchange(coolermasterEncodeHandshake());
+    await this.exchange(packet);
+    const request = new Uint8Array(packet.length);
+    request.set([COOLERMASTER_CMD_READ, packet[1]!]);
+    const stored = await this.exchange(request);
+    if (packet.some((value, index) => index > 1 && stored[index] !== value)) {
+      this.lastPerformance = null;
+      throw new Error("The Cooler Master MM710 did not keep the new setting.");
+    }
+    for (const command of coolermasterEncodeMm710Save()) await this.exchange(command);
+    return stored;
   }
 
   private async exchange(request: Uint8Array): Promise<Uint8Array> {

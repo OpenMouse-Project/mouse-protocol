@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  COOLERMASTER_MM710_PRODUCT_ID,
   COOLERMASTER_MM711_PRODUCT_ID,
   COOLERMASTER_REPORT_ID,
   COOLERMASTER_USAGE,
@@ -24,7 +25,7 @@ function fromHex(text: string): Uint8Array {
 
 class FakeCoolerMasterDevice {
   vendorId = COOLERMASTER_VENDOR_ID;
-  productId = COOLERMASTER_MM711_PRODUCT_ID;
+  productId: number = COOLERMASTER_MM711_PRODUCT_ID;
   productName = "Cooler Master MM711";
   opened = false;
   collections: HIDCollectionInfo[] = [
@@ -55,7 +56,7 @@ class FakeCoolerMasterDevice {
   private customWheel = { r: 255, g: 0, b: 0 };
   private customLogo = { r: 0, g: 255, b: 0 };
 
-  private listeners = new Set<(event: HIDInputReportEvent) => void>();
+  protected listeners = new Set<(event: HIDInputReportEvent) => void>();
   readonly sentReports: Array<{ reportId: number; data: Uint8Array }> = [];
 
   async open(): Promise<void> {
@@ -431,3 +432,126 @@ test("CoolerMasterHidClient sets breathing and color cycle lighting", async () =
 });
 
 
+
+/**
+ * Behaves like the real MM710: writes are ignored until the handshake, live in
+ * RAM, and only survive unplugging after the save commands. Starts from the
+ * blocks in captures/coolermaster-mm710/.
+ */
+class FakeMm710 extends FakeCoolerMasterDevice {
+  productId = COOLERMASTER_MM710_PRODUCT_ID;
+  flash = new Map([
+    [0x10, fromHex("5210000000000000000000000500000003" + "00".repeat(47))],
+    [0x40, fromHex("52400000020703070b0f1f3f9f03070b0f1f3f9f0000000000000000040a10" + "00".repeat(33))],
+    [0xf0, fromHex("52f0000001" + "00".repeat(59))],
+  ]);
+  ram = new Map(this.flash);
+  mode = 0x00;
+  dropWrites = false;
+
+  replug(): void {
+    this.ram = new Map(this.flash);
+    this.mode = 0x00;
+  }
+
+  override async sendReport(reportId: number, data: BufferSource): Promise<void> {
+    const frame = new Uint8Array(new Uint8Array(data as ArrayBuffer));
+    this.sentReports.push({ reportId, data: frame });
+    let reply: Uint8Array | undefined = frame;
+    if (frame[0] === 0x41) this.mode = frame[1]!;
+    else if (frame[0] === 0x52) reply = this.ram.get(frame[1]!);
+    else if (frame[0] === 0x51 && this.mode !== 0x80) reply = undefined;
+    else if (frame[0] === 0x51 && !this.dropWrites) {
+      this.ram.set(frame[1]!, new Uint8Array([0x52, ...frame.subarray(1)]));
+    } else if (frame[0] === 0x50 && frame[1] === 0x55 && this.mode === 0x01) this.flash = new Map(this.ram);
+    if (!reply) return;
+    const bytes = new Uint8Array(reply);
+    queueMicrotask(() => {
+      const event = { reportId: 0, data: new DataView(bytes.buffer) } as unknown as HIDInputReportEvent;
+      for (const listener of this.listeners) listener(event);
+    });
+  }
+
+  get writes(): Uint8Array[] {
+    return this.sentReports.map(({ data }) => data).filter((data) => data[0] === 0x51);
+  }
+}
+
+function mm710(): { fake: FakeMm710; client: CoolerMasterHidClient } {
+  const fake = new FakeMm710();
+  const client = createSupportedClient(fake as unknown as HIDDevice);
+  assert.ok(client instanceof CoolerMasterHidClient);
+  return { fake, client };
+}
+
+test("MM710 reads its settings and is never sent a lighting command", async () => {
+  const { fake, client } = mm710();
+  const status = await client.readStatus();
+  assert.equal(status.name, "Cooler Master MM710");
+  assert.equal(status.dpi, 1200);
+  assert.deepEqual(status.dpiStages, [400, 800, 1200, 1600, 3200, 6400, 16000]);
+  assert.equal(status.pollingRateHz, 1000);
+  assert.equal(status.debounceMs, 12);
+  assert.equal(status.lighting, undefined);
+  assert.equal(fake.writes.length, 0);
+  await assert.rejects(client.setLighting({} as never), /no lighting/);
+  assert.ok(fake.sentReports.every(({ data }) => ![0x28, 0x2b, 0xa8].includes(data[1]!)));
+});
+
+test("MM710 settings survive unplugging and can be changed again afterwards", async () => {
+  const { fake, client } = mm710();
+  assert.equal(await client.setDpi(1300), 1300);
+  assert.equal(await client.setPollingRate(500), 500);
+  assert.equal(await client.setDebounceTime(8), 8);
+  assert.equal(await client.setAngleSnapping(true), true);
+  assert.equal(await client.setLiftOffDistance("High"), "High");
+  fake.replug();
+  const status = await client.readStatus();
+  assert.deepEqual(
+    [status.dpi, status.pollingRateHz, status.debounceMs, status.angleSnapping, status.liftOffDistance],
+    [1300, 500, 8, true, "High"],
+  );
+  fake.replug();
+  assert.equal(await client.setDebounceTime(16), 16);
+});
+
+test("MM710 debounce is stored in 4 ms units and keeps the rest of its block", async () => {
+  const { fake, client } = mm710();
+  assert.deepEqual(client.getDebounceOptions(), [4, 8, 12, 16, 20, 24, 28, 32]);
+  fake.ram.get(0x10)![20] = 0x7e;
+  for (const [ms, code] of [[4, 1], [16, 4], [32, 8]] as const) {
+    assert.equal(await client.setDebounceTime(ms), ms);
+    const write = fake.writes.at(-1)!;
+    assert.deepEqual([write[1], write[12], write[16], write[20]], [0x10, 5, code, 0x7e]);
+  }
+});
+
+test("MM710 refuses unknown debounce values and never saves a write that did not take", async () => {
+  const { fake, client } = mm710();
+  await assert.rejects(client.setDebounceTime(5), /steps of 4/);
+  fake.ram.get(0x10)![16] = 0xff;
+  assert.equal((await client.readStatus()).debounceMs, null);
+  await assert.rejects(client.setDebounceTime(8), /Unknown/);
+  assert.equal(fake.writes.length, 0);
+  fake.ram.get(0x10)![16] = 3;
+  fake.dropWrites = true;
+  await assert.rejects(client.setDebounceTime(8), /did not keep/);
+  assert.ok(fake.sentReports.every(({ data }) => data[0] !== 0x50));
+});
+
+test("MM710 sensor angle is stored in 5 degree units", async () => {
+  const { fake, client } = mm710();
+  for (const [degrees, code, stored] of [[10, 2, 10], [-10, 0xfe, -10], [30, 6, 30], [-30, 0xfa, -30], [12, 2, 10], [0, 0, 0]] as const) {
+    assert.equal(await client.setAngleTuning(degrees), stored);
+    assert.equal(fake.writes.at(-1)![27], code);
+    assert.equal((await client.readStatus()).angleTuning, stored);
+  }
+});
+
+test("MM710 with an unknown settings layout is refused before any write", async () => {
+  const { fake, client } = mm710();
+  fake.ram.get(0x40)![5] = 0;
+  await assert.rejects(client.readStatus(), /does not know/);
+  await assert.rejects(client.setDpi(800), /does not know/);
+  assert.equal(fake.writes.length, 0);
+});
