@@ -2305,6 +2305,7 @@ test("F1 V3 Ultimate+ status publishes sensor mode, receiver state and system-ro
   assert.equal(status.ui?.dpiStageEditor?.maxStages, 8);
   assert.equal(status.ui?.dpiStageEditor?.countEditable, true);
   assert.equal(status.ui?.dpiStageEditor?.dpiValues?.at(-1), 40000);
+  assert.equal(status.ui?.angleTuningWritable, true);
   assert.equal((fake as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x08 && data[2] === 0x00 && data[3] === 0xb5), true);
 });
 
@@ -2477,6 +2478,35 @@ test("F1 V3 Ultimate+ stage color writes preserve the neighboring stage", async 
   const write = wrote(fake);
   assert.deepEqual([write[2], write[3], write[4]], [0x00, 0x2c, 8]);
   assert.deepEqual(Array.from(write.subarray(5, 13)), expected);
+});
+
+test("F1 V3 Ultimate+ rotation writes signed degrees plus the switch", async () => {
+  const positive = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (positive as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x00bd, [0x0a, 0x4b, 0x01, 0x54]),
+  ];
+  assert.equal(await new AtkHidClient(positive).setAngleTuning(10), 10);
+  const positiveWrite = wrote(positive);
+  assert.deepEqual([positiveWrite[2], positiveWrite[3], positiveWrite[4]], [0x00, 0xbd, 4]);
+  assert.deepEqual(Array.from(positiveWrite.subarray(5, 9)), [0x0a, 0x4b, 0x01, 0x54]);
+  assert.equal((positive as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x0f), false);
+
+  const negative = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (negative as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x00bd, [0xf4, 0x61, 0x01, 0x54]),
+  ];
+  assert.equal(await new AtkHidClient(negative).setAngleTuning(-12), -12);
+  assert.deepEqual(Array.from(wrote(negative).subarray(5, 9)), [0xf4, 0x61, 0x01, 0x54]);
+
+  const zero = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (zero as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
+  ];
+  assert.equal(await new AtkHidClient(zero).setAngleTuning(0), 0);
+  assert.deepEqual(Array.from(wrote(zero).subarray(5, 9)), [0x00, 0x55, 0x00, 0x55]);
 });
 
 test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
