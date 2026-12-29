@@ -65,7 +65,7 @@ field carried a valid `0x55` seal. Wired and wireless returned byte-identical fl
 
 ## Linux `udev` Rule (for local testing on Linux)
 
-Save to `/etc/udev/rules.d/99-ninjutso-sora-4k.rules` and reload (`sudo udevadm control --reload-rules && sudo udevadm trigger`):
+Save to `/etc/udev/rules.d/71-ninjutso-sora-4k.rules` (numbered before `73-seat-late.rules` so `TAG+="uaccess"` applies) and reload (`sudo udevadm control --reload-rules && sudo udevadm trigger`):
 
 ```udev
 # Ninjutso Sora 4K (wired USB-C and 4K wireless dongle)
