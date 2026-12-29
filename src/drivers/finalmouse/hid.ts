@@ -59,7 +59,8 @@ export class FinalmouseHidClient {
     if (this.isSlx && event.reportId !== FINALMOUSE_REPORT.slxInput) return;
     if (this.isSlx && update.profileActive !== undefined) {
       this.sawProfile = true;
-      if (this.telemetry.profileActive !== undefined && update.profileActive !== this.telemetry.profileActive) {
+      // Even the first profile reply can arrive after button data from another profile.
+      if (update.profileActive !== this.telemetry.profileActive) {
         this.invalidateSlxButtons();
       }
     }
@@ -174,12 +175,14 @@ export class FinalmouseHidClient {
       this.device.removeEventListener("inputreport", this.onInputReport);
       this.listenerAttached = false;
     }
-    if (this.device.opened) await this.device.close();
     if (this.isSlx) {
       this.telemetry = {};
+      this.polledProfile = undefined;
+      for (const check of [...this.reportWaiters]) check();
       this.sawIntent = false;
       this.sawProfile = false;
     }
+    if (this.device.opened) await this.device.close();
   }
 
   displayName(): string {
@@ -250,7 +253,18 @@ export class FinalmouseHidClient {
     if (state.dpi === undefined || state.pollingRateHz === undefined) {
       throw new Error(`The ${this.displayName()} did not return its current settings. Make sure the mouse is on and close xpanel or other Finalmouse software.`);
     }
-    if (slx) this.polledProfile = state.profileActive;
+    if (slx) {
+      // Command 63 may have established the profile after 31/53 arrived.
+      // Query missing readings once with the profile known, including on 63-only devices.
+      if (state.profileActive != null && (state.clickModeL == null || state.tmrThrL == null)) {
+        const profile = state.profileActive;
+        if (state.clickModeL == null) await this.write(tx, FINALMOUSE_COMMAND.clickMode);
+        if (state.tmrThrL == null) await this.write(tx, FINALMOUSE_COMMAND.tmrActuation);
+        await this.waitFor(() => state.profileActive !== profile
+          || (state.clickModeL != null && state.tmrThrL != null), 500);
+      }
+      this.polledProfile = state.profileActive;
+    }
     const firmware = [
       state.mouseFirmware ? `Mouse ${state.mouseFirmware}` : null,
       state.dongleRfFirmware ? `Dongle RF ${state.dongleRfFirmware}` : null,
@@ -499,15 +513,18 @@ export class FinalmouseHidClient {
     // Only a fresh command 31 reply can verify the new mode. Neither a resolved
     // sendReport nor cached settings (including an earlier matching reply) suffice.
     const revision = this.clickRevision;
-    const matches = (): boolean => this.clickRevision !== revision
+    const matches = (): boolean => state === this.telemetry && this.clickRevision !== revision
       && state.clickModeL === modeL && state.clickModeR === modeR
       && state.clickReleaseL === relL && state.clickReleaseR === relR
       && state.clickIntentL === intL && state.clickIntentR === intR;
     try {
-      await this.write(this.txReport, FINALMOUSE_COMMAND.clickMode);
-      await this.waitFor(() => matches() || state.profileActive !== profile, 2000);
+      if (state === this.telemetry) await this.write(this.txReport, FINALMOUSE_COMMAND.clickMode);
+      await this.waitFor(() => state !== this.telemetry || matches() || state.profileActive !== profile, 2000);
     } catch {
       // The configuration was sent, but the follow-up query failed.
+    }
+    if (state !== this.telemetry) {
+      throw Object.assign(new Error("The SLX disconnected during the click write."), { name: "FinalmouseClickUnconfirmed" });
     }
     if (state.profileActive !== profile) {
       throw Object.assign(new Error("The SLX profile changed during the click write."), { name: "FinalmouseClickMismatch" });

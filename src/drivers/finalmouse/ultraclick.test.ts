@@ -29,6 +29,8 @@ function mouse(productId = 0x0300) {
     writeError: false,
     queryError: false,
     switchOnRead: false,
+    onClickQuery: undefined as (() => void) | undefined,
+    afterProfileEnable: undefined as (() => void) | undefined,
   };
   function emit(cmd: number, bytes: number[], id: number = REPORT.slxInput) {
     const frame = input(cmd, bytes);
@@ -46,8 +48,10 @@ function mouse(productId = 0x0300) {
       const payload = [...report.slice(3, 3 + report[2]!)];
       sent.push([cmd, ...payload]);
       if (cmd === CMD.profile && !payload.length && sim.profile) emit(cmd, sim.profile);
-      else if (cmd === CMD.profileEnable && sim.enabled) emit(cmd, sim.enabled);
-      else if (cmd === CMD.wakeAll) {
+      else if (cmd === CMD.profileEnable && sim.enabled) {
+        emit(cmd, sim.enabled);
+        sim.afterProfileEnable?.();
+      } else if (cmd === CMD.wakeAll) {
         emit(16, [32, 3]);
         emit(17, [64, 31]);
         emit(12, [...ascii(sim.mouse), 0]);
@@ -55,6 +59,7 @@ function mouse(productId = 0x0300) {
       } else if (cmd === CMD.dongleInfo) emit(cmd, ascii(sim.usb));
       else if (cmd === CMD.tmrActuation && !payload.length) emit(cmd, sim.travel);
       else if (cmd === CMD.clickMode && !payload.length) {
+        sim.onClickQuery?.();
         if (sim.queryError) throw new Error("Read interrupted");
         if (sim.switchOnRead) emit(CMD.profile, [2, 5]);
         emit(38, [75, 10, 15]);
@@ -255,4 +260,44 @@ test("unsolicited button reports for a new profile cannot authorize writes until
   assert.equal((await client.readStatus()).finalmouseProfileActive, 2);
   sim.click = ultraLeft;
   await client.setClickMode(1, 1, 0, 2, 3, 0);
+});
+
+test("a late profile reply discards button readings received before it", async () => {
+  const { client, sim, sent } = mouse();
+  sim.profile = [0, 5];
+  sim.click = ultraLeft;
+  await client.readStatus();
+
+  // Command 57 goes missing. Only command 63 tells us the active profile changed.
+  sim.profile = null;
+  sim.enabled = [2, 5, 31];
+  sim.afterProfileEnable = () => { sim.click = null; sim.travel = []; };
+  const status = await client.readStatus();
+  assert.equal(status.finalmouseProfileActive, 2);
+  assert.equal(status.finalmouseClickIntentL, null);
+  assert.equal(client.getClickReadback(), null);
+  sent.length = 0;
+  await assert.rejects(client.setTmrActuation(0.21, 0.18, 210, 220), /settings are incomplete/);
+  assert.deepEqual(sent, []);
+
+  sim.afterProfileEnable = () => { sim.click = ordinary; sim.travel = [15, 0, 20, 0, 220, 0, 230, 0]; };
+  sim.click = ultraLeft;
+  await client.readStatus();
+  await client.setTmrActuation(0.21, 0.18, 210, 220);
+  assert.deepEqual(sent.at(-1), [53, 18, 0, 21, 0, 220, 0, 210, 0]);
+});
+
+test("reopening the mouse cannot confirm an old write or clear the new readback", async () => {
+  const { client, sim, emit } = mouse();
+  sim.click = ultraLeft;
+  await client.readStatus();
+  sim.click = null;
+  const queried = new Promise<void>(resolve => { sim.onClickQuery = resolve; });
+  const result = assert.rejects(client.setClickMode(1, 1, 0, 2, 3, 0), { name: "FinalmouseClickUnconfirmed" });
+  await queried;
+  await client.close();
+  await client.open();
+  emit(CMD.clickMode, ordinary);
+  await result;
+  assert.equal(client.getClickReadback()?.finalmouseClickIntentL, 1);
 });
