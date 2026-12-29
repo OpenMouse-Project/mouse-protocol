@@ -58,11 +58,15 @@ class FakeZ7 extends EventTarget {
   readonly productName = "EWEADN 8K";
   readonly collections: HIDCollectionInfo[];
   readonly flash: Uint8Array;
+  readonly writes: number[] = [];
+  readonly commands: number[] = [];
   private droppedHandshakes: number;
+  private readonly identities: Array<readonly [number, number, number]>;
 
-  constructor(droppedHandshakes = 0) {
+  constructor(droppedHandshakes = 0, identities: Array<readonly [number, number, number]> = []) {
     super();
     this.droppedHandshakes = droppedHandshakes;
+    this.identities = [...identities];
     const collection = {
       usagePage: 0xff02,
       usage: 0x0002,
@@ -108,6 +112,7 @@ class FakeZ7 extends EventTarget {
     const body = new Uint8Array(data as ArrayBuffer);
     const command = body[0]!;
     const address = (body[2]! << 8) | body[3]!;
+    this.commands.push(command);
     // A waking wireless mouse stays silent past the first reports, exactly as
     // the live dongle did before the capture landed its handshake.
     if (command === 0x01 && this.droppedHandshakes > 0) {
@@ -118,6 +123,7 @@ class FakeZ7 extends EventTarget {
     reply.set(body.subarray(0, 5));
     if (command === COMMAND.readFlashData) reply.set(this.flash.subarray(address, address + body[4]!), 5);
     else if (command === COMMAND.writeFlashData) {
+      this.writes.push(address);
       // CompX firmware stores a field only when its payload seals to 0x55; an
       // unsealed write is ignored, so the driver's read-back fails just like
       // the 2026-12-26 hardware sweep showed a bad field failing.
@@ -128,7 +134,10 @@ class FakeZ7 extends EventTarget {
       let sum = 0;
       for (const byte of values) sum = (sum + byte) & 0xff;
       if (sum === 0x55) this.flash.set(values, address);
-    } else if (command === 0x01) reply.set([0x59, 0x7e, 0x47, 0x68, 0x29, 0x08, 0x05, 0, 0, 0], 5);
+    } else if (command === 0x01) {
+      const identity = this.identities.shift() ?? [0x29, 0x08, 0x05];
+      reply.set([0x59, 0x7e, 0x47, 0x68, ...identity, 0, 0, 0], 5);
+    }
     else if (command === COMMAND.batteryLevel) reply.set([55, 0, 0x0f, 0x61], 5);
     else if (command === COMMAND.readVersionId) reply.set([3, 1], 5);
     reply[15] = (0x55 - reply.reduce((sum, byte) => sum + byte, 8)) & 0xff;
@@ -180,6 +189,16 @@ test("Scyrox steps aside when the shared ids carry a foreign CompX name", () => 
   assert.equal(ScyroxHidClient.isSupported(device(0xf517, "ATTACK SHARK Mouse")), false);
   assert.equal(ScyroxHidClient.isSupported(device(0xf517, "Scyrox Turbo 8k Dongle")), true);
   assert.equal(ScyroxHidClient.isSupported(device(0xf517, "")), true);
+});
+
+test("an EWEADN name on the Scyrox V8 ids stays with Scyrox", () => {
+  for (const productId of [0xf5f6, 0xf5f7]) {
+    const candidate = device(productId, "EWEADN 8K");
+    assert.equal(EweadnCompxHidClient.isSupported(candidate), false);
+    const client = createSupportedClient(candidate);
+    assert.ok(client instanceof ScyroxHidClient);
+    assert.equal(deviceBrand(client), "Scyrox");
+  }
 });
 
 test("before identification the receiver keeps the generic V8S control profile", () => {
@@ -289,9 +308,6 @@ test("the identified Z7 stores every write the 2026-12-26 hardware sweep verifie
   assert.equal(await client.setPollingRate(4000), 4000);
   assert.equal(fake.flash[FLASH.reportRate], 0x20);
 
-  assert.equal(await client.setLiftOffScale(2), 2);
-  assert.equal(fake.flash[FLASH.liftOffDistance], 2);
-
   assert.equal(await client.setDebounceTime(4), 4);
   assert.equal(fake.flash[FLASH.debounceTime], 4);
 
@@ -342,4 +358,114 @@ test("an unknown MID or a foreign CID keeps the generic EWEADN identity", async 
   );
   await foreignCid.identifyForTest();
   assert.equal(foreignCid.displayName(), "EWEADN Mouse");
+});
+
+const dpiWrites: Array<[string, (client: EweadnCompxHidClient) => Promise<unknown>]> = [
+  ["setDpi", (client) => client.setDpi(1000)],
+  ["setDpiStageValue", (client) => client.setDpiStageValue(5, 1000)],
+  ["setDpiStageCount", (client) => client.setDpiStageCount(6)],
+  ["setDpiStageColor", (client) => client.setDpiStageColor(5, "#123456")],
+];
+
+test("a client that never read a status identifies the Z7 before every DPI write", async () => {
+  const expected: Record<string, [number, number[]]> = {
+    setDpi: [FLASH.dpiValues + 2 * 4, lamzuAtlantisEncodeDpiStage(1000)],
+    setDpiStageValue: [FLASH.dpiValues + 5 * 4, lamzuAtlantisEncodeDpiStage(1000)],
+    setDpiStageCount: [FLASH.dpiStageCount, lamzuAtlantisSealField([6])],
+    setDpiStageColor: [FLASH.dpiStageColors + 5 * 4, lamzuAtlantisSealField([0x12, 0x34, 0x56])],
+  };
+  for (const [name, write] of dpiWrites) {
+    const fake = new FakeZ7();
+    fake.flash.set(lamzuAtlantisSealField([5]), FLASH.dpiStageCount);
+    await write(new EweadnCompxHidClient(fake as unknown as HIDDevice));
+    const [address, bytes] = expected[name]!;
+    assert.deepEqual(fake.writes, [address], name);
+    assert.deepEqual([...fake.flash.subarray(address, address + bytes.length)], [...bytes], name);
+  }
+});
+
+test("a client that never read a status refuses DPI writes without a known model", async () => {
+  const cases: Array<[() => FakeZ7, RegExp]> = [
+    [() => new FakeZ7(0, [[0x29, 0x09, 0x05]]), /does not recognise this mouse, so nothing was changed/],
+    [() => new FakeZ7(0, [[0x3e, 0x05, 0x05]]), /does not recognise this mouse, so nothing was changed/],
+    [() => new FakeZ7(0, [[0, 0, 0]]), /did not identify itself, so nothing was changed/],
+    [() => new FakeZ7(6), /did not identify itself, so nothing was changed/],
+  ];
+  for (const [create, message] of cases) {
+    for (const [name, write] of dpiWrites) {
+      const fake = create();
+      const before = [...fake.flash];
+      await assert.rejects(write(new EweadnCompxHidClient(fake as unknown as HIDDevice)), message, name);
+      assert.deepEqual(fake.writes, [], name);
+      assert.deepEqual([...fake.flash], before, name);
+    }
+  }
+});
+
+test("a client that read a status refuses DPI writes while the model is still unknown", async () => {
+  const fake = new FakeZ7(12);
+  const client = new EweadnCompxHidClient(fake as unknown as HIDDevice);
+  assert.equal((await client.readStatus()).name, "EWEADN Mouse");
+
+  await assert.rejects(client.setDpiStageValue(1, 1000), /did not identify itself, so nothing was changed/);
+  assert.deepEqual(fake.writes, []);
+
+  assert.equal(await client.setDpiStageValue(1, 1000), 1000);
+  assert.deepEqual(fake.writes, [FLASH.dpiValues + 4]);
+  assert.equal((await client.readStatus(true)).name, "EWEADN Z7");
+});
+
+test("a CID 0 / MID 0 reply does not settle the identity", async () => {
+  const fake = new FakeZ7(0, [[0, 0, 0]]);
+  const client = new EweadnCompxHidClient(fake as unknown as HIDDevice);
+  const asleep = await client.readStatus();
+  assert.equal(asleep.name, "EWEADN Mouse");
+  assert.deepEqual(asleep.dpiStages, [400, 800, 1600, 3200, 6400, 30000]);
+
+  assert.equal((await client.readStatus(true)).name, "EWEADN Mouse");
+  assert.equal(fake.commands.filter((command) => command === 0x01).length, 1);
+
+  (client as unknown as { nextEweadnIdentifyAt: number }).nextEweadnIdentifyAt = 0;
+  assert.equal((await client.readStatus(true)).name, "EWEADN Z7");
+  assert.equal(fake.commands.filter((command) => command === 0x01).length, 2);
+});
+
+test("lift-off and turbo mode stay out of the status", async () => {
+  const client = new EweadnCompxHidClient(new FakeZ7() as unknown as HIDDevice);
+  const status = await client.readStatus();
+  assert.equal(status.liftOffScale, undefined);
+  assert.equal(status.supportedLiftOffDistances, undefined);
+  assert.equal(status.liftOffDistance, null);
+  assert.equal(status.turboMode, undefined);
+  assert.equal(status.performanceMode, true);
+});
+
+test("lift-off, turbo mode and factory reset are refused with and without a status read", async () => {
+  const refused: Array<[RegExp, (client: EweadnCompxHidClient) => Promise<unknown>]> = [
+    [/does not expose a lift-off scale/, (client) => client.setLiftOffScale(2)],
+    [/does not expose a configurable lift-off distance/, (client) => client.setLiftOffDistance("Low")],
+    [/does not expose a turbo frame-rate mode/, (client) => client.setTurboMode(true)],
+    [/does not expose a settings restore/, (client) => client.factoryReset()],
+  ];
+  for (const readFirst of [false, true]) {
+    for (const [message, write] of refused) {
+      const fake = new FakeZ7();
+      const client = new EweadnCompxHidClient(fake as unknown as HIDDevice);
+      if (readFirst) await client.readStatus();
+      await assert.rejects(write(client), message);
+      assert.deepEqual(fake.writes, []);
+      assert.equal(fake.commands.includes(0x09), false);
+    }
+  }
+});
+
+test("turning performance mode off writes only the performance byte", async () => {
+  for (const readFirst of [false, true]) {
+    const fake = new FakeZ7();
+    const client = new EweadnCompxHidClient(fake as unknown as HIDDevice);
+    if (readFirst) await client.readStatus();
+    assert.equal(await client.setPerformanceMode(false), false);
+    assert.deepEqual(fake.writes, [FLASH.performanceState]);
+    assert.equal(fake.flash[8], 0xff);
+  }
 });

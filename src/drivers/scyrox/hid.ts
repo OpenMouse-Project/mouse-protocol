@@ -33,11 +33,13 @@ const COMPX_RECEIVER_PID = 0xf517;
 
 /** True when a foreign CompX driver claims this device ahead of Scyrox. */
 function claimedByForeignCompx(device: HIDDevice): boolean {
-  const name = device.productName ?? "";
-  if (FOREIGN_COMPX_NAME.test(name)) return true;
   if (device.vendorId !== COMPX_VENDOR_ID) return false;
-  if (device.productId === COMPX_WIRED_PID && ATTACK_SHARK_COMPX_WIRED_NAMES.test(name)) return true;
-  return device.productId === COMPX_RECEIVER_PID && ATTACK_SHARK_COMPX_RECEIVER_NAME.test(name);
+  const name = device.productName ?? "";
+  if (device.productId === COMPX_WIRED_PID) {
+    return FOREIGN_COMPX_NAME.test(name) || ATTACK_SHARK_COMPX_WIRED_NAMES.test(name);
+  }
+  return device.productId === COMPX_RECEIVER_PID
+    && (FOREIGN_COMPX_NAME.test(name) || ATTACK_SHARK_COMPX_RECEIVER_NAME.test(name));
 }
 
 /**

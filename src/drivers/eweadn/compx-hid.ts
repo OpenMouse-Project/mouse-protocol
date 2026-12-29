@@ -113,10 +113,13 @@ export class EweadnCompxHidClient extends ScyroxHidClient {
       const reply = await this.request(IDENTITY_COMMAND, 0, scyroxEncodeHandshake(SCYROX_HANDSHAKE_KEY), {
         attempts: 6,
       });
-      // Any reply settles it: asking again would get the same answer.
-      this.eweadnIdentitySettled = true;
       const identity = scyroxDecodeHandshake(reply);
-      if (identity?.cid === EWEADN_CID) this.identifiedSpec = matchMidModel(identity.mid) ?? null;
+      if (!identity || (identity.cid === 0 && identity.mid === 0)) {
+        this.nextEweadnIdentifyAt = Date.now() + IDENTIFY_RETRY_MS;
+      } else {
+        this.eweadnIdentitySettled = true;
+        if (identity.cid === EWEADN_CID) this.identifiedSpec = matchMidModel(identity.mid) ?? null;
+      }
     } catch {
       this.nextEweadnIdentifyAt = Date.now() + IDENTIFY_RETRY_MS;
     }
@@ -142,14 +145,40 @@ export class EweadnCompxHidClient extends ScyroxHidClient {
   }
 
   /** Layout-dependent writes need the handshake choice first, so they do not use the wrong flash region. */
+  private async requireIdentified(): Promise<void> {
+    if (this.resolvedSpec()) return;
+    await this.transaction(async () => {
+      this.nextEweadnIdentifyAt = 0;
+      await this.identify();
+    });
+    if (this.resolvedSpec()) return;
+    throw new Error(this.eweadnIdentitySettled
+      ? "OpenMouse does not recognise this mouse, so nothing was changed."
+      : "The mouse did not identify itself, so nothing was changed. Move the mouse and try again.");
+  }
+
   override async setDpi(dpi: number): Promise<number> {
-    await this.transaction(() => this.identify());
+    await this.requireIdentified();
     return await super.setDpi(dpi);
   }
 
   override async setDpiStageValue(stage: number, dpi: number): Promise<number> {
-    await this.transaction(() => this.identify());
+    await this.requireIdentified();
     return await super.setDpiStageValue(stage, dpi);
+  }
+
+  override async setDpiStageCount(count: number): Promise<number> {
+    await this.requireIdentified();
+    return await super.setDpiStageCount(count);
+  }
+
+  override async setDpiStageColor(stage: number, color: string): Promise<string> {
+    await this.requireIdentified();
+    return await super.setDpiStageColor(stage, color);
+  }
+
+  protected override turboModeAddress(): number | null {
+    return null;
   }
 
   protected override product(): LamzuAtlantisProduct | undefined {
@@ -160,6 +189,8 @@ export class EweadnCompxHidClient extends ScyroxHidClient {
       ...catalog,
       brand: "EWEADN",
       model: spec?.model ?? "Mouse",
+      liftOffMillimetres: undefined,
+      supportsFactoryReset: false,
       ...(spec
         ? {
             maxDpi: spec.maxDpi,
