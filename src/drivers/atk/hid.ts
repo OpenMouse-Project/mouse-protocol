@@ -37,6 +37,8 @@ import {
   atkBuildSetCurrentProfile,
   atkBuildDongleLight,
   atkDecodeAntiMistouch,
+  atkDecodeDpiQuickToggle,
+  ATK_DPI_QUICK_TOGGLE_OFFSET,
   atkDecodeDongleLightMode,
   atkDecodeLiftOff,
   atkDecodeSensorMode,
@@ -54,6 +56,7 @@ import {
   atkUnpackAtkR1MacroActions,
   atkPackSensorMode,
   atkPackAntiMistouch,
+  atkPackDpiQuickToggle,
   atkPackVxeR1LiveSetting,
   atkPackVxeR1PollingSetting,
   atkUnpackDpiStage,
@@ -96,11 +99,16 @@ const VXE_R1_COMPX_MOUSE_PID = 0xf58f;
 // ATK HUB's generic "NK Mouse Dongle" / "NK mouse NANO dongle" NearLink
 // receivers (0x10c9 and 0x133f, used by A9 NearLink and VXE R1 SE+ HyperCore).
 const NEARLINK_RECEIVER_PIDS: ReadonlySet<number> = new Set([0x10c9, 0x133f]);
+// "Wireless mouse 8k dongle-L" for the F1 V3 Ultimate+ (0x1278), sharing the
+// 16-byte WE frames on 0xff02:0x02 with the R1 telemetry transport.
+const ATK_F1_V3_8K_RECEIVER_PID = 0x1278;
 // Known ATK receivers under VID 0x373b: VXE R1 1K dongle (0x1085),
-// MAD 8K Dongle (0x1040, paired with MAD R / MAD R Major+), and NearLink dongles.
+// MAD 8K Dongle (0x1040, paired with MAD R / MAD R Major+), F1 V3 8K dongle
+// (0x1278), and NearLink dongles.
 const ATK_RECEIVER_PIDS: ReadonlySet<number> = new Set([
   VXE_R1_RECEIVER_PID,
   0x1040,
+  ATK_F1_V3_8K_RECEIVER_PID,
   ...NEARLINK_RECEIVER_PIDS,
 ]);
 const R1_SETTINGS_LENGTH = 4;
@@ -330,12 +338,17 @@ export class AtkHidClient {
    * 0x00bd angle row, which newer firmware uses for rotation instead.
    */
   private usesAdvancedStraightLine(): boolean {
-    return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate();
+    return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate() || this.isF1V3UltimatePlus();
   }
 
   /** ATK A9 Ultimate (CID 1, MID 3): PAW3950Ultra with the newer 0xff02 row layout. */
   private isA9Ultimate(): boolean {
     return this.product === ATK_PRODUCTS["1,3"];
+  }
+
+  /** ATK F1 V3 Ultimate+ (CID 1, MID 62): PAW3955Master on the 0x1278 8K dongle. */
+  private isF1V3UltimatePlus(): boolean {
+    return this.product === ATK_PRODUCTS["1,62"];
   }
 
   /**
@@ -347,17 +360,19 @@ export class AtkHidClient {
     return this.isA9Ultimate() && this.isWireless();
   }
 
-  /** Dongle LED control: existing F1 Ultimate support plus the A9 Ultimate receiver. */
+  /** Dongle LED control: F1 Ultimate, A9 Ultimate and F1 V3 Ultimate+ receivers. */
   private supportsDongleLight(): boolean {
-    return this.isF1Ultimate() || this.usesA9UltimateReceiverTelemetry();
+    return this.isF1Ultimate()
+      || this.usesA9UltimateReceiverTelemetry()
+      || (this.isF1V3UltimatePlus() && this.isWireless());
   }
 
-  /** A9 Ultimate reads dongle lighting over its receiver; other models keep their old status. */
-  private async readA9DongleLight(): Promise<number | null | undefined> {
+  /** A9 Ultimate and F1 V3 Ultimate+ read dongle lighting over their receiver; other models keep their old status. */
+  private async readAtkDongleLight(): Promise<number | null | undefined> {
     // The F1 Pro Max's 373b:101b receiver answers command 0x15 with an error
     // status: its RGB light uses commands 0x18/0x19, which are not implemented.
     if (this.isF1ProMax()) return undefined;
-    if (!this.isA9Ultimate()) return this.dongleLightCache;
+    if (!this.isA9Ultimate() && !this.isF1V3UltimatePlus()) return this.dongleLightCache;
     if (!this.isWireless()) return undefined;
     return await this.readDongleLight().catch(() => null);
   }
@@ -373,6 +388,7 @@ export class AtkHidClient {
 
   getDebounceMaxMs(): number {
     return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate()
+      || this.isF1V3UltimatePlus()
       ? R1_DEBOUNCE_MAX_MS
       : DEBOUNCE_MAX_MS;
   }
@@ -445,7 +461,7 @@ export class AtkHidClient {
     const firmware = await this.readFirmware();
     const liftOffDistance = await this.read(REGISTER.liftOffDistance, 2);
     const advanced = await this.read(REGISTER.advanced, ADVANCED_LENGTH);
-    const f1Extras = this.isF1Ultimate() || this.hasVerifiedFullSettings()
+    const f1Extras = this.isF1Ultimate() || this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus()
       ? await this.readF1Extras().catch(() => null)
       : null;
     const angle = await this.read(REGISTER.angle, ANGLE_LENGTH).catch(() => null);
@@ -455,16 +471,24 @@ export class AtkHidClient {
     const a9Extras = this.hasVerifiedFullSettings()
       ? await this.readA9Extras(stageCount)
       : null;
+    const f1V3StageColors = this.isF1V3UltimatePlus()
+      ? await this.readR1DpiColors(stageCount).catch(() => undefined)
+      : undefined;
     const stored = this.usesR1ProMaxUiTransport() || this.usesR1CompxReceiver() || this.hasVerifiedFullSettings()
       ? await this.readR1StoredConfiguration().catch(() => null)
       : null;
     const a9PerformanceMode = this.isA9PlusNearlink()
       ? await this.readPerformanceMode()
       : undefined;
-    const receiver = this.usesR1LiveSettings() || this.usesA9UltimateReceiverTelemetry()
+    const receiver = this.usesR1LiveSettings()
+      || this.usesA9UltimateReceiverTelemetry()
+      || (this.isF1V3UltimatePlus() && this.isWireless())
       ? await this.readR1ReceiverInfo().catch(() => null)
       : null;
-    const dongleLight = await this.readA9DongleLight();
+    const dongleLight = await this.readAtkDongleLight();
+    const f1V3LongRangeMode = this.isF1V3UltimatePlus()
+      ? await this.readLongRangeMode().catch(() => undefined)
+      : undefined;
     const angleTuning = angle ? weUnpackScalarPair(angle[0], angle[1]) : null;
     const angleSnapping = angle ? weUnpackScalarPair(angle[2], angle[3]) : null;
     const sensor = this.sensorKey();
@@ -493,7 +517,7 @@ export class AtkHidClient {
         // Only the transports whose stage writes are accepted get an editor:
         // the others reject `setDpiStageValue` outright, so offering a stage
         // list there would promise an edit the connection refuses.
-        dpiStageEditor: this.usesR1ProMaxUiTransport() || this.usesR1CompxReceiver() || this.hasVerifiedFullSettings() ? {
+        dpiStageEditor: this.usesR1ProMaxUiTransport() || this.usesR1CompxReceiver() || this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus() ? {
           maxStages: R1_MAX_DPI_STAGES,
           // The gate above is the same set of transports `setDpiStageCount`
           // accepts, so a listed editor is always editable.
@@ -505,7 +529,7 @@ export class AtkHidClient {
           // PAW3950 one above 30,000, so a consumer generating choices from
           // min/max/step would offer values the setter rejects. Supply the
           // exact selectable values.
-          ...(this.hasVerifiedFullSettings() ? { dpiValues: this.getDpiOptions() } : {}),
+          ...((this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus()) ? { dpiValues: this.getDpiOptions() } : {}),
         } : undefined,
         // The catalog's noDpiRGB flag marks models without a body RGB zone;
         // the A9 Ultimate still reports a readable/writable 0x004c DPI-light
@@ -519,9 +543,10 @@ export class AtkHidClient {
           speed: [0, 1, 2],
         } : undefined,
         // ATK HUB's 0x00bd rotation row is only writable on the verified A9
-        // Ultimate and F1 Pro Max; other 0xff02 models stay read-only even
-        // though the client carries the shared setter.
-        angleTuningWritable: this.hasVerifiedFullSettings(),
+        // Ultimate and F1 Pro Max, and on the F1 V3 Ultimate+ whose firmware
+        // accepts the same write (measured on hardware); other 0xff02 models
+        // stay read-only even though the client carries the shared setter.
+        angleTuningWritable: this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus(),
       },
       batteryPercent: battery?.percent ?? null,
       batteryState: batteryState(battery),
@@ -529,7 +554,7 @@ export class AtkHidClient {
       dpi: stage.x,
       dpiY: stage.y,
       dpiStages: dpiStages.map(({ x }) => x),
-      dpiStageColors: extras?.dpiStageColors,
+      dpiStageColors: extras?.dpiStageColors ?? f1V3StageColors,
       activeDpiStage,
       supportsSeparateDpiAxes: this.isR1ProMax() && this.features().noXyDpi !== true,
       pollingRateHz,
@@ -547,10 +572,11 @@ export class AtkHidClient {
       rippleControl: advanced[8] === 1,
       // ATK HUB offers no performance-mode switch for the R1 Pro.
       performanceMode: this.isR1Pro() ? undefined : r1Extras?.performanceMode ?? a9PerformanceMode,
-      longRangeMode: r1Extras?.longRangeMode ?? a9Extras?.longRangeMode,
+      longRangeMode: r1Extras?.longRangeMode ?? a9Extras?.longRangeMode ?? f1V3LongRangeMode,
       atkSensorMode: f1Extras?.sensorMode ?? null,
       atkAntiMistouchMs: f1Extras?.antiMistouchMs ?? null,
       atkDongleLight: dongleLight,
+      dpiQuickToggle: f1Extras?.dpiQuickToggle ?? null,
       dpiLedMode: extras?.dpiLedMode,
       dpiLedBrightness: extras?.dpiLedBrightness,
       dpiLedSpeed: extras?.dpiLedSpeed,
@@ -1174,7 +1200,7 @@ export class AtkHidClient {
   async readR1ReceiverInfo(): Promise<NonNullable<MouseStatus["atkReceiver"]>> {
     await this.identify();
     const r1 = this.isR1() && this.usesR1LiveSettings();
-    if (!r1 && !this.usesA9UltimateReceiverTelemetry()) {
+    if (!r1 && !this.usesA9UltimateReceiverTelemetry() && !(this.isF1V3UltimatePlus() && this.isWireless())) {
       throw new Error("Receiver telemetry is available only through a supported wireless receiver.");
     }
     const onlineReply = await this.exchange(
@@ -1324,6 +1350,7 @@ export class AtkHidClient {
       && !this.usesVerifiedR1ProMaxReceiverTransport()
       && !this.usesR1CompxReceiver()
       && !this.hasVerifiedFullSettings()
+      && !this.isF1V3UltimatePlus()
     ) {
       throw new Error("R1 DPI stage count editing is not available on this connection.");
     }
@@ -1507,6 +1534,7 @@ export class AtkHidClient {
       !this.usesVerifiedR1WiredTransport()
       && !this.usesVerifiedR1ProMaxReceiverTransport()
       && !this.hasVerifiedFullSettings()
+      && !this.isF1V3UltimatePlus()
     ) {
       throw new Error("DPI stage colors are not available on this connection.");
     }
@@ -1567,8 +1595,9 @@ export class AtkHidClient {
     }
 
     const receiver = this.usesVerifiedR1ProMaxReceiverTransport();
-    const atkReceiver = this.hasVerifiedFullSettings() && this.isWireless();
-    if (!this.usesVerifiedR1WiredTransport() && !receiver && !atkReceiver) {
+    const f1V3 = this.isF1V3UltimatePlus();
+    const atkReceiver = (this.hasVerifiedFullSettings() || f1V3) && this.isWireless();
+    if (!this.usesVerifiedR1WiredTransport() && !receiver && !atkReceiver && !f1V3) {
       throw new Error("Long-range mode is not available on this connection.");
     }
 
@@ -1618,17 +1647,18 @@ export class AtkHidClient {
 
   /** ATK HUB does not offer the scroll-wheel anti-mistouch window on the F1 Pro Max. */
   private supportsAntiMistouch(): boolean {
-    return this.isF1Ultimate() || this.isA9Ultimate();
+    return this.isF1Ultimate() || this.isA9Ultimate() || this.isF1V3UltimatePlus();
   }
 
   /**
    * Sensor mode (@0x00b5) and anti-mistouch (system row bytes 6-7), read
    * independently so one unreadable row never hides the other. Shared by F1
-   * Ultimate, A9 Ultimate and, for the sensor mode, F1 Pro Max.
+   * Ultimate, A9 Ultimate and, for the sensor mode, F1 Pro Max and F1 V3 Ultimate+.
    */
   private async readF1Extras(): Promise<{
     sensorMode: number | null;
     antiMistouchMs: number | null;
+    dpiQuickToggle: boolean | null;
   }> {
     const performance = await this.read(ATK_SENSOR_PERFORMANCE_REGISTER, 6).catch(() => null);
     const system = this.supportsAntiMistouch()
@@ -1642,18 +1672,25 @@ export class AtkHidClient {
           system[ATK_ANTI_MISTOUCH_OFFSET + 1]!,
         )
         : null,
+      dpiQuickToggle: this.isF1V3UltimatePlus() && system
+        ? atkDecodeDpiQuickToggle(
+          system[ATK_DPI_QUICK_TOGGLE_OFFSET]!,
+          system[ATK_DPI_QUICK_TOGGLE_OFFSET + 1]!,
+        )
+        : null,
     };
   }
 
-  /** Write one sensor mode and require readback; F1 Ultimate, A9 Ultimate and F1 Pro Max. */
+  /** Write one sensor mode and require readback; F1 Ultimate, A9 Ultimate, F1 Pro Max and F1 V3 Ultimate+. */
   async setAtkSensorMode(mode: number): Promise<number> {
     await this.identify();
-    if (!this.isF1Ultimate() && !this.hasVerifiedFullSettings()) {
+    const keepsSensorSleep = this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus();
+    if (!this.isF1Ultimate() && !keepsSensorSleep) {
       throw new Error("Sensor modes are not available on this connection.");
     }
     const row = atkPackSensorMode(mode);
     if (!row) throw new Error("Sensor mode must be 0, 1, or 2.");
-    if (this.hasVerifiedFullSettings()) {
+    if (keepsSensorSleep) {
       // Preserve bytes 0-3, the sensor-sleep switch and time (the live row can
       // carry [1,0x54] instead of HUB's [0,0x55]), and only replace the mode
       // pair. Hold the
@@ -1695,14 +1732,14 @@ export class AtkHidClient {
 
   /**
    * Write the anti-mistouch window (0 = off) as one scalar pair inside the
-   * complete 10-byte system row; F1 Ultimate and A9 Ultimate.
+   * complete 10-byte system row; F1 Ultimate, A9 Ultimate and F1 V3 Ultimate+.
    */
   async setAntiMistouchMs(milliseconds: number): Promise<number> {
     await this.identify();
     if (!this.supportsAntiMistouch()) {
       throw new Error("Anti-mistouch is not available on this connection.");
     }
-    const maxMs = this.isA9Ultimate() ? ATK_A9_ANTI_MISTOUCH_MAX_MS : ATK_ANTI_MISTOUCH_MAX_MS;
+    const maxMs = this.isA9Ultimate() || this.isF1V3UltimatePlus() ? ATK_A9_ANTI_MISTOUCH_MAX_MS : ATK_ANTI_MISTOUCH_MAX_MS;
     const pair = milliseconds > maxMs ? null : atkPackAntiMistouch(milliseconds);
     if (!pair) {
       throw new Error(`Anti-mistouch must be 0 or a multiple of 10 ms up to ${maxMs} ms.`);
@@ -1729,6 +1766,40 @@ export class AtkHidClient {
     }
     this.patch({ atkAntiMistouchMs: confirmed });
     if (this.isA9Ultimate()) await this.commitA9Settings();
+    return confirmed;
+  }
+
+  /**
+   * Write the DPI quick toggle as one scalar pair inside the complete
+   * 10-byte system row; F1 V3 Ultimate+. HUB stores on as 128, off as 0.
+   */
+  async setDpiQuickToggle(enabled: boolean): Promise<boolean> {
+    await this.identify();
+    if (!this.isF1V3UltimatePlus()) {
+      throw new Error("DPI quick toggle is not available on this connection.");
+    }
+    const pair = atkPackDpiQuickToggle(enabled);
+    let reread: Uint8Array;
+    try {
+      reread = await this.run(async () => {
+        const system = Array.from(await this.readUnqueued(REGISTER.system, 10));
+        system.splice(ATK_DPI_QUICK_TOGGLE_OFFSET, 2, ...pair);
+        await this.writeUnqueued(REGISTER.system, system);
+        return await this.readUnqueued(REGISTER.system, 10);
+      });
+    } catch (error) {
+      this.lastStatus = null;
+      throw error;
+    }
+    const confirmed = atkDecodeDpiQuickToggle(
+      reread[ATK_DPI_QUICK_TOGGLE_OFFSET]!,
+      reread[ATK_DPI_QUICK_TOGGLE_OFFSET + 1]!,
+    );
+    if (confirmed !== enabled) {
+      this.lastStatus = null;
+      throw new Error(`The mouse left DPI quick toggle ${confirmed ? "on" : "off"}.`);
+    }
+    this.patch({ dpiQuickToggle: confirmed });
     return confirmed;
   }
 
@@ -1775,9 +1846,10 @@ export class AtkHidClient {
 
   /**
    * Dongle LED effect (0 off, 1 polling, 2 battery, 3 low battery). Supported
-   * by F1 Ultimate and the A9 Ultimate through their shared 8K dongle; wired
-   * A9 has no receiver to drive. F1 keeps its optimistic last-write mirror,
-   * while A9 reads the receiver's 0x15 getter when refreshing status.
+   * by F1 Ultimate, the A9 Ultimate and the F1 V3 Ultimate+ through their 8K
+   * receivers; wired connections have no receiver LED to drive. F1 Ultimate
+   * 2.0 keeps its optimistic last-write mirror, while A9 Ultimate and F1 V3
+   * Ultimate+ confirm writes with the receiver's 0x15 getter.
    */
   async setDongleLight(mode: number): Promise<number> {
     await this.identify();
@@ -1788,7 +1860,7 @@ export class AtkHidClient {
     if (!frame) throw new Error("Dongle light mode must be between 0 and 3.");
     await this.send(frame);
     await delay(WRITE_SETTLE_MS);
-    if (this.isA9Ultimate()) {
+    if (this.isA9Ultimate() || this.isF1V3UltimatePlus()) {
       let confirmed: number | null;
       try {
         confirmed = await this.readBackUntil(
@@ -2026,14 +2098,14 @@ export class AtkHidClient {
   }
 
   /**
-   * Write the sensor rotation row (0x00bd, A9 Ultimate and F1 Pro Max): signed degrees in the
+   * Write the sensor rotation row (0x00bd, A9 Ultimate, F1 Pro Max and F1 V3 Ultimate+): signed degrees in the
    * first checksummed pair and the rotation switch in the second. OpenMouse's
    * slider has no separate enable control, so a non-zero angle enables
    * rotation and 0 disables it, matching ATK Control's set_angle semantics.
    */
   async setAngleTuning(degrees: number): Promise<number> {
     await this.identify();
-    if (!this.hasVerifiedFullSettings()) {
+    if (!this.hasVerifiedFullSettings() && !this.isF1V3UltimatePlus()) {
       throw new Error("Sensor rotation is not available on this connection.");
     }
     if (!Number.isInteger(degrees) || degrees < -30 || degrees > 30) {
@@ -2461,7 +2533,7 @@ export class AtkHidClient {
   }
 
   private stageCount(system: Uint8Array): number {
-    const max = this.isR1() || this.hasVerifiedFullSettings() ? R1_MAX_DPI_STAGES : MAX_DPI_STAGES;
+    const max = this.isR1() || this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus() ? R1_MAX_DPI_STAGES : MAX_DPI_STAGES;
     return Math.min(Math.max(system[2], 1), max);
   }
 

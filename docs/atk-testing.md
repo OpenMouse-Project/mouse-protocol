@@ -163,6 +163,35 @@ Not covered:
 
 Driver traces are in `captures/atk-f1-pro-max/`. They contain no RF identifier.
 
+## ATK F1 V3 Ultimate+
+
+CID/MID `1,62` is the F1 V3 Ultimate+ with PAW3955Master.
+
+| Connection | VID:PID | Mouse firmware |
+| --- | --- | --- |
+| Cable | `373b:12a7` | not recorded |
+| 8K receiver | `373b:1278` | 2.02 |
+
+`captures/atk-f1-v3-ultimate-plus/` holds what ATK HUB sent to this mouse on
+both connections. The driver tests compare these writes with it:
+
+- **Sensor mode** is the pair at offset 4 of the `00b5` row. The four bytes in
+  front of it hold the sensor sleep and are kept.
+- **Straight-line correction** is the pair at offset 6 of the `00a9` row, as on
+  the F1 Pro Max. The `00bd` row, which holds the sensor rotation there, is not
+  written.
+- **Debounce** goes up to 20 ms.
+
+The author of the driver used OpenMouse with the mouse on the receiver and
+changed DPI, polling rate, lift-off and the receiver's light.
+
+Not covered on hardware:
+
+- OpenMouse on the cable. Only ATK HUB's traffic was recorded there.
+- Sensor modes, straight-line correction and 20 ms debounce written by
+  OpenMouse. They match the capture but were not tried on the mouse.
+- Whether settings survive switching the mouse off.
+
 ## Verified ATK A9 Plus Nearlink
 
 ATK HUB 3.2.27 maps CID/MID `2,83` on `373b:1115` to "ATK A9 Plus NK" with

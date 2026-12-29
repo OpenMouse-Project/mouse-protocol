@@ -231,14 +231,14 @@ export function buildX11DpiReport(config: X11DpiConfig): Uint8Array<ArrayBuffer>
  */
 export function decodeX11DpiReport(data: Uint8Array): X11DpiReadBack | null {
   let buffer = data;
-  if (buffer.length >= 2 && buffer[0] === 0x38 && buffer[1] === 0x01) {
+  if (buffer.length >= 2 && (buffer[0] === 0x38 || buffer[0] === 0x3a) && buffer[1] === 0x01) {
     const full = new Uint8Array(buffer.length + 1);
     full.set(buffer, 1);
     full[0] = X11_DPI_REPORT_ID;
     buffer = full;
   }
   if (buffer.length < 52) return null;
-  if (buffer[0] !== X11_DPI_REPORT_ID || buffer[1] !== 0x38 || buffer[2] !== 0x01) return null;
+  if (buffer[0] !== X11_DPI_REPORT_ID || (buffer[1] !== 0x38 && buffer[1] !== 0x3a) || buffer[2] !== 0x01) return null;
   const expected = ((buffer[50] << 8) | buffer[51]) & 0xffff;
   if (checksum(buffer) !== expected) return null;
 
@@ -265,6 +265,8 @@ export function decodeX11DpiReport(data: Uint8Array): X11DpiReadBack | null {
   }
 
   const activeStage = Math.min(6, Math.max(1, buffer[24]));
+  const base = buffer.slice(0, Math.min(buffer.length, 56));
+  base[1] = 0x38;
   return {
     stages,
     activeStage,
@@ -272,6 +274,6 @@ export function decodeX11DpiReport(data: Uint8Array): X11DpiReadBack | null {
     rippleControl: (buffer[4] & 0x0f) === 0x01,
     motionSync: (buffer[4] & 0x10) !== 0,
     enabledMask: buffer[5],
-    base: buffer.slice(0, Math.min(buffer.length, 56)),
+    base,
   };
 }

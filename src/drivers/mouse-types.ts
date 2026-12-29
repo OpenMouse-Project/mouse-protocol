@@ -22,6 +22,8 @@ export interface MouseUiHints {
   receiverOnly?: boolean;
   /** Stable driver id, e.g. "egg-we". */
   family?: string;
+  /** Shared-PID model selector key when multiple OEM retail models share USB IDs. */
+  sharedModelFamily?: string;
   /**
    * The battery is not in any HID report, only in the mouse's Bluetooth LE
    * Battery Service; a host with Bluetooth access can read it there.
@@ -663,6 +665,11 @@ export interface MouseStatus {
    * receivers that offer it (ATK calls it Ultra Long Range).
    */
   longRangeMode?: boolean | null;
+  /**
+   * DPI quick toggle (ATK HUB's name), stored as a 0/128 value/checksum pair
+   * in system-row bytes 8-9. Currently published by the ATK F1 V3 Ultimate+.
+   */
+  dpiQuickToggle?: boolean | null;
   hyperMode?: boolean | null;
   /** Hitscan web-protocol SPDT speed mode, per primary button. */
   hitscanSpdt?: { left: boolean; right: boolean } | null;
