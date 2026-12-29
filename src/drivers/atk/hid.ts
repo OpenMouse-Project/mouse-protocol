@@ -543,9 +543,10 @@ export class AtkHidClient {
           speed: [0, 1, 2],
         } : undefined,
         // ATK HUB's 0x00bd rotation row is only writable on the verified A9
-        // Ultimate and F1 Pro Max; other 0xff02 models stay read-only even
-        // though the client carries the shared setter.
-        angleTuningWritable: this.hasVerifiedFullSettings(),
+        // Ultimate and F1 Pro Max, and on the F1 V3 Ultimate+ whose firmware
+        // accepts the same write (measured on hardware); other 0xff02 models
+        // stay read-only even though the client carries the shared setter.
+        angleTuningWritable: this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus(),
       },
       batteryPercent: battery?.percent ?? null,
       batteryState: batteryState(battery),
@@ -2097,14 +2098,14 @@ export class AtkHidClient {
   }
 
   /**
-   * Write the sensor rotation row (0x00bd, A9 Ultimate and F1 Pro Max): signed degrees in the
+   * Write the sensor rotation row (0x00bd, A9 Ultimate, F1 Pro Max and F1 V3 Ultimate+): signed degrees in the
    * first checksummed pair and the rotation switch in the second. OpenMouse's
    * slider has no separate enable control, so a non-zero angle enables
    * rotation and 0 disables it, matching ATK Control's set_angle semantics.
    */
   async setAngleTuning(degrees: number): Promise<number> {
     await this.identify();
-    if (!this.hasVerifiedFullSettings()) {
+    if (!this.hasVerifiedFullSettings() && !this.isF1V3UltimatePlus()) {
       throw new Error("Sensor rotation is not available on this connection.");
     }
     if (!Number.isInteger(degrees) || degrees < -30 || degrees > 30) {
