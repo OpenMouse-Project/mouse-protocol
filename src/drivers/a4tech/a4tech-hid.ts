@@ -886,34 +886,51 @@ export class A4techHidClient {
 
   private async restoreInterruptedPages(): Promise<void> {
     const owner = receiverOf(this.device);
-    const newestFirst = [...interruptedLegacyPages].reverse();
-    for (const saved of newestFirst.sort((a, b) => Number(b.owner === owner) - Number(a.owner === owner))) {
-      const { page, words } = saved;
-      const own = saved.owner === owner;
-      if (!own && (saved.owner as { opened?: boolean }).opened !== false) continue;
-      const isConfig = page === A4TECH_R90_PLUS_CONFIG_PAGE;
-      const intact = await withRetries<unknown>(
-        LEGACY_FLASH_READ_ATTEMPTS,
-        () => (isConfig ? this.readLegacyConfigPage() : this.readLegacyProfilePage()),
-      ).then(() => true, () => false);
-      if (intact && !own) continue;
-      if (!intact) {
-        const start = a4techMemoryReadReply(await withRetries(
-          LEGACY_FLASH_READ_ATTEMPTS,
-          () => this.exchange(A4TECH_COMMAND.memoryRead, ...a4techMemoryReadRequest(page << 8, 28)),
-        ));
-        if (!own && (start?.[0] !== 0xff || start[1] !== 0xff)) continue;
-        const restored = [0xffff, 0xffff, ...words.slice(2)];
-        if (isConfig) {
-          const { mode, activeSlot, slots, pollingCode } = a4techR90PlusParseConfigPage(words);
-          const { x, y } = slots[activeSlot]!;
-          await this.writeLegacyConfig(mode, activeSlot, x, y, pollingCode, restored, words, { x, y, pollingCode });
-        } else {
-          await this.writeLegacyProfilePage(words[6]!, restored, words);
-        }
-      }
-      interruptedLegacyPages.delete(saved);
+    for (const page of [A4TECH_R90_PLUS_CONFIG_PAGE, A4TECH_R90_PLUS_PROFILE_PAGE]) {
+      const saved = [...interruptedLegacyPages].reverse().filter((record) => record.page === page);
+      const own = saved.find((record) => record.owner === owner);
+      const unplugged = saved.find((record) => (record.owner as { opened?: boolean }).opened === false);
+      if (own) await this.restoreOwnPage(own);
+      else if (unplugged && await this.isPageUnfinished(page)) await this.restoreSavedPage(unplugged);
     }
+  }
+
+  private async restoreOwnPage(saved: InterruptedPage): Promise<void> {
+    const intact = await withRetries<unknown>(
+      LEGACY_FLASH_READ_ATTEMPTS,
+      () => (saved.page === A4TECH_R90_PLUS_CONFIG_PAGE ? this.readLegacyConfigPage() : this.readLegacyProfilePage()),
+    ).then(() => true, () => false);
+    if (intact) {
+      interruptedLegacyPages.delete(saved);
+      return;
+    }
+    await this.readLegacyPageStart(saved.page);
+    await this.restoreSavedPage(saved);
+  }
+
+  private async readLegacyPageStart(page: number): Promise<Uint8Array | null> {
+    return withRetries(LEGACY_FLASH_READ_ATTEMPTS, async () => {
+      await this.write(legacyFrame(A4TECH_REPORT_ID, A4TECH_COMMAND.unlock, ...A4TECH_UNLOCK_PAYLOAD));
+      return a4techMemoryReadReply(await this.exchange(A4TECH_COMMAND.memoryRead, ...a4techMemoryReadRequest(page << 8, 28)));
+    });
+  }
+
+  private async isPageUnfinished(page: number): Promise<boolean> {
+    const start = await this.readLegacyPageStart(page);
+    return start?.[0] === 0xff && start[1] === 0xff;
+  }
+
+  private async restoreSavedPage(saved: InterruptedPage): Promise<void> {
+    const { page, words } = saved;
+    const restored = [0xffff, 0xffff, ...words.slice(2)];
+    if (page === A4TECH_R90_PLUS_CONFIG_PAGE) {
+      const { mode, activeSlot, slots, pollingCode } = a4techR90PlusParseConfigPage(words);
+      const { x, y } = slots[activeSlot]!;
+      await this.writeLegacyConfig(mode, activeSlot, x, y, pollingCode, restored, words, { x, y, pollingCode });
+    } else {
+      await this.writeLegacyProfilePage(words[6]!, restored, words);
+    }
+    interruptedLegacyPages.delete(saved);
   }
 
   private onInputReport = (event: HIDInputReportEvent): void => {
