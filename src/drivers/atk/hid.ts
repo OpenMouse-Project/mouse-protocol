@@ -206,6 +206,8 @@ export class AtkHidClient {
   private catalogResolvedFor: string | null = null;
   /** Last F1 Ultimate dongle-light mode written; that path has no readback. */
   private dongleLightCache: number | null = null;
+  /** Incremented per stage-count call; only the newest call may publish its snapshot. */
+  private dpiStageCountGeneration = 0;
 
   constructor(device: HIDDevice) {
     this.device = device;
@@ -1357,6 +1359,7 @@ export class AtkHidClient {
     if (!Number.isInteger(count) || count < 1 || count > R1_MAX_DPI_STAGES) {
       throw new Error(`DPI stage count must be between 1 and ${R1_MAX_DPI_STAGES}.`);
     }
+    const generation = ++this.dpiStageCountGeneration;
 
     // The vendor writes the complete 10-byte system row when changing the
     // stage count. Preserve the unknown tail and clamp the active stage in the
@@ -1372,50 +1375,85 @@ export class AtkHidClient {
 
     let active: number;
     let confirmedSystem: Uint8Array;
-    if (this.usesVerifiedR1ProMaxReceiverTransport()) {
-      const result = await this.run(async () => {
-        const built = buildRow(await this.readUnqueued(REGISTER.system, 10));
-        await this.writeR1ProMaxReceiverSystemUnqueued(built.row);
-        return { active: built.active, confirmed: await this.readUnqueued(REGISTER.system, 10) };
-      });
-      active = result.active;
-      confirmedSystem = result.confirmed;
-    } else {
-      // The row also carries the polling code and, on the 0xf58e receiver, the
-      // DPI pair, so the whole read-modify-write-verify holds the queue. An
-      // edit that read the row in between would otherwise put the previous
-      // stage count back.
-      const result = await this.run(async () => {
-        const built = buildRow(await this.readUnqueued(REGISTER.system, 10));
-        await this.writeUnqueued(REGISTER.system, built.row);
-        return { active: built.active, confirmed: await this.readUnqueued(REGISTER.system, 10) };
-      });
-      active = result.active;
-      confirmedSystem = result.confirmed;
-    }
-
-    const confirmedCount = this.stageCount(confirmedSystem);
-    const confirmedActive = this.stageIndex(confirmedSystem);
-    if (confirmedCount !== count || confirmedActive !== active) {
-      throw new Error(
-        `The mouse kept ${confirmedCount} DPI stages with stage ${confirmedActive + 1} active instead of ${count}.`,
-      );
-    }
-
+    let confirmedCount: number;
+    let confirmedActive: number;
     const stages: number[] = [];
     let activeStage: { x: number; y: number } | null = null;
-    for (let index = 0; index < confirmedCount; index += 1) {
-      const stage = await this.readDpiStage(index);
-      stages.push(stage.x);
-      if (index === confirmedActive) activeStage = stage;
-    }
-    if (!activeStage) throw new Error("The active DPI stage could not be read back.");
+    try {
+      if (this.usesVerifiedR1ProMaxReceiverTransport()) {
+        const result = await this.run(async () => {
+          const built = buildRow(await this.readUnqueued(REGISTER.system, 10));
+          await this.writeR1ProMaxReceiverSystemUnqueued(built.row);
+          return { active: built.active, confirmed: await this.readUnqueued(REGISTER.system, 10) };
+        });
+        active = result.active;
+        confirmedSystem = result.confirmed;
+      } else {
+        // The row also carries the polling code and, on the 0xf58e receiver, the
+        // DPI pair, so the whole read-modify-write-verify holds the queue. An
+        // edit that read the row in between would otherwise put the previous
+        // stage count back.
+        const result = await this.run(async () => {
+          const built = buildRow(await this.readUnqueued(REGISTER.system, 10));
+          await this.writeUnqueued(REGISTER.system, built.row);
+          return { active: built.active, confirmed: await this.readUnqueued(REGISTER.system, 10) };
+        });
+        active = result.active;
+        confirmedSystem = result.confirmed;
+      }
 
-    this.patch({
-      dpiStages: stages,
-      activeDpiStage: confirmedActive,
-      dpi: activeStage.x,
-      dpiY: activeStage.y,
+      confirmedCount = this.stageCount(confirmedSystem);
+      confirmedActive = this.stageIndex(confirmedSystem);
+      if (confirmedCount !== count || confirmedActive !== active) {
+        throw new Error(
+          `The mouse kept ${confirmedCount} DPI stages with stage ${confirmedActive + 1} active instead of ${count}.`,
+        );
+      }
+
+      for (let index = 0; index < confirmedCount; index += 1) {
+        const stage = await this.readDpiStage(index);
+        stages.push(stage.x);
+        if (index === confirmedActive) activeStage = stage;
+      }
+      if (!activeStage) throw new Error("The active DPI stage could not be read back.");
+    } catch (error) {
+      // The count write may already be on the device; drop the stale cache
+      // so the next full read rebuilds stages and colors for the new count.
+      this.lastStatus = null;
+      throw error;
+    }
+
+    // A count change strands the cached colors at the old length; refresh
+    // them for the confirmed count so later color writes do not pad the
+    // missing entries with black. Capture, refresh, and patch inside the
+    // row transaction the color setter uses, so a concurrent color write
+    // cannot be overwritten by this older snapshot. Without a cached array
+    // there is nothing to refresh.
+    await this.inRowTransaction(async () => {
+      const cachedColors = this.lastStatus?.dpiStageColors;
+      let dpiStageColors = cachedColors;
+      if (cachedColors && cachedColors.length !== confirmedCount) {
+        try {
+          dpiStageColors = await this.readR1DpiColors(confirmedCount);
+        } catch {
+          if (cachedColors.length > confirmedCount) {
+            dpiStageColors = cachedColors.slice(0, confirmedCount);
+          } else {
+            // Growing: drop the stale status rather than patch a short color cache.
+            this.lastStatus = null;
+            return;
+          }
+        }
+      }
+
+      if (generation !== this.dpiStageCountGeneration) return;
+      this.patch({
+        dpiStages: stages,
+        ...(dpiStageColors ? { dpiStageColors } : {}),
+        activeDpiStage: confirmedActive,
+        dpi: activeStage.x,
+        dpiY: activeStage.y,
+      });
     });
     await this.commitA9Settings();
     return confirmedCount;
@@ -1544,25 +1582,58 @@ export class AtkHidClient {
       throw new Error("The DPI stage or colour is invalid.");
     }
     const groupAddress = REGISTER.dpiColorBase + Math.floor(index / 2) * R1_DPI_COLOR_GROUP_LENGTH;
-    // Two stages share this row, so hold it from the read to the readback.
-    const confirmedGroup = await this.inRowTransaction(async () => {
-      const group = Array.from(await this.read(groupAddress, R1_DPI_COLOR_GROUP_LENGTH));
-      group.splice((index % 2) * 4, 4, ...packRgb(rgb));
+    // Two stages share this row, so hold it from the read to the readback
+    // and the cache update: a concurrent count or color edit must not be
+    // overwritten by this snapshot. Unknown colors are read from the
+    // device, never synthesized.
+    let confirmed: string;
+    try {
+      confirmed = await this.inRowTransaction(async () => {
+        // Re-read the count here: it may have changed since the validation
+        // read above, and the cache slice/refresh below must use the count
+        // that is current inside this transaction.
+        const txnCount = this.stageCount(await this.read(REGISTER.system, SYSTEM_LENGTH));
+        const group = Array.from(await this.read(groupAddress, R1_DPI_COLOR_GROUP_LENGTH));
+        group.splice((index % 2) * 4, 4, ...packRgb(rgb));
 
-      if (this.usesVerifiedR1ProMaxReceiverTransport()) {
-        await this.writeR1ProMaxReceiverDpiColorGroup(groupAddress, group);
-      } else {
-        await this.write(groupAddress, group);
-      }
+        if (this.usesVerifiedR1ProMaxReceiverTransport()) {
+          await this.writeR1ProMaxReceiverDpiColorGroup(groupAddress, group);
+        } else {
+          await this.write(groupAddress, group);
+        }
 
-      return await this.read(groupAddress, R1_DPI_COLOR_GROUP_LENGTH);
-    });
-    const confirmed = unpackRgb(confirmedGroup.subarray((index % 2) * 4, (index % 2 + 1) * 4));
-    if (confirmed !== color.toLowerCase()) throw new Error(`The mouse kept ${confirmed ?? "an invalid colour"} instead of ${color}.`);
-    const dpiStageColors = this.lastStatus?.dpiStageColors?.slice() ?? [];
-    while (dpiStageColors.length < count) dpiStageColors.push("#000000");
-    dpiStageColors[index] = confirmed;
-    this.patch({ dpiStageColors });
+        const confirmedGroup = await this.read(groupAddress, R1_DPI_COLOR_GROUP_LENGTH);
+        const edited = unpackRgb(confirmedGroup.subarray((index % 2) * 4, (index % 2 + 1) * 4));
+        if (edited !== color.toLowerCase()) throw new Error(`The mouse kept ${edited ?? "an invalid colour"} instead of ${color}.`);
+
+        if (this.lastStatus) {
+          if (index >= txnCount) {
+            // The count shrank past this stage mid-operation; keep the
+            // confirmed write, drop the unverifiable cache.
+            this.lastStatus = null;
+            return edited;
+          }
+          let dpiStageColors = this.lastStatus.dpiStageColors?.slice(0, txnCount);
+          if (!dpiStageColors || dpiStageColors.length < txnCount) {
+            try {
+              dpiStageColors = await this.readR1DpiColors(txnCount);
+            } catch {
+              // Keep the confirmed write, drop the unverifiable cache.
+              this.lastStatus = null;
+              return edited;
+            }
+          }
+          dpiStageColors[index] = edited;
+          this.patch({ dpiStageColors });
+        }
+        return edited;
+      });
+    } catch (error) {
+      // The write may already be on the device; drop the stale cache so
+      // the next full read recovers the actual colors.
+      this.lastStatus = null;
+      throw error;
+    }
     await this.commitA9Settings();
     return confirmed;
   }
