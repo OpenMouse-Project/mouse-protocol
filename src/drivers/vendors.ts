@@ -74,7 +74,7 @@ import {
   ANGRY_MIAO_VENDOR_ID,
 } from "@openmouse/protocol/angry-miao";
 import { GWOLVES_PRODUCTS } from "./gwolves/products.ts";
-import { LAMZU_INCA_PRODUCTS, LAMZU_INCA_VENDOR_ID } from "@openmouse/protocol/lamzu";
+import { LAMZU_ATLANTIS_USAGE, LAMZU_ATLANTIS_USAGE_PAGE, LAMZU_INCA_PRODUCTS, LAMZU_INCA_VENDOR_ID } from "@openmouse/protocol/lamzu";
 import {
   LEOBOG_GM3_PRODUCT_IDS,
   LEOBOG_GM3_USAGE,
@@ -112,6 +112,8 @@ import {
   NINJUTSO_LEGACY_VENDOR_ID,
   NINJUTSO_MOUSE_PRODUCT_IDS,
   NINJUTSO_RECEIVER_PRODUCT_IDS,
+  NINJUTSO_SORA_4K_PRODUCT_IDS,
+  NINJUTSO_SORA_4K_VENDOR_ID,
   NINJUTSO_VENDOR_ID,
 } from "@openmouse/protocol/ninjutso";
 import {
@@ -1240,6 +1242,14 @@ export const DARMOSHARK_HID_FILTERS: HIDDeviceFilter[] = DARMOSHARK_PRODUCT_IDS.
   usage: DARMOSHARK_USAGE,
 }));
 
+/** Original Ninjutso Sora 4K (wired 0xf51a and 4K dongle 0xf51b) CompX report-8 config collection. */
+export const NINJUTSO_SORA_4K_HID_FILTERS: HIDDeviceFilter[] = [...NINJUTSO_SORA_4K_PRODUCT_IDS].map((productId) => ({
+  vendorId: NINJUTSO_SORA_4K_VENDOR_ID,
+  productId,
+  usagePage: LAMZU_ATLANTIS_USAGE_PAGE,
+  usage: LAMZU_ATLANTIS_USAGE,
+}));
+
 export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...[HECATE_G3M_PRO_RECEIVER_ID, HECATE_G3M_PRO_WIRED_ID].map((productId) => ({
     vendorId: VENDOR_ID.hecate, productId, usagePage: HECATE_G3M_PRO_USAGE_PAGE, usage: HECATE_G3M_PRO_USAGE,
@@ -1380,6 +1390,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
     .map((productId) => ({ vendorId: NINJUTSO_LEGACY_VENDOR_ID, productId })),
   ...[...NINJUTSO_MOUSE_PRODUCT_IDS, ...NINJUTSO_RECEIVER_PRODUCT_IDS]
     .map((productId) => ({ vendorId: NINJUTSO_VENDOR_ID, productId })),
+  ...NINJUTSO_SORA_4K_HID_FILTERS,
   ...LOGITECH_RECEIVER_FILTERS,
   ...LOGITECH_BLUETOOTH_FILTERS,
   ...GEARHUB_HID_FILTERS,
