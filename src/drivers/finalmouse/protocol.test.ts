@@ -804,3 +804,37 @@ test("closing waits for queued DPI writes instead of reopening the mouse", async
   assert.deepEqual(log, ["open", "800", "1600", "close"]);
   assert.equal(opened, false);
 });
+
+test("a DPI write that never finishes does not keep the mouse open or reopen it", async () => {
+  let opened = true;
+  let opens = 0;
+  let release = (): void => undefined;
+  let writes = 0;
+  const device = {
+    vendorId: 0x361d,
+    productId: 0x0100,
+    productName: "UltralightX",
+    get opened() { return opened; },
+    collections: [],
+    async open() { opened = true; opens += 1; },
+    async close() { opened = false; },
+    addEventListener() {},
+    removeEventListener() {},
+    sendReport() {
+      writes += 1;
+      return new Promise<void>((resolve) => { release = resolve; });
+    },
+  } as unknown as HIDDevice;
+  const client = new FinalmouseHidClient(device);
+  const stuck = client.setDpi(800).catch(() => undefined);
+  const waiting = client.setDpi(1600);
+  const refused = assert.rejects(waiting, /closed before the DPI change was sent/);
+  await client.close();
+  assert.equal(opened, false);
+  release();
+  await stuck;
+  await refused;
+  assert.equal(writes, 1);
+  assert.equal(opens, 0);
+  assert.equal(opened, false);
+});

@@ -43,6 +43,7 @@ export const FINALMOUSE_SLX_DISPLAY_NAME = "Finalmouse Starlight X";
 const POLLING_RATES = [500, 1000, 2000, 4000, 8000] as const;
 const DPI_MIN = 50;
 const DPI_MAX = 26000;
+const CLOSE_WAIT_MS = 500;
 
 // The wired Falcon has only reports 2/3. Settings travel through the separate ULX receiver.
 export class FalconUsbHidClient {
@@ -109,6 +110,7 @@ export class FinalmouseHidClient {
   private dpiWrite?: { requested: number; applied?: number };
   private unansweredDpi: number[] = [];
   private dpiQueue: Promise<unknown> = Promise.resolve();
+  private closeCount = 0;
   private listenerAttached = false;
   private readonly reportWaiters = new Set<() => void>();
 
@@ -265,7 +267,14 @@ export class FinalmouseHidClient {
   }
 
   async close(): Promise<void> {
-    await this.dpiQueue;
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.dpiQueue,
+      new Promise<void>((resolve) => { limit = setTimeout(resolve, CLOSE_WAIT_MS); }),
+    ]);
+    clearTimeout(limit);
+    this.closeCount += 1;
+    this.dpiQueue = Promise.resolve();
     this.travelListeners.clear();
     const stopping = this.stopTravel();
     if (this.listenerAttached) {
@@ -569,7 +578,11 @@ export class FinalmouseHidClient {
 
   async setDpi(dpi: number): Promise<number> {
     if (!Number.isInteger(dpi) || dpi < DPI_MIN || dpi > DPI_MAX) throw new Error(`${this.displayName()} DPI must be between 50 and 26,000.`);
-    const write = this.dpiQueue.then(() => this.applyDpi(dpi));
+    const closeCount = this.closeCount;
+    const write = this.dpiQueue.then(() => {
+      if (closeCount !== this.closeCount) throw new Error("The mouse was closed before the DPI change was sent.");
+      return this.applyDpi(dpi);
+    });
     this.dpiQueue = write.catch(() => undefined);
     return write;
   }
