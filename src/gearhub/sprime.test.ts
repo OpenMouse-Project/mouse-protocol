@@ -70,20 +70,22 @@ test("lingbaoDecodeDeviceInfo handles 33-byte and 32-byte replies", () => {
   reply[0] = 0x0f;
   reply[3] = 0x00; // OK
   // payload starts at offset 7
-  reply[7 + 0] = 0x02;
-  reply[7 + 1] = 0x01; // firmware 0x0102
-  reply[7 + 4] = 0x25; // sensorCode
-  reply[7 + 5] = 0x20; // stage 2 -> 0-based index 1
-  reply[7 + 7] = 85; // 85% battery
-  reply[7 + 8] = 1; // charging
-  reply[7 + 10] = 1; // online
+  reply.set([0x4d, 0x35, 0x33, 0x36], 7); // M536
+  reply[7 + 4] = 0x01;
+  reply[7 + 5] = 0x06; // firmware 0x0106
+  reply[7 + 8] = 0x25; // sensorCode
+  reply[7 + 9] = 0x20; // stage 2 -> 0-based index 1
+  reply[7 + 10] = 0x01; // 1000 Hz
+  reply[7 + 11] = 85; // 85% battery
+  reply[7 + 12] = 1; // charging
+  reply[7 + 14] = 1; // online
 
   const full = lingbaoDecodeDeviceInfo(reply);
   assert.deepEqual(full, {
-    firmwareVersion: 0x0102,
+    firmwareVersion: 0x0106,
     sensorCode: 0x25,
     activeDpiStage: 1,
-    pollingRateHz: null,
+    pollingRateHz: 1000,
     batteryPercent: 85,
     charging: true,
     online: true,
@@ -96,6 +98,15 @@ test("lingbaoDecodeDeviceInfo handles 33-byte and 32-byte replies", () => {
   busy[3] = 0x01;
   assert.equal(lingbaoParseResponse(busy)?.status, 1);
   assert.equal(lingbaoDecodeDeviceInfo(busy), null);
+});
+
+test("lingbaoDecodeDeviceInfo refuses replies that do not identify as M536", () => {
+  assert.equal(lingbaoDecodeDeviceInfo(new Uint8Array(33)), null);
+
+  const other = new Uint8Array(33);
+  other[0] = 0x0f;
+  other.set([0x4d, 0x39, 0x39, 0x39, 0x01, 0x06, 0, 0, 0x25, 0x20, 0x01, 85, 0, 0, 1], 7);
+  assert.equal(lingbaoDecodeDeviceInfo(other), null);
 });
 
 test("lingbaoBuildSetDpiRequest encodes stages, bitmask, and LE16 DPIs", () => {

@@ -4,8 +4,6 @@ import {
   LINGBAO_M1_PRO_BUTTON_ACTIONS,
   LINGBAO_M1_PRO_BUTTON_KEY_INDEX,
   LINGBAO_M1_PRO_BUTTON_NAMES,
-  LINGBAO_M1_PRO_DEBOUNCE_OPTIONS,
-  LINGBAO_M1_PRO_DEFAULT_ACTIVE_STAGE,
   LINGBAO_M1_PRO_DEFAULT_BUTTONS,
   LINGBAO_M1_PRO_DEFAULT_DPI_COLORS,
   LINGBAO_M1_PRO_DEFAULT_DPI_STAGES,
@@ -21,56 +19,43 @@ import {
   LINGBAO_M1_PRO_VENDOR_ID,
   LINGBAO_M1_PRO_WIRED_PID,
   lingbaoBuildGetDeviceInfoRequest,
-  lingbaoBuildResetRequest,
-  lingbaoBuildSetAngleSnapRequest,
-  lingbaoBuildSetDebounceRequest,
   lingbaoBuildSetDpiColorsRequest,
   lingbaoBuildSetDpiRequest,
   lingbaoBuildSetKeyRequest,
-  lingbaoBuildSetLodRequest,
   lingbaoBuildSetMacroFrames,
   lingbaoBuildSetMatrixFrames,
-  lingbaoBuildSetMotionSyncRequest,
   lingbaoBuildSetPollingRateRequest,
-  lingbaoBuildSetRippleRequest,
-  lingbaoBuildSetSleepRequest,
   lingbaoButtonLabel,
   lingbaoDecodeDeviceInfo,
   lingbaoFindButtonAction,
+  lingbaoIsSupportedDpi,
   lingbaoMacroBindingCode,
   lingbaoMacroBindingSlot,
   lingbaoParseResponse,
   type LingbaoButtonName,
+  type LingbaoDeviceInfo,
   type LingbaoMatrixCode,
 } from "@openmouse/protocol/gearhub/sprime";
 
 const FEATURE_WRITE_GAP_MS = 25;
 const BUSY_RETRY_DELAY_MS = 100;
 const BUSY_MAX_ATTEMPTS = 3;
+const CONFIRM_MAX_ATTEMPTS = 5;
 
 interface LingbaoPersistedState {
   stages?: number[];
   stageColors?: string[];
-  activeStage?: number;
-  pollingRateHz?: number;
-  debounceMs?: number;
-  lodMm?: 1 | 2;
-  motionSync?: boolean;
-  angleSnapping?: boolean;
-  rippleControl?: boolean;
-  sleepMinutes?: number;
   buttonTable?: LingbaoMatrixCode[];
   macros?: Array<LeobogGm3Macro | null>;
 }
 
-// Cached state is scoped to one physical device object so two mice of the same
-// model never restore each other's DPI table, button matrix, or macros. When the
-// host exposes a stable per-device identifier, mirror it to localStorage so a
-// page reload can restore the same device's state.
+// Cached state is stored per serial number when the host exposes one, and per
+// model otherwise, so a new client or a page reload restores it. The cable and
+// the receiver share one entry, and so do two identical mice without a serial.
 const STORAGE_KEY_PREFIX = "openmouse:lingbao-m1pro";
 const persistedStates = new WeakMap<HIDDevice, LingbaoPersistedState>();
 
-function durableStorageKey(device: HIDDevice): string | null {
+function storageKey(device: HIDDevice): string {
   const candidate = device as { serialNumber?: unknown; key?: unknown };
   let identity: string | null = null;
   if (typeof candidate.serialNumber === "string" && candidate.serialNumber.trim()) {
@@ -79,14 +64,15 @@ function durableStorageKey(device: HIDDevice): string | null {
     const parts = candidate.key.split(":");
     if (parts.length >= 3 && parts[2]!.trim()) identity = parts[2]!.trim();
   }
-  return identity ? `${STORAGE_KEY_PREFIX}:${device.vendorId.toString(16)}:${identity}` : null;
+  const vendor = `${STORAGE_KEY_PREFIX}:${device.vendorId.toString(16)}`;
+  return identity ? `${vendor}:sn:${identity}` : `${vendor}:${LINGBAO_M1_PRO_WIRED_PID.toString(16)}`;
 }
 
 function readDurableState(key: string): LingbaoPersistedState | null {
   try {
     if (typeof localStorage === "undefined") return null;
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as LingbaoPersistedState) : null;
+    return raw ? clonePersistedState(JSON.parse(raw) as LingbaoPersistedState) : null;
   } catch {
     return null;
   }
@@ -116,6 +102,10 @@ function clonePersistedState(state: LingbaoPersistedState): LingbaoPersistedStat
         : null,
     ),
   };
+}
+
+function loadPersistedState(device: HIDDevice): LingbaoPersistedState | null {
+  return readDurableState(storageKey(device)) ?? persistedStates.get(device) ?? null;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -148,15 +138,6 @@ export class LingbaoM1ProHidClient {
   // Cached state for fields that the firmware only accepts via write-only commands.
   private stages: number[] = [...LINGBAO_M1_PRO_DEFAULT_DPI_STAGES];
   private stageColors: string[] = [...LINGBAO_M1_PRO_DEFAULT_DPI_COLORS];
-  private activeStage = LINGBAO_M1_PRO_DEFAULT_ACTIVE_STAGE;
-  private pollingRateHz = 500;
-  private debounceMs = 8;
-  private lodMm: 1 | 2 = 1;
-  private motionSync = false;
-  private angleSnapping = false;
-  private rippleControl = false;
-  private sleepMinutes = 5;
-  private lightOffWhenMoving = false;
   private buttonTable: LingbaoMatrixCode[] = [...LINGBAO_M1_PRO_DEFAULT_MATRIX];
   private macros: Array<LeobogGm3Macro | null> = Array.from(
     { length: LINGBAO_M1_PRO_MACRO_SLOTS },
@@ -169,27 +150,20 @@ export class LingbaoM1ProHidClient {
   }
 
   private restorePersistedState(): void {
-    const durableKey = durableStorageKey(this.device);
-    const raw = persistedStates.get(this.device) ?? (durableKey ? readDurableState(durableKey) : null);
+    const raw = loadPersistedState(this.device);
     if (!raw) return;
     const saved = clonePersistedState(raw);
-    persistedStates.set(this.device, saved);
-    if (Array.isArray(saved.stages) && saved.stages.length > 0) {
+    if (
+      Array.isArray(saved.stages) &&
+      saved.stages.length > 0 &&
+      saved.stages.length <= LINGBAO_M1_PRO_MAX_DPI_STAGES &&
+      saved.stages.every(lingbaoIsSupportedDpi)
+    ) {
       this.stages = [...saved.stages];
     }
     if (Array.isArray(saved.stageColors) && saved.stageColors.length > 0) {
       this.stageColors = [...saved.stageColors];
     }
-    if (typeof saved.activeStage === "number") {
-      this.activeStage = Math.max(0, Math.min(saved.activeStage, this.stages.length - 1));
-    }
-    if (typeof saved.pollingRateHz === "number") this.pollingRateHz = saved.pollingRateHz;
-    if (typeof saved.debounceMs === "number") this.debounceMs = saved.debounceMs;
-    if (saved.lodMm === 1 || saved.lodMm === 2) this.lodMm = saved.lodMm;
-    if (typeof saved.motionSync === "boolean") this.motionSync = saved.motionSync;
-    if (typeof saved.angleSnapping === "boolean") this.angleSnapping = saved.angleSnapping;
-    if (typeof saved.rippleControl === "boolean") this.rippleControl = saved.rippleControl;
-    if (typeof saved.sleepMinutes === "number") this.sleepMinutes = saved.sleepMinutes;
     if (
       Array.isArray(saved.buttonTable) &&
       saved.buttonTable.length === LINGBAO_M1_PRO_DEFAULT_MATRIX.length
@@ -201,24 +175,10 @@ export class LingbaoM1ProHidClient {
     }
   }
 
-  private persistState(): void {
-    const snapshot = clonePersistedState({
-      stages: this.stages,
-      stageColors: this.stageColors,
-      activeStage: this.activeStage,
-      pollingRateHz: this.pollingRateHz,
-      debounceMs: this.debounceMs,
-      lodMm: this.lodMm,
-      motionSync: this.motionSync,
-      angleSnapping: this.angleSnapping,
-      rippleControl: this.rippleControl,
-      sleepMinutes: this.sleepMinutes,
-      buttonTable: this.buttonTable,
-      macros: this.macros,
-    });
+  private persistState(changes: LingbaoPersistedState): void {
+    const snapshot = clonePersistedState({ ...loadPersistedState(this.device), ...changes });
     persistedStates.set(this.device, snapshot);
-    const durableKey = durableStorageKey(this.device);
-    if (durableKey) writeDurableState(durableKey, snapshot);
+    writeDurableState(storageKey(this.device), snapshot);
   }
 
   static isSupported(device: HIDDevice): boolean {
@@ -239,16 +199,8 @@ export class LingbaoM1ProHidClient {
     return [...LINGBAO_M1_PRO_DPI_VALUES];
   }
 
-  getDebounceOptions(): readonly number[] {
-    return LINGBAO_M1_PRO_DEBOUNCE_OPTIONS;
-  }
-
   getSupportedPollingRates(): number[] {
     return [...LINGBAO_M1_PRO_POLLING_RATES];
-  }
-
-  getSleepOptions(): number[] {
-    return [0, 60, 120, 180, 300, 600, 900, 1200];
   }
 
   getButtonOptions(): string[] {
@@ -307,15 +259,32 @@ export class LingbaoM1ProHidClient {
     if (!hasLeft) {
       throw new Error("Keep Left Click on at least one button, or the mouse cannot click.");
     }
-    const req = lingbaoBuildSetKeyRequest(slot, code, this.wired, this.nextSeq());
-    await this.sendFeature(req, true);
-    const matrixFrames = lingbaoBuildSetMatrixFrames(next, this.wired, this.seq);
+    await this.readDeviceInfo();
+    await this.writeButtons(next, [slot]);
+  }
+
+  private async writeButtons(next: LingbaoMatrixCode[], slots: readonly number[]): Promise<void> {
+    const previous = loadPersistedState(this.device)?.buttonTable ? this.buttonTable : null;
+    try {
+      await this.sendButtons(next, slots);
+    } catch (error) {
+      if (previous) await this.sendButtons(previous, slots).catch(() => undefined);
+      throw error;
+    }
+    this.buttonTable = next;
+    this.persistState({ buttonTable: next });
+  }
+
+  private async sendButtons(table: LingbaoMatrixCode[], slots: readonly number[]): Promise<void> {
+    for (const slot of slots) {
+      const req = lingbaoBuildSetKeyRequest(slot, table[slot]!, this.wired, this.nextSeq());
+      await this.sendFeature(req, true);
+    }
+    const matrixFrames = lingbaoBuildSetMatrixFrames(table, this.wired, this.seq);
     this.seq = (this.seq + matrixFrames.length) & 0xff;
     for (const frame of matrixFrames) {
       await this.sendFeature(frame, true);
     }
-    this.buttonTable = next;
-    this.persistState();
   }
 
   async resetButtonMappings(): Promise<void> {
@@ -324,17 +293,8 @@ export class LingbaoM1ProHidClient {
 
   private async resetButtonMappingsUnqueued(): Promise<void> {
     const defaults: LingbaoMatrixCode[] = [...LINGBAO_M1_PRO_DEFAULT_MATRIX];
-    const matrixFrames = lingbaoBuildSetMatrixFrames(defaults, this.wired, this.seq);
-    this.seq = (this.seq + matrixFrames.length) & 0xff;
-    for (const frame of matrixFrames) {
-      await this.sendFeature(frame, true);
-    }
-    for (let slot = 0; slot < defaults.length; slot++) {
-      const req = lingbaoBuildSetKeyRequest(slot, defaults[slot]!, this.wired, this.nextSeq());
-      await this.sendFeature(req, true);
-    }
-    this.buttonTable = defaults;
-    this.persistState();
+    await this.readDeviceInfo();
+    await this.writeButtons(defaults, defaults.map((_, slot) => slot));
   }
 
   getMacros(): Array<LeobogGm3Macro | null> {
@@ -353,7 +313,8 @@ export class LingbaoM1ProHidClient {
     name: string,
     steps: readonly LeobogGm3MacroStep[],
   ): Promise<void> {
-    return this.serialize(() => this.setMacroUnqueued(slot, name, steps));
+    const snapshot = steps.map((step) => ({ ...step, event: { ...step.event } }));
+    return this.serialize(() => this.setMacroUnqueued(slot, name, snapshot));
   }
 
   private async setMacroUnqueued(
@@ -364,6 +325,7 @@ export class LingbaoM1ProHidClient {
     if (!Number.isInteger(slot) || slot < 0 || slot >= LINGBAO_M1_PRO_MACRO_SLOTS) {
       throw new RangeError(`Macro slot out of range: ${slot}`);
     }
+    await this.readDeviceInfo();
     const frames = lingbaoBuildSetMacroFrames(slot, steps, this.wired, this.seq);
     this.seq = (this.seq + frames.length) & 0xff;
     for (const frame of frames) {
@@ -379,27 +341,13 @@ export class LingbaoM1ProHidClient {
           })),
         }
       : null;
+    this.persistState({ macros: this.macros });
 
     // Re-send button binding if any button already points to this macro slot.
-    let rebound = false;
-    for (let keyIdx = 0; keyIdx < this.buttonTable.length; keyIdx++) {
-      const entry = this.buttonTable[keyIdx]!;
-      if (lingbaoMacroBindingSlot(entry) === slot) {
-        await this.sendFeature(
-          lingbaoBuildSetKeyRequest(keyIdx, entry, this.wired, this.nextSeq()),
-          true,
-        );
-        rebound = true;
-      }
-    }
-    if (rebound) {
-      const matrixFrames = lingbaoBuildSetMatrixFrames(this.buttonTable, this.wired, this.seq);
-      this.seq = (this.seq + matrixFrames.length) & 0xff;
-      for (const frame of matrixFrames) {
-        await this.sendFeature(frame, true);
-      }
-    }
-    this.persistState();
+    const bound = this.buttonTable.flatMap((entry, keyIdx) =>
+      lingbaoMacroBindingSlot(entry) === slot ? [keyIdx] : [],
+    );
+    if (bound.length > 0) await this.writeButtons(this.buttonTable, bound);
   }
 
   async open(): Promise<void> {
@@ -413,15 +361,21 @@ export class LingbaoM1ProHidClient {
   }
 
   async close(): Promise<void> {
-    if (this.device.opened) {
-      await this.device.close();
-    }
+    return this.serialize(async () => {
+      if (this.device.opened) {
+        await this.device.close();
+      }
+    });
   }
 
   private queue: Promise<unknown> = Promise.resolve();
 
   private serialize<T>(action: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(action, action);
+    const run = () => {
+      this.restorePersistedState();
+      return action();
+    };
+    const result = this.queue.then(run, run);
     this.queue = result.then(() => undefined, () => undefined);
     return result;
   }
@@ -445,7 +399,7 @@ export class LingbaoM1ProHidClient {
       const raw = toUint8Array(view);
       const parsed = lingbaoParseResponse(raw);
       if (!parsed) {
-        throw new Error("Lingbao M1 Pro returned an invalid feature report");
+        throw new Error("Lingbao M1 Pro sent an unreadable answer. Try again.");
       }
       if (parsed.status === LINGBAO_M1_PRO_REPLY_STATUS.OK) {
         return raw;
@@ -457,29 +411,53 @@ export class LingbaoM1ProHidClient {
         await sleep(BUSY_RETRY_DELAY_MS);
         continue;
       }
-      throw new Error(`Lingbao M1 Pro returned unexpected status 0x${parsed.status.toString(16)}`);
+      throw new Error(`Lingbao M1 Pro did not accept the command (status 0x${parsed.status.toString(16)})`);
     }
 
     throw new Error("Lingbao M1 Pro remained busy after 3 attempts");
   }
 
-  async readStatus(): Promise<MouseStatus> {
-    const req = lingbaoBuildGetDeviceInfoRequest(this.wired, this.nextSeq());
-    const raw = await this.sendFeature(req, true);
-    const info = raw ? lingbaoDecodeDeviceInfo(raw) : null;
-    if (!info) {
-      throw new Error("Failed to decode Lingbao M1 Pro device info");
+  private async readDeviceInfo(): Promise<LingbaoDeviceInfo> {
+    for (let attempt = 0; attempt < BUSY_MAX_ATTEMPTS; attempt++) {
+      const req = lingbaoBuildGetDeviceInfoRequest(this.wired, this.nextSeq());
+      const raw = await this.sendFeature(req, true);
+      const info = raw ? lingbaoDecodeDeviceInfo(raw) : null;
+      if (!info) continue;
+      if (!this.wired && !info.online) {
+        throw new Error("Lingbao M1 Pro wireless mouse is asleep or offline");
+      }
+      return info;
     }
-    if (!this.wired && !info.online) {
-      throw new Error("Lingbao M1 Pro wireless mouse is asleep or offline");
-    }
+    throw new Error("This mouse did not identify as a Lingbao M1 Pro, so its settings cannot be used.");
+  }
 
-    if (info.activeDpiStage >= 0 && info.activeDpiStage < this.stages.length) {
-      this.activeStage = info.activeDpiStage;
+  private async readActiveStage(): Promise<number> {
+    const { activeDpiStage } = await this.readDeviceInfo();
+    if (activeDpiStage >= this.stages.length) {
+      throw new Error(
+        `The mouse is on DPI stage ${activeDpiStage + 1}, which is not set here yet. Choose one of the shown stages first.`,
+      );
     }
-    if (info.pollingRateHz !== null) {
-      this.pollingRateHz = info.pollingRateHz;
+    return activeDpiStage;
+  }
+
+  private async confirm(
+    matches: (info: LingbaoDeviceInfo) => boolean,
+    message: string,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < CONFIRM_MAX_ATTEMPTS; attempt++) {
+      if (attempt > 0) await sleep(BUSY_RETRY_DELAY_MS);
+      if (matches(await this.readDeviceInfo())) return;
     }
+    throw new Error(message);
+  }
+
+  async readStatus(): Promise<MouseStatus> {
+    return this.serialize(() => this.readStatusUnqueued());
+  }
+
+  private async readStatusUnqueued(): Promise<MouseStatus> {
+    const info = await this.readDeviceInfo();
 
     return {
       brand: "Lingbao",
@@ -488,19 +466,14 @@ export class LingbaoM1ProHidClient {
       activeProfile: 0,
       batteryPercent: this.wired ? null : info.batteryPercent,
       batteryState: info.charging ? "Charging" : this.wired ? "Unknown" : "Discharging",
-      dpi: this.stages[this.activeStage] ?? this.stages[0]!,
+      dpi: this.stages[info.activeDpiStage] ?? 0,
       dpiStages: [...this.stages],
       dpiStageColors: [...this.stageColors],
-      activeDpiStage: this.activeStage,
-      pollingRateHz: this.pollingRateHz,
+      activeDpiStage: info.activeDpiStage,
+      pollingRateHz: info.pollingRateHz ?? 0,
       supportedPollingRates: [...LINGBAO_M1_PRO_POLLING_RATES],
-      liftOffDistance: this.lodMm === 1 ? "Low" : "High",
-      supportedLiftOffDistances: ["Low", "High"],
-      debounceMs: this.debounceMs,
-      sleepTimeout: this.sleepMinutes * 60,
-      motionSync: this.motionSync,
-      angleSnapping: this.angleSnapping,
-      rippleControl: this.rippleControl,
+      liftOffDistance: null,
+      supportedLiftOffDistances: [],
       buttonMappings: this.getButtonMappings(),
       defaultButtonMappings: this.getDefaultButtonMappings(),
       buttonOptions: this.getButtonOptions(),
@@ -508,7 +481,10 @@ export class LingbaoM1ProHidClient {
       ui: {
         family: "lingbao-sprime",
         defaultDisplayName: "Lingbao M1 Pro",
-        showAdvancedSection: true,
+        valuesVerified: false,
+        statusNote: "This mouse cannot report its DPI stages, buttons or macros. The page shows the last values set here, or the defaults. The first change replaces the stages or buttons stored on the mouse with the ones shown.",
+        hideProcessingCard: true,
+        hideSleepCard: true,
         hideSingleDpi: true,
         dpiStageEditor: {
           maxStages: LINGBAO_M1_PRO_MAX_DPI_STAGES,
@@ -523,27 +499,30 @@ export class LingbaoM1ProHidClient {
 
   async setDpi(dpi: number): Promise<number> {
     return this.serialize(async () => {
+      const active = await this.readActiveStage();
       const next = [...this.stages];
-      next[this.activeStage] = dpi;
-      await this.setDpiStagesUnqueued(next, this.activeStage);
+      next[active] = dpi;
+      await this.setDpiStagesUnqueued(next, active);
       return dpi;
     });
   }
 
   async setDpiStageValue(stage: number, dpi: number): Promise<number> {
     return this.serialize(async () => {
-      if (stage < 0 || stage >= this.stages.length) {
+      if (!Number.isInteger(stage) || stage < 0 || stage >= this.stages.length) {
         throw new RangeError(`DPI stage out of range: ${stage}`);
       }
+      const active = await this.readActiveStage();
       const next = [...this.stages];
       next[stage] = dpi;
-      await this.setDpiStagesUnqueued(next, this.activeStage);
+      await this.setDpiStagesUnqueued(next, active);
       return dpi;
     });
   }
 
   async setActiveDpiStage(stage: number): Promise<number> {
     return this.serialize(async () => {
+      await this.readDeviceInfo();
       const clamped = Math.max(0, Math.min(stage, this.stages.length - 1));
       await this.setDpiStagesUnqueued(this.stages, clamped);
       return clamped;
@@ -552,13 +531,14 @@ export class LingbaoM1ProHidClient {
 
   async setDpiStageCount(count: number): Promise<number> {
     return this.serialize(async () => {
+      const info = await this.readDeviceInfo();
       const clampedCount = Math.max(1, Math.min(count, LINGBAO_M1_PRO_MAX_DPI_STAGES));
       const next = [...this.stages];
       while (next.length < clampedCount) {
         next.push(next[next.length - 1] ?? 1200);
       }
       const sliced = next.slice(0, clampedCount);
-      const nextActive = Math.min(this.activeStage, sliced.length - 1);
+      const nextActive = Math.min(info.activeDpiStage, sliced.length - 1);
       await this.setDpiStagesUnqueued(sliced, nextActive);
       return clampedCount;
     });
@@ -566,122 +546,60 @@ export class LingbaoM1ProHidClient {
 
   async setDpiStages(
     stages: readonly number[],
-    activeStage = this.activeStage,
+    activeStage?: number,
     colors?: readonly string[],
   ): Promise<void> {
-    return this.serialize(() => this.setDpiStagesUnqueued(stages, activeStage, colors));
+    const nextStages = [...stages];
+    const nextColors = colors ? [...colors] : undefined;
+    return this.serialize(async () => {
+      const info = await this.readDeviceInfo();
+      const active = Math.max(0, Math.min(activeStage ?? info.activeDpiStage, nextStages.length - 1));
+      await this.setDpiStagesUnqueued(nextStages, active, nextColors);
+    });
   }
 
   private async setDpiStagesUnqueued(
     stages: readonly number[],
-    activeStage = this.activeStage,
+    activeStage: number,
     colors?: readonly string[],
   ): Promise<void> {
-    const clampedActive = Math.max(0, Math.min(activeStage, stages.length - 1));
     const req = lingbaoBuildSetDpiRequest({
       stages,
-      activeStage: clampedActive,
+      activeStage,
       wired: this.wired,
       seq: this.nextSeq(),
     });
+    const colorReq = colors && colors.length > 0
+      ? lingbaoBuildSetDpiColorsRequest({ colors, wired: this.wired, seq: this.nextSeq() })
+      : null;
     await this.sendFeature(req, true);
+    await this.confirm(
+      (info) => info.activeDpiStage === activeStage,
+      "The mouse did not confirm the DPI change. Try again.",
+    );
     this.stages = [...stages];
-    this.activeStage = clampedActive;
+    this.persistState({ stages: this.stages });
 
-    if (colors && colors.length > 0) {
-      const colorReq = lingbaoBuildSetDpiColorsRequest({
-        colors,
-        wired: this.wired,
-        seq: this.nextSeq(),
-      });
+    if (colors && colorReq) {
       await this.sendFeature(colorReq, true);
       this.stageColors = [...colors];
+      this.persistState({ stageColors: this.stageColors });
     }
-    this.persistState();
   }
 
   async setPollingRate(hz: number): Promise<number> {
-    const req = lingbaoBuildSetPollingRateRequest(hz, this.wired, this.nextSeq());
-    await this.sendFeature(req, true);
-    this.pollingRateHz = hz;
-    this.persistState();
-    return hz;
-  }
-
-  async setDebounceTime(ms: number): Promise<number> {
-    const req = lingbaoBuildSetDebounceRequest(ms, this.wired, this.nextSeq());
-    await this.sendFeature(req, true);
-    this.debounceMs = ms;
-    this.persistState();
-    return ms;
-  }
-
-  async setDebounce(ms: number): Promise<void> {
-    await this.setDebounceTime(ms);
-  }
-
-  async setLiftOffDistance(lod: "Low" | "Medium" | "High"): Promise<void> {
-    await this.setLod(lod === "Low" ? 1 : 2);
-  }
-
-  async setLod(lod: "low" | "high" | 1 | 2): Promise<void> {
-    const mm: 1 | 2 = lod === "low" || lod === 1 ? 1 : 2;
-    const req = lingbaoBuildSetLodRequest(mm, this.wired, this.nextSeq());
-    await this.sendFeature(req, true);
-    this.lodMm = mm;
-    this.persistState();
-  }
-
-  async setMotionSync(enabled: boolean): Promise<void> {
-    const req = lingbaoBuildSetMotionSyncRequest(enabled, this.wired, this.nextSeq());
-    await this.sendFeature(req, true);
-    this.motionSync = enabled;
-    this.persistState();
-  }
-
-  async setAngleSnapping(enabled: boolean): Promise<void> {
-    const req = lingbaoBuildSetAngleSnapRequest(enabled, this.wired, this.nextSeq());
-    await this.sendFeature(req, true);
-    this.angleSnapping = enabled;
-    this.persistState();
-  }
-
-  async setRippleControl(enabled: boolean): Promise<void> {
-    const req = lingbaoBuildSetRippleRequest(enabled, this.wired, this.nextSeq());
-    await this.sendFeature(req, true);
-    this.rippleControl = enabled;
-    this.persistState();
-  }
-
-  async setSleepTimeout(seconds: number): Promise<number> {
-    const minutes = Math.round(seconds / 60);
-    const req = lingbaoBuildSetSleepRequest(
-      minutes,
-      this.lightOffWhenMoving,
-      this.wired,
-      this.nextSeq(),
-    );
-    await this.sendFeature(req, true);
-    this.sleepMinutes = minutes;
-    this.persistState();
-    return minutes * 60;
-  }
-
-  async resetToDefaults(): Promise<void> {
-    const req = lingbaoBuildResetRequest(this.wired, this.nextSeq());
-    await this.sendFeature(req, true);
-    this.stages = [...LINGBAO_M1_PRO_DEFAULT_DPI_STAGES];
-    this.stageColors = [...LINGBAO_M1_PRO_DEFAULT_DPI_COLORS];
-    this.activeStage = LINGBAO_M1_PRO_DEFAULT_ACTIVE_STAGE;
-    this.pollingRateHz = 500;
-    this.debounceMs = 8;
-    this.lodMm = 1;
-    this.motionSync = false;
-    this.angleSnapping = false;
-    this.rippleControl = false;
-    this.sleepMinutes = 5;
-    this.buttonTable = [...LINGBAO_M1_PRO_DEFAULT_MATRIX];
-    this.macros = Array.from({ length: LINGBAO_M1_PRO_MACRO_SLOTS }, () => null);
-    this.persistState();
+    return this.serialize(async () => {
+      if (!(LINGBAO_M1_PRO_POLLING_RATES as readonly number[]).includes(hz)) {
+        throw new RangeError(`Unsupported polling rate: ${hz} Hz`);
+      }
+      await this.readDeviceInfo();
+      const req = lingbaoBuildSetPollingRateRequest(hz, this.wired, this.nextSeq());
+      await this.sendFeature(req, true);
+      await this.confirm(
+        (info) => info.pollingRateHz === hz,
+        `The mouse did not confirm ${hz} Hz. Try again.`,
+      );
+      return hz;
+    });
   }
 }

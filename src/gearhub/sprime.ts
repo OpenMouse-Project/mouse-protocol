@@ -312,40 +312,22 @@ export function lingbaoDecodeDeviceInfo(raw: Uint8Array): LingbaoDeviceInfo | nu
   const info = parsed.payload;
   const isM536 =
     info[0] === 0x4d && info[1] === 0x35 && info[2] === 0x33 && info[3] === 0x36;
+  if (!isM536) return null;
 
-  if (isM536) {
-    const firmwareVersion = (info[4]! << 8) | info[5]!;
-    const sensorCode = info[8]!;
-    const stageRaw = (info[9]! >> 4) & 0x0f;
-    const activeDpiStage = stageRaw > 0 ? stageRaw - 1 : 0;
-    const pollingRateHz = CODE_TO_POLLING_RATE.get(info[10]!) ?? null;
-    const batteryPercent = Math.max(0, Math.min(100, info[11]!));
-    const charging = info[12]! !== 0;
-    const online = info[14]! !== 0;
-    return {
-      firmwareVersion,
-      sensorCode,
-      activeDpiStage,
-      pollingRateHz,
-      batteryPercent,
-      charging,
-      online,
-    };
-  }
-
-  const firmwareVersion = info[0]! | (info[1]! << 8);
-  const sensorCode = info[4]!;
-  const stageRaw = (info[5]! >> 4) & 0x0f;
+  const firmwareVersion = (info[4]! << 8) | info[5]!;
+  const sensorCode = info[8]!;
+  const stageRaw = (info[9]! >> 4) & 0x0f;
   const activeDpiStage = stageRaw > 0 ? stageRaw - 1 : 0;
-  const batteryPercent = Math.max(0, Math.min(100, info[7]!));
-  const charging = info[8]! !== 0;
-  const online = info[10]! !== 0;
+  const pollingRateHz = CODE_TO_POLLING_RATE.get(info[10]!) ?? null;
+  const batteryPercent = Math.max(0, Math.min(100, info[11]!));
+  const charging = info[12]! !== 0;
+  const online = info[14]! !== 0;
 
   return {
     firmwareVersion,
     sensorCode,
     activeDpiStage,
-    pollingRateHz: null,
+    pollingRateHz,
     batteryPercent,
     charging,
     online,
