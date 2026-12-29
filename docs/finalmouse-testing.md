@@ -54,3 +54,14 @@ then stage each write and confirm persistence. If SLX writes land on the
 wrong report ID, `FINALMOUSE_REPORT.slx` in `src/finalmouse/index.ts` is
 the one-line fix. Do not test FOTA (cmds 48/49), pairing (40-42), or OTP
 (50) — all deliberately unwired.
+
+## Zeromouse Blade II with Finalmouse Falcon module
+
+Observed in Windows and Chrome on 2026-12-28. The vendor control collection uses page `ff00`, usage 1. The standard mouse collection on page 1, usage 2 is excluded.
+
+- Wired `361d:0104` (Falcon module) exposes 63-byte output 2 and input 3 only. HIDAPI reconstructed descriptor in hex is `0600ff0901a101850319012901150026ff007508953f8102850219012901150026ff007508953f9102c0`. Firmware, status and lift-off requests on output 2 returned no input. The wired client identifies this setup and sends no commands. The USB name identifies the electronics only.
+- Wireless `361d:0100` (UltralightX dongle) adds 63-byte output 4 and input 5. It shares the ULX protocol and USB name. Choose the Blade II in the app's model selector. Neither the USB name nor the serial prefix alone proves the shell model.
+
+[Receiver fixture](../src/drivers/finalmouse/blade-ii.hex) contains selected full 64-byte reports, one per line including the report ID. Lines 1–18 capture OpenMouse's Chrome WebHID startup requests and responses. Serial and manufacturing date reports are omitted. Output 4 asks for lift-off and all settings, output 2 asks for USB firmware. Replies 3 and 4 on input 5 carry unsigned little-endian DPI and Hz. Receiver firmware fields can omit the terminating zero, so keep the final printable byte.
+
+Lines 19–28 pair UI writes with actual acknowledgements or fresh HIDAPI reads. The receiver answered 1,500 for 1,550 DPI. Direct 1,500 and 1,600 DPI writes matched. Polling changed to 4,000 Hz and back to 8,000 Hz. Each trial restored the initial values. Fresh reads and a Chrome production reload confirmed 1,600 DPI and 8,000 Hz. These are configured values, not independent sensor or timing measurements. Other setters and firmware updates were not exercised.

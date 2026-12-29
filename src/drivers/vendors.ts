@@ -24,6 +24,7 @@ import {
 import { ATK_COMPX_PRODUCT_IDS, ATK_VENDOR_PAGE_PRODUCT_IDS } from "./atk/products.ts";
 import { MICROSOFT_PRODUCT_CLASSIC, MICROSOFT_PRODUCT_PRO, MICROSOFT_VENDOR_ID, MICROSOFT_CLASSIC_USAGE_PAGE, MICROSOFT_CLASSIC_USAGE, MICROSOFT_PRO_USAGE_PAGE, MICROSOFT_PRO_USAGE } from "../microsoft/index.ts";
 import {
+  FINALMOUSE_FALCON_USB_PRODUCT_ID,
   FINALMOUSE_SLX_DONGLE_PRODUCT_IDS,
   FINALMOUSE_SLX_MOUSE_PRODUCT_IDS,
 } from "../finalmouse/index.ts";
@@ -1279,6 +1280,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   })),
   ...CORSAIR_HID_FILTERS,
   ...CORSAIR_BRAGI_HID_FILTERS,
+  { vendorId: VENDOR_ID.finalmouse, productId: FINALMOUSE_FALCON_USB_PRODUCT_ID, usagePage: 0xff00, usage: 1 },
   { vendorId: VENDOR_ID.finalmouse, productId: 0x0100, usagePage: 0xff00, usage: 0x0001 },
   // Starlight X dongles and direct-USB mice share 0xff00; the exact usage is
   // not pinned down, so the picker matches on the page alone.
