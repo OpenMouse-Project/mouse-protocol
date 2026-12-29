@@ -343,6 +343,7 @@ test("R1 Pro Max receiver writes DPI stage colour through the captured two-stage
   hardware.replies = [
     reply(0x10, 0, [0x02, 0x1b]),
     reply(0x08, 0x0000, SYSTEM_1000_HZ_ONE_STAGE),
+    reply(0x08, 0x0000, SYSTEM_1000_HZ_ONE_STAGE),
     reply(0x08, 0x002c, before),
     reply(0x08, 0x002c, after),
   ];

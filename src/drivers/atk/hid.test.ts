@@ -577,6 +577,7 @@ test("wired R1 writes performance, long-range, stage color, and DPI lighting", a
   (color as unknown as FakeAtkDevice).replies = [
     reply(0x10, 0x0000, [0x02, 0x20]),
     reply(0x08, 0x0000, [0x01, 0x54, 0x02, 0x53, 0x00, 0x55]),
+    reply(0x08, 0x0000, [0x01, 0x54, 0x02, 0x53, 0x00, 0x55]),
     reply(0x08, 0x002c, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
     reply(0x08, 0x002c, [0x01, 0x02, 0x03, 0x4f, 0xff, 0x00, 0x00, 0x56]),
   ];
@@ -1535,6 +1536,7 @@ test("A9 Ultimate stage colour writes preserve the neighbouring stage and commit
   raw.replies = [
     reply(0x10, 0x0000, [0x01, 0x03]),
     reply(0x08, 0x0000, [0x40, 0x15, 0x04, 0x51, 0x02, 0x53]),
+    reply(0x08, 0x0000, [0x40, 0x15, 0x04, 0x51, 0x02, 0x53]),
     reply(0x08, 0x002c, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
     reply(0x08, 0x002c, expected),
     ...a9CommitReplies(),
@@ -2470,6 +2472,7 @@ test("F1 V3 Ultimate+ stage color writes preserve the neighboring stage", async 
   (fake as unknown as FakeAtkDevice).replies = [
     reply(0x10, 0, [0x01, 0x3e]),
     reply(0x08, 0x0000, [0x10, 0x45, 0x08, 0x4d, 0x01, 0x54]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x08, 0x4d, 0x01, 0x54]),
     reply(0x08, 0x002c, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
     reply(0x08, 0x002c, expected),
   ];
@@ -2478,6 +2481,251 @@ test("F1 V3 Ultimate+ stage color writes preserve the neighboring stage", async 
   const write = wrote(fake);
   assert.deepEqual([write[2], write[3], write[4]], [0x00, 0x2c, 8]);
   assert.deepEqual(Array.from(write.subarray(5, 13)), expected);
+});
+
+test("F1 V3 Ultimate+ stage count refreshes the cached stage colors", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  const before = [0x10, 0x45, 0x01, 0x54, 0x00, 0x55, 0xaa, 0xbb, 0xcc, 0xdd];
+  const after = [0x10, 0x45, 0x08, 0x4d, 0x00, 0x55, 0xaa, 0xbb, 0xcc, 0xdd];
+  const dpis = [400, 800, 1200, 1600, 2000, 3200, 6400, 8000];
+  const stageLength = atkDpiStageLength("PAW3955Master");
+  const colors = ["#ff0000", "#00ff00", "#0000ff", "#ff00ff", "#ff00ff", "#ff00ff", "#ff00ff", "#ff00ff"];
+  const record = (hex: string): number[] => {
+    const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+    return [r, g, b, (0x55 - r! - g! - b!) & 0xff];
+  };
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, before),
+    reply(0x08, 0x0000, after),
+    ...dpis.map((dpi, index) =>
+      reply(0x08, 0x1b00 + index * stageLength, atkPackDpiStageForSensor("PAW3955Master", dpi, dpi)!)),
+    ...[0, 1, 2, 3].map((group) =>
+      reply(0x08, 0x002c + group * 8, [...record(colors[group * 2]!), ...record(colors[group * 2 + 1]!)])),
+  ];
+
+  const client = new AtkHidClient(fake);
+  (client as unknown as { lastStatus: unknown }).lastStatus = {
+    dpiStages: [400],
+    dpiStageColors: ["#123456"],
+    activeDpiStage: 0,
+    dpi: 400,
+    dpiY: 400,
+  };
+  assert.equal(await client.setDpiStageCount(8), 8);
+  const status = (client as unknown as { lastStatus: { dpiStages: number[]; dpiStageColors: string[] } }).lastStatus;
+  assert.deepEqual(status.dpiStages, dpis);
+  assert.deepEqual(status.dpiStageColors, colors);
+});
+
+test("F1 V3 Ultimate+ stage count clears the cached status when stage readback fails", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  const before = [0x10, 0x45, 0x01, 0x54, 0x00, 0x55, 0xaa, 0xbb, 0xcc, 0xdd];
+  const after = [0x10, 0x45, 0x03, 0x52, 0x00, 0x55, 0xaa, 0xbb, 0xcc, 0xdd];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, before),
+    reply(0x08, 0x0000, after),
+    reply(0x08, 0x1b00, atkPackDpiStageForSensor("PAW3955Master", 400, 400)!),
+  ];
+
+  const client = new AtkHidClient(fake);
+  (client as unknown as { lastStatus: unknown }).lastStatus = {
+    dpiStages: [400],
+    dpiStageColors: ["#ff0000"],
+    activeDpiStage: 0,
+    dpi: 400,
+    dpiY: 400,
+  };
+  await assert.rejects(client.setDpiStageCount(3), /did not answer/);
+  assert.equal((client as unknown as { lastStatus: unknown }).lastStatus, null);
+});
+
+test("F1 V3 Ultimate+ stage count clears the cached status when the system readback fails", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  const before = [0x10, 0x45, 0x01, 0x54, 0x00, 0x55, 0xaa, 0xbb, 0xcc, 0xdd];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, before),
+  ];
+
+  const client = new AtkHidClient(fake);
+  (client as unknown as { lastStatus: unknown }).lastStatus = {
+    dpiStages: [400],
+    dpiStageColors: ["#ff0000"],
+    activeDpiStage: 0,
+    dpi: 400,
+    dpiY: 400,
+  };
+  await assert.rejects(client.setDpiStageCount(3), /did not answer/);
+  assert.equal((client as unknown as { lastStatus: unknown }).lastStatus, null);
+});
+
+test("F1 V3 Ultimate+ superseded stage count operation does not publish its snapshot", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  const raw = fake as unknown as FakeAtkDevice;
+  const before = [0x10, 0x45, 0x01, 0x54, 0x00, 0x55, 0xaa, 0xbb, 0xcc, 0xdd];
+  const after = [0x10, 0x45, 0x08, 0x4d, 0x00, 0x55, 0xaa, 0xbb, 0xcc, 0xdd];
+  const dpis = [400, 800, 1200, 1600, 2000, 3200, 6400, 8000];
+  const stageLength = atkDpiStageLength("PAW3955Master");
+  const record = (r: number, g: number, b: number): number[] => [r, g, b, (0x55 - r - g - b) & 0xff];
+  raw.replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, before),
+    reply(0x08, 0x0000, after),
+    ...dpis.map((dpi, index) =>
+      reply(0x08, 0x1b00 + index * stageLength, atkPackDpiStageForSensor("PAW3955Master", dpi, dpi)!)),
+    reply(0x08, 0x002c, [...record(0xff, 0, 0), ...record(0, 0xff, 0)]),
+    reply(0x08, 0x0034, [...record(0, 0, 0xff), ...record(0xff, 0, 0xff)]),
+    reply(0x08, 0x003c, [...record(0xff, 0, 0xff), ...record(0xff, 0, 0xff)]),
+    reply(0x08, 0x0044, [...record(0xff, 0, 0xff), ...record(0xff, 0, 0xff)]),
+  ];
+
+  const client = new AtkHidClient(fake);
+  (client as unknown as { lastStatus: unknown }).lastStatus = {
+    dpiStages: [400],
+    dpiStageColors: ["#123456"],
+    activeDpiStage: 0,
+    dpi: 400,
+    dpiY: 400,
+  };
+  // A newer count operation starts while this one reads back its stages:
+  // bump the generation when the last stage read goes out.
+  const originalSend = raw.sendReport.bind(raw);
+  raw.sendReport = async (reportId: number, data: ArrayBuffer) => {
+    const frame = new Uint8Array(data);
+    if (frame[0] === 0x08 && frame[2] === 0x1b && frame[3] === 0x2a) {
+      (client as unknown as { dpiStageCountGeneration: number }).dpiStageCountGeneration += 1;
+    }
+    await originalSend(reportId, data);
+  };
+
+  assert.equal(await client.setDpiStageCount(8), 8);
+  const status = (client as unknown as { lastStatus: { dpiStages: number[]; dpiStageColors: string[] } }).lastStatus;
+  assert.deepEqual(status.dpiStages, [400]);
+  assert.deepEqual(status.dpiStageColors, ["#123456"]);
+});
+
+test("F1 V3 Ultimate+ stage color clears the cached status when verification fails", async () => {
+  const system = [0x10, 0x45, 0x08, 0x4d, 0x01, 0x54];
+  const group = [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56];
+
+  const unread = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (unread as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, system),
+    reply(0x08, 0x0000, system),
+    reply(0x08, 0x002c, group),
+  ];
+  const unreadClient = new AtkHidClient(unread);
+  (unreadClient as unknown as { lastStatus: unknown }).lastStatus = {
+    dpiStages: [400], dpiStageColors: ["#ff0000"], dpi: 400, dpiY: 400,
+  };
+  await assert.rejects(unreadClient.setDpiStageColor(1, "#010203"), /did not answer/);
+  assert.equal((unreadClient as unknown as { lastStatus: unknown }).lastStatus, null);
+
+  const mismatch = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (mismatch as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, system),
+    reply(0x08, 0x0000, system),
+    reply(0x08, 0x002c, group),
+    reply(0x08, 0x002c, group),
+  ];
+  const mismatchClient = new AtkHidClient(mismatch);
+  (mismatchClient as unknown as { lastStatus: unknown }).lastStatus = {
+    dpiStages: [400], dpiStageColors: ["#ff0000"], dpi: 400, dpiY: 400,
+  };
+  await assert.rejects(mismatchClient.setDpiStageColor(1, "#010203"), /kept/);
+  assert.equal((mismatchClient as unknown as { lastStatus: unknown }).lastStatus, null);
+});
+
+test("F1 V3 Ultimate+ stage color refreshes an absent color cache instead of inventing black", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  const red = [0xff, 0x00, 0x00, 0x56];
+  const green = [0x00, 0xff, 0x00, 0x56];
+  const blue = [0x00, 0x00, 0xff, 0x56];
+  const magenta = [0xff, 0x00, 0xff, 0x57];
+  const edited = [0x01, 0x02, 0x03, 0x4f];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x08, 0x4d, 0x01, 0x54]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x08, 0x4d, 0x01, 0x54]),
+    reply(0x08, 0x002c, [...red, ...green]),
+    reply(0x08, 0x002c, [...red, ...edited]),
+    reply(0x08, 0x002c, [...red, ...edited]),
+    reply(0x08, 0x0034, [...blue, ...magenta]),
+    reply(0x08, 0x003c, [...magenta, ...magenta]),
+    reply(0x08, 0x0044, [...magenta, ...magenta]),
+  ];
+
+  const client = new AtkHidClient(fake);
+  (client as unknown as { lastStatus: unknown }).lastStatus = {
+    dpiStages: [400, 800, 1200, 1600, 2000, 3200, 6400, 8000],
+    dpi: 400,
+    dpiY: 400,
+  };
+  assert.equal(await client.setDpiStageColor(1, "#010203"), "#010203");
+  const status = (client as unknown as { lastStatus: { dpiStageColors: string[] } }).lastStatus;
+  assert.deepEqual(status.dpiStageColors, [
+    "#ff0000", "#010203", "#0000ff", "#ff00ff", "#ff00ff", "#ff00ff", "#ff00ff", "#ff00ff",
+  ]);
+});
+
+test("F1 V3 Ultimate+ stage color drops the cached status when the color refresh fails", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x08, 0x4d, 0x01, 0x54]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x08, 0x4d, 0x01, 0x54]),
+    reply(0x08, 0x002c, [0xff, 0x00, 0x00, 0x56, 0x00, 0xff, 0x00, 0x00, 0x56]),
+    reply(0x08, 0x002c, [0xff, 0x00, 0x00, 0x56, 0x01, 0x02, 0x03, 0x4f]),
+  ];
+
+  const client = new AtkHidClient(fake);
+  (client as unknown as { lastStatus: unknown }).lastStatus = {
+    dpiStages: [400, 800, 1200, 1600, 2000, 3200, 6400, 8000],
+    dpi: 400,
+    dpiY: 400,
+  };
+  assert.equal(await client.setDpiStageColor(1, "#010203"), "#010203");
+  assert.equal((client as unknown as { lastStatus: unknown }).lastStatus, null);
+});
+
+test("F1 V3 Ultimate+ stage color uses the stage count read inside its transaction", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  const red = [0xff, 0x00, 0x00, 0x56];
+  const green = [0x00, 0xff, 0x00, 0x56];
+  const blue = [0x00, 0x00, 0xff, 0x56];
+  const magenta = [0xff, 0x00, 0xff, 0x57];
+  const edited = [0x01, 0x02, 0x03, 0x4f];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    // Validation read sees one stage; a concurrent count change grows it
+    // to eight before the transaction re-reads the count.
+    reply(0x08, 0x0000, [0x10, 0x45, 0x01, 0x54, 0x00, 0x55]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x08, 0x4d, 0x00, 0x55]),
+    reply(0x08, 0x002c, [...red, ...green]),
+    reply(0x08, 0x002c, [...edited, ...green]),
+    reply(0x08, 0x002c, [...edited, ...green]),
+    reply(0x08, 0x0034, [...blue, ...magenta]),
+    reply(0x08, 0x003c, [...magenta, ...magenta]),
+    reply(0x08, 0x0044, [...magenta, ...magenta]),
+  ];
+
+  const client = new AtkHidClient(fake);
+  (client as unknown as { lastStatus: unknown }).lastStatus = {
+    dpiStages: [400],
+    dpiStageColors: ["#123456"],
+    activeDpiStage: 0,
+    dpi: 400,
+    dpiY: 400,
+  };
+  assert.equal(await client.setDpiStageColor(0, "#010203"), "#010203");
+  const status = (client as unknown as { lastStatus: { dpiStageColors: string[] } }).lastStatus;
+  assert.deepEqual(status.dpiStageColors, [
+    "#010203", "#00ff00", "#0000ff", "#ff00ff", "#ff00ff", "#ff00ff", "#ff00ff", "#ff00ff",
+  ]);
 });
 
 test("F1 V3 Ultimate+ rotation writes signed degrees plus the switch", async () => {
@@ -3000,6 +3248,7 @@ test("F1 Pro Max switches profiles and edits eight stages, colours and buttons",
 
   const color = f1ProMax(
     hexFrame("08 00 00 00 06 10 45 01 54 00 55 00 00 00 00 40"),
+    hexFrame("08 00 00 00 06 10 45 01 54 00 55 00 00 00 00 40"),
     hexFrame("08 00 00 2c 08 00 ff 00 56 ff ff 00 57 00 00 67"),
     reply(0x08, 0x002c, [0x12, 0x34, 0x56, 0xb9, 0xff, 0xff, 0x00, 0x57]),
   );
@@ -3008,6 +3257,7 @@ test("F1 Pro Max switches profiles and edits eight stages, colours and buttons",
 
   // The last stage is the second half of the fourth colour row.
   const last = f1ProMax(
+    reply(0x08, 0x0000, [0x10, 0x45, 8, 0x4d, 0, 0x55]),
     reply(0x08, 0x0000, [0x10, 0x45, 8, 0x4d, 0, 0x55]),
     reply(0x08, 0x0044, [0x00, 0xff, 0x00, 0x56, 0xff, 0xff, 0x00, 0x57]),
     reply(0x08, 0x0044, [0x00, 0xff, 0x00, 0x56, 0x01, 0x02, 0x03, 0x4f]),
