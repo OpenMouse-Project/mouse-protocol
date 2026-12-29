@@ -18,11 +18,14 @@ import {
   FINALMOUSE_REPORT,
   FINALMOUSE_SLX_DONGLE_PRODUCT_IDS,
   FINALMOUSE_SLX_MOUSE_PRODUCT_IDS,
+  FINALMOUSE_ULTRACLICK_FLAG,
   FINALMOUSE_VENDOR_ID as PROTOCOL_VENDOR_ID,
   finalmouseActuationMmToSteps,
   finalmousePawLodMmToRaw,
   finalmousePawLodRawToMm,
   finalmouseSignalStrength,
+  finalmouseUltraclickActive,
+  finalmouseUltraclickSupported,
   type FinalmouseProfileData,
   type FinalmouseProfileLed,
   type FinalmouseTelemetry,
@@ -41,6 +44,11 @@ export class FinalmouseHidClient {
   readonly device: HIDDevice;
   private telemetry: FinalmouseTelemetry = {};
   private reportRevision = 0;
+  private clickRevision = 0;
+  private polledSlx = false;
+  private polledProfile?: number;
+  private sawIntent = false;
+  private sawProfile = false;
   private listenerAttached = false;
   private readonly reportWaiters = new Set<() => void>();
 
@@ -48,6 +56,20 @@ export class FinalmouseHidClient {
     const bytes = new Uint8Array(event.data.buffer.slice(event.data.byteOffset, event.data.byteOffset + event.data.byteLength));
     const update = decodeFinalmouseReport(event.reportId, bytes);
     if (!update) return;
+    if (this.isSlx && event.reportId !== FINALMOUSE_REPORT.slxInput) return;
+    if (this.isSlx && update.profileActive !== undefined) {
+      this.sawProfile = true;
+      if (this.telemetry.profileActive !== undefined && update.profileActive !== this.telemetry.profileActive) {
+        this.invalidateSlxButtons();
+      }
+    }
+    if (update.clickModeL !== undefined) {
+      if (!this.isSlx) return;
+      // A legacy reply cannot confirm optional fields from an earlier report.
+      this.clearClickState();
+      if (update.clickIntentL != null) this.sawIntent = true;
+      this.clickRevision += 1;
+    }
     // Profile names and per-profile LEDs arrive one index per reply, so they
     // accumulate instead of replacing each other.
     const { profileNames, profileLeds, ...rest } = update;
@@ -60,6 +82,47 @@ export class FinalmouseHidClient {
 
   constructor(device: HIDDevice) {
     this.device = device;
+  }
+
+  private clearClickState(): void {
+    const state = this.telemetry;
+    delete state.clickModeL;
+    delete state.clickModeR;
+    delete state.clickReleaseL;
+    delete state.clickReleaseR;
+    delete state.clickIntentL;
+    delete state.clickIntentR;
+  }
+
+  private invalidateSlxButtons(): void {
+    this.clearClickState();
+    delete this.telemetry.tmrThrL;
+    delete this.telemetry.tmrThrR;
+    delete this.telemetry.tmrHystL;
+    delete this.telemetry.tmrHystR;
+    delete this.telemetry.tmrRelL;
+    delete this.telemetry.tmrRelR;
+  }
+
+  private requireClickReadings(): void {
+    const state = this.telemetry;
+    if ((this.polledSlx && (state.clickModeL == null || state.clickModeR == null))
+      || (this.sawIntent && (state.clickIntentL == null || state.clickIntentR == null))
+      || (this.sawProfile && (state.profileActive == null || state.profileActive !== this.polledProfile))) {
+      throw new Error("SLX click settings are incomplete. Refresh the mouse first.");
+    }
+  }
+
+  /** Last complete on-device command 31 report, without any proposed values. */
+  getClickReadback() {
+    const s = this.telemetry;
+    if (!this.isSlx || s.clickModeL == null || s.clickModeR == null || s.clickIntentL == null
+      || s.clickIntentR == null || s.clickReleaseL == null || s.clickReleaseR == null) return null;
+    return {
+      finalmouseClickModeL: s.clickModeL, finalmouseClickModeR: s.clickModeR,
+      finalmouseClickReleaseL: s.clickReleaseL, finalmouseClickReleaseR: s.clickReleaseR,
+      finalmouseClickIntentL: s.clickIntentL, finalmouseClickIntentR: s.clickIntentR,
+    };
   }
 
   static isSupported(device: HIDDevice): boolean {
@@ -112,6 +175,11 @@ export class FinalmouseHidClient {
       this.listenerAttached = false;
     }
     if (this.device.opened) await this.device.close();
+    if (this.isSlx) {
+      this.telemetry = {};
+      this.sawIntent = false;
+      this.sawProfile = false;
+    }
   }
 
   displayName(): string {
@@ -132,6 +200,16 @@ export class FinalmouseHidClient {
     const slx = this.isSlx;
     const slxMouse = this.isSlxMouse;
     const tx = this.txReport;
+    if (slx) {
+      // No data from a preceding mouse, profile or poll can authorize a new write.
+      this.polledSlx = true;
+      this.invalidateSlxButtons();
+      delete this.telemetry.profileActive;
+      delete this.telemetry.profileCount;
+      delete this.telemetry.profileEnabledMask;
+      delete this.telemetry.mouseFirmware;
+      delete this.telemetry.dongleUsbFirmware;
+    }
     await this.write(tx, slx ? FINALMOUSE_COMMAND.profile : FINALMOUSE_COMMAND.liftOffDistance);
     if (slx) {
       // xpanel polls these only for Starlight X; ULX never answers them, so
@@ -172,6 +250,7 @@ export class FinalmouseHidClient {
     if (state.dpi === undefined || state.pollingRateHz === undefined) {
       throw new Error(`The ${this.displayName()} did not return its current settings. Make sure the mouse is on and close xpanel or other Finalmouse software.`);
     }
+    if (slx) this.polledProfile = state.profileActive;
     const firmware = [
       state.mouseFirmware ? `Mouse ${state.mouseFirmware}` : null,
       state.dongleRfFirmware ? `Dongle RF ${state.dongleRfFirmware}` : null,
@@ -216,6 +295,8 @@ export class FinalmouseHidClient {
       ...this.liftOffStatus(state, slx),
       finalmouseIsSlx: slx,
       finalmouseIsSlxMouse: slxMouse,
+      finalmouseUltraclickSupported: !slx ? undefined : this.sawProfile && state.profileActive == null
+        ? null : finalmouseUltraclickSupported(state, !slxMouse),
       finalmouseDongleLedMode: state.dongleLedMode ?? null,
       finalmouseTournamentScrollMode: state.tournamentScrollMode ?? null,
       finalmouseTournamentScrollTimeoutMs: state.tournamentScrollTimeoutMs ?? null,
@@ -388,7 +469,7 @@ export class FinalmouseHidClient {
   /**
    * Starlight X click mode per switch (0 mechanical, 1 TMR analog) with an
    * optional release point (0 normal, 1 early, 2 late) and optional Intent
-   * Trigger (0 on, 1 off) for both switches.
+   * Trigger flags for both switches. Ultraclick preserves the manual low bit.
    */
   async setClickMode(
     modeL: number,
@@ -399,21 +480,44 @@ export class FinalmouseHidClient {
     intR?: number,
   ): Promise<void> {
     this.requireSlx("Click mode");
-    await this.write(
-      this.txReport,
-      FINALMOUSE_COMMAND.clickMode,
-      encodeFinalmouseClickMode(modeR, modeL, relR, relL, intR, intL),
-    );
-    this.telemetry.clickModeL = modeL;
-    this.telemetry.clickModeR = modeR;
-    if (relL !== undefined && relR !== undefined) {
-      this.telemetry.clickReleaseL = relL;
-      this.telemetry.clickReleaseR = relR;
+    this.requireClickReadings();
+    const payload = encodeFinalmouseClickMode(modeR, modeL, relR, relL, intR, intL);
+    const state = this.telemetry;
+    const profile = state.profileActive;
+    const ultra = [intL, intR, state.clickIntentL, state.clickIntentR]
+      .some(flags => flags != null && (flags & FINALMOUSE_ULTRACLICK_FLAG) !== 0);
+    if (ultra) {
+      const calibrated = [state.tmrThrL, state.tmrThrR].every(step => step != null && step >= 1 && step <= 40);
+      if (!finalmouseUltraclickSupported(state, this.isSlxDongle) || !calibrated || payload.length !== 6
+        || state.clickIntentL == null || state.clickIntentR == null) {
+        throw new Error("Ultraclick requires compatible SLX firmware and complete click and actuation readings.");
+      }
     }
-    if (intL !== undefined && intR !== undefined) {
-      this.telemetry.clickIntentL = intL;
-      this.telemetry.clickIntentR = intR;
+    await this.write(this.txReport, FINALMOUSE_COMMAND.clickMode, payload);
+    if (!ultra) return;
+
+    // Only a fresh command 31 reply can verify the new mode. Neither a resolved
+    // sendReport nor cached settings (including an earlier matching reply) suffice.
+    const revision = this.clickRevision;
+    const matches = (): boolean => this.clickRevision !== revision
+      && state.clickModeL === modeL && state.clickModeR === modeR
+      && state.clickReleaseL === relL && state.clickReleaseR === relR
+      && state.clickIntentL === intL && state.clickIntentR === intR;
+    try {
+      await this.write(this.txReport, FINALMOUSE_COMMAND.clickMode);
+      await this.waitFor(() => matches() || state.profileActive !== profile, 2000);
+    } catch {
+      // The configuration was sent, but the follow-up query failed.
     }
+    if (state.profileActive !== profile) {
+      throw Object.assign(new Error("The SLX profile changed during the click write."), { name: "FinalmouseClickMismatch" });
+    }
+    if (matches()) return;
+    if (this.clickRevision === revision || state.clickIntentL == null || state.clickIntentR == null) {
+      this.clearClickState();
+      throw Object.assign(new Error("SLX click settings sent without confirmation."), { name: "FinalmouseClickUnconfirmed" });
+    }
+    throw Object.assign(new Error("The SLX reported different click settings."), { name: "FinalmouseClickMismatch" });
   }
 
   /**
@@ -429,15 +533,20 @@ export class FinalmouseHidClient {
     relUmR?: number,
   ): Promise<void> {
     this.requireSlx("TMR actuation");
-    const thrL = finalmouseActuationMmToSteps(actuationMmL);
-    const thrR = finalmouseActuationMmToSteps(actuationMmR);
+    this.requireClickReadings();
+    const state = this.telemetry;
+    if (this.polledSlx && ![state.tmrThrL, state.tmrThrR].every(step => step != null && step >= 1 && step <= 40)) {
+      throw new Error("SLX actuation readings are incomplete. Refresh the mouse first.");
+    }
+    const thrL = finalmouseUltraclickActive(state.clickModeL, state.clickIntentL) ? null : finalmouseActuationMmToSteps(actuationMmL);
+    const thrR = finalmouseUltraclickActive(state.clickModeR, state.clickIntentR) ? null : finalmouseActuationMmToSteps(actuationMmR);
     await this.write(
       this.txReport,
       FINALMOUSE_COMMAND.tmrActuation,
       encodeFinalmouseTmrActuation(thrR, thrL, rtUmR, rtUmL, relUmR, relUmL),
     );
-    this.telemetry.tmrThrL = thrL;
-    this.telemetry.tmrThrR = thrR;
+    if (thrL !== null) this.telemetry.tmrThrL = thrL;
+    if (thrR !== null) this.telemetry.tmrThrR = thrR;
     if (rtUmL !== undefined && rtUmR !== undefined) {
       this.telemetry.tmrHystL = rtUmL;
       this.telemetry.tmrHystR = rtUmR;
@@ -464,7 +573,8 @@ export class FinalmouseHidClient {
       throw new Error(`Finalmouse profile index must be 0-${count - 1}.`);
     }
     await this.write(this.txReport, FINALMOUSE_COMMAND.profile, new Uint8Array([index]));
-    this.telemetry.profileActive = index;
+    this.invalidateSlxButtons();
+    delete this.telemetry.profileActive;
     return index;
   }
 

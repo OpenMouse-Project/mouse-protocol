@@ -490,13 +490,15 @@ export interface MouseStatus {
   finalmouseIsSlx?: boolean | null;
   /** True when Starlight X is connected directly over USB (wired). */
   finalmouseIsSlxMouse?: boolean | null;
+  /** SLX firmware capability. Null if versions are missing, absent on earlier drivers. */
+  finalmouseUltraclickSupported?: boolean | null;
   /** Starlight X click mode per switch: 0 mechanical, 1 TMR analog. */
   finalmouseClickModeL?: number | null;
   finalmouseClickModeR?: number | null;
   /** Starlight X release point per switch: 0 normal, 1 early, 2 late. */
   finalmouseClickReleaseL?: number | null;
   finalmouseClickReleaseR?: number | null;
-  /** Starlight X Intent Trigger per switch: 0 on, 1 off. */
+  /** SLX click flags per switch. Bit 0 stores Intent Trigger off, bit 1 selects Ultraclick in analog mode. */
   finalmouseClickIntentL?: number | null;
   finalmouseClickIntentR?: number | null;
   /** Starlight X TMR actuation steps in 0.01 mm units (1-40). */
