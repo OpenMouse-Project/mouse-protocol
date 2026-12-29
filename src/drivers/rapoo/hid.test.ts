@@ -449,6 +449,31 @@ test("VT9S 4K receiver reads byte 1 polling rate and reports Rapoo VT9S", async 
   assert.equal(status.connectionDetail, "2.4 GHz 4K receiver");
 });
 
+test("VT9S 4K receiver reports 0 instead of falling back to byte 0 when byte 1 is unknown", async () => {
+  const fake = new FakeDevice();
+  fake.productId = 0x1611;
+  fake.attachNativeTransport();
+  const origSend = fake.sendReport.bind(fake);
+  fake.sendReport = async (reportId: number, data: BufferSource) => {
+    await origSend(reportId, data);
+    const view = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data as ArrayBuffer);
+    const address = view[3] | (view[4] << 8) | (view[5] << 16) | (view[6] << 24);
+    if (reportId === 0xba && view[1] === 0xa4 && address === 0x880) {
+      (fake as unknown as { pending: Uint8Array[] }).pending = [
+        busy(),
+        answered("01 7f 01 ff", false),
+      ];
+    }
+  };
+
+  const client = new RapooHidClient(fake.asHidDevice());
+  const status = await client.readStatus();
+
+  assert.equal(status.pollingRateHz, 0);
+});
+
 test("VT9S wired reports USB and sends wired connection byte 0xFF", async () => {
   const fake = new FakeDevice();
   fake.productId = 0x4199;
