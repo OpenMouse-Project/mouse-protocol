@@ -809,14 +809,92 @@ for (const [name, writes, change] of r90PlusChanges) {
 }
 
 test("Bloody R90 Plus leaves a readable page alone after an interrupted write", async () => {
-  const broken = fakeR90PlusDevice({ factory: true });
-  onFlashWrite(broken, (index) => (index === 0 ? "store" : "fail"));
-  await assert.rejects(() => new A4techHidClient(broken.device as unknown as HIDDevice).setDpi(1600), /Simulated USB failure/);
+  const broken = await interruptR90();
 
   const other = fakeR90PlusDevice({ oscar: true });
   const status = await new A4techHidClient(other.device as unknown as HIDDevice).readStatus();
   assert.equal(status.dpi, 5000);
   assert.equal(other.sent.some((frame) => frame[1] === A4TECH_COMMAND.configBlock), false);
+
+  assert.equal((await new A4techHidClient(broken.device as unknown as HIDDevice).readStatus()).dpi, 1000);
+  assertFactoryFlash(broken, "after the other mouse was read");
+});
+
+async function interruptR90(key?: string) {
+  const fake = fakeR90PlusDevice({ factory: true });
+  const send = fake.device.sendFeatureReport.bind(fake.device);
+  if (key) Object.assign(fake.device, { infoKey: key });
+  onFlashWrite(fake, (index) => (index === 0 ? "store" : "fail"));
+  await assert.rejects(() => new A4techHidClient(fake.device as unknown as HIDDevice).setDpi(1600), /Simulated USB failure/);
+  assert.equal(fake.page1f[0], 0xffff);
+  fake.device.sendFeatureReport = send;
+  return fake;
+}
+const wroteFlash = (fake: R90Fake) => fake.sent.some((frame) => frame[1] === A4TECH_COMMAND.configBlock);
+
+test("Bloody R90 Plus does not get another mouse's settings while it does not answer", async () => {
+  const broken = await interruptR90();
+  const other = fakeR90PlusDevice({ oscar: true });
+  const receive = other.device.receiveFeatureReport.bind(other.device);
+  let asleep = true;
+  other.device.receiveFeatureReport = async (reportId: number) => {
+    if (asleep && other.sent.at(-1)![1] === A4TECH_COMMAND.memoryRead) throw new Error("Simulated silence");
+    return receive(reportId);
+  };
+  await assert.rejects(() => new A4techHidClient(other.device as unknown as HIDDevice).readStatus());
+  asleep = false;
+  assert.equal((await new A4techHidClient(other.device as unknown as HIDDevice).readStatus()).dpi, 5000);
+  assert.equal(wroteFlash(other), false);
+  await new A4techHidClient(broken.device as unknown as HIDDevice).readStatus();
+  assertFactoryFlash(broken, "the interrupted mouse");
+});
+
+test("Bloody R90 Plus gets its page back when the browser hands out a new device after a replug", async () => {
+  const broken = await interruptR90();
+  broken.device.opened = false;
+  const replugged = { ...broken.device };
+  assert.equal((await new A4techHidClient(replugged as unknown as HIDDevice).readStatus()).dpi, 1000);
+  assertFactoryFlash(broken, "after the replug");
+});
+
+test("Bloody R90 Plus gets its newest page back when it was interrupted twice", async () => {
+  const fake = await interruptR90();
+  const first = fake.device as unknown as HIDDevice;
+  await new A4techHidClient(first).readStatus();
+  await interruptAgain(fake, first);
+  fake.device.opened = false;
+  const second = { ...fake.device } as unknown as HIDDevice;
+  fake.page1f.splice(0, fake.page1f.length, ...factoryWords("0x1f"));
+  await new A4techHidClient(second).setDpi(3200);
+  await interruptAgain(fake, second);
+  assert.equal((await new A4techHidClient(second).readStatus()).dpi, 3200);
+  await new A4techHidClient(first).readStatus();
+});
+
+async function interruptAgain(fake: R90Fake, device: HIDDevice) {
+  const send = device.sendFeatureReport;
+  let writes = 0;
+  device.sendFeatureReport = async (reportId: number, data: BufferSource) => {
+    if ((data as Uint8Array)[0] === A4TECH_COMMAND.configBlock && writes++ > 0) throw new Error("Simulated USB failure");
+    return send.call(device, reportId, data);
+  };
+  await assert.rejects(() => new A4techHidClient(device).setDpi(1600), /Simulated USB failure/);
+  assert.equal(fake.page1f[0], 0xffff);
+  device.sendFeatureReport = send;
+}
+
+test("Bloody R90 Plus pages are told apart by the key of the desktop app", async () => {
+  const first = await interruptR90("receiver-a");
+  const second = await interruptR90("receiver-b");
+  const stranger = fakeR90PlusDevice({ factory: true });
+  Object.assign(stranger.device, { infoKey: "receiver-c" });
+  stranger.page1f[0] = 0xffff;
+  await assert.rejects(() => new A4techHidClient(stranger.device as unknown as HIDDevice).readStatus());
+  assert.equal(wroteFlash(stranger), false);
+  for (const fake of [first, second]) {
+    await new A4techHidClient({ ...fake.device } as unknown as HIDDevice).readStatus();
+    assertFactoryFlash(fake, "own page");
+  }
 });
 
 test("Bloody R90 Plus setDebounceTime repeats a live update that fails once", async () => {

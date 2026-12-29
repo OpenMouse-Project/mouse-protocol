@@ -476,6 +476,20 @@ test("the default button assignments match a factory reset", () => {
   assert.deepEqual(a4techR90PlusDefaultButtonMappings(), a4techR90PlusButtonMappings(factoryImage()));
 });
 
+test("a binding that only acts on release is not shown as disabled", () => {
+  const { NULL, PROFILE_CYCLE } = A4TECH_OSCAR_OP;
+  for (const press of [[], [NULL]]) {
+    assert.notEqual(a4techOscarLabelFromSlot({ press, release: [PROFILE_CYCLE] }), "Disabled");
+    for (const release of [[], [NULL]]) assert.equal(a4techOscarLabelFromSlot({ press, release }), "Disabled");
+  }
+});
+
+test("a macro that starts with a wait is not decoded without it", () => {
+  const key = [0x2104, 0x2004, A4TECH_OSCAR_OP.MACRO_END];
+  assert.ok(a4techOscarDecodeMacro({ press: key, release: [] }, "A"));
+  for (const wait of [0x2701, 0x2832]) assert.equal(a4techOscarDecodeMacro({ press: [wait, ...key], release: [] }, "A"), null);
+});
+
 test("a4techOscarDecodeMacro rejects slots with non-STOP release sequences", () => {
   const slot = {
     press: [0x2104, 0x2004, A4TECH_OSCAR_OP.MACRO_END],

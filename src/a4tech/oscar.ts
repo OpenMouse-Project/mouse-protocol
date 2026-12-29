@@ -245,9 +245,8 @@ export function a4techOscarActionFromLabel(label: string): A4TechOscarSlot | nul
 export function a4techOscarLabelFromSlot(slot: A4TechOscarSlot): string {
   const p = slot.press;
   const r = slot.release;
-  if (p.length === 0 || (p.length === 1 && p[0] === A4TECH_OSCAR_OP.NULL)) {
-    return "Disabled";
-  }
+  const empty = (actions: readonly number[]) => actions.every((op) => op === A4TECH_OSCAR_OP.NULL);
+  if (empty(p) && empty(r)) return "Disabled";
   if (p.length === 1) {
     const op = p[0]!;
     if (op === A4TECH_OSCAR_OP.LEFT_DOWN) return "Left Click";
@@ -397,12 +396,14 @@ export function a4techOscarDecodeMacro(slot: A4TechOscarSlot, name: string): A4T
     const w = seq[i]!;
     if ((w & 0xff00) === 0x2700) {
       const sec = w & 0xff;
-      if (events.length > 0) events[events.length - 1]!.delayMs += sec * 1000;
+      if (events.length === 0) return null;
+      events[events.length - 1]!.delayMs += sec * 1000;
       continue;
     }
     if (w >= 0x2801 && w <= 0x2be7) {
       const ms = w - 0x2800;
-      if (events.length > 0) events[events.length - 1]!.delayMs += ms;
+      if (events.length === 0) return null;
+      events[events.length - 1]!.delayMs += ms;
       continue;
     }
     if ((w & 0xff00) === 0x2100 || (w & 0xff00) === 0x2000) {
