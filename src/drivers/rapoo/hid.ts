@@ -1,15 +1,18 @@
 import type { MouseStatus } from "../mouse-types.ts";
 import {
+  RAPOO_4K_WIRELESS_PRODUCT_IDS,
   RAPOO_ADDRESS,
   RAPOO_BLOCK_LENGTH,
   RAPOO_CONFIG_REPORT_ID,
   RAPOO_CONFIG_USAGE,
   RAPOO_CONFIG_USAGE_PAGE,
+  RAPOO_CONNECTION_RECEIVER,
+  RAPOO_CONNECTION_WIRED,
   RAPOO_NOTIFY_REPORT_ID,
   RAPOO_PRODUCT_IDS,
   RAPOO_STATUS_REPORT_ID,
   RAPOO_VENDOR_ID,
-  RAPOO_WIRELESS_PRODUCT_ID,
+  RAPOO_WIRELESS_PRODUCT_IDS,
   decodeRapooActiveStage,
   decodeRapooAnswer,
   decodeRapooBatteryAnswer,
@@ -22,6 +25,7 @@ import {
   encodeRapooRead,
   rapooAnswerBlock,
   rapooLinkConnection,
+  rapooProductName,
   rapooStatusBatteryPercent,
   type RapooAnswer,
   type RapooBattery,
@@ -248,7 +252,9 @@ export class RapooHidClient {
     await this.open();
 
     const native = this.nativeTransport();
-    const wireless = this.device.productId === RAPOO_WIRELESS_PRODUCT_ID;
+    const wireless = RAPOO_WIRELESS_PRODUCT_IDS.has(this.device.productId);
+    const wireless4k = RAPOO_4K_WIRELESS_PRODUCT_IDS.has(this.device.productId);
+    const connectionByte = wireless ? RAPOO_CONNECTION_RECEIVER : RAPOO_CONNECTION_WIRED;
 
     // Feature reports work while the mouse is idle, and are the only Rapoo
     // read a browser can perform, so this one is always tried.
@@ -257,25 +263,33 @@ export class RapooHidClient {
     if (native) {
       if (!this.registers && Date.now() - this.lastSweepAt >= SWEEP_RETRY_MS) {
         this.lastSweepAt = Date.now();
-        this.registers = await this.readRegisters(native);
+        this.registers = await this.readRegisters(native, connectionByte);
       }
       // The battery query rides the same channel as the register walk, so it is
       // only worth asking when that walk found the mouse awake.
-      if (this.registers) this.battery = await this.readBattery(native) ?? this.battery;
+      if (this.registers) {
+        this.battery = await this.readBattery(native, connectionByte) ?? this.battery;
+      }
     } else {
       this.registers = null;
       this.battery = null;
     }
 
     const registers = this.registers;
-    const liveStage = native && registers ? await this.readActiveStage(native) : null;
+    const liveStage = native && registers ? await this.readActiveStage(native, connectionByte) : null;
 
     const table = registers?.dpi ?? null;
     const stageIndex = liveStage ?? registers?.activeStage ?? null;
     const dpi = table && stageIndex !== null ? table.stages[stageIndex] ?? 0 : 0;
 
     const performance = registers?.performance ?? null;
-    const pollingRateHz = (wireless ? performance?.receiverHz : performance?.wiredHz) ?? 0;
+    const pollingRateHz = (
+      wireless4k
+        ? performance?.receiver4kHz ?? performance?.receiverHz
+        : wireless
+          ? performance?.receiverHz
+          : performance?.wiredHz
+    ) ?? 0;
 
     const percent = this.battery?.percent
       ?? featureBattery
@@ -289,10 +303,11 @@ export class RapooHidClient {
     // because the byte has only ever been seen as 0x01 (receiver).
     const linked = this.notification ? rapooLinkConnection(this.notification.linkCode) : null;
     const connectionType: "Wired" | "Wireless" = linked ?? (wireless ? "Wireless" : "Wired");
+    const knownName = rapooProductName(this.device.productId);
 
     return {
       brand: "Rapoo",
-      name: this.device.productName?.trim() || "Rapoo Mouse",
+      name: knownName ?? (this.device.productName?.trim() || "Rapoo Mouse"),
       ui: {
         family: "rapoo",
         settingsReady: false,
@@ -327,7 +342,9 @@ export class RapooHidClient {
         rippleControl: !registers.timing.rippleOff,
       } : {}),
       connectionType,
-      connectionDetail: connectionType === "Wireless" ? "2.4 GHz receiver" : "USB",
+      connectionDetail: connectionType === "Wireless"
+        ? wireless4k ? "2.4 GHz 4K receiver" : "2.4 GHz receiver"
+        : "USB",
       firmware: [],
     };
   }
@@ -343,17 +360,17 @@ export class RapooHidClient {
   }
 
   /** One more read of the live DPI stage, so a stage change is picked up. */
-  private async readActiveStage(native: RapooNativeTransport): Promise<number | null> {
-    const block = await this.readBlock(native, RAPOO_ADDRESS.activeStage, 4);
+  private async readActiveStage(native: RapooNativeTransport, connection: number): Promise<number | null> {
+    const block = await this.readBlock(native, RAPOO_ADDRESS.activeStage, 4, connection);
     return block ? decodeRapooActiveStage(block) : null;
   }
 
-  private async readRegisters(native: RapooNativeTransport): Promise<RapooRegisters | null> {
+  private async readRegisters(native: RapooNativeTransport, connection: number): Promise<RapooRegisters | null> {
     let answered = 0;
     let silent = 0;
     const blocks = new Map<number, Uint8Array>();
     const read = async (address: number): Promise<Uint8Array | null> => {
-      const block = await this.readBlock(native, address, RAPOO_BLOCK_LENGTH[address]);
+      const block = await this.readBlock(native, address, RAPOO_BLOCK_LENGTH[address], connection);
       if (block) {
         answered += 1;
         silent = 0;
@@ -417,8 +434,9 @@ export class RapooHidClient {
     native: RapooNativeTransport,
     address: number,
     length: number,
+    connection: number,
   ): Promise<Uint8Array | null> {
-    const frame = encodeRapooRead(address, length);
+    const frame = encodeRapooRead(address, length, connection);
     for (let round = 0; round < BLOCK_ROUNDS; round += 1) {
       if (round > 0) await delay(BLOCK_GAP_MS);
       const answer = await this.exchange(native, frame);
@@ -476,8 +494,8 @@ export class RapooHidClient {
    * than by the handshake, so each send is followed by a short poll for the
    * marker instead of the busy -> OK wait.
    */
-  private async readBattery(native: RapooNativeTransport): Promise<RapooBattery | null> {
-    const frame = encodeRapooBatteryQuery();
+  private async readBattery(native: RapooNativeTransport, connection: number): Promise<RapooBattery | null> {
+    const frame = encodeRapooBatteryQuery(connection);
     for (let round = 0; round < BATTERY_ROUNDS; round += 1) {
       try {
         await this.device.sendReport(RAPOO_CONFIG_REPORT_ID, frame.buffer as ArrayBuffer);
