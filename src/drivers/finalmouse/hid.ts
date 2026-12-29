@@ -369,6 +369,8 @@ export class FinalmouseHidClient {
       pairingState: old.pairingState,
       dongleRfFirmware: old.dongleRfFirmware,
       ...(slx ? {} : {
+        mouseFirmware: old.mouseFirmware,
+        dongleUsbFirmware: old.dongleUsbFirmware,
         liftOffDistanceMm: old.liftOffDistanceMm,
         motionSync: old.motionSync,
         dongleLedMode: old.dongleLedMode,

@@ -481,7 +481,7 @@ test("a sleeping Ultralight X keeps its last settings while only the receiver an
     if (!awake) return [];
     if (cmd === FINALMOUSE_COMMAND.liftOffDistance) return [[21, [1]]];
     return cmd === FINALMOUSE_COMMAND.wakeAll
-      ? [[3, [64, 6]], [4, [64, 31]], [18, [1]], [20, [1]], [23, [2]], [24, [15]]] : [];
+      ? [[3, [64, 6]], [4, [64, 31]], [12, [1, 2]], [18, [1]], [20, [1]], [23, [2]], [24, [15]]] : [];
   });
   const settings = (status: Awaited<ReturnType<typeof client.readStatus>>) => [
     status.dpi, status.pollingRateHz, status.liftOffDistance, status.motionSync, status.finalmouseDongleLedMode,
@@ -490,8 +490,10 @@ test("a sleeping Ultralight X keeps its last settings while only the receiver an
   const reported = await client.readStatus();
   assert.deepEqual(settings(reported), [1600, 8000, "Medium", true, 1, 2, 1500]);
   assert.ok(Object.values(reported.finalmouseReadback!).every((fresh) => fresh));
+  assert.ok(reported.firmware.some((line) => line.startsWith("Mouse ")));
   awake = false;
   const asleep = await client.readStatus();
+  assert.deepEqual(asleep.firmware, reported.firmware);
   assert.deepEqual(settings(asleep), [1600, 8000, "Medium", true, 1, 2, 1500]);
   assert.deepEqual(Object.values(asleep.finalmouseReadback!), Array(7).fill(false));
   await assert.rejects(newClient().readStatus(), /did not return its current settings/);
