@@ -82,7 +82,7 @@ checklist.
 | RAWM | `@openmouse/protocol/rawm` |
 | Pulsar / GravaStar | `@openmouse/protocol/pulsar` |
 | Razer legacy/current | `@openmouse/protocol/razer` |
-| Rapoo VT9 Pro, VT2, [MT760](docs/rapoo-mt760.md) | `@openmouse/protocol/rapoo` |
+| Rapoo VT9 Pro, [VT9S](docs/rapoo-vt9-pro-testing.md#vt9s), VT2, [MT760](docs/rapoo-mt760.md) | `@openmouse/protocol/rapoo` |
 | Razer V4 | `@openmouse/protocol/razer-v4` |
 | Redragon (M612 / M724 / M690 PRO / M719RGB-PRO / M991) | `@openmouse/protocol/redragon` |
 | ROCCAT Kone Pro Air / Kone XP | `@openmouse/protocol/roccat` |

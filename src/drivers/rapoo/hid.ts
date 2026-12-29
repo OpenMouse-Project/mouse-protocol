@@ -285,7 +285,7 @@ export class RapooHidClient {
     const performance = registers?.performance ?? null;
     const pollingRateHz = (
       wireless4k
-        ? performance?.receiver4kHz ?? performance?.receiverHz
+        ? performance?.receiver4kHz
         : wireless
           ? performance?.receiverHz
           : performance?.wiredHz

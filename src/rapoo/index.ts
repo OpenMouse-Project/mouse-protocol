@@ -177,15 +177,16 @@ export const RAPOO_POLLING_RATES: Readonly<Record<number, number>> = {
   0x04: 250,
   0x02: 500,
   0x01: 1000,
-  0x88: 1000,
   0x84: 2000,
   0x82: 4000,
   // The VT2 offers this value. The VT9 Pro driver only reads the rate.
   0x81: 8000,
 };
 
+const RAPOO_4K_RECEIVER_1000_HZ = 0x88;
+
 export function rapooPollingRateHz(code: number): number | null {
-  return RAPOO_POLLING_RATES[code] ?? null;
+  return code === RAPOO_4K_RECEIVER_1000_HZ ? 1000 : RAPOO_POLLING_RATES[code] ?? null;
 }
 
 /** Debounce values the vendor driver's table indexes, in milliseconds. */
@@ -341,7 +342,7 @@ export interface RapooPerformance {
   receiver4kHz: number | null;
   /** Polling rate while it is on the cable (`0x0882`). */
   wiredHz: number | null;
-  /** Raw bytes 1 and 3 preserved unread for read-modify-write callers. */
+  /** Raw bytes 1 and 3, kept for read-modify-write callers. */
   reserved: readonly [number, number];
 }
 
