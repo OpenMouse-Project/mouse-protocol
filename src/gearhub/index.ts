@@ -463,3 +463,5 @@ export const GEARHUB_FALLBACK_PROFILE: GearHubProfile = {
 export function gearHubProfileFor(deviceId: number | null | undefined): GearHubProfile {
   return (deviceId != null && GEARHUB_DEVICE_PROFILES.get(deviceId)) || GEARHUB_FALLBACK_PROFILE;
 }
+
+export * from "./sprime.js";
