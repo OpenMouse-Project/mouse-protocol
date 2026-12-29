@@ -11,6 +11,11 @@ ports the report framing used by xpanel and verified in
    read correctly.
 4. Stage and flash one setting at a time, reconnect, and confirm it persisted.
 5. Test dongle LED and tournament-scroll modes last.
+6. Let the mouse sleep while OpenMouse stays connected. If the receiver still
+   answers, DPI, polling rate, LOD, Motion Sync, dongle LED and tournament
+   scroll keep their last values and `finalmouseReadback` marks them as old.
+   That a sleeping mouse is silent while its receiver answers is an
+   assumption, not something seen on a real one.
 
 Do not test firmware flashing. OpenMouse intentionally does not expose it.
 
@@ -23,8 +28,8 @@ xpanel's static JS (`_app/immutable/chunks/idjvmUDg.js`) — no SLX hardware
 was available, so every SLX path below is **unverified on hardware**:
 
 - TMR-DS actuation: click mode cmd 31 (`[modeR, modeL]` + optional
-  `[relR, relL]`; 0 mechanical / 1 analog; release 0 normal / 1 early /
-  2 late), actuation cmd 53 (`[thrR, thrL]` u16le in 0.01 mm steps plus
+  `[relR, relL]` and `[flagsR, flagsL]`; 0 mechanical / 1 analog; release
+  0 normal / 1 early / 2 late), actuation cmd 53 (`[thrR, thrL]` u16le in 0.01 mm steps plus
   `[hystR, hystL]` rapid-trigger sensitivity in µm, 150-250, 220
   recommended), MSP reference cmd 55. The "Smart Rapid Trigger enabled"
   badge is derived from analog mode, not a separate command. Calibration
@@ -54,6 +59,62 @@ then stage each write and confirm persistence. If SLX writes land on the
 wrong report ID, `FINALMOUSE_REPORT.slx` in `src/finalmouse/index.ts` is
 the one-line fix. Do not test FOTA (cmds 48/49), pairing (40-42), or OTP
 (50) — all deliberately unwired.
+
+### SLX Ultraclick
+
+The [XPanel TMR-DS controls](https://xpanel.finalmouse.com/tmr-ds) are the
+reference for this interpretation. The tests exercise simulated HID reports.
+Neither physical behavior nor persistence across reconnects has been verified.
+
+To test the two local changes together, run `npm run check` in this driver
+checkout. In the sibling OpenMouse checkout, run `npm ci`, then
+`npm install --no-save --ignore-scripts ../mouse-protocol` and `npm run check`.
+This keeps the other dependencies at their locked versions. A subsequent
+`npm ci` restores the published driver, so repeat the local install after it.
+
+In OpenMouse, open **Clicks → Actuation**. Select the left button, the right
+button or both. The diagram shows the last reading from the mouse. Compare it
+with the proposed settings before applying any changes.
+
+- Mouse firmware must be at least 1.2.8. Wireless connections also require
+  receiver **USB** firmware 1.2.0 or later (command 10). Check wired and
+  wireless separately. Missing versions or incomplete button readings should
+  keep Ultraclick unavailable.
+- Record the active profile, release points, manual actuation and Intent Trigger
+  for both buttons. Enable Ultraclick on the left, then the right, then both.
+  Each selected button should report analog mode and bit 1 of its command 31
+  flags set. Bit 0 retains the manual Intent preference. A manual threshold
+  of 0.10 mm alone does not imply Ultraclick.
+- An actuation reading of 0 means that side is not calibrated. OpenMouse sends
+  0 for it, still changes the other side, and refuses Ultraclick only for the
+  uncalibrated side. With both sides at 0 it refuses every actuation change.
+  This follows XPanel. No mouse with an uncalibrated side has been read yet.
+- Switch the profile and change a click setting in one step. The driver reads
+  the mouse once in between and refuses the change if the mouse does not report
+  the selected profile.
+- Text replies (commands 10, 11, 12, 14 and 62) may carry an outer length one
+  byte short, as the UltralightX receiver sends commands 10 and 11. Whether the
+  Starlight X receiver does the same is unknown, so both framings are accepted.
+- Check that the effective actuation is fixed at 0.10 mm and Intent Trigger
+  stays on. Change the other button or its reset distance. Command 53 should
+  use zero for each locked threshold and leave that stored value alone.
+- Verify each change with a fresh six-byte command 31 response on the same
+  profile. A successful send alone does not confirm application. Check the
+  manual settings after leaving Ultraclick, then reconnect and read again
+  before drawing any conclusion about onboard storage. Restore the original
+  settings at the end.
+
+### SLX button travel
+
+- In **Clicks**, press and release each button separately, then both together.
+  Compare the live travel readings in µm with the valid sides of command 30
+  reports. Pressing a button must not move the configured actuation point or
+  stage a change.
+- Check that a valid zero is shown as zero. An invalid side or a silent stream
+  should show as unavailable. Verify that the other side still works.
+- Leave **Clicks** and check that command 29 stops renewing the stream.
+  Reopen the panel, then disconnect. The old session must not reopen the mouse
+  or supply readings to a new session. Repeat on wired USB and the receiver.
 
 ## Zeromouse Blade II with Finalmouse Falcon module
 
