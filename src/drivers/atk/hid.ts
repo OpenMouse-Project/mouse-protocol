@@ -510,6 +510,7 @@ export class AtkHidClient {
     // patch its confirmed value anywhere; re-read the F1 extras so its value
     // is published instead of null.
     const publishedF1Extras = readRevision !== this.statusRevision && !this.lastStatus
+      && (this.isF1Ultimate() || this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus())
       ? await this.readF1Extras().catch(() => f1Extras)
       : f1Extras;
     const statusUnchanged = readRevision === this.statusRevision;
