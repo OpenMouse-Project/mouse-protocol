@@ -1866,6 +1866,10 @@ export class AtkHidClient {
       reread[ATK_DPI_QUICK_TOGGLE_OFFSET]!,
       reread[ATK_DPI_QUICK_TOGGLE_OFFSET + 1]!,
     );
+    if (confirmed === null) {
+      this.lastStatus = null;
+      throw new Error("The mouse returned an unreadable DPI quick toggle state.");
+    }
     if (confirmed !== enabled) {
       this.lastStatus = null;
       throw new Error(`The mouse left DPI quick toggle ${confirmed ? "on" : "off"}.`);
