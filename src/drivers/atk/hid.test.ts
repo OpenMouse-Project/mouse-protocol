@@ -2446,6 +2446,131 @@ test("F1 V3 Ultimate+ DPI quick toggle patches the system row pair", async () =>
   );
 });
 
+test("F1 V3 Ultimate+ status read overlapping setters publishes their confirmed extras", async () => {
+  const fake = device(0x1278, "Wireless mouse 8k dongle-L");
+  const hardware = fake as unknown as FakeAtkDevice;
+  const client = new AtkHidClient(fake);
+  const systemRow = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x00, 0x55, 0x00, 0x55];
+  const sensorRow = [0x01, 0x54, 0x03, 0x52, 0x01, 0x54];
+  let extrasReads = 0;
+  const send = hardware.sendReport.bind(hardware);
+  hardware.sendReport = async (reportId: number, data: ArrayBuffer) => {
+    const frame = new Uint8Array(data);
+    const cmd = frame[0]!;
+    let replyFrame: number[] | undefined;
+    if (cmd === 0x10) replyFrame = reply(0x10, 0, [0x01, 0x3e]);
+    else if (cmd === 0x04) replyFrame = reply(0x04, 0, [0x37, 0x01]);
+    else if (cmd === 0x12) replyFrame = reply(0x12, 0, [2, 2]);
+    else if (cmd === 0x03) replyFrame = reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]);
+    else if (cmd === 0x15) replyFrame = reply(0x15, 0, [2]);
+    else if (cmd === 0x17) replyFrame = reply(0x17, 0, [0]);
+    else if (cmd === 0x08) {
+      const addr = (frame[2]! << 8) | frame[3]!;
+      const len = frame[4]!;
+      if (addr === 0x0000) {
+        replyFrame = reply(0x08, 0, systemRow.slice(0, len));
+        if (len === 10) {
+          extrasReads += 1;
+          if (extrasReads === 2) {
+            // Simulate the extras setters publishing just after this read
+            // captured its (now superseded) values.
+            const internals = client as unknown as {
+              lastStatus: { dpiQuickToggle?: boolean; atkAntiMistouchMs?: number | null; atkSensorMode?: number | null } | null;
+              statusRevision: number;
+            };
+            if (internals.lastStatus) {
+              internals.lastStatus = { ...internals.lastStatus, dpiQuickToggle: true, atkAntiMistouchMs: 100, atkSensorMode: 2 };
+            }
+            internals.statusRevision += 1;
+          }
+        }
+      } else if (addr === 0x000a) replyFrame = reply(0x08, 0x000a, [0x01, 0x54]);
+      else if (addr >= 0x1b00) {
+        const dpi = [400, 800, 1200][Math.floor((addr - 0x1b00) / 6)] ?? 800;
+        replyFrame = reply(0x08, addr, atkPackDpiStageForSensor("PAW3955Master", dpi, dpi)!);
+      } else if (addr === 0x00a9) replyFrame = reply(0x08, 0xa9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55].slice(0, len));
+      else if (addr === 0x00b5) replyFrame = reply(0x08, 0xb5, sensorRow.slice(0, len));
+      else if (addr === 0x00bd) replyFrame = reply(0x08, 0xbd, [0x00, 0x55, 0x00, 0x55].slice(0, len));
+      else if (addr === 0x002c) replyFrame = reply(0x08, 0x002c, [0xff, 0x00, 0x00, 0x56, 0x00, 0xff, 0x00, 0x56]);
+      else if (addr === 0x0034) replyFrame = reply(0x08, 0x0034, [0x00, 0x00, 0xff, 0x56, 0xff, 0x00, 0xff, 0x57]);
+    }
+    hardware.replies = replyFrame ? [replyFrame] : [];
+    await send(reportId, data);
+  };
+
+  const first = await client.readStatus();
+  assert.equal(first.dpiQuickToggle, false);
+  assert.equal(first.atkAntiMistouchMs, 0);
+  assert.equal(first.atkSensorMode, 1);
+
+  const second = await client.readStatus();
+  assert.equal(second.dpiQuickToggle, true);
+  assert.equal(second.atkAntiMistouchMs, 100);
+  assert.equal(second.atkSensorMode, 2);
+});
+
+test("F1 V3 Ultimate+ status read with an empty cache re-reads extras superseded during the read", async () => {
+  const fake = device(0x1278, "Wireless mouse 8k dongle-L");
+  const hardware = fake as unknown as FakeAtkDevice;
+  const client = new AtkHidClient(fake);
+  const systemRow = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x00, 0x55, 0x00, 0x55];
+  const sensorRow = [0x01, 0x54, 0x03, 0x52, 0x01, 0x54];
+  let extrasReads = 0;
+  const send = hardware.sendReport.bind(hardware);
+  hardware.sendReport = async (reportId: number, data: ArrayBuffer) => {
+    const frame = new Uint8Array(data);
+    const cmd = frame[0]!;
+    let replyFrame: number[] | undefined;
+    if (cmd === 0x10) replyFrame = reply(0x10, 0, [0x01, 0x3e]);
+    else if (cmd === 0x04) replyFrame = reply(0x04, 0, [0x37, 0x01]);
+    else if (cmd === 0x12) replyFrame = reply(0x12, 0, [2, 2]);
+    else if (cmd === 0x03) replyFrame = reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]);
+    else if (cmd === 0x15) replyFrame = reply(0x15, 0, [2]);
+    else if (cmd === 0x17) replyFrame = reply(0x17, 0, [0]);
+    else if (cmd === 0x08) {
+      const addr = (frame[2]! << 8) | frame[3]!;
+      const len = frame[4]!;
+      if (addr === 0x0000) {
+        replyFrame = reply(0x08, 0, systemRow.slice(0, len));
+        if (len === 10) {
+          extrasReads += 1;
+          if (extrasReads === 1) {
+            // An extras setter completes after this capture: the device now
+            // holds its confirmed values, but there is no cache to patch.
+            systemRow.splice(6, 2, 0x0a, 0x4b);
+            systemRow.splice(8, 2, 0x80, 0xd5);
+            sensorRow.splice(4, 2, 0x02, 0x53);
+            (client as unknown as { statusRevision: number }).statusRevision += 1;
+          } else if (extrasReads === 2) {
+            // A second setter completes during the re-read itself.
+            systemRow.splice(6, 2, 0x14, 0x41);
+            (client as unknown as { statusRevision: number }).statusRevision += 1;
+          }
+        }
+      } else if (addr === 0x000a) replyFrame = reply(0x08, 0x000a, [0x01, 0x54]);
+      else if (addr >= 0x1b00) {
+        const dpi = [400, 800, 1200][Math.floor((addr - 0x1b00) / 6)] ?? 800;
+        replyFrame = reply(0x08, addr, atkPackDpiStageForSensor("PAW3955Master", dpi, dpi)!);
+      } else if (addr === 0x00a9) replyFrame = reply(0x08, 0xa9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55].slice(0, len));
+      else if (addr === 0x00b5) replyFrame = reply(0x08, 0xb5, sensorRow.slice(0, len));
+      else if (addr === 0x00bd) replyFrame = reply(0x08, 0xbd, [0x00, 0x55, 0x00, 0x55].slice(0, len));
+      else if (addr === 0x002c) replyFrame = reply(0x08, 0x002c, [0xff, 0x00, 0x00, 0x56, 0x00, 0xff, 0x00, 0x56]);
+      else if (addr === 0x0034) replyFrame = reply(0x08, 0x0034, [0x00, 0x00, 0xff, 0x56, 0xff, 0x00, 0xff, 0x57]);
+    }
+    hardware.replies = replyFrame ? [replyFrame] : [];
+    await send(reportId, data);
+  };
+
+  const status = await client.readStatus();
+  // The re-read values are published…
+  assert.equal(status.dpiQuickToggle, true);
+  assert.equal(status.atkAntiMistouchMs, 100);
+  assert.equal(status.atkSensorMode, 2);
+  // …but a setter superseded the re-read too, so nothing is cached and the
+  // next live poll performs a full read.
+  assert.equal((client as unknown as { lastStatus: unknown }).lastStatus, null);
+});
+
 test("F1 V3 Ultimate+ DPI quick toggle rejects an unreadable readback", async () => {
   const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
   const before = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x0a, 0x4b, 0x00, 0x55];
@@ -2798,6 +2923,64 @@ test("F1 V3 Ultimate+ rotation clears the cached status when verification fails"
   assert.equal((mismatchClient as unknown as { lastStatus: unknown }).lastStatus, null);
 });
 
+
+test("F1 V3 Ultimate+ status read preserves a newer stage-color cache", async () => {
+  const fake = device(0x1278, "Wireless mouse 8k dongle-L");
+  const hardware = fake as unknown as FakeAtkDevice;
+  const client = new AtkHidClient(fake);
+  const systemRow = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x00, 0x55, 0x00, 0x55];
+  const sensorRow = [0x01, 0x54, 0x03, 0x52, 0x01, 0x54];
+  let fullReads = 0;
+  let injected = false;
+  const send = hardware.sendReport.bind(hardware);
+  hardware.sendReport = async (reportId: number, data: ArrayBuffer) => {
+    const frame = new Uint8Array(data);
+    const cmd = frame[0]!;
+    let replyFrame: number[] | undefined;
+    if (cmd === 0x10) replyFrame = reply(0x10, 0, [0x01, 0x3e]);
+    else if (cmd === 0x04) replyFrame = reply(0x04, 0, [0x37, 0x01]);
+    else if (cmd === 0x12) replyFrame = reply(0x12, 0, [2, 2]);
+    else if (cmd === 0x03) replyFrame = reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]);
+    else if (cmd === 0x15) replyFrame = reply(0x15, 0, [2]);
+    else if (cmd === 0x17) replyFrame = reply(0x17, 0, [0]);
+    else if (cmd === 0x08) {
+      const addr = (frame[2]! << 8) | frame[3]!;
+      const len = frame[4]!;
+      if (addr === 0x0000) {
+        replyFrame = reply(0x08, 0, systemRow.slice(0, len));
+        if (len === 10) fullReads += 1;
+      } else if (addr === 0x000a) replyFrame = reply(0x08, 0x000a, [0x01, 0x54]);
+      else if (addr >= 0x1b00) {
+        const dpi = [400, 800, 1200][Math.floor((addr - 0x1b00) / 6)] ?? 800;
+        replyFrame = reply(0x08, addr, atkPackDpiStageForSensor("PAW3955Master", dpi, dpi)!);
+      } else if (addr === 0x00a9) replyFrame = reply(0x08, 0xa9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55].slice(0, len));
+      else if (addr === 0x00b5) replyFrame = reply(0x08, 0xb5, sensorRow.slice(0, len));
+      else if (addr === 0x00bd) replyFrame = reply(0x08, 0xbd, [0x00, 0x55, 0x00, 0x55].slice(0, len));
+      else if (addr === 0x002c) {
+        replyFrame = reply(0x08, 0x002c, [0xff, 0x00, 0x00, 0x56, 0x00, 0xff, 0x00, 0x56]);
+        if (fullReads === 2 && !injected) {
+          injected = true;
+          const internals = client as unknown as {
+            lastStatus: { dpiStageColors?: string[] } | null;
+            statusRevision: number;
+          };
+          if (internals.lastStatus) {
+            internals.lastStatus = { ...internals.lastStatus, dpiStageColors: ["#112233", "#445566", "#778899"] };
+          }
+          internals.statusRevision += 1;
+        }
+      } else if (addr === 0x0034) replyFrame = reply(0x08, 0x0034, [0x00, 0x00, 0xff, 0x56, 0xff, 0x00, 0xff, 0x57]);
+    }
+    hardware.replies = replyFrame ? [replyFrame] : [];
+    await send(reportId, data);
+  };
+
+  const first = await client.readStatus();
+  assert.deepEqual(first.dpiStageColors, ["#ff0000", "#00ff00", "#0000ff"]);
+
+  const second = await client.readStatus();
+  assert.deepEqual(second.dpiStageColors, ["#112233", "#445566", "#778899"]);
+});
 test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
   const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
   (fake as unknown as FakeAtkDevice).replies = [reply(0x15, 0x0000, [])];
@@ -2869,6 +3052,73 @@ test("F1 V3 Ultimate+ long-range mode writes over the receiver and on cable", as
   const wiredFrame = wiredRaw.sent.find(({ data }) => data[0] === 0x16);
   assert.ok(wiredFrame);
   assert.equal(wiredFrame!.data[5], 0);
+});
+
+test("F1 V3 Ultimate+ long-range mode clears cached status when verification fails", async () => {
+  const fake = device(0x1278, "Wireless mouse 8k dongle-L");
+  const raw = fake as unknown as FakeAtkDevice;
+  raw.ignoredCommands.add(0x16);
+  raw.replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x17, 0, [0x00]),
+  ];
+  const client = new AtkHidClient(fake);
+  (client as unknown as { lastStatus: unknown }).lastStatus = { longRangeMode: false };
+  await assert.rejects(client.setLongRangeMode(true), /left long-range mode off/);
+  assert.equal((client as unknown as { lastStatus: unknown }).lastStatus, null);
+});
+
+test("F1 V3 Ultimate+ status read preserves a newer long-range mode", async () => {
+  const fake = device(0x1278, "Wireless mouse 8k dongle-L");
+  const hardware = fake as unknown as FakeAtkDevice;
+  const client = new AtkHidClient(fake);
+  const systemRow = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x00, 0x55, 0x00, 0x55];
+  const sensorRow = [0x01, 0x54, 0x03, 0x52, 0x01, 0x54];
+  let fullReads = 0;
+  let injected = false;
+  const send = hardware.sendReport.bind(hardware);
+  hardware.sendReport = async (reportId: number, data: ArrayBuffer) => {
+    const frame = new Uint8Array(data);
+    const cmd = frame[0]!;
+    let replyFrame: number[] | undefined;
+    if (cmd === 0x10) replyFrame = reply(0x10, 0, [0x01, 0x3e]);
+    else if (cmd === 0x04) replyFrame = reply(0x04, 0, [0x37, 0x01]);
+    else if (cmd === 0x12) replyFrame = reply(0x12, 0, [2, 2]);
+    else if (cmd === 0x03) replyFrame = reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]);
+    else if (cmd === 0x15) replyFrame = reply(0x15, 0, [2]);
+    else if (cmd === 0x17) replyFrame = reply(0x17, 0, [0]);
+    else if (cmd === 0x08) {
+      const addr = (frame[2]! << 8) | frame[3]!;
+      const len = frame[4]!;
+      if (addr === 0x0000) {
+        replyFrame = reply(0x08, 0, systemRow.slice(0, len));
+        if (len === 10) fullReads += 1;
+      } else if (addr === 0x000a) replyFrame = reply(0x08, 0x000a, [0x01, 0x54]);
+      else if (addr >= 0x1b00) {
+        const dpi = [400, 800, 1200][Math.floor((addr - 0x1b00) / 6)] ?? 800;
+        replyFrame = reply(0x08, addr, atkPackDpiStageForSensor("PAW3955Master", dpi, dpi)!);
+      } else if (addr === 0x00a9) replyFrame = reply(0x08, 0xa9, [0x00, 0x55, 0x00, 0x55, 0x03, 0x52, 0x00, 0x55, 0x00, 0x55].slice(0, len));
+      else if (addr === 0x00b5) replyFrame = reply(0x08, 0xb5, sensorRow.slice(0, len));
+      else if (addr === 0x00bd) replyFrame = reply(0x08, 0xbd, [0x00, 0x55, 0x00, 0x55].slice(0, len));
+      else if (addr === 0x002c) {
+        replyFrame = reply(0x08, 0x002c, [0xff, 0x00, 0x00, 0x56, 0x00, 0xff, 0x00, 0x56]);
+        if (fullReads === 2 && !injected) {
+          injected = true;
+          const internals = client as unknown as { lastStatus: { longRangeMode?: boolean } | null; statusRevision: number };
+          if (internals.lastStatus) internals.lastStatus = { ...internals.lastStatus, longRangeMode: true };
+          internals.statusRevision += 1;
+        }
+      } else if (addr === 0x0034) replyFrame = reply(0x08, 0x0034, [0x00, 0x00, 0xff, 0x56, 0xff, 0x00, 0xff, 0x57]);
+    }
+    hardware.replies = replyFrame ? [replyFrame] : [];
+    await send(reportId, data);
+  };
+
+  const first = await client.readStatus();
+  assert.equal(first.longRangeMode, false);
+
+  const second = await client.readStatus();
+  assert.equal(second.longRangeMode, true);
 });
 
 test("non-F1 ATK mice reject the F1-only setters", async () => {
