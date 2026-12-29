@@ -2474,14 +2474,9 @@ test("F1 V3 Ultimate+ status read overlapping setters publishes their confirmed 
           if (extrasReads === 2) {
             // Simulate the extras setters publishing just after this read
             // captured its (now superseded) values.
-            const internals = client as unknown as {
-              lastStatus: { dpiQuickToggle?: boolean; atkAntiMistouchMs?: number | null; atkSensorMode?: number | null } | null;
-              statusRevision: number;
-            };
-            if (internals.lastStatus) {
-              internals.lastStatus = { ...internals.lastStatus, dpiQuickToggle: true, atkAntiMistouchMs: 100, atkSensorMode: 2 };
-            }
-            internals.statusRevision += 1;
+            (client as unknown as { patch(changes: Record<string, unknown>): void }).patch({
+              dpiQuickToggle: true, atkAntiMistouchMs: 100, atkSensorMode: 2,
+            });
           }
         }
       } else if (addr === 0x000a) replyFrame = reply(0x08, 0x000a, [0x01, 0x54]);
@@ -2960,14 +2955,9 @@ test("F1 V3 Ultimate+ status read preserves a newer stage-color cache", async ()
         replyFrame = reply(0x08, 0x002c, [0xff, 0x00, 0x00, 0x56, 0x00, 0xff, 0x00, 0x56]);
         if (fullReads === 2 && !injected) {
           injected = true;
-          const internals = client as unknown as {
-            lastStatus: { dpiStageColors?: string[] } | null;
-            statusRevision: number;
-          };
-          if (internals.lastStatus) {
-            internals.lastStatus = { ...internals.lastStatus, dpiStageColors: ["#112233", "#445566", "#778899"] };
-          }
-          internals.statusRevision += 1;
+          (client as unknown as { patch(changes: Record<string, unknown>): void }).patch({
+            dpiStageColors: ["#112233", "#445566", "#778899"],
+          });
         }
       } else if (addr === 0x0034) replyFrame = reply(0x08, 0x0034, [0x00, 0x00, 0xff, 0x56, 0xff, 0x00, 0xff, 0x57]);
     }
@@ -3104,9 +3094,7 @@ test("F1 V3 Ultimate+ status read preserves a newer long-range mode", async () =
         replyFrame = reply(0x08, 0x002c, [0xff, 0x00, 0x00, 0x56, 0x00, 0xff, 0x00, 0x56]);
         if (fullReads === 2 && !injected) {
           injected = true;
-          const internals = client as unknown as { lastStatus: { longRangeMode?: boolean } | null; statusRevision: number };
-          if (internals.lastStatus) internals.lastStatus = { ...internals.lastStatus, longRangeMode: true };
-          internals.statusRevision += 1;
+          (client as unknown as { patch(changes: Record<string, unknown>): void }).patch({ longRangeMode: true });
         }
       } else if (addr === 0x0034) replyFrame = reply(0x08, 0x0034, [0x00, 0x00, 0xff, 0x56, 0xff, 0x00, 0xff, 0x57]);
     }

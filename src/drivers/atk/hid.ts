@@ -210,6 +210,7 @@ export class AtkHidClient {
   private dpiStageCountGeneration = 0;
   /** Incremented when an setter publishes or invalidates cached status fields. */
   private statusRevision = 0;
+  private fieldRevisions = new Map<keyof MouseStatus, number>();
 
   constructor(device: HIDDevice) {
     this.device = device;
@@ -442,6 +443,10 @@ export class AtkHidClient {
   async readStatus(live = false): Promise<MouseStatus> {
     await this.open();
     await this.identify();
+    const readRevision = this.statusRevision;
+    const startFieldRevisions = new Map(this.fieldRevisions);
+    const fieldUnchanged = (field: keyof MouseStatus): boolean =>
+      (this.fieldRevisions.get(field) ?? 0) === (startFieldRevisions.get(field) ?? 0);
     const battery = await this.readBattery();
     const system = await this.read(REGISTER.system, SYSTEM_LENGTH);
     const stageCount = this.stageCount(system);
@@ -465,7 +470,6 @@ export class AtkHidClient {
     const firmware = await this.readFirmware();
     const liftOffDistance = await this.read(REGISTER.liftOffDistance, 2);
     const advanced = await this.read(REGISTER.advanced, ADVANCED_LENGTH);
-    const statusRevision = this.statusRevision;
     const f1Extras = this.isF1Ultimate() || this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus()
       ? await this.readF1Extras().catch(() => null)
       : null;
@@ -505,10 +509,10 @@ export class AtkHidClient {
     // A setter that completed while the cache was empty could not
     // patch its confirmed value anywhere; re-read the F1 extras so its value
     // is published instead of null.
-    const publishedF1Extras = statusRevision !== this.statusRevision && !this.lastStatus
+    const publishedF1Extras = readRevision !== this.statusRevision && !this.lastStatus
       ? await this.readF1Extras().catch(() => f1Extras)
       : f1Extras;
-    const statusUnchanged = statusRevision === this.statusRevision;
+    const statusUnchanged = readRevision === this.statusRevision;
     const status: MouseStatus = {
       brand: this.deviceBrand(),
       name: this.displayName(),
@@ -563,15 +567,15 @@ export class AtkHidClient {
       batteryPercent: battery?.percent ?? null,
       batteryState: batteryState(battery),
       batteryVoltageMv: battery?.millivolts ?? null,
-      dpi: statusUnchanged ? stage.x : (this.lastStatus?.dpi ?? stage.x),
-      dpiY: statusUnchanged ? stage.y : (this.lastStatus?.dpiY ?? stage.y),
-      dpiStages: statusUnchanged ? dpiStages.map(({ x }) => x) : (this.lastStatus?.dpiStages ?? dpiStages.map(({ x }) => x)),
+      dpi: fieldUnchanged("dpi") ? stage.x : (this.lastStatus?.dpi ?? stage.x),
+      dpiY: fieldUnchanged("dpiY") ? stage.y : (this.lastStatus?.dpiY ?? stage.y),
+      dpiStages: fieldUnchanged("dpiStages") ? dpiStages.map(({ x }) => x) : (this.lastStatus?.dpiStages ?? dpiStages.map(({ x }) => x)),
       dpiStageColors: extras?.dpiStageColors ?? (
-        statusUnchanged
+        fieldUnchanged("dpiStageColors")
           ? f1V3StageColors
           : this.lastStatus?.dpiStageColors ?? f1V3StageColors
       ),
-      activeDpiStage: statusUnchanged ? activeDpiStage : (this.lastStatus?.activeDpiStage ?? activeDpiStage),
+      activeDpiStage: fieldUnchanged("activeDpiStage") ? activeDpiStage : (this.lastStatus?.activeDpiStage ?? activeDpiStage),
       supportsSeparateDpiAxes: this.isR1ProMax() && this.features().noXyDpi !== true,
       pollingRateHz,
       supportedPollingRates: this.getSupportedPollingRates(),
@@ -582,27 +586,27 @@ export class AtkHidClient {
       connectionType: this.isWireless() ? "Wireless" : "Wired",
       connectionDetail: this.isWireless() ? this.receiverDetail() : "Wired USB",
       atkCatalogFeatures: this.catalogEntry()?.features,
-      debounceMs: statusUnchanged ? advanced[0] : (this.lastStatus?.debounceMs ?? advanced[0]),
-      motionSync: statusUnchanged ? advanced[2] === 1 : (this.lastStatus?.motionSync ?? advanced[2] === 1),
-      sleepTimeout: statusUnchanged ? (advanced[4] * SLEEP_STEP_SECONDS || null) : (this.lastStatus?.sleepTimeout ?? (advanced[4] * SLEEP_STEP_SECONDS || null)),
-      rippleControl: statusUnchanged ? advanced[8] === 1 : (this.lastStatus?.rippleControl ?? advanced[8] === 1),
+      debounceMs: fieldUnchanged("debounceMs") ? advanced[0] : (this.lastStatus?.debounceMs ?? advanced[0]),
+      motionSync: fieldUnchanged("motionSync") ? advanced[2] === 1 : (this.lastStatus?.motionSync ?? advanced[2] === 1),
+      sleepTimeout: fieldUnchanged("sleepTimeout") ? (advanced[4] * SLEEP_STEP_SECONDS || null) : (this.lastStatus?.sleepTimeout ?? (advanced[4] * SLEEP_STEP_SECONDS || null)),
+      rippleControl: fieldUnchanged("rippleControl") ? advanced[8] === 1 : (this.lastStatus?.rippleControl ?? advanced[8] === 1),
       // ATK HUB offers no performance-mode switch for the R1 Pro.
       performanceMode: this.isR1Pro()
         ? undefined
-        : statusUnchanged
+        : fieldUnchanged("performanceMode")
           ? (r1Extras?.performanceMode ?? a9PerformanceMode)
           : this.lastStatus?.performanceMode ?? (r1Extras?.performanceMode ?? a9PerformanceMode),
-      longRangeMode: statusUnchanged
+      longRangeMode: fieldUnchanged("longRangeMode")
         ? (r1Extras?.longRangeMode ?? a9Extras?.longRangeMode ?? f1V3LongRangeMode)
         : this.lastStatus?.longRangeMode ?? (r1Extras?.longRangeMode ?? a9Extras?.longRangeMode ?? f1V3LongRangeMode),
-      atkSensorMode: statusUnchanged ? publishedF1Extras?.sensorMode ?? null : this.lastStatus?.atkSensorMode ?? publishedF1Extras?.sensorMode ?? null,
-      atkAntiMistouchMs: statusUnchanged ? publishedF1Extras?.antiMistouchMs ?? null : this.lastStatus?.atkAntiMistouchMs ?? publishedF1Extras?.antiMistouchMs ?? null,
-      atkDongleLight: statusUnchanged ? dongleLight : (this.lastStatus?.atkDongleLight ?? dongleLight),
-      dpiQuickToggle: statusUnchanged ? publishedF1Extras?.dpiQuickToggle ?? null : this.lastStatus?.dpiQuickToggle ?? publishedF1Extras?.dpiQuickToggle ?? null,
-      dpiLedMode: statusUnchanged ? extras?.dpiLedMode : (this.lastStatus?.dpiLedMode ?? extras?.dpiLedMode),
-      dpiLedBrightness: statusUnchanged ? extras?.dpiLedBrightness : (this.lastStatus?.dpiLedBrightness ?? extras?.dpiLedBrightness),
-      dpiLedSpeed: statusUnchanged ? extras?.dpiLedSpeed : (this.lastStatus?.dpiLedSpeed ?? extras?.dpiLedSpeed),
-      angleSnapping: statusUnchanged
+      atkSensorMode: fieldUnchanged("atkSensorMode") ? publishedF1Extras?.sensorMode ?? null : this.lastStatus?.atkSensorMode ?? publishedF1Extras?.sensorMode ?? null,
+      atkAntiMistouchMs: fieldUnchanged("atkAntiMistouchMs") ? publishedF1Extras?.antiMistouchMs ?? null : this.lastStatus?.atkAntiMistouchMs ?? publishedF1Extras?.antiMistouchMs ?? null,
+      atkDongleLight: fieldUnchanged("atkDongleLight") ? dongleLight : (this.lastStatus?.atkDongleLight ?? dongleLight),
+      dpiQuickToggle: fieldUnchanged("dpiQuickToggle") ? publishedF1Extras?.dpiQuickToggle ?? null : this.lastStatus?.dpiQuickToggle ?? publishedF1Extras?.dpiQuickToggle ?? null,
+      dpiLedMode: fieldUnchanged("dpiLedMode") ? extras?.dpiLedMode : (this.lastStatus?.dpiLedMode ?? extras?.dpiLedMode),
+      dpiLedBrightness: fieldUnchanged("dpiLedBrightness") ? extras?.dpiLedBrightness : (this.lastStatus?.dpiLedBrightness ?? extras?.dpiLedBrightness),
+      dpiLedSpeed: fieldUnchanged("dpiLedSpeed") ? extras?.dpiLedSpeed : (this.lastStatus?.dpiLedSpeed ?? extras?.dpiLedSpeed),
+      angleSnapping: fieldUnchanged("angleSnapping")
         ? (this.usesAdvancedStraightLine()
           ? advanced[6] === 1
           : angleSnapping === null ? null : angleSnapping === 1)
@@ -610,16 +614,16 @@ export class AtkHidClient {
           ? advanced[6] === 1
           : angleSnapping === null ? null : angleSnapping === 1)),
       // The F1 Pro Max keeps its last angle while rotation is switched off.
-      angleTuning: statusUnchanged
+      angleTuning: fieldUnchanged("angleTuning")
         ? (angleTuning === null
           ? null
           : this.isF1ProMax() && angleSnapping === 0 ? 0 : this.decodeAngle(angleTuning))
         : (this.lastStatus?.angleTuning ?? (angleTuning === null
           ? null
           : this.isF1ProMax() && angleSnapping === 0 ? 0 : this.decodeAngle(angleTuning))),
-      liftOffDistance: statusUnchanged ? this.decodeLiftOffDistance(liftOffDistance[0]) : (this.lastStatus?.liftOffDistance ?? this.decodeLiftOffDistance(liftOffDistance[0])),
+      liftOffDistance: fieldUnchanged("liftOffDistance") ? this.decodeLiftOffDistance(liftOffDistance[0]) : (this.lastStatus?.liftOffDistance ?? this.decodeLiftOffDistance(liftOffDistance[0])),
       supportedLiftOffDistances: this.usesR1LiftOffCodes() ? ["Low", "High"] : undefined,
-      liftOffScale: statusUnchanged ? (this.supportsLiftOffScale() ? this.liftOffScale(liftOffDistance[0]) : undefined) : (this.lastStatus?.liftOffScale ?? (this.supportsLiftOffScale() ? this.liftOffScale(liftOffDistance[0]) : undefined)),
+      liftOffScale: fieldUnchanged("liftOffScale") ? (this.supportsLiftOffScale() ? this.liftOffScale(liftOffDistance[0]) : undefined) : (this.lastStatus?.liftOffScale ?? (this.supportsLiftOffScale() ? this.liftOffScale(liftOffDistance[0]) : undefined)),
       firmware,
     };
     // Cache only when no setter changed cached status during this read,
@@ -2792,6 +2796,9 @@ export class AtkHidClient {
   private patch(changes: Partial<MouseStatus>): void {
     if (this.lastStatus) this.lastStatus = { ...this.lastStatus, ...changes };
     this.statusRevision += 1;
+    for (const key of Object.keys(changes)) {
+      this.fieldRevisions.set(key as keyof MouseStatus, this.statusRevision);
+    }
   }
 
   private hasValidChecksum(frame: Uint8Array): boolean {
