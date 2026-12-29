@@ -45,6 +45,7 @@ interface FakeOptions {
   properties?: Record<number, number>;
   /** Input report size in bytes; defaults to the IRONCLAW's 64. */
   reportSize?: number;
+  deliveredSize?: number;
   /** Non-zero status returned for a SET on the given property. */
   setStatus?: Record<number, number>;
   /** Properties where SET acks ok without updating the stored value (simulates a read-back mismatch). */
@@ -195,7 +196,7 @@ function fakeDevice(options: FakeOptions = {}) {
         for (const noise of options.noiseReports ?? []) {
           listeners.forEach((listener) => listener({ reportId: noise.reportId, data: new DataView(noise.data.buffer, noise.data.byteOffset, noise.data.byteLength) } as HIDInputReportEvent));
         }
-        listeners.forEach((listener) => listener({ reportId: 0, data: new DataView(reply.buffer) } as HIDInputReportEvent));
+        listeners.forEach((listener) => listener({ reportId: 0, data: new DataView(reply.buffer, 0, Math.min(reply.length, options.deliveredSize ?? reply.length)) } as HIDInputReportEvent));
       }, 1);
     },
   };
@@ -1369,6 +1370,20 @@ test("SCIMITAR ignores interleaved 6-byte boot mouse and numbered keyboard repor
   await client.setLighting({ ...status.lightingZones![0]!, mode: "Static", color: "#00ff00" });
   assert.equal(state[0x02], 1000);
   assert.deepEqual(resources[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 ff 00 04 00 01 02 03"));
+});
+
+test("SCIMITAR never writes profile data back from replies the host cut to 64 bytes", async () => {
+  const side = { zone: "Side", hardwareZoneId: 4, mode: "Static", color: "#00ff00", color2: null, brightness: 100, modes: [] } as const;
+  const all = { zone: "All zones", mode: "Static", color: "#0000ff", color2: null, brightness: 100, modes: [] } as const;
+  for (const readFirst of [false, true]) {
+    for (const lighting of [side, all]) {
+      const { device, resources } = scimitar({ resources: SCIMITAR_RESOURCES, deliveredSize: 64 });
+      const client = new CorsairBragiHidClient(device);
+      if (readFirst) assert.equal((await client.readStatus()).dpi, 800);
+      await client.setLighting(lighting).catch(() => undefined);
+      for (const [id, bytes] of Object.entries(SCIMITAR_RESOURCES)) assert.deepEqual(resources[Number(id)], bytes);
+    }
+  }
 });
 
 test("SCIMITAR fresh client lazily hydrates onboard lighting and resolves zones by name without readStatus()", async () => {

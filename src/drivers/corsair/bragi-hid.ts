@@ -1198,6 +1198,7 @@ export class CorsairBragiHidClient {
           resourceId,
           "answer",
         );
+        if (chunkReply.length - 3 < Math.min(size - offset, maxChunk)) return null;
         const take = Math.min(size - offset, Math.min(maxChunk, Math.max(0, chunkReply.length - 3)));
         if (take === 0) return null;
         out.set(chunkReply.subarray(3, 3 + take), offset);
