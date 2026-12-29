@@ -61,6 +61,14 @@ import { BLOODY_PRODUCT_IDS } from "../bloody/index.ts";
 import { KMART_PRODUCT_IDS, KMART_RECEIVER_PRODUCT_ID, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
 import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
 import {
+  AOC_GM210_PRODUCT_IDS,
+  AOC_GM210_REPORT_ID,
+  AOC_GM210_USAGE,
+  AOC_GM210_USAGE_PAGE,
+  AOC_VENDOR_ID,
+} from "../aoc/index.ts";
+import { AocGm210HidClient } from "./aoc/gm210-hid.js";
+import {
   REDGEAR_X13_VENDOR_ID,
   REDGEAR_X13_PRODUCT_ID,
   REDGEAR_X13_USAGE_PAGE,
@@ -197,6 +205,37 @@ test("8BitDo picker filters ask for the receiver's vendor collection only", () =
   );
 });
 
+test("AOC GM210 routes cleanly on VID 0x32C2 without overlapping Amkette XS Flow", () => {
+  assert.equal(VENDOR_ID.aoc, AOC_VENDOR_ID);
+  assert.deepEqual(
+    SUPPORTED_HID_FILTERS.filter(
+      (filter) => filter.vendorId === AOC_VENDOR_ID && filter.usagePage === AOC_GM210_USAGE_PAGE,
+    ),
+    AOC_GM210_PRODUCT_IDS.map((productId) => ({
+      vendorId: AOC_VENDOR_ID,
+      productId,
+      usagePage: AOC_GM210_USAGE_PAGE,
+      usage: AOC_GM210_USAGE,
+    })),
+  );
+  for (const productId of AOC_GM210_PRODUCT_IDS) {
+    const device = {
+      vendorId: AOC_VENDOR_ID,
+      productId,
+      collections: [
+        collection(AOC_GM210_USAGE_PAGE, AOC_GM210_USAGE, {
+          input: [AOC_GM210_REPORT_ID],
+          output: [AOC_GM210_REPORT_ID],
+        }),
+      ],
+    } as unknown as HIDDevice;
+    const client = createSupportedClient(device)!;
+    assert.ok(client instanceof AocGm210HidClient);
+    assert.equal(deviceBrand(client), "AOC");
+    assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(device)).length, 1);
+  }
+});
+
 test("Darmoshark M5 V2 wired and 8KPL receiver route to DarmosharkHidClient without clashing on 0x1915", () => {
   assert.equal(VENDOR_ID.darmoshark, DARMOSHARK_VENDOR_ID);
   for (const productId of [0x0801, 0x0808]) {
@@ -215,7 +254,7 @@ test("Darmoshark M5 V2 wired and 8KPL receiver route to DarmosharkHidClient with
 const DEVICES_DIR = dirname(fileURLToPath(import.meta.url));
 
 const REPORT_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0x09, 0x0e, 0x0f, 0x10, 0x11, 0x20, 0x51, 0xa0, 0xa1, 0xb3, 0xb4, 0xb5];
-const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff13, 0xff1c, 0xff32, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffb5, 0xffc0, 0xffc1, 0xffc2, 0xffff];
+const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff0f, 0xff13, 0xff1c, 0xff32, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffb5, 0xffc0, 0xffc1, 0xffc2, 0xffff];
 // Usage 4 is the Corsair config collection; 0x61 is VIA raw HID; 0xc7 is
 // Ryunix telemetry; 0x0e is Rapoo's 0xBA configuration channel; 0x4b on the
 // LED page is the Thermaltake Iris config collection.
