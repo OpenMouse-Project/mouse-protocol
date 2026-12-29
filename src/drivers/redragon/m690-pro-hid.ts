@@ -1,7 +1,9 @@
 import type { MouseLighting, MouseLightingMode, MouseStatus } from "../mouse-types.js";
 import {
   REDRAGON_M690_PRO_BLOCK_REPORT_ID,
+  REDRAGON_M690_PRO_BUTTONS,
   REDRAGON_M690_PRO_BUTTON_OPTIONS,
+  REDRAGON_M910_KS_BUTTON_OPTIONS,
   REDRAGON_M690_PRO_BUTTONS_LENGTH,
   REDRAGON_M690_PRO_BUTTONS_TRAILER,
   REDRAGON_M690_PRO_CMD_IDENTIFY,
@@ -10,8 +12,19 @@ import {
   REDRAGON_M690_PRO_COMMAND_REPORT_ID,
   REDRAGON_M690_PRO_CONFIG_LENGTH,
   REDRAGON_M690_PRO_DPI_LABELS,
+  REDRAGON_M910_KS_BUTTONS,
   REDRAGON_M910_KS_DEVICE_ID,
   REDRAGON_M910_KS_DPI_LABELS,
+  REDRAGON_M910_KS_EFFECT_BREATHING,
+  REDRAGON_M910_KS_EFFECT_COLORFUL_STEADY,
+  REDRAGON_M910_KS_EFFECT_FLICKER,
+  REDRAGON_M910_KS_EFFECT_NEON,
+  REDRAGON_M910_KS_EFFECT_OFF,
+  REDRAGON_M910_KS_EFFECT_STEADY,
+  REDRAGON_M910_KS_EFFECT_STREAMING,
+  REDRAGON_M910_KS_EFFECT_TAIL,
+  REDRAGON_M910_KS_EFFECT_TWINKLE,
+  REDRAGON_M910_KS_EFFECT_WAVE,
   REDRAGON_M690_PRO_EFFECT_BREATHING,
   REDRAGON_M690_PRO_EFFECT_STEADY,
   REDRAGON_M690_PRO_EFFECT_STREAMING,
@@ -30,6 +43,7 @@ import {
   redragonM690ProDecodeStatus,
   redragonM690ProEncodeBlockWrite,
   redragonM690ProEncodeCommand,
+  redragonM690ProIsEmptyButtonBlock,
   redragonM690ProNearestDpi,
   redragonM690ProWithActiveStage,
   redragonM690ProWithButtonAction,
@@ -37,10 +51,14 @@ import {
   redragonM690ProWithPollingRate,
   redragonM690ProWithStageColor,
   redragonM690ProWithStageDpi,
+  redragonM910KsDecodeLighting,
+  redragonM910KsWithLighting,
   type RedragonM690ProConfig,
   type RedragonM690ProLightingChange,
   type RedragonM690ProProduct,
   type RedragonM690ProRgb,
+  type RedragonM910KsEffect,
+  type RedragonM910KsLightingChange,
 } from "@openmouse/protocol/redragon";
 import {
   SINOWEALTH_CMD_LINK,
@@ -69,7 +87,67 @@ const MODE_STATIC: MouseLightingMode = "Static";
 const MODE_WAVE: MouseLightingMode = "Wave";
 const MODE_BREATHING: MouseLightingMode = "Breathing random";
 const MODE_OFF: MouseLightingMode = "Off";
+const MODE_SPECTRUM: MouseLightingMode = "Spectrum";
+const MODE_CHASE: MouseLightingMode = "Chase";
+const MODE_NEON: MouseLightingMode = "Neon";
+const MODE_CYCLING: MouseLightingMode = "Cycling";
+const MODE_FLICKER: MouseLightingMode = "Cycling Flash";
+const MODE_TWINKLE: MouseLightingMode = "Single Flash";
 const LIGHTING_MODES: readonly MouseLightingMode[] = [MODE_STATIC, MODE_WAVE, MODE_BREATHING, MODE_OFF];
+const M910_KS_LIGHTING_MODES: readonly MouseLightingMode[] = [
+  MODE_SPECTRUM,
+  MODE_STATIC,
+  MODE_BREATHING,
+  MODE_CHASE,
+  MODE_NEON,
+  MODE_CYCLING,
+  MODE_FLICKER,
+  MODE_TWINKLE,
+  MODE_WAVE,
+  MODE_OFF,
+];
+const M910_KS_EFFECT_FOR_MODE: Partial<Record<MouseLightingMode, RedragonM910KsEffect>> = {
+  [MODE_OFF]: REDRAGON_M910_KS_EFFECT_OFF,
+  [MODE_SPECTRUM]: REDRAGON_M910_KS_EFFECT_STREAMING,
+  [MODE_STATIC]: REDRAGON_M910_KS_EFFECT_STEADY,
+  [MODE_BREATHING]: REDRAGON_M910_KS_EFFECT_BREATHING,
+  [MODE_CHASE]: REDRAGON_M910_KS_EFFECT_TAIL,
+  [MODE_NEON]: REDRAGON_M910_KS_EFFECT_NEON,
+  [MODE_CYCLING]: REDRAGON_M910_KS_EFFECT_COLORFUL_STEADY,
+  [MODE_FLICKER]: REDRAGON_M910_KS_EFFECT_FLICKER,
+  [MODE_TWINKLE]: REDRAGON_M910_KS_EFFECT_TWINKLE,
+  [MODE_WAVE]: REDRAGON_M910_KS_EFFECT_WAVE,
+};
+const M910_KS_MODE_FOR_EFFECT: Readonly<Record<number, MouseLightingMode>> = {
+  [REDRAGON_M910_KS_EFFECT_OFF]: MODE_OFF,
+  [REDRAGON_M910_KS_EFFECT_STREAMING]: MODE_SPECTRUM,
+  [REDRAGON_M910_KS_EFFECT_STEADY]: MODE_STATIC,
+  [REDRAGON_M910_KS_EFFECT_BREATHING]: MODE_BREATHING,
+  [REDRAGON_M910_KS_EFFECT_TAIL]: MODE_CHASE,
+  [REDRAGON_M910_KS_EFFECT_NEON]: MODE_NEON,
+  [REDRAGON_M910_KS_EFFECT_COLORFUL_STEADY]: MODE_CYCLING,
+  [REDRAGON_M910_KS_EFFECT_FLICKER]: MODE_FLICKER,
+  [REDRAGON_M910_KS_EFFECT_TWINKLE]: MODE_TWINKLE,
+  [REDRAGON_M910_KS_EFFECT_WAVE]: MODE_WAVE,
+};
+const M910_KS_REACTIVE_MODES: readonly MouseLightingMode[] = [
+  MODE_SPECTRUM,
+  MODE_BREATHING,
+  MODE_CHASE,
+  MODE_NEON,
+  MODE_FLICKER,
+  MODE_TWINKLE,
+  MODE_WAVE,
+];
+const M910_KS_NO_BRIGHTNESS_EFFECTS = new Set<number>([
+  REDRAGON_M910_KS_EFFECT_OFF,
+  REDRAGON_M910_KS_EFFECT_TAIL,
+]);
+const M910_KS_NO_SPEED_EFFECTS = new Set<number>([
+  REDRAGON_M910_KS_EFFECT_OFF,
+  REDRAGON_M910_KS_EFFECT_STEADY,
+  REDRAGON_M910_KS_EFFECT_COLORFUL_STEADY,
+]);
 /** The vendor sliders' five positions (Cfg.ini `LightUI`/`SpeedUI` 0-4); brightness 0 is Off. */
 const BRIGHTNESS_PERCENT = [25, 50, 75, 100] as const;
 const SPEEDS = [1, 2, 3, 4, 5] as const;
@@ -166,6 +244,7 @@ export class RedragonM690ProHidClient {
   private identified = false;
   /** Detected model override when report-5 identify (`05 01`) is readable (e.g. "M910-KS"). */
   private modelName: string | null = null;
+  private m910ks = false;
   private dpiLabels: readonly number[] = REDRAGON_M690_PRO_DPI_LABELS;
   /** True once the settings block proves a Kilonova 3335IC rather than an M690 PRO. */
   private kilonova = false;
@@ -230,7 +309,11 @@ export class RedragonM690ProHidClient {
     const wireless = product.connection === "Wireless";
     const linked = wireless ? await this.readLink() : true;
     const config = redragonM690ProDecodeConfig(block, this.dpiLabels);
-    const buttons = redragonM690ProDecodeButtons(await this.readButtons());
+    const buttonBlock = await this.readButtons();
+    const buttonsReadable = !redragonM690ProIsEmptyButtonBlock(buttonBlock);
+    const buttons = buttonsReadable
+      ? redragonM690ProDecodeButtons(buttonBlock, this.m910ks ? REDRAGON_M910_KS_BUTTONS : REDRAGON_M690_PRO_BUTTONS)
+      : null;
     const statusReply = await this.shortCommand(REDRAGON_M690_PRO_CMD_STATUS);
     const status = statusReply ? redragonM690ProDecodeStatus(statusReply) : null;
     const stages = config.stages.map((dpi) => dpi ?? 0);
@@ -273,12 +356,14 @@ export class RedragonM690ProHidClient {
       pollingRateHz: config.pollingHz ?? 0,
       supportedPollingRates: this.supportedPollingRates,
       activeProfile: null,
-      buttonMappings: buttons,
-      buttonOptions: [...REDRAGON_M690_PRO_BUTTON_OPTIONS],
-      fixedButtons: Object.entries(buttons)
-        .filter(([, action]) => !REDRAGON_M690_PRO_BUTTON_OPTIONS.includes(action))
-        .map(([button]) => button),
-      lighting: this.lighting(config),
+      ...(buttons ? {
+        buttonMappings: buttons,
+        buttonOptions: [...this.buttonOptions()],
+        fixedButtons: Object.entries(buttons)
+          .filter(([, action]) => !this.buttonOptions().includes(action))
+          .map(([button]) => button),
+      } : {}),
+      lighting: this.m910ks ? this.m910ksLighting(block) : this.lighting(config),
       connectionType: product.connection,
       connectionDetail: wireless ? (linked === false ? "2.4 GHz receiver, mouse off or asleep" : "2.4 GHz receiver") : "USB cable",
       liftOffDistance: null,
@@ -435,8 +520,6 @@ export class RedragonM690ProHidClient {
    * the colour.
    */
   async setLighting(lighting: MouseLighting): Promise<void> {
-    const effect = lighting.mode ? LIGHTING_EFFECT_FOR_MODE[lighting.mode] : undefined;
-    if (effect === undefined) throw new Error(`The Redragon M690 PRO has no "${lighting.mode}" lighting effect.`);
     if (lighting.speed != null && !SPEEDS.includes(lighting.speed as 1)) {
       throw new Error(`Redragon M690 PRO lighting speed ${lighting.speed} is outside 1-${SPEEDS.length}.`);
     }
@@ -444,7 +527,41 @@ export class RedragonM690ProHidClient {
       throw new Error(`Redragon M690 PRO brightness ${lighting.brightness}% is not one of ${BRIGHTNESS_PERCENT.join(", ")}.`);
     }
     const color = lighting.color == null ? null : parseColor(lighting.color);
+    const color2 = lighting.color2 == null ? null : parseColor(lighting.color2);
     await this.writeConfig((block) => {
+      if (this.m910ks) {
+        const effect = lighting.mode ? M910_KS_EFFECT_FOR_MODE[lighting.mode] : undefined;
+        if (effect === undefined) throw new Error(`The Redragon M910-KS has no "${lighting.mode}" lighting effect.`);
+        const decoded = redragonM910KsDecodeLighting(block);
+        const change: RedragonM910KsLightingChange = { effect };
+        if (!M910_KS_NO_BRIGHTNESS_EFFECTS.has(effect)) {
+          const stored = effect === REDRAGON_M910_KS_EFFECT_STREAMING ? decoded.streaming.brightness
+            : effect === REDRAGON_M910_KS_EFFECT_STEADY ? decoded.steady.brightness
+              : effect === REDRAGON_M910_KS_EFFECT_BREATHING ? decoded.breathing.brightness
+                : effect === REDRAGON_M910_KS_EFFECT_NEON ? decoded.neon.brightness
+                  : effect === REDRAGON_M910_KS_EFFECT_COLORFUL_STEADY ? decoded.colorfulSteady.brightness
+                    : effect === REDRAGON_M910_KS_EFFECT_FLICKER ? decoded.flicker.brightness
+                      : effect === REDRAGON_M910_KS_EFFECT_TWINKLE ? decoded.twinkle.brightness
+                        : decoded.wave.brightness;
+          if (lighting.brightness != null) {
+            change.brightness = BRIGHTNESS_PERCENT.indexOf(lighting.brightness as 25) + 1;
+          } else if (stored === 0) {
+            change.brightness = BRIGHTNESS_PERCENT.indexOf(DEFAULT_BRIGHTNESS) + 1;
+          }
+        }
+        if (!M910_KS_NO_SPEED_EFFECTS.has(effect) && lighting.speed != null) {
+          change.speed = lighting.speed - 1;
+        }
+        if (effect === REDRAGON_M910_KS_EFFECT_STEADY && color) {
+          change.color = color;
+        } else if (effect === REDRAGON_M910_KS_EFFECT_FLICKER) {
+          if (color) change.color = color;
+          if (color2) change.color2 = color2;
+        }
+        return redragonM910KsWithLighting(block, change);
+      }
+      const effect = lighting.mode ? LIGHTING_EFFECT_FOR_MODE[lighting.mode] : undefined;
+      if (effect === undefined) throw new Error(`The Redragon M690 PRO has no "${lighting.mode}" lighting effect.`);
       const config = redragonM690ProDecodeConfig(block);
       const change: RedragonM690ProLightingChange = { effect };
       if (lighting.mode === MODE_OFF) {
@@ -466,18 +583,81 @@ export class RedragonM690ProHidClient {
   }
 
   /**
-   * Assigns an action from `buttonOptions` to one of the eight buttons.
+   * Assigns an action from `buttonOptions` to one of the mouse's buttons.
    * Refuses to take away the last left click, which would leave the mouse
    * unable to click.
    */
   async setButtonMapping(button: string, action: string): Promise<void> {
     await this.writeButtons((block) => {
-      const next = redragonM690ProWithButtonAction(block, button, action);
-      if (!Object.values(redragonM690ProDecodeButtons(next)).includes("Left click")) {
+      const model = this.modelName ?? this.product().name;
+      if (redragonM690ProIsEmptyButtonBlock(block)) {
+        throw new Error(`This Redragon ${model} does not return its current button assignments on read; button remapping is skipped to avoid overwriting existing bindings.`);
+      }
+      if (!this.buttonOptions().includes(action)) {
+        throw new Error(`The Redragon ${model} has no button action "${action}".`);
+      }
+      const layout = this.m910ks ? REDRAGON_M910_KS_BUTTONS : REDRAGON_M690_PRO_BUTTONS;
+      const next = redragonM690ProWithButtonAction(block, button, action, layout);
+      if (!Object.values(redragonM690ProDecodeButtons(next, layout)).includes("Left click")) {
         throw new Error("Keep Left click on at least one button, or the mouse cannot click.");
       }
       return next;
     });
+  }
+
+  private buttonOptions(): readonly string[] {
+    return this.m910ks ? REDRAGON_M910_KS_BUTTON_OPTIONS : REDRAGON_M690_PRO_BUTTON_OPTIONS;
+  }
+
+  private m910ksLighting(block: Uint8Array): MouseLighting {
+    const decoded = redragonM910KsDecodeLighting(block);
+    const { effect } = decoded;
+    let mode: MouseLightingMode | null = M910_KS_MODE_FOR_EFFECT[effect] ?? null;
+    let brightness = 0;
+    let speed: number | null = null;
+    if (effect === REDRAGON_M910_KS_EFFECT_STEADY && decoded.steady.brightness === 0) {
+      mode = MODE_OFF;
+    } else if (effect === REDRAGON_M910_KS_EFFECT_STEADY) {
+      brightness = decoded.steady.brightness;
+    } else if (effect === REDRAGON_M910_KS_EFFECT_STREAMING) {
+      brightness = decoded.streaming.brightness;
+      speed = decoded.streaming.speed;
+    } else if (effect === REDRAGON_M910_KS_EFFECT_BREATHING) {
+      brightness = decoded.breathing.brightness;
+      speed = decoded.breathing.speed;
+    } else if (effect === REDRAGON_M910_KS_EFFECT_TAIL) {
+      speed = decoded.tail.speed;
+    } else if (effect === REDRAGON_M910_KS_EFFECT_NEON) {
+      brightness = decoded.neon.brightness;
+      speed = decoded.neon.speed;
+    } else if (effect === REDRAGON_M910_KS_EFFECT_COLORFUL_STEADY) {
+      brightness = decoded.colorfulSteady.brightness;
+    } else if (effect === REDRAGON_M910_KS_EFFECT_FLICKER) {
+      brightness = decoded.flicker.brightness;
+      speed = decoded.flicker.speed;
+    } else if (effect === REDRAGON_M910_KS_EFFECT_TWINKLE) {
+      brightness = decoded.twinkle.brightness;
+      speed = decoded.twinkle.speed;
+    } else if (effect === REDRAGON_M910_KS_EFFECT_WAVE) {
+      brightness = decoded.wave.brightness;
+      speed = decoded.wave.speed;
+    }
+    const primaryColor = effect === REDRAGON_M910_KS_EFFECT_FLICKER ? decoded.flicker.colors[0] : decoded.steady.color;
+    return {
+      zone: "Mouse",
+      modes: M910_KS_LIGHTING_MODES,
+      mode,
+      color: toHexColor(primaryColor),
+      color2: toHexColor(decoded.flicker.colors[1]),
+      colorModes: [MODE_STATIC, MODE_FLICKER],
+      dualColorModes: [MODE_FLICKER],
+      reactiveModes: M910_KS_REACTIVE_MODES,
+      speeds: SPEEDS,
+      speed: speed !== null && speed < SPEEDS.length ? speed + 1 : DEFAULT_SPEED,
+      brightness: BRIGHTNESS_PERCENT[brightness - 1] ?? DEFAULT_BRIGHTNESS,
+      brightnessLevels: [...BRIGHTNESS_PERCENT],
+      brightnessModes: M910_KS_LIGHTING_MODES.filter((name) => name !== MODE_CHASE && name !== MODE_OFF),
+    };
   }
 
   private lighting(config: RedragonM690ProConfig): MouseLighting {
@@ -545,10 +725,11 @@ export class RedragonM690ProHidClient {
     if (!this.kilonova) {
       const idReply = await this.shortCommand(REDRAGON_M690_PRO_CMD_IDENTIFY);
       if (idReply && redragonM690ProDecodeIdentity(idReply) === REDRAGON_M910_KS_DEVICE_ID) {
+        this.m910ks = true;
         this.modelName = "M910-KS";
         this.dpiLabels = REDRAGON_M910_KS_DPI_LABELS;
       }
-      if (idReply || this.shortAnswers === false) this.identified = true;
+      if (idReply?.[2] || this.shortAnswers === false) this.identified = true;
     } else {
       this.identified = true;
     }
@@ -614,21 +795,24 @@ export class RedragonM690ProHidClient {
     change: (block: Uint8Array) => Uint8Array,
     changeKilonova?: (block: Uint8Array) => Uint8Array,
   ): Promise<void> {
-    await this.writeBlocks(change, (block) => block, changeKilonova);
+    await this.writeBlocks(change, null, changeKilonova);
   }
 
   private async writeButtons(change: (block: Uint8Array) => Uint8Array): Promise<void> {
-    await this.writeBlocks((block) => block, change);
+    await this.writeBlocks(null, change);
   }
 
   /**
-   * The vendor app's write: settings block, then button block with its
-   * trailer, both rewritten whole even when only one changed. Both are read
-   * back and must match before the change is reported as done.
+   * The vendor app's write: on the M690 PRO, settings block then button block
+   * with its trailer, both rewritten whole even when only one changed. On the
+   * M910-KS, settings and buttons are written independently (its 0x22 button
+   * bank reads back all zeros on firmware 0117, so rewriting it on a settings
+   * change would wipe or fail read-back). An all-zero button bank is never
+   * written, because the model is unknown while identify is unreadable.
    */
   private async writeBlocks(
-    changeConfig: (block: Uint8Array) => Uint8Array,
-    changeButtons: (block: Uint8Array) => Uint8Array,
+    changeConfig: ((block: Uint8Array) => Uint8Array) | null,
+    changeButtons: ((block: Uint8Array) => Uint8Array) | null,
     changeKilonova?: (block: Uint8Array) => Uint8Array,
   ): Promise<void> {
     await this.run(async () => {
@@ -656,11 +840,34 @@ export class RedragonM690ProHidClient {
         return;
       }
       await this.ensureLinked();
-      const config = changeConfig(await this.readConfig());
-      const buttons = changeButtons(await this.readButtons());
+      if (this.m910ks) {
+        if (changeConfig) {
+          const config = changeConfig(await this.readConfig());
+          await this.sendBlock(redragonM690ProEncodeBlockWrite(config, REDRAGON_M690_PRO_CONFIG_LENGTH));
+          const configBack = await this.readConfig();
+          if (!sameBytes(configBack, config)) {
+            throw new Error("The Redragon M910-KS did not keep the new settings (read-back differs).");
+          }
+        }
+        if (changeButtons) {
+          const buttons = changeButtons(await this.readButtons());
+          await this.sendBlock(redragonM690ProEncodeBlockWrite(buttons, REDRAGON_M690_PRO_BUTTONS_LENGTH, REDRAGON_M690_PRO_BUTTONS_TRAILER));
+          const buttonsBack = await this.readButtons();
+          if (!sameBytes(buttonsBack, buttons)) {
+            throw new Error("The Redragon M910-KS did not keep the new settings (read-back differs).");
+          }
+        }
+        return;
+      }
+      const config = (changeConfig ?? ((block: Uint8Array) => block))(await this.readConfig());
+      const buttons = (changeButtons ?? ((block: Uint8Array) => block))(await this.readButtons());
+      const buttonsReadable = !redragonM690ProIsEmptyButtonBlock(buttons);
       await this.sendBlock(redragonM690ProEncodeBlockWrite(config, REDRAGON_M690_PRO_CONFIG_LENGTH));
-      await this.sendBlock(redragonM690ProEncodeBlockWrite(buttons, REDRAGON_M690_PRO_BUTTONS_LENGTH, REDRAGON_M690_PRO_BUTTONS_TRAILER));
-      const [configBack, buttonsBack] = [await this.readConfig(), await this.readButtons()];
+      if (buttonsReadable) {
+        await this.sendBlock(redragonM690ProEncodeBlockWrite(buttons, REDRAGON_M690_PRO_BUTTONS_LENGTH, REDRAGON_M690_PRO_BUTTONS_TRAILER));
+      }
+      const configBack = await this.readConfig();
+      const buttonsBack = buttonsReadable ? await this.readButtons() : buttons;
       if (!sameBytes(configBack, config) || !sameBytes(buttonsBack, buttons)) {
         throw new Error("The Redragon M690 PRO did not keep the new settings (read-back differs).");
       }

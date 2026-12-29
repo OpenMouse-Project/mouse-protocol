@@ -93,6 +93,7 @@ export const ATK_PRODUCTS: Record<string, AtkProduct> = {
    */
   "1,3": { brand: "ATK", model: "A9 Ultimate", sensor: "PAW3950Ultra", verified: true },
   "1,8": { brand: "ATK", model: "F1 Ultimate 2.0", sensor: "PAW3950Ultra", verified: true },
+  "1,62": { brand: "ATK", model: "F1 V3 Ultimate+", sensor: "PAW3955Master", verified: true },
   "1,31": { brand: "ATK", model: "A9 Mini +", sensor: "PAW3955Master", verified: false },
   "1,52": { brand: "ATK", model: "A9 Mini +", sensor: "PAW3955Master", verified: true },
   "2,11": { brand: "VXE", model: "R1", sensor: "PAW3395", family: "r1", verified: false },

@@ -1,5 +1,5 @@
 /**
- * Cooler Master HID protocol codec.
+ * Cooler Master HID protocol codec for the wired MM710 and MM711.
  *
  * Reverse-engineered from Cooler Master MasterPlus+ v1.9.6 (CMUOT.dll/pdb,
  * MM711PerformanceWid.dll/pdb, CfgFile.dll/pdb) and verified against a physical
@@ -14,6 +14,17 @@
 
 export const COOLERMASTER_VENDOR_ID = 0x2516;
 export const COOLERMASTER_MM711_PRODUCT_ID = 0x0101;
+/**
+ * The MM710 is the MM711 without lighting. Its USB descriptors match the
+ * MM711's byte for byte apart from the product id, name and serial string
+ * (linux-hardware.org probes of usb:2516-012f and usb:2516-0101), including the
+ * 34-byte report descriptor length of the MI_01 control interface. On a real
+ * MM710 the performance and polling commands behave like the MM711's, but the
+ * debounce time and the sensor angle are stored in coarser units; see
+ * `coolermasterDecodeMm710Debounce` and `COOLERMASTER_MM710_ANGLE_STEP`.
+ * Captures: `captures/coolermaster-mm710/`.
+ */
+export const COOLERMASTER_MM710_PRODUCT_ID = 0x012f;
 
 export const COOLERMASTER_USAGE_PAGE = 0xff00;
 export const COOLERMASTER_USAGE = 0x0001;
@@ -23,11 +34,24 @@ export const COOLERMASTER_REPORT_SIZE = 65;
 
 export const COOLERMASTER_PRODUCT_IDS = [
   COOLERMASTER_MM711_PRODUCT_ID,
+  COOLERMASTER_MM710_PRODUCT_ID,
 ] as const;
 
 export const COOLERMASTER_PRODUCT_NAMES: ReadonlyMap<number, string> = new Map([
   [COOLERMASTER_MM711_PRODUCT_ID, "Cooler Master MM711"],
+  [COOLERMASTER_MM710_PRODUCT_ID, "Cooler Master MM710"],
 ]);
+
+/** Models with LEDs. The MM710 has none, so lighting commands are never sent to it. */
+export const COOLERMASTER_LIGHTING_PRODUCT_IDS: readonly number[] = [COOLERMASTER_MM711_PRODUCT_ID];
+
+/** MasterPlus+ offers 4-32 ms on the MM710; the mouse stores it in 4 ms units. */
+export const COOLERMASTER_MM710_DEBOUNCE_STEP_MS = 4;
+export const COOLERMASTER_MM710_DEBOUNCE_OPTIONS: readonly number[] = [4, 8, 12, 16, 20, 24, 28, 32];
+
+/** Degrees per stored unit of sensor angle on the MM710 (10 degrees reads back as 2). */
+export const COOLERMASTER_MM710_ANGLE_STEP = 5;
+export const COOLERMASTER_ANGLE_MAX = 30;
 
 export const COOLERMASTER_POLLING_RATES: readonly number[] = [125, 250, 500, 1000];
 
@@ -162,6 +186,18 @@ export function coolermasterEncodeHandshake(): Uint8Array {
   return buf;
 }
 
+/**
+ * Commands MasterPlus+ sends to an MM710 after every change, in this order. The
+ * mouse applies a write at once but drops it when unplugged unless this follows.
+ */
+export function coolermasterEncodeMm710Save(): Uint8Array[] {
+  return [[COOLERMASTER_CMD_HANDSHAKE_1, 0x01], [0x50, 0x55], [COOLERMASTER_CMD_HANDSHAKE_1, 0x00]].map((command) => {
+    const buf = new Uint8Array(COOLERMASTER_PAYLOAD_SIZE);
+    buf.set(command);
+    return buf;
+  });
+}
+
 /** Builds the 64-byte get polling rate request [0x52, 0xF0, ...0x00]. */
 export function coolermasterEncodeGetPollingRate(): Uint8Array {
   const buf = new Uint8Array(COOLERMASTER_PAYLOAD_SIZE);
@@ -244,6 +280,22 @@ export interface CoolerMasterPerformance {
   pixelThreshold: number;
   minSqRun: number;
   rawPayload: Uint8Array;
+}
+
+/**
+ * Whether a decoded performance block holds values these mice can have. Used
+ * before trusting it on a model whose layout has not been confirmed, since
+ * every later write is built on top of this block.
+ */
+export function coolermasterIsPlausiblePerformance(
+  performance: CoolerMasterPerformance,
+  degreesPerAngleUnit = 1,
+): boolean {
+  return performance.stageCount >= 1
+    && performance.stageCount <= COOLERMASTER_DPI_STAGE_COUNT
+    && performance.activeDpiStage < performance.stageCount
+    && [...performance.dpiStages, ...performance.dpiStagesY].every((dpi) => dpi <= COOLERMASTER_DPI_MAX)
+    && Math.abs(performance.angleTuning) * degreesPerAngleUnit <= COOLERMASTER_ANGLE_MAX;
 }
 
 /**
@@ -422,6 +474,38 @@ export function coolermasterEncodeSetDebounce(debounceMs: number, baseFrame?: Ui
   buf[1] = COOLERMASTER_SUB_DEBOUNCE;
   buf[12] = debounceMs;
   buf[16] = debounceMs;
+  return buf;
+}
+
+/**
+ * Decodes the MM710 debounce time in ms from a [0x52, 0x10, ...] reply. Offset
+ * 16 follows MasterPlus+ as ms / 4 (4 ms = 1, 12 ms = 3, 16 ms = 4); offset 12
+ * stays at 5 whatever the setting.
+ */
+export function coolermasterDecodeMm710Debounce(source: Uint8Array | DataView): number {
+  const payload = normalizePayload(source);
+  if (payload[0] !== COOLERMASTER_CMD_READ || payload[1] !== COOLERMASTER_SUB_DEBOUNCE) {
+    throw new Error("Invalid Cooler Master MM710 debounce reply.");
+  }
+  const ms = payload[16]! * COOLERMASTER_MM710_DEBOUNCE_STEP_MS;
+  if (!COOLERMASTER_MM710_DEBOUNCE_OPTIONS.includes(ms)) {
+    throw new RangeError(`Unknown Cooler Master MM710 debounce code: ${payload[16]}`);
+  }
+  return ms;
+}
+
+/**
+ * Builds the MM710 set debounce command on top of the block just read from the
+ * mouse, so the bytes whose meaning is unknown are sent back unchanged.
+ */
+export function coolermasterEncodeSetMm710Debounce(debounceMs: number, currentBlock: Uint8Array): Uint8Array {
+  if (!COOLERMASTER_MM710_DEBOUNCE_OPTIONS.includes(debounceMs)) {
+    throw new RangeError("Cooler Master MM710 debounce time must be 4-32 ms in steps of 4.");
+  }
+  const buf = new Uint8Array(normalizePayload(currentBlock));
+  buf[0] = COOLERMASTER_CMD_WRITE;
+  buf[1] = COOLERMASTER_SUB_DEBOUNCE;
+  buf[16] = debounceMs / COOLERMASTER_MM710_DEBOUNCE_STEP_MS;
   return buf;
 }
 

@@ -105,7 +105,60 @@ test("X11 read-only client reports battery from input reports and refuses writes
   assert.equal(after.batteryPercent, 80);
   assert.equal(after.batteryState, "Discharging");
 
+  const full = new Uint8Array([0x55, 0x40, 0x02, 0x64]);
+  listeners.get("inputreport")?.({ reportId: 0x03, data: new DataView(full.buffer) });
+  const docked = await client.readStatus();
+  assert.equal(docked.batteryPercent, 100);
+  assert.equal(docked.batteryState, "Charging");
+
   await assert.rejects(() => client.setPollingRate(1000), /needs the OpenMouse Bridge or the desktop app/);
+});
+
+function listeningX11(options: { batteryWaitMs?: number } = {}) {
+  const listeners = new Set<(event: unknown) => void>();
+  const base = x11Entry(0xfa60, [[0x01, 0x80], [0x0c, 0x01]]);
+  (base.collections[1] as { inputReports: unknown[] }).inputReports = [{ reportId: 0x03, items: [] }];
+  const device = {
+    ...base, opened: false,
+    async open() { this.opened = true; },
+    async close() { this.opened = false; },
+    addEventListener(_: string, handler: (event: unknown) => void) { listeners.add(handler); },
+    removeEventListener(_: string, handler: (event: unknown) => void) { listeners.delete(handler); },
+  };
+  const say = (...bytes: number[]) => listeners.forEach((hear) => hear({ reportId: 0x03, data: new DataView(Uint8Array.from(bytes).buffer) }));
+  return { client: new AttackSharkHidClient(device as unknown as HIDDevice, options), say };
+}
+
+test("a read-only receiver waits for its own battery level, not the one of another receiver", async () => {
+  resetAttackSharkX11RuntimeState();
+  const first = listeningX11();
+  await first.client.open();
+  first.say(0x07, 0x40, 0x03, 85);
+  assert.equal((await first.client.readStatus()).batteryPercent, 85);
+
+  const second = listeningX11();
+  await second.client.open();
+  assert.equal((await second.client.readStatus()).batteryPercent, null);
+  const third = listeningX11({ batteryWaitMs: 1_000 });
+  await third.client.open();
+  const reading = third.client.readStatus();
+  third.say(0x07, 0x40, 0x01, 20);
+  assert.equal((await reading).batteryPercent, 20);
+  assert.equal((await first.client.readStatus()).batteryPercent, 85);
+  for (const { client } of [first, second, third]) await client.close();
+  resetAttackSharkX11RuntimeState();
+});
+
+test("an unknown model behind the receiver ends the wait for a battery level", async () => {
+  resetAttackSharkX11RuntimeState();
+  const { client, say } = listeningX11({ batteryWaitMs: 60_000 });
+  await client.open();
+  say(0x2b, 0x40, 0x01, 0x50);
+  const started = Date.now();
+  assert.equal((await client.readStatus()).batteryPercent, null);
+  assert.ok(Date.now() - started < 10_000);
+  await client.close();
+  resetAttackSharkX11RuntimeState();
 });
 
 test("X11 units whose battery report is hidden do not advertise a battery column", async () => {
@@ -152,8 +205,16 @@ test("native X11 adapter writes polling over 0x06 and DPI over 0x04", async () =
 
   assert.equal(AttackSharkHidClient.isSupported(native), true);
   const client = new AttackSharkHidClient(native, { batteryWaitMs: 0 });
+  const unnamed = await client.readStatus();
+  assert.equal(unnamed.name, "Attack Shark mouse (2.4 GHz receiver)");
+  assert.equal(unnamed.dpiStages, undefined);
+  await assert.rejects(() => client.setDpi(3200), /which model it is/);
+  assert.deepEqual(sent, []);
+
+  const m600 = new Uint8Array([0x20, 0x40, 0x01, 0x64]);
+  listeners.get("inputreport")?.({ reportId: 0x03, data: new DataView(m600.buffer) });
   const status = await client.readStatus();
-  assert.equal(status.name, "Attack Shark mouse (2.4 GHz receiver)");
+  assert.equal(status.name, "Delux M600 Pro (Wireless)");
   assert.equal(status.ui?.settingsReady, true);
   assert.equal(status.ui?.statusNote, undefined);
   assert.equal(status.ui?.forceShowBattery, true);
@@ -161,7 +222,7 @@ test("native X11 adapter writes polling over 0x06 and DPI over 0x04", async () =
   assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000]);
   // No read-back for polling: the last-applied/default 1,000 Hz is reported.
   assert.equal(status.pollingRateHz, 1000);
-  assert.equal(status.batteryPercent, null);
+  assert.equal(status.batteryPercent, 100);
 
   // DPI defaults: active stage 2 (1-based) => 1,600 DPI, with the shared
   // six-stage editor exposed.
@@ -189,7 +250,7 @@ test("native X11 adapter writes polling over 0x06 and DPI over 0x04", async () =
 
   // The receiver's autonomous battery packet updates the cached status, and
   // the applied polling rate survives into the next read via module state.
-  const payload = new Uint8Array([0x55, 0x40, 0x01, 0x50]);
+  const payload = new Uint8Array([0x20, 0x40, 0x01, 0x50]);
   listeners.get("inputreport")?.({ reportId: 0x03, data: new DataView(payload.buffer) });
   const withBattery = await client.readStatus();
   assert.equal(withBattery.batteryPercent, 80);
@@ -445,6 +506,7 @@ test("X11 button reset allows remapping after a restored snapshot when the map c
   await assert.rejects(reopened.setButtonMapping("Forward", "Volume Up"), /Reset to default/);
   assert.deepEqual(sent.map(({ reportId }) => reportId), [0xa0]);
 
+  announce(0x55);
   await reopened.resetButtonMappings();
   await reopened.setButtonMapping("Forward", "Volume Up");
   assert.deepEqual(sent.map(({ reportId }) => reportId), [0xa0, 0x08, 0xa0, 0x08]);
@@ -698,6 +760,35 @@ test("X11 read-back requests keep the receiver gap from config writes, both ways
   }
 });
 
+test("the two reads that identify an R1, X3 or X6 are 2 s apart, later ones 1 s", async (t) => {
+  resetAttackSharkX11DpiState();
+  resetAttackSharkX11RuntimeState();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10_000 });
+  const { device, sent, announce, reports } = nativeX11WithReadBack();
+  for (const report of buildX3Burst(defaultX3Settings()).slice(1)) reports.set(report[0], [...report]);
+  const times: number[] = [];
+  const send = device.sendFeatureReport.bind(device);
+  device.sendFeatureReport = (reportId: number, data: BufferSource) => {
+    times.push(Date.now());
+    return send(reportId, data);
+  };
+  const client = new AttackSharkHidClient(device, { batteryWaitMs: 0 });
+  await client.open();
+  announce(0x10);
+  let name = "";
+  const loading = client.readX11Configuration().then((status) => { name = status.name; });
+  for (let elapsed = 0; elapsed < 12_000 && !name; elapsed += 10) {
+    await setImmediate();
+    t.mock.timers.tick(10);
+  }
+  await loading;
+  assert.equal(name, "Attack Shark X3");
+  assert.deepEqual(sent.slice(0, 5).map(({ data }) => data[0]), [0x08, 0x04, 0x05, 0x06, 0x0b]);
+  const gaps = times.slice(1, 5).map((time, index) => time - times[index]);
+  assert.ok(gaps[0] >= 2_000, `the identifying reads were ${gaps[0]} ms apart`);
+  assert.ok(gaps.slice(1).every((gap) => gap >= 1_000), `later reads were ${gaps.slice(1)} ms apart`);
+});
+
 test("a different model behind the same receiver drops the cached X11 table", async () => {
   resetAttackSharkX11DpiState();
   resetAttackSharkX11RuntimeState();
@@ -777,6 +868,12 @@ test("Attack Shark battery reports validate their signature and percentage", () 
   assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x55, 0x40, 0x01, 73])), 73);
   assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x55, 0x40, 0x00, 73])), null);
   assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x55, 0x40, 0x01, 101])), null);
+  for (const [model, value] of [[0x55, 0x64], [0x85, 10], [0x10, 10], [0x10, 9], [0x10, 0]]) {
+    assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, model, 0x40, 0x02, value])), 100);
+  }
+  assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x10, 0x40, 0x02])), null);
+  assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x4e, 0x40, 0x02, 10])), null);
+  assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x10, 0x40, 0x04, 7])), null);
   // Delux M600 Pro on the same 0xfa60 receiver: marker 0x20 (captured at 100 %).
   assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x20, 0x40, 0x01, 0x64])), 100);
   assert.equal(AttackSharkHidClient.parseBatteryReport(new Uint8Array([0x03, 0x21, 0x40, 0x01, 0x64])), null);
@@ -852,11 +949,11 @@ test("an X11 receiver whose config channel the browser exposes is X11, not R1", 
   const client = new AttackSharkHidClient(unit, { batteryWaitMs: 0 });
   const status = await client.readStatus();
   assert.equal(status.ui?.settingsReady, true);
-  assert.equal(status.ui?.statusNote, undefined);
+  assert.match(status.ui?.statusNote ?? "", /which model it is/);
   assert.equal(status.ui?.forceShowBattery, true);
   assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000]);
   assert.equal(status.pollingRateHz, 1000);
-  assert.equal(status.dpi, 1600);
+  assert.equal(status.dpi, 0);
   // No R1 0xa0 read request and no GET_FEATURE: both fail on this firmware.
   assert.deepEqual(sent, []);
   assert.deepEqual(reads, []);
@@ -865,6 +962,10 @@ test("an X11 receiver whose config channel the browser exposes is X11, not R1", 
   assert.equal(await client.setPollingRate(125), 125);
   assert.deepEqual(sent, [{ reportId: 0x06, data: [0x09, 0x01, 0x08, 0xf7, 0, 0, 0, 0] }]);
   assert.deepEqual(reads, []);
+
+  assert.equal(status.name, "Attack Shark mouse (2.4 GHz receiver)");
+  const battery = new Uint8Array([0x20, 0x40, 0x01, 0x64]);
+  listeners.get("inputreport")?.({ reportId: 0x03, data: new DataView(battery.buffer) });
 
   // The app snaps stage edits to these options; every encodable value is offered.
   const options = client.getDpiOptions();
@@ -878,9 +979,6 @@ test("an X11 receiver whose config channel the browser exposes is X11, not R1", 
   assert.equal(sent[0].reportId, 0x04);
   assert.equal(sent[0].data.length, 51);
 
-  assert.equal(status.name, "Attack Shark mouse (2.4 GHz receiver)");
-  const battery = new Uint8Array([0x20, 0x40, 0x01, 0x64]);
-  listeners.get("inputreport")?.({ reportId: 0x03, data: new DataView(battery.buffer) });
   const identified = await client.readStatus();
   assert.equal(identified.batteryPercent, 100);
   // Byte 1 of receiver messages is the paired mouse's model id: 0x20 is the
@@ -914,7 +1012,7 @@ test("the receiver's model id names the mouse, never the PID", async () => {
   const r1 = new Uint8Array([0x10, 0x40, 0x01, 0x07]);
   listeners.get("inputreport")?.({ reportId: 0x03, data: new DataView(r1.buffer) });
   const status = await client.readStatus();
-  assert.equal(status.name, "Attack Shark R1");
+  assert.equal(status.name, "Attack Shark mouse (2.4 GHz receiver)");
   assert.equal(status.brand, "Attack Shark");
   assert.equal(status.batteryPercent, 70);
 
@@ -940,8 +1038,10 @@ test("the receiver's model id names the mouse, never the PID", async () => {
 test("the declared DPI report length picks the 56-byte receiver form", async () => {
   resetAttackSharkX11DpiState();
   resetAttackSharkX11RuntimeState();
-  const { unit, sent } = linuxX11Receiver(55);
+  const { unit, sent, listeners } = linuxX11Receiver(55);
   const client = new AttackSharkHidClient(unit, { batteryWaitMs: 0 });
+  await client.open();
+  listeners.get("inputreport")?.({ reportId: 0x03, data: new DataView(Uint8Array.of(0x20, 0x40, 0x01, 0x64).buffer) });
   assert.equal(await client.setDpi(1600), 1600);
   assert.equal(sent[0].data.length, 55);
 });
@@ -1090,9 +1190,9 @@ test("Bridge on Windows: models with no established frame shape still stay read-
   // The R1 (0x10) uses a different DPI map per the reference driver.
   push([0x03, 0x10, 0x40, 0x01, 0x05]);
   const status = await client.readStatus();
-  assert.equal(status.name, "Attack Shark R1");
+  assert.equal(status.name, "Attack Shark mouse (2.4 GHz receiver)");
   assert.equal(status.ui?.settingsReady, false);
-  await assert.rejects(() => client.setDpi(800), /not reachable from a browser/);
+  await assert.rejects(() => client.setDpi(800), /look the same to the receiver/);
   assert.deepEqual(sent, []);
 });
 
@@ -1683,7 +1783,7 @@ test("POLLING_CODES_25A7 returns undefined for unsupported rates", () => {
 test("receiver writes are spaced by the minimum gap, even from overlapping calls", async () => {
   resetAttackSharkX11DpiState();
   resetAttackSharkX11RuntimeState();
-  const { unit } = linuxX11Receiver(51);
+  const { unit, listeners } = linuxX11Receiver(51);
   const sentAt: number[] = [];
   const send = unit.sendFeatureReport.bind(unit);
   (unit as { sendFeatureReport: HIDDevice["sendFeatureReport"] }).sendFeatureReport = (reportId, data) => {
@@ -1692,6 +1792,8 @@ test("receiver writes are spaced by the minimum gap, even from overlapping calls
   };
   const client = new AttackSharkHidClient(unit, { batteryWaitMs: 0, receiverWriteGapMs: 200, x11QueryWaitMs: 50 });
 
+  await client.open();
+  listeners.get("inputreport")?.({ reportId: 0x03, data: new DataView(Uint8Array.of(0x20, 0x40, 0x01, 0x64).buffer) });
   // The hardware test's round-trip: a write immediately followed by a restore.
   await Promise.all([client.setPollingRate(500), client.setPollingRate(1000)]);
   await client.setDpi(800);

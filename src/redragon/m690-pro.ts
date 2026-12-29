@@ -105,9 +105,18 @@ const OFFSET_STAGE_DPI = 0x0d;
 const OFFSET_STAGE_COLORS = 0x2d;
 const OFFSET_EFFECT = 0x45;
 const OFFSET_STREAMING = 0x46;
+const OFFSET_STREAMING_DIRECTION = 0x47;
 const OFFSET_STEADY = 0x48;
+const OFFSET_M910_STEADY_COLOR = 0x49;
 const OFFSET_BREATHING = 0x4c;
+const OFFSET_M910_TAIL = 0x63;
+const OFFSET_M910_NEON = 0x64;
+const OFFSET_M910_COLORFUL_STEADY = 0x65;
 const OFFSET_STEADY_COLORS = 0x66;
+const OFFSET_M910_FLICKER = 0x84;
+const OFFSET_M910_FLICKER_COLORS = 0x85;
+const OFFSET_M910_TWINKLE = 0x8b;
+const OFFSET_M910_WAVE = 0x8c;
 
 export const REDRAGON_M690_PRO_STAGE_COUNT = 5;
 export const REDRAGON_M690_PRO_STEADY_COLOR_SLOTS = 7;
@@ -153,6 +162,65 @@ export const REDRAGON_M690_PRO_EFFECTS: Readonly<Record<number, string>> = {
 export const REDRAGON_M690_PRO_EFFECT_STREAMING = 0x01;
 export const REDRAGON_M690_PRO_EFFECT_STEADY = 0x02;
 export const REDRAGON_M690_PRO_EFFECT_BREATHING = 0x03;
+
+/** M910-KS ("Ranger Lite") effect codes at byte 0x45, named as in its vendor app's `text.xml`. */
+export const REDRAGON_M910_KS_EFFECT_OFF = 0x00;
+export const REDRAGON_M910_KS_EFFECT_STREAMING = 0x01;
+export const REDRAGON_M910_KS_EFFECT_STEADY = 0x02;
+export const REDRAGON_M910_KS_EFFECT_BREATHING = 0x03;
+export const REDRAGON_M910_KS_EFFECT_TAIL = 0x04;
+export const REDRAGON_M910_KS_EFFECT_NEON = 0x05;
+export const REDRAGON_M910_KS_EFFECT_COLORFUL_STEADY = 0x06;
+export const REDRAGON_M910_KS_EFFECT_FLICKER = 0x07;
+export const REDRAGON_M910_KS_EFFECT_TWINKLE = 0x08;
+export const REDRAGON_M910_KS_EFFECT_WAVE = 0x09;
+
+export type RedragonM910KsEffect =
+  | typeof REDRAGON_M910_KS_EFFECT_OFF
+  | typeof REDRAGON_M910_KS_EFFECT_STREAMING
+  | typeof REDRAGON_M910_KS_EFFECT_STEADY
+  | typeof REDRAGON_M910_KS_EFFECT_BREATHING
+  | typeof REDRAGON_M910_KS_EFFECT_TAIL
+  | typeof REDRAGON_M910_KS_EFFECT_NEON
+  | typeof REDRAGON_M910_KS_EFFECT_COLORFUL_STEADY
+  | typeof REDRAGON_M910_KS_EFFECT_FLICKER
+  | typeof REDRAGON_M910_KS_EFFECT_TWINKLE
+  | typeof REDRAGON_M910_KS_EFFECT_WAVE;
+
+export const REDRAGON_M910_KS_EFFECTS: Readonly<Record<RedragonM910KsEffect, string>> = {
+  [REDRAGON_M910_KS_EFFECT_OFF]: "LED OFF",
+  [REDRAGON_M910_KS_EFFECT_STREAMING]: "Colorful Streaming",
+  [REDRAGON_M910_KS_EFFECT_STEADY]: "Steady",
+  [REDRAGON_M910_KS_EFFECT_BREATHING]: "Breathing",
+  [REDRAGON_M910_KS_EFFECT_TAIL]: "Colorful Tail",
+  [REDRAGON_M910_KS_EFFECT_NEON]: "Neon",
+  [REDRAGON_M910_KS_EFFECT_COLORFUL_STEADY]: "Colorful Steady",
+  [REDRAGON_M910_KS_EFFECT_FLICKER]: "Flicker",
+  [REDRAGON_M910_KS_EFFECT_TWINKLE]: "Stars twinkle",
+  [REDRAGON_M910_KS_EFFECT_WAVE]: "Wave",
+};
+
+export interface RedragonM910KsLighting {
+  effect: number;
+  streaming: { brightness: number; speed: number; direction: number };
+  steady: { brightness: number; color: RedragonM690ProRgb };
+  breathing: { brightness: number; speed: number };
+  tail: { speed: number };
+  neon: { brightness: number; speed: number };
+  colorfulSteady: { brightness: number };
+  flicker: { brightness: number; speed: number; colors: readonly [RedragonM690ProRgb, RedragonM690ProRgb] };
+  twinkle: { brightness: number; speed: number };
+  wave: { brightness: number; speed: number };
+}
+
+export interface RedragonM910KsLightingChange {
+  effect: RedragonM910KsEffect;
+  brightness?: number;
+  speed?: number;
+  color?: RedragonM690ProRgb;
+  color2?: RedragonM690ProRgb;
+}
+
 /** Brightness the vendor app's slider offers (0 is dark). */
 export const REDRAGON_M690_PRO_MAX_BRIGHTNESS = 4;
 
@@ -405,6 +473,96 @@ export function redragonM690ProWithLighting(block: Uint8Array, change: RedragonM
   return next;
 }
 
+/** Decodes the M910-KS's 10 lighting modes and their per-effect parameter bytes from a settings block. */
+export function redragonM910KsDecodeLighting(block: Uint8Array): RedragonM910KsLighting {
+  const nibbles = (offset: number) => ({ brightness: block[offset]! >> 4, speed: block[offset]! & 0x0f });
+  const streaming = nibbles(OFFSET_STREAMING);
+  const flicker = nibbles(OFFSET_M910_FLICKER);
+  return {
+    effect: block[OFFSET_EFFECT]!,
+    streaming: { ...streaming, direction: block[OFFSET_STREAMING_DIRECTION]! },
+    steady: { brightness: block[OFFSET_STEADY]! >> 4, color: rgbAt(block, OFFSET_M910_STEADY_COLOR) },
+    breathing: nibbles(OFFSET_BREATHING),
+    tail: { speed: block[OFFSET_M910_TAIL]! & 0x0f },
+    neon: nibbles(OFFSET_M910_NEON),
+    colorfulSteady: { brightness: block[OFFSET_M910_COLORFUL_STEADY]! >> 4 },
+    flicker: {
+      ...flicker,
+      colors: [
+        rgbAt(block, OFFSET_M910_FLICKER_COLORS),
+        rgbAt(block, OFFSET_M910_FLICKER_COLORS + 3),
+      ],
+    },
+    twinkle: nibbles(OFFSET_M910_TWINKLE),
+    wave: nibbles(OFFSET_M910_WAVE),
+  };
+}
+
+/**
+ * Returns a copy of `block` with the M910-KS lighting effect and its own
+ * parameter/colour bytes updated; other effects' bytes are preserved.
+ */
+export function redragonM910KsWithLighting(block: Uint8Array, change: RedragonM910KsLightingChange): Uint8Array {
+  const next = editable(block, REDRAGON_M690_PRO_CONFIG_LENGTH);
+  if (change.brightness !== undefined) {
+    checkNibble("brightness", change.brightness, REDRAGON_M690_PRO_MAX_BRIGHTNESS);
+  }
+  if (change.speed !== undefined) {
+    checkNibble("lighting speed", change.speed, 0x0f);
+  }
+  const updateByte = (offset: number, allowBrightness: boolean, allowSpeed: boolean): void => {
+    let hi = next[offset]! >> 4;
+    let lo = next[offset]! & 0x0f;
+    if (allowBrightness && change.brightness !== undefined) hi = change.brightness;
+    if (allowSpeed && change.speed !== undefined) lo = change.speed;
+    next[offset] = (hi << 4) | lo;
+  };
+  switch (change.effect) {
+    case REDRAGON_M910_KS_EFFECT_OFF:
+      break;
+    case REDRAGON_M910_KS_EFFECT_STREAMING:
+      updateByte(OFFSET_STREAMING, true, true);
+      break;
+    case REDRAGON_M910_KS_EFFECT_STEADY:
+      updateByte(OFFSET_STEADY, true, false);
+      if (change.color !== undefined) {
+        next.set([change.color.r, change.color.g, change.color.b], OFFSET_M910_STEADY_COLOR);
+      }
+      break;
+    case REDRAGON_M910_KS_EFFECT_BREATHING:
+      updateByte(OFFSET_BREATHING, true, true);
+      break;
+    case REDRAGON_M910_KS_EFFECT_TAIL:
+      updateByte(OFFSET_M910_TAIL, false, true);
+      break;
+    case REDRAGON_M910_KS_EFFECT_NEON:
+      updateByte(OFFSET_M910_NEON, true, true);
+      break;
+    case REDRAGON_M910_KS_EFFECT_COLORFUL_STEADY:
+      updateByte(OFFSET_M910_COLORFUL_STEADY, true, false);
+      break;
+    case REDRAGON_M910_KS_EFFECT_FLICKER:
+      updateByte(OFFSET_M910_FLICKER, true, true);
+      if (change.color !== undefined) {
+        next.set([change.color.r, change.color.g, change.color.b], OFFSET_M910_FLICKER_COLORS);
+      }
+      if (change.color2 !== undefined) {
+        next.set([change.color2.r, change.color2.g, change.color2.b], OFFSET_M910_FLICKER_COLORS + 3);
+      }
+      break;
+    case REDRAGON_M910_KS_EFFECT_TWINKLE:
+      updateByte(OFFSET_M910_TWINKLE, true, true);
+      break;
+    case REDRAGON_M910_KS_EFFECT_WAVE:
+      updateByte(OFFSET_M910_WAVE, true, true);
+      break;
+    default:
+      throw new Error(`Redragon M910-KS lighting effect ${String(change.effect)} cannot be written.`);
+  }
+  next[OFFSET_EFFECT] = change.effect;
+  return next;
+}
+
 /**
  * The 520-byte report-8 write the vendor app sends for a block: the block as
  * read (report id first), byte [3] set to its length minus 8, an optional
@@ -439,6 +597,23 @@ export const REDRAGON_M690_PRO_BUTTONS: ReadonlyArray<readonly [name: string, sl
   ["Fire (8)", 8],
 ];
 
+/**
+ * Redragon M910-KS ("Ranger Lite") buttons 1-9 and their 1-based slots from
+ * Cfg.ini `K1_1..K9_1` (slot 10 holds `50 04`, profile/mode switch `K10_1`,
+ * with no UI marker). Note that slots 4-9 differ from the M690 PRO.
+ */
+export const REDRAGON_M910_KS_BUTTONS: ReadonlyArray<readonly [name: string, slot: number]> = [
+  ["Left (1)", 1],
+  ["Right (2)", 2],
+  ["Wheel click (3)", 3],
+  ["Forward (4)", 5],
+  ["Back (5)", 6],
+  ["DPI up (6)", 7],
+  ["DPI down (7)", 8],
+  ["Lighting (8)", 9],
+  ["Fire (9)", 4],
+];
+
 /** Consumer-control bits in the order of the mouse's own report-2 descriptor. */
 const MEDIA_KEYS: ReadonlyArray<readonly [name: string, byte: number, bit: number]> = [
   ["Next track", 0, 0], ["Previous track", 0, 1], ["Stop", 0, 2], ["Play/Pause", 0, 3],
@@ -457,8 +632,14 @@ const FIXED_ACTIONS: ReadonlyArray<readonly [name: string, bytes: readonly numbe
   ["Forward", [0x11, 0x10, 0x00, 0x00]],
   ["DPI up", [0x41, 0x01, 0x00, 0x00]],
   ["DPI down", [0x41, 0x02, 0x00, 0x00]],
+  ["DPI loop", [0x41, 0x00, 0x00, 0x00]],
+  ["Double click", [0x31, 0x01, 0x32, 0x02]],
   ["Three click", [0x31, 0x01, 0x32, 0x03]],
+  ["Scroll up", [0x12, 0x01, 0x00, 0x00]],
+  ["Scroll down", [0x12, 0xff, 0x00, 0x00]],
   ["Lighting on/off", [0x50, 0x02, 0x00, 0x00]],
+  ["Lighting switch", [0x50, 0x07, 0x00, 0x00]],
+  ["Polling rate switch", [0x50, 0x06, 0x00, 0x00]],
   ["Disabled", [0x50, 0x01, 0x00, 0x00]],
 ];
 
@@ -478,12 +659,19 @@ const KEY_ACTIONS: ReadonlyArray<readonly [name: string, bytes: readonly number[
   [`Key ${name}`, [KEY_TYPE, 0x00, usage, 0x00]] as const);
 
 /** Every action `redragonM690ProEncodeButtonAction` accepts, in display order. */
-export const REDRAGON_M690_PRO_BUTTON_OPTIONS: readonly string[] = [
+export const REDRAGON_M910_KS_BUTTON_OPTIONS: readonly string[] = [
   ...FIXED_ACTIONS.map(([name]) => name),
   ...MEDIA_KEYS.map(([name]) => name),
   ...SHORTCUT_ACTIONS.map(([name]) => name),
   ...KEY_ACTIONS.map(([name]) => name),
 ];
+
+const M910_KS_ONLY_ACTIONS: ReadonlySet<string> = new Set([
+  "DPI loop", "Double click", "Scroll up", "Scroll down", "Lighting switch", "Polling rate switch",
+]);
+
+export const REDRAGON_M690_PRO_BUTTON_OPTIONS: readonly string[] =
+  REDRAGON_M910_KS_BUTTON_OPTIONS.filter((name) => !M910_KS_ONLY_ACTIONS.has(name));
 
 export function redragonM690ProEncodeButtonAction(action: string): number[] {
   const fixed = [...FIXED_ACTIONS, ...SHORTCUT_ACTIONS, ...KEY_ACTIONS].find(([name]) => name === action);
@@ -519,15 +707,32 @@ function slotOffset(slot: number): number {
   return 8 + 4 * (slot - 1);
 }
 
-/** Decodes the eight vendor-app buttons from a button block. */
-export function redragonM690ProDecodeButtons(block: Uint8Array): Record<string, string> {
-  return Object.fromEntries(REDRAGON_M690_PRO_BUTTONS.map(([name, slot]) =>
+/** True when the button block payload (bytes 8..87) is all zeros (unreadable/write-only bank). */
+export function redragonM690ProIsEmptyButtonBlock(block: Uint8Array): boolean {
+  const end = Math.min(block.length, REDRAGON_M690_PRO_BUTTONS_LENGTH);
+  for (let i = 8; i < end; i++) {
+    if (block[i] !== 0) return false;
+  }
+  return true;
+}
+
+/** Decodes the vendor-app buttons from a button block. */
+export function redragonM690ProDecodeButtons(
+  block: Uint8Array,
+  buttons: ReadonlyArray<readonly [name: string, slot: number]> = REDRAGON_M690_PRO_BUTTONS,
+): Record<string, string> {
+  return Object.fromEntries(buttons.map(([name, slot]) =>
     [name, redragonM690ProDecodeButtonAction(block.subarray(slotOffset(slot), slotOffset(slot) + 4))]));
 }
 
 /** Returns a copy of the button block with one named button reassigned. */
-export function redragonM690ProWithButtonAction(block: Uint8Array, button: string, action: string): Uint8Array {
-  const entry = REDRAGON_M690_PRO_BUTTONS.find(([name]) => name === button);
+export function redragonM690ProWithButtonAction(
+  block: Uint8Array,
+  button: string,
+  action: string,
+  buttons: ReadonlyArray<readonly [name: string, slot: number]> = REDRAGON_M690_PRO_BUTTONS,
+): Uint8Array {
+  const entry = buttons.find(([name]) => name === button);
   if (!entry) throw new Error(`The Redragon M690 PRO has no button named "${button}".`);
   const next = editable(block, REDRAGON_M690_PRO_BUTTONS_LENGTH);
   next.set(redragonM690ProEncodeButtonAction(action), slotOffset(entry[1]));
