@@ -22,6 +22,7 @@ import {
   atkBuildDongleLight,
   atkButtonActionId,
   atkDecodeAntiMistouch,
+  atkDecodeDpiQuickToggle,
   atkCompxPayloadCrc,
   atkDecodeButtonAssignment,
   atkDecodeCurrentProfile,
@@ -39,6 +40,7 @@ import {
   atkPackDpiStage,
   atkPackDpiStageForSensor,
   atkPackAntiMistouch,
+  atkPackDpiQuickToggle,
   atkPackAtkR1MacroTable,
   atkPackAtkR1MacroStep,
   atkBuildAtkR1MacroKey,
@@ -584,6 +586,15 @@ test("F1 Ultimate anti-mistouch pairs encode 10 ms units", () => {
   assert.equal(atkDecodeAntiMistouch(0, 0x55), 0);
   assert.equal(atkDecodeAntiMistouch(0, 0x55), 0);
   assert.equal(atkDecodeAntiMistouch(10, 0), null);
+});
+
+test("F1 V3 DPI quick-toggle pairs encode 0 and 128", () => {
+  assert.deepEqual(atkPackDpiQuickToggle(false), [0, 0x55]);
+  assert.deepEqual(atkPackDpiQuickToggle(true), [128, 0xd5]);
+  assert.equal(atkDecodeDpiQuickToggle(128, 0xd5), true);
+  assert.equal(atkDecodeDpiQuickToggle(0, 0x55), false);
+  assert.equal(atkDecodeDpiQuickToggle(1, 0x54), null);
+  assert.equal(atkDecodeDpiQuickToggle(128, 0), null);
 });
 
 test("dongle-light replies decode modes 0-3 only", () => {
