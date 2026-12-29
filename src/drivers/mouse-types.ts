@@ -486,6 +486,12 @@ export interface MouseStatus {
   finalmouseDongleLedMode?: number | null;
   finalmouseTournamentScrollMode?: number | null;
   finalmouseTournamentScrollTimeoutMs?: number | null;
+  /**
+   * Presence means editable Finalmouse fields are from this poll only.
+   * DPI and rate are required by MouseStatus, so a partial reply may keep
+   * their last readings. These flags distinguish those from fresh values.
+   */
+  finalmouseReadback?: { dpi: boolean; pollingRateHz: boolean };
   /** True on Starlight X dongles or wired mice; false/undefined on Ultralight X. */
   finalmouseIsSlx?: boolean | null;
   /** True when Starlight X is connected directly over USB (wired). */

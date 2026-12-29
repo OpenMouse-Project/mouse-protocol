@@ -592,8 +592,9 @@ export class LogitechHidppClient {
       }
     }
     // HITS pushes the live press depth of each button (0..10) as event 0 while one is held.
-    if (report[0] === this.deviceIndex && report[1] === this.analogButtonsFeatureIndex && report[2] === 0x00) {
-      this.analogPressListeners.forEach((listener) => listener(report[3] ?? 0, report[4] ?? 0));
+    if (report[0] === this.deviceIndex && report[1] === this.analogButtonsFeatureIndex && report[2] === 0x00
+      && report.length >= 5 && report[3]! <= 10 && report[4]! <= 10) {
+      this.analogPressListeners.forEach((listener) => listener(report[3]!, report[4]!));
     }
     // The button listener pushes the buttons held right now as a bitmask in event 0.
     if (report[0] === this.deviceIndex && report[1] === this.buttonListenerFeatureIndex && report[2] === 0x00) {
@@ -933,8 +934,9 @@ export class LogitechHidppClient {
     const profileState = await this.readProfileState(profilesFeature.index);
     this.rgbOriginalMode = profileState.deviceMode;
     const firmware = await this.readFirmware(firmwareFeature.index);
+    // A partial HITS reply must not imply "Off" or hide the other settings.
     const analogButtonTuning = analogButtonsFeature.index
-      ? await this.readAnalogButtonTuning(analogButtonsFeature.index)
+      ? await this.readAnalogButtonTuning(analogButtonsFeature.index).catch(() => undefined)
       : undefined;
     const haptics = await this.readHapticConfig();
     const forceButtons = await this.readForceButtons().catch(() => []);
@@ -1432,8 +1434,9 @@ export class LogitechHidppClient {
     // sensitivity 2, captured from a PRO X 3 Superstrike). A write that does not
     // name a state keeps the current one.
     const currentWire = await this.request(feature.index, 0x20, button);
+    if (currentWire.length < 7 || currentWire[3] !== button) throw new Error("Incomplete hall-effect button settings.");
     const enabledBit = tuning.rapidTriggerEnabled === undefined
-      ? (currentWire[5] ?? 0) & 0x01
+      ? currentWire[5]! & 0x01
       : tuning.rapidTriggerEnabled ? 1 : 0;
     await this.requestLong(feature.index, 0x10, [
       button,
@@ -3853,18 +3856,21 @@ export class LogitechHidppClient {
     const maxActuation = (capabilities[5] ?? 0) >> 2;
     const maxRapidTrigger = (capabilities[6] ?? 0) >> 2;
     const maxHaptics = (capabilities[7] ?? 0) >> 2;
-    if (!buttonCount || !maxActuation || !maxRapidTrigger) {
+    if (capabilities.length < 8 || !buttonCount || !maxActuation || !maxRapidTrigger) {
       throw new Error("The mouse returned invalid hall-effect button capabilities.");
     }
     const buttons: AnalogButtonTuning["buttons"] = [];
     for (let button = 0; button < buttonCount; button += 1) {
       const reply = await this.request(featureIndex, 0x20, button);
-      buttons.push({
-        actuation: (reply[4] ?? 0) >> 2,
-        rapidTrigger: (reply[5] ?? 0) >> 2,
-        haptics: (reply[6] ?? 0) >> 2,
-        rapidTriggerEnabled: ((reply[5] ?? 0) & 0x01) === 1,
-      });
+      if (reply.length < 7 || reply[3] !== button) throw new Error("Incomplete hall-effect button settings.");
+      const values = {
+        actuation: reply[4]! >> 2,
+        rapidTrigger: reply[5]! >> 2,
+        haptics: reply[6]! >> 2,
+        rapidTriggerEnabled: (reply[5]! & 0x01) === 1,
+      };
+      this.assertAnalogTuningInRange({ maxActuation, maxRapidTrigger, maxHaptics }, values);
+      buttons.push(values);
     }
     return { maxActuation, maxRapidTrigger, maxHaptics, buttons };
   }

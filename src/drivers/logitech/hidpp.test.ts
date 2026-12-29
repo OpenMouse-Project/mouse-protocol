@@ -657,6 +657,21 @@ test("HITS tuning reads rapid trigger's on/off state from bit 0, apart from its 
   assert.deepEqual((await read()).buttons[0], { actuation: 5, rapidTrigger: 3, haptics: 3, rapidTriggerEnabled: true });
 });
 
+test("HITS rejects incomplete or crossed replies instead of fabricating off values", async () => {
+  const { client } = analogButtonsMouse();
+  const driver = client as unknown as {
+    request(index: number, fn: number, button: number): Promise<Uint8Array>;
+    readAnalogButtonTuning(index: number): Promise<unknown>;
+  };
+  let sample: number[] = [];
+  driver.request = async (_, fn) => Uint8Array.from(fn === 0
+    ? [1, 0x16, 0, 0, 2, 40, 20, 20]
+    : [1, 0x16, 0x20, ...sample]);
+  for (sample of [[0, 20], [0, 20, 8], [1, 20, 8, 12], [0, 0, 0, 0], [0, 44, 8, 12]]) {
+    await assert.rejects(driver.readAnalogButtonTuning(0x16), /hall-effect/);
+  }
+});
+
 test("HITS tuning turns rapid trigger on and off without touching sensitivity or the other button", async () => {
   const { client, wire } = analogButtonsMouse();
   await resolveIndex(client);
@@ -733,13 +748,17 @@ test("HITS press depth events reach listeners and stop after unsubscribing", asy
   };
   const seen: number[][] = [];
   const stop = client.onAnalogPress((left, right) => seen.push([left, right]));
+  internals.onInputReport({ reportId: 0x11, data: new DataView(Uint8Array.of(internals.deviceIndex, 0x16, 0, 6).buffer) });
+  push(0x16, 0x00, 11);
+  push(0x16, 0x00, 0, 255);
+  push(0x16, 0x00, 0, 0);
   push(0x16, 0x00, 4);
   push(0x16, 0x00, 0, 10);
   push(0x16, 0x3b, 1); // a different event on the same feature
   push(0x05, 0x00, 7); // another feature
   stop();
   push(0x16, 0x00, 2);
-  assert.deepEqual(seen, [[4, 0], [0, 10]]);
+  assert.deepEqual(seen, [[0, 0], [4, 0], [0, 10]]);
 });
 
 test("onboard DPI button events report the new stage and ignore replies to our own 0x8100 requests", async () => {

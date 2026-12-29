@@ -489,6 +489,15 @@ export function decodeFinalmouseTmrLiveReport(payload: Uint8Array): FinalmouseTm
   return sample;
 }
 
+/** WebHID strips the ID but leaves report padding. Never count it as travel. */
+export function decodeFinalmouseTmrFrame(reportId: number, data: Uint8Array): FinalmouseTmrLiveSample | null {
+  if (reportId !== FINALMOUSE_REPORT.slxInput || data[1] !== FINALMOUSE_COMMAND.tmrLiveReport
+    || data.length < 3 || data[0] !== data[2]! + 2 || data.length <= data[0]!) return null;
+  const payload = data.subarray(3, 3 + data[2]!);
+  if ((payload.length !== 6 && payload.length !== 12) || payload[4]! > 1 || payload[5]! > 1) return null;
+  return decodeFinalmouseTmrLiveReport(payload);
+}
+
 /** Decode command 28 user TMR calibration readback (xpanel `Es`). */
 export function decodeFinalmouseTmrCal(payload: Uint8Array): FinalmouseTmrCal | null {
   if (payload.length < 18) return null;
@@ -553,10 +562,12 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
   const body = data.subarray(1, innerLength + 1);
   if (body.length < 2) return null;
   const command = body[0] ?? -1;
-  // The advertised length excludes HID padding. Do not clamp a broken report
-  // into a valid-looking SLX firmware version, calibration or click readback.
-  if (reportId === FINALMOUSE_REPORT.slxInput && [10, 12, 31, 53, 57, 63].includes(command)
-    && (data[0] !== innerLength || body[1]! + 2 !== innerLength)) return null;
+  // HID padding is outside the declared frame. Truncated settings must never
+  // count as confirmation, even if the first bytes look like a valid value.
+  if ([3, 4, 16, 17, 18, 20, 21, 23, 24, 25, 31, 53, 54, 55, 57, 61, 62, 63].includes(command)
+    || (reportId === FINALMOUSE_REPORT.slxInput && [10, 12].includes(command))) {
+    if (data[0] !== innerLength || body[1]! + 2 !== innerLength) return null;
+  }
   const payloadLength = Math.min(body[1] ?? 0, Math.max(0, body.length - 2));
   const payload = body.subarray(2, 2 + payloadLength);
 
@@ -594,7 +605,7 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
     case 12: return { mouseFirmware: decodeFirmware(payload) };
     case 13: return payload.length < 1 ? null : { rssiDbm: payload[0]! > 127 ? payload[0]! - 256 : payload[0]! };
     case 14: return { mouseSerial: decodeAscii(payload, payloadLength - 1) };
-    case 18: return payload.length < 1 ? null : { motionSync: payload[0] === 1 };
+    case 18: return payload.length < 1 || payload[0]! > 1 ? null : { motionSync: payload[0] === 1 };
     case 20: return payload.length < 1 ? null : { dongleLedMode: payload[0] };
     case 21: return payload.length < 1 ? null : { liftOffDistanceMm: payload[0] };
     case 23: return payload.length < 1 ? null : { tournamentScrollMode: payload[0] };
