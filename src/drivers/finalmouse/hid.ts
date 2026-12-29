@@ -340,14 +340,15 @@ export class FinalmouseHidClient {
       throw new Error(`The ${this.displayName()} did not return its current settings. Make sure the mouse is on and close xpanel or other Finalmouse software.`);
     }
     if (slx) {
-      // Command 63 may have established the profile after 31/53 arrived.
-      // Query missing readings once with the profile known, including on 63-only devices.
-      if (state.profileActive != null && (state.clickModeL == null || state.tmrThrL == null)) {
+      // Command 63 can establish the profile after 31/53/55 arrived.
+      // Each report supplies both sides. Retry only the missing reports once.
+      const buttonsReady = () => state.clickModeL != null && state.tmrThrL != null && state.tmrMspL != null;
+      if (state.profileActive != null && !buttonsReady()) {
         const profile = state.profileActive;
         if (state.clickModeL == null) await query(tx, FINALMOUSE_COMMAND.clickMode);
         if (state.tmrThrL == null) await query(tx, FINALMOUSE_COMMAND.tmrActuation);
-        await this.waitFor(() => state !== this.telemetry || state.profileActive !== profile
-          || (state.clickModeL != null && state.tmrThrL != null), 500);
+        if (state.tmrMspL == null) await query(tx, FINALMOUSE_COMMAND.tmrMsp);
+        await this.waitFor(() => state !== this.telemetry || state.profileActive !== profile || buttonsReady(), 500);
         checkPoll();
       }
       this.polledProfile = state.profileActive;

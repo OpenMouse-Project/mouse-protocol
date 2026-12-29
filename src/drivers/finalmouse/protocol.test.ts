@@ -486,6 +486,26 @@ test("SLX rejects readings split between profiles, preserves custom 1.0 mm and r
   }
 });
 
+test("SLX re-reads calibration after a late profile reply and never reuses unscoped values", async () => {
+  for (const responds of [true, false]) {
+    let queries = 0;
+    const { client, timing } = replyingDevice(0x0300, (cmd, id): Reply[] => {
+      if (cmd === FINALMOUSE_COMMAND.profile) return [];
+      if (cmd === FINALMOUSE_COMMAND.tmrMsp && ++queries === 2) {
+        // The calibration report arrives after the click and actuation retries.
+        timing.gapMs = 15;
+        return responds ? [[55, [120, 0, 130, 0]]] : [];
+      }
+      return slxReplies(cmd, id);
+    });
+    const status = await client.readStatus();
+    assert.equal(status.finalmouseProfileActive, 0);
+    assert.equal(queries, 2);
+    assert.equal(status.finalmouseTmrMspL, responds ? 130 : null);
+    assert.equal(status.finalmouseTmrMspR, responds ? 120 : null);
+  }
+});
+
 test("a profile change during a late SLX button retry also invalidates the poll", async () => {
   let clicks = 0;
   const { client } = replyingDevice(0x0300, (cmd, id) => {
