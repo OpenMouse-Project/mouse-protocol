@@ -208,6 +208,8 @@ export class AtkHidClient {
   private dongleLightCache: number | null = null;
   /** Incremented per stage-count call; only the newest call may publish its snapshot. */
   private dpiStageCountGeneration = 0;
+  /** Incremented when an setter publishes or invalidates cached status fields. */
+  private statusRevision = 0;
 
   constructor(device: HIDDevice) {
     this.device = device;
@@ -463,6 +465,7 @@ export class AtkHidClient {
     const firmware = await this.readFirmware();
     const liftOffDistance = await this.read(REGISTER.liftOffDistance, 2);
     const advanced = await this.read(REGISTER.advanced, ADVANCED_LENGTH);
+    const statusRevision = this.statusRevision;
     const f1Extras = this.isF1Ultimate() || this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus()
       ? await this.readF1Extras().catch(() => null)
       : null;
@@ -499,7 +502,14 @@ export class AtkHidClient {
     const extras = r1Extras ?? a9Extras;
     const lightingReadable = r1Extras !== null || (a9Extras?.dpiLedMode !== undefined);
     const pollingRateHz = await this.readPollingRate(system);
-    return this.lastStatus = {
+    // A setter that completed while the cache was empty could not
+    // patch its confirmed value anywhere; re-read the F1 extras so its value
+    // is published instead of null.
+    const publishedF1Extras = statusRevision !== this.statusRevision && !this.lastStatus
+      ? await this.readF1Extras().catch(() => f1Extras)
+      : f1Extras;
+    const statusUnchanged = statusRevision === this.statusRevision;
+    const status: MouseStatus = {
       brand: this.deviceBrand(),
       name: this.displayName(),
       ui: {
@@ -553,11 +563,15 @@ export class AtkHidClient {
       batteryPercent: battery?.percent ?? null,
       batteryState: batteryState(battery),
       batteryVoltageMv: battery?.millivolts ?? null,
-      dpi: stage.x,
-      dpiY: stage.y,
-      dpiStages: dpiStages.map(({ x }) => x),
-      dpiStageColors: extras?.dpiStageColors ?? f1V3StageColors,
-      activeDpiStage,
+      dpi: statusUnchanged ? stage.x : (this.lastStatus?.dpi ?? stage.x),
+      dpiY: statusUnchanged ? stage.y : (this.lastStatus?.dpiY ?? stage.y),
+      dpiStages: statusUnchanged ? dpiStages.map(({ x }) => x) : (this.lastStatus?.dpiStages ?? dpiStages.map(({ x }) => x)),
+      dpiStageColors: extras?.dpiStageColors ?? (
+        statusUnchanged
+          ? f1V3StageColors
+          : this.lastStatus?.dpiStageColors ?? f1V3StageColors
+      ),
+      activeDpiStage: statusUnchanged ? activeDpiStage : (this.lastStatus?.activeDpiStage ?? activeDpiStage),
       supportsSeparateDpiAxes: this.isR1ProMax() && this.features().noXyDpi !== true,
       pollingRateHz,
       supportedPollingRates: this.getSupportedPollingRates(),
@@ -568,32 +582,50 @@ export class AtkHidClient {
       connectionType: this.isWireless() ? "Wireless" : "Wired",
       connectionDetail: this.isWireless() ? this.receiverDetail() : "Wired USB",
       atkCatalogFeatures: this.catalogEntry()?.features,
-      debounceMs: advanced[0],
-      motionSync: advanced[2] === 1,
-      sleepTimeout: advanced[4] * SLEEP_STEP_SECONDS || null,
-      rippleControl: advanced[8] === 1,
+      debounceMs: statusUnchanged ? advanced[0] : (this.lastStatus?.debounceMs ?? advanced[0]),
+      motionSync: statusUnchanged ? advanced[2] === 1 : (this.lastStatus?.motionSync ?? advanced[2] === 1),
+      sleepTimeout: statusUnchanged ? (advanced[4] * SLEEP_STEP_SECONDS || null) : (this.lastStatus?.sleepTimeout ?? (advanced[4] * SLEEP_STEP_SECONDS || null)),
+      rippleControl: statusUnchanged ? advanced[8] === 1 : (this.lastStatus?.rippleControl ?? advanced[8] === 1),
       // ATK HUB offers no performance-mode switch for the R1 Pro.
-      performanceMode: this.isR1Pro() ? undefined : r1Extras?.performanceMode ?? a9PerformanceMode,
-      longRangeMode: r1Extras?.longRangeMode ?? a9Extras?.longRangeMode ?? f1V3LongRangeMode,
-      atkSensorMode: f1Extras?.sensorMode ?? null,
-      atkAntiMistouchMs: f1Extras?.antiMistouchMs ?? null,
-      atkDongleLight: dongleLight,
-      dpiQuickToggle: f1Extras?.dpiQuickToggle ?? null,
-      dpiLedMode: extras?.dpiLedMode,
-      dpiLedBrightness: extras?.dpiLedBrightness,
-      dpiLedSpeed: extras?.dpiLedSpeed,
-      angleSnapping: this.usesAdvancedStraightLine()
-        ? advanced[6] === 1
-        : angleSnapping === null ? null : angleSnapping === 1,
+      performanceMode: this.isR1Pro()
+        ? undefined
+        : statusUnchanged
+          ? (r1Extras?.performanceMode ?? a9PerformanceMode)
+          : this.lastStatus?.performanceMode ?? (r1Extras?.performanceMode ?? a9PerformanceMode),
+      longRangeMode: statusUnchanged
+        ? (r1Extras?.longRangeMode ?? a9Extras?.longRangeMode ?? f1V3LongRangeMode)
+        : this.lastStatus?.longRangeMode ?? (r1Extras?.longRangeMode ?? a9Extras?.longRangeMode ?? f1V3LongRangeMode),
+      atkSensorMode: statusUnchanged ? publishedF1Extras?.sensorMode ?? null : this.lastStatus?.atkSensorMode ?? publishedF1Extras?.sensorMode ?? null,
+      atkAntiMistouchMs: statusUnchanged ? publishedF1Extras?.antiMistouchMs ?? null : this.lastStatus?.atkAntiMistouchMs ?? publishedF1Extras?.antiMistouchMs ?? null,
+      atkDongleLight: statusUnchanged ? dongleLight : (this.lastStatus?.atkDongleLight ?? dongleLight),
+      dpiQuickToggle: statusUnchanged ? publishedF1Extras?.dpiQuickToggle ?? null : this.lastStatus?.dpiQuickToggle ?? publishedF1Extras?.dpiQuickToggle ?? null,
+      dpiLedMode: statusUnchanged ? extras?.dpiLedMode : (this.lastStatus?.dpiLedMode ?? extras?.dpiLedMode),
+      dpiLedBrightness: statusUnchanged ? extras?.dpiLedBrightness : (this.lastStatus?.dpiLedBrightness ?? extras?.dpiLedBrightness),
+      dpiLedSpeed: statusUnchanged ? extras?.dpiLedSpeed : (this.lastStatus?.dpiLedSpeed ?? extras?.dpiLedSpeed),
+      angleSnapping: statusUnchanged
+        ? (this.usesAdvancedStraightLine()
+          ? advanced[6] === 1
+          : angleSnapping === null ? null : angleSnapping === 1)
+        : (this.lastStatus?.angleSnapping ?? (this.usesAdvancedStraightLine()
+          ? advanced[6] === 1
+          : angleSnapping === null ? null : angleSnapping === 1)),
       // The F1 Pro Max keeps its last angle while rotation is switched off.
-      angleTuning: angleTuning === null
-        ? null
-        : this.isF1ProMax() && angleSnapping === 0 ? 0 : this.decodeAngle(angleTuning),
-      liftOffDistance: this.decodeLiftOffDistance(liftOffDistance[0]),
+      angleTuning: statusUnchanged
+        ? (angleTuning === null
+          ? null
+          : this.isF1ProMax() && angleSnapping === 0 ? 0 : this.decodeAngle(angleTuning))
+        : (this.lastStatus?.angleTuning ?? (angleTuning === null
+          ? null
+          : this.isF1ProMax() && angleSnapping === 0 ? 0 : this.decodeAngle(angleTuning))),
+      liftOffDistance: statusUnchanged ? this.decodeLiftOffDistance(liftOffDistance[0]) : (this.lastStatus?.liftOffDistance ?? this.decodeLiftOffDistance(liftOffDistance[0])),
       supportedLiftOffDistances: this.usesR1LiftOffCodes() ? ["Low", "High"] : undefined,
-      liftOffScale: this.supportsLiftOffScale() ? this.liftOffScale(liftOffDistance[0]) : undefined,
+      liftOffScale: statusUnchanged ? (this.supportsLiftOffScale() ? this.liftOffScale(liftOffDistance[0]) : undefined) : (this.lastStatus?.liftOffScale ?? (this.supportsLiftOffScale() ? this.liftOffScale(liftOffDistance[0]) : undefined)),
       firmware,
     };
+    // Cache only when no setter changed cached status during this read,
+    // or an existing snapshot supplied the fallback values. Otherwise
+    // leave the cache empty so the next live poll performs a full read.
+    return statusUnchanged || this.lastStatus !== null ? (this.lastStatus = status) : status;
   }
 
   /** Read the active profile and its six button records without changing either. */
@@ -1419,7 +1451,7 @@ export class AtkHidClient {
     } catch (error) {
       // The count write may already be on the device; drop the stale cache
       // so the next full read rebuilds stages and colors for the new count.
-      this.lastStatus = null;
+      this.clearCachedStatus();
       throw error;
     }
 
@@ -1440,7 +1472,7 @@ export class AtkHidClient {
             dpiStageColors = cachedColors.slice(0, confirmedCount);
           } else {
             // Growing: drop the stale status rather than patch a short color cache.
-            this.lastStatus = null;
+            this.clearCachedStatus();
             return;
           }
         }
@@ -1610,7 +1642,7 @@ export class AtkHidClient {
           if (index >= txnCount) {
             // The count shrank past this stage mid-operation; keep the
             // confirmed write, drop the unverifiable cache.
-            this.lastStatus = null;
+            this.clearCachedStatus();
             return edited;
           }
           let dpiStageColors = this.lastStatus.dpiStageColors?.slice(0, txnCount);
@@ -1619,7 +1651,7 @@ export class AtkHidClient {
               dpiStageColors = await this.readR1DpiColors(txnCount);
             } catch {
               // Keep the confirmed write, drop the unverifiable cache.
-              this.lastStatus = null;
+              this.clearCachedStatus();
               return edited;
             }
           }
@@ -1631,7 +1663,7 @@ export class AtkHidClient {
     } catch (error) {
       // The write may already be on the device; drop the stale cache so
       // the next full read recovers the actual colors.
-      this.lastStatus = null;
+      this.clearCachedStatus();
       throw error;
     }
     await this.commitA9Settings();
@@ -1654,6 +1686,7 @@ export class AtkHidClient {
 
     const value = weUnpackScalarPair(confirmed[4]!, confirmed[5]!) === 1;
     if (value !== enabled) throw new Error(`The mouse left performance mode ${value ? "on" : "off"}.`);
+    this.statusRevision += 1;
     this.patch({ performanceMode: value });
     return value;
   }
@@ -1697,16 +1730,17 @@ export class AtkHidClient {
         (value) => value === enabled,
       );
     } catch (error) {
-      this.lastStatus = null;
+      this.clearCachedStatus();
       throw error;
     }
     if (confirmed !== enabled) {
-      this.lastStatus = null;
+      this.clearCachedStatus();
       throw new Error(
         `The mouse left long-range mode ${confirmed ? "on" : "off"}.`,
       );
     }
 
+    this.statusRevision += 1;
     this.patch({ longRangeMode: confirmed });
     return confirmed;
   }
@@ -1779,13 +1813,14 @@ export class AtkHidClient {
           );
         });
       } catch (error) {
-        this.lastStatus = null;
+        this.clearCachedStatus();
         throw error;
       }
       if (confirmed !== mode) {
-        this.lastStatus = null;
+        this.clearCachedStatus();
         throw new Error(`The mouse kept sensor mode ${confirmed} instead of ${mode}.`);
       }
+      this.statusRevision += 1;
       this.patch({ atkSensorMode: confirmed });
       await this.commitA9Settings();
       return confirmed;
@@ -1797,6 +1832,7 @@ export class AtkHidClient {
     if (confirmed !== mode) {
       throw new Error(`The mouse kept sensor mode ${confirmed} instead of ${mode}.`);
     }
+    this.statusRevision += 1;
     this.patch({ atkSensorMode: confirmed });
     return confirmed;
   }
@@ -1824,7 +1860,7 @@ export class AtkHidClient {
         return await this.readUnqueued(REGISTER.system, 10);
       });
     } catch (error) {
-      this.lastStatus = null;
+      this.clearCachedStatus();
       throw error;
     }
     const confirmed = atkDecodeAntiMistouch(
@@ -1832,9 +1868,10 @@ export class AtkHidClient {
       reread[ATK_ANTI_MISTOUCH_OFFSET + 1]!,
     );
     if (confirmed !== milliseconds) {
-      this.lastStatus = null;
+      this.clearCachedStatus();
       throw new Error(`The mouse kept a ${confirmed} ms anti-mistouch window instead of ${milliseconds} ms.`);
     }
+    this.statusRevision += 1;
     this.patch({ atkAntiMistouchMs: confirmed });
     if (this.isA9Ultimate()) await this.commitA9Settings();
     return confirmed;
@@ -1859,7 +1896,7 @@ export class AtkHidClient {
         return await this.readUnqueued(REGISTER.system, 10);
       });
     } catch (error) {
-      this.lastStatus = null;
+      this.clearCachedStatus();
       throw error;
     }
     const confirmed = atkDecodeDpiQuickToggle(
@@ -1867,13 +1904,14 @@ export class AtkHidClient {
       reread[ATK_DPI_QUICK_TOGGLE_OFFSET + 1]!,
     );
     if (confirmed === null) {
-      this.lastStatus = null;
+      this.clearCachedStatus();
       throw new Error("The mouse returned an unreadable DPI quick toggle state.");
     }
     if (confirmed !== enabled) {
-      this.lastStatus = null;
+      this.clearCachedStatus();
       throw new Error(`The mouse left DPI quick toggle ${confirmed ? "on" : "off"}.`);
     }
+    this.statusRevision += 1;
     this.patch({ dpiQuickToggle: confirmed });
     return confirmed;
   }
@@ -2206,7 +2244,7 @@ export class AtkHidClient {
     } catch (error) {
       // The write may already be on the device; drop the stale cache so
       // the next full read recovers the actual angle.
-      this.lastStatus = null;
+      this.clearCachedStatus();
       throw error;
     }
     await this.commitA9Settings();
@@ -2746,8 +2784,14 @@ export class AtkHidClient {
     return enabled;
   }
 
+  private clearCachedStatus(): void {
+    this.lastStatus = null;
+    this.statusRevision += 1;
+  }
+
   private patch(changes: Partial<MouseStatus>): void {
     if (this.lastStatus) this.lastStatus = { ...this.lastStatus, ...changes };
+    this.statusRevision += 1;
   }
 
   private hasValidChecksum(frame: Uint8Array): boolean {
