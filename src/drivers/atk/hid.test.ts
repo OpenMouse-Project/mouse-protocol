@@ -2271,7 +2271,7 @@ test("A9 Ultimate clears cached status when a post-write confirmation fails", as
   assert.equal((sensorClient as unknown as { lastStatus: unknown }).lastStatus, null);
 });
 
-test("F1 V3 Ultimate+ status publishes sensor mode, anti-mistouch, long-range mode and dongle light", async () => {
+test("F1 V3 Ultimate+ status publishes sensor mode, receiver state and system-row settings", async () => {
   const fake = device(0x1278, "Wireless mouse 8k dongle-L");
   (fake as unknown as FakeAtkDevice).replies = [
     reply(0x10, 0, [0x01, 0x3e]),
@@ -2298,6 +2298,7 @@ test("F1 V3 Ultimate+ status publishes sensor mode, anti-mistouch, long-range mo
   assert.equal(status.atkDongleLight, 2);
   assert.equal(status.atkAntiMistouchMs, 100);
   assert.equal(status.longRangeMode, true);
+  assert.equal(status.dpiQuickToggle, true);
   assert.equal((fake as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x08 && data[2] === 0x00 && data[3] === 0xb5), true);
 });
 
@@ -2409,6 +2410,31 @@ test("F1 V3 Ultimate+ anti-mistouch patches the system row pair", async () => {
   assert.deepEqual(Array.from(write.subarray(5, 15)), after);
   assert.equal((fake as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x0f), false);
   await assert.rejects(client.setAntiMistouchMs(1010), /up to 1000 ms/);
+});
+
+test("F1 V3 Ultimate+ DPI quick toggle patches the system row pair", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  const before = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x0a, 0x4b, 0x00, 0x55];
+  const after = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x0a, 0x4b, 0x80, 0xd5];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, before),
+    reply(0x08, 0x0000, after),
+  ];
+
+  const client = new AtkHidClient(fake);
+  assert.equal(await client.setDpiQuickToggle(true), true);
+  const write = wrote(fake);
+  assert.deepEqual([write[2], write[3], write[4]], [0x00, 0x00, 10]);
+  assert.deepEqual(Array.from(write.subarray(5, 15)), after);
+  assert.equal((fake as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x0f), false);
+
+  const other = device(0x11b6, "ATK A9 Ultimate");
+  (other as unknown as FakeAtkDevice).replies = [reply(0x10, 0, [0x01, 0x03])];
+  await assert.rejects(
+    new AtkHidClient(other).setDpiQuickToggle(true),
+    /DPI quick toggle is not available on this connection/,
+  );
 });
 
 test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
