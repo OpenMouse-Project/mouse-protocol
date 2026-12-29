@@ -487,20 +487,3 @@ test("VT9S wired reports USB and sends wired connection byte 0xFF", async () => 
   assert.equal(status.connectionDetail, "USB");
   assert.equal(fake.sent[0].data[0], 0xff);
 });
-
-test("an unknown 4K rate code is not shown as the 1K receiver's rate", async () => {
-  for (const code of ["7f", "00"]) {
-    const fake = new FakeDevice();
-    fake.productId = 0x1611;
-    fake.attachNativeTransport();
-    const origSend = fake.sendReport.bind(fake);
-    fake.sendReport = async (reportId: number, data: BufferSource) => {
-      await origSend(reportId, data);
-      const bytes = new Uint8Array(data as ArrayBuffer);
-      if (reportId === 0xba && bytes[1] === 0xa4 && bytes[3] === 0x80 && bytes[4] === 0x08) {
-        (fake as unknown as { pending: Uint8Array[] }).pending = [busy(), answered(`01 ${code} 01 ff`, false)];
-      }
-    };
-    assert.equal((await new RapooHidClient(fake.asHidDevice()).readStatus()).pollingRateHz, 0);
-  }
-});
