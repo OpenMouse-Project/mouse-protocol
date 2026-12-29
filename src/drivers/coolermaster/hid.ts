@@ -640,12 +640,14 @@ export class CoolerMasterHidClient {
   private async write(packet: Uint8Array): Promise<Uint8Array> {
     if (!this.isMm710) return await this.exchange(packet);
     await this.exchange(coolermasterEncodeHandshake());
+    // From here the mouse may hold the new values even if a later step fails, so
+    // the next change must start from a fresh read instead of the old block.
+    this.lastPerformance = null;
     await this.exchange(packet);
     const request = new Uint8Array(packet.length);
     request.set([COOLERMASTER_CMD_READ, packet[1]!]);
     const stored = await this.exchange(request);
     if (packet.some((value, index) => index > 1 && stored[index] !== value)) {
-      this.lastPerformance = null;
       throw new Error("The Cooler Master MM710 did not keep the new setting.");
     }
     for (const command of coolermasterEncodeMm710Save()) await this.exchange(command);

@@ -448,6 +448,8 @@ class FakeMm710 extends FakeCoolerMasterDevice {
   ram = new Map(this.flash);
   mode = 0x00;
   dropWrites = false;
+  /** First two bytes of a command to leave unanswered once. */
+  muteOnce: string | null = null;
 
   replug(): void {
     this.ram = new Map(this.flash);
@@ -464,6 +466,10 @@ class FakeMm710 extends FakeCoolerMasterDevice {
     else if (frame[0] === 0x51 && !this.dropWrites) {
       this.ram.set(frame[1]!, new Uint8Array([0x52, ...frame.subarray(1)]));
     } else if (frame[0] === 0x50 && frame[1] === 0x55 && this.mode === 0x01) this.flash = new Map(this.ram);
+    if (this.muteOnce === `${frame[0]},${frame[1]}`) {
+      this.muteOnce = null;
+      return;
+    }
     if (!reply) return;
     const bytes = new Uint8Array(reply);
     queueMicrotask(() => {
@@ -537,6 +543,17 @@ test("MM710 refuses unknown debounce values and never saves a write that did not
   fake.dropWrites = true;
   await assert.rejects(client.setDebounceTime(8), /did not keep/);
   assert.ok(fake.sentReports.every(({ data }) => data[0] !== 0x50));
+});
+
+test("MM710 keeps an applied change when confirming or saving it fails", async () => {
+  for (const command of [[0x52, 0x40], [0x41, 0x01], [0x50, 0x55], [0x41, 0x00]]) {
+    const { fake, client } = mm710();
+    await client.readStatus();
+    fake.muteOnce = command.join(",");
+    await assert.rejects(client.setDpi(1300), /did not answer/);
+    assert.equal(await client.setAngleSnapping(true), true);
+    assert.equal((await client.readStatus()).dpi, 1300, `after ${command} failed`);
+  }
 });
 
 test("MM710 sensor angle is stored in 5 degree units", async () => {
