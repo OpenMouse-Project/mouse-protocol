@@ -743,6 +743,50 @@ test("SCIMITAR blocks effect writes while lighting layers are incomplete but sti
   assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
 });
 
+test("SCIMITAR refuses colour/effect writes with an unsupported-effect message when a layer uses an unknown effect", async () => {
+  const unsupportedLayer = hexBytes("34 12 01 00 00 00 00 02 01 02");
+  const resources: Record<number, Uint8Array> = {
+    ...SCIMITAR_RESOURCES,
+    0x6d99: hexBytes("69 6c 02 00 08 00 72 6d 08 00 76 6d"),
+    0x6d72: hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"),
+    0x6d76: unsupportedLayer,
+  };
+  const { device, resources: live, state, sent } = scimitar({ resources });
+  const client = new CorsairBragiHidClient(device);
+  const status = await client.readStatus();
+  const opensAfterStatus = sent.filter((pkt) => pkt[1] === 0x0d).length;
+
+  // All-zones colour edit is refused with the unsupported-effect message, not a reconnect prompt.
+  await assert.rejects(
+    client.setLighting({ ...status.lightingZones![0]!, mode: "Static", color: "#0000ff" }),
+    /effect OpenMouse doesn't support/i,
+  );
+  // Single-zone toggle (Scroll wheel On, Logo Off) and Side colour edit are also refused.
+  await assert.rejects(
+    client.setLighting({ ...status.lightingZones![2]!, mode: "Static" }),
+    /effect OpenMouse doesn't support/i,
+  );
+  await assert.rejects(
+    client.setLighting({ ...status.lightingZones![1]!, mode: "Off" }),
+    /effect OpenMouse doesn't support/i,
+  );
+  await assert.rejects(
+    client.setLighting({ ...status.lightingZones![4]!, mode: "Static", color: "#00ff00" }),
+    /effect OpenMouse doesn't support/i,
+  );
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
+  assert.deepEqual(live[0x6d76], unsupportedLayer);
+  assert.equal(sent.filter((pkt) => pkt[1] === 0x0d).length, opensAfterStatus, "unsupported effect does not re-read the profile");
+
+  // Brightness-only updates and global Off still work without modifying layers.
+  await client.setLighting({ ...status.lightingZones![0]!, brightness: 33 });
+  assert.equal(state[0x02], 330);
+  await client.setLighting({ ...status.lightingZones![0]!, brightness: 33, mode: "Off" });
+  assert.equal(state[0x02], 0);
+  assert.deepEqual(live[0x6d72], hexBytes("7e 20 01 00 00 00 01 64 00 00 ff 01 00"));
+  assert.deepEqual(live[0x6d76], unsupportedLayer);
+});
+
 test("SCIMITAR keeps brightness requests working when the profile read fails", async () => {
   const { device, resources, state } = scimitar({ resources: {} });
   const client = new CorsairBragiHidClient(device);

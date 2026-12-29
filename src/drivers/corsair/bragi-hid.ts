@@ -30,6 +30,8 @@ import {
 /** ckb-next waits 2 s and OpenLinkHub 1 s; iCUE's acks came back within 10 ms through the receiver. */
 const REPLY_TIMEOUT_MS = 1000;
 const REPLY_POLL_MS = 5;
+type OnboardLightingState = "complete" | "unreadable" | "unsupported";
+
 interface OnboardProfile {
   profileName: string | null;
   settingsResourceId: number | null;
@@ -37,8 +39,8 @@ interface OnboardProfile {
   stages: CorsairBragiDpiStage[];
   sniper: CorsairBragiDpiStage | null;
   lightingLayers: StoredLightingLayer[];
-  /** True only when the lighting list and every listed layer read succeeded. */
-  lightingComplete: boolean;
+  /** Whether the lighting list and every listed layer read and decoded cleanly. */
+  lightingState: OnboardLightingState;
 }
 
 const ONBOARD_CACHE_MS = 60_000;
@@ -136,10 +138,10 @@ export class CorsairBragiHidClient {
   private lastSideColor: string | null = null;
   private lastNonZeroSideColor = "#ffffff";
   private lastActiveStageColor = "#ffffff";
-  /** True after onboard profile state has been read (or attempted) on this client instance. */
+  /** True after onboard profile state has been read cleanly on this client instance. */
   private onboardHydrated = false;
-  /** True when an onboard profile exists but its lighting list or layers did not all load. */
-  private lightingIncomplete = false;
+  /** Tracks whether onboard lighting layers loaded cleanly, failed to read, or include an unsupported effect. */
+  private lightingState: OnboardLightingState = "complete";
   /** True after a verified lighting-layer write until `reloadHardwareMode` succeeds. */
   private pendingLightingReload = false;
 
@@ -437,6 +439,7 @@ export class CorsairBragiHidClient {
 
       if (!canWriteLayers) {
         if (isSingleZone) {
+          if (this.lightingState === "unsupported") this.assertWritableLightingLayers();
           throw new Error("Onboard lighting layers are unavailable for per-zone Corsair lighting updates.");
         }
         const target = resolveBrightnessTarget(next, this.lastBrightness, this.lastNonZeroBrightness);
@@ -476,9 +479,7 @@ export class CorsairBragiHidClient {
           ? null
           : (next.color ?? this.lastSideColor ?? this.lastNonZeroSideColor).toLowerCase();
         if (explicitBrightnessChange && nextSideColor === this.lastSideColor) return;
-        if (this.lightingIncomplete) {
-          throw new Error("The mouse's lighting layers could not be read completely. Reconnect the mouse and try again.");
-        }
+        this.assertWritableLightingLayers();
         const { backup } = await this.stripProfileIndicatorOverride(slot, true);
         try {
           await this.reloadHardwareMode(slot, nextSideColor);
@@ -569,9 +570,7 @@ export class CorsairBragiHidClient {
 
       if (!layerChanged && !sideChanged && !this.pendingLightingReload) return;
 
-      if (this.lightingIncomplete) {
-        throw new Error("The mouse's lighting layers could not be read completely. Reconnect the mouse and try again.");
-      }
+      this.assertWritableLightingLayers();
 
       const { backup } = syncSideColor !== undefined
         ? await this.stripProfileIndicatorOverride(slot, false)
@@ -904,14 +903,28 @@ export class CorsairBragiHidClient {
    */
   private readLighting = true;
 
+  private assertWritableLightingLayers(): void {
+    if (this.lightingState === "unsupported") {
+      throw new Error("This onboard profile uses a lighting effect OpenMouse doesn't support yet. Brightness can still be changed here.");
+    }
+    if (this.lightingState === "unreadable") {
+      throw new Error("The mouse's lighting layers could not be read completely. Reconnect the mouse and try again.");
+    }
+  }
+
   private applyOnboardState(
     onboard: OnboardProfile | null,
     stage: number | null,
     brightnessPercent: number | null,
     slot = this.lastSlot,
   ): void {
-    this.onboardHydrated = onboard?.lightingComplete === true;
-    this.lightingIncomplete = Boolean(this.lastMouse?.onboardProfileFs && onboard?.lightingComplete !== true);
+    const lightingState: OnboardLightingState = onboard
+      ? onboard.lightingState
+      : this.lastMouse?.onboardProfileFs
+        ? "unreadable"
+        : "complete";
+    this.lightingState = lightingState;
+    this.onboardHydrated = onboard !== null && lightingState !== "unreadable";
     this.lastStages = onboard?.stages ?? [];
     this.lastSettingsResourceId = onboard?.settingsResourceId ?? null;
     let remembered = dedicatedZoneMemory.get(this.device);
@@ -1086,19 +1099,33 @@ export class CorsairBragiHidClient {
     const parsed = settingsData ? corsairBragiDecode.profileSettings(settingsData, this.profileLayout) : null;
 
     const lightingLayers: StoredLightingLayer[] = [];
-    let lightingComplete = true;
+    let hasLightingReadError = false;
+    let hasUnsupportedLighting = false;
     if (activeHeader.lightingListId !== 0 && this.readLighting) {
       const listBytes = await this.readResource(slot, activeHeader.lightingListId);
-      if (!listBytes) lightingComplete = false;
-      const entries = listBytes ? corsairBragiDecode.lightingList(listBytes) : [];
-      for (const entry of entries) {
-        if (entry.resourceId === 0) continue;
-        const layerBytes = await this.readResource(slot, entry.resourceId);
-        const layer = layerBytes ? corsairBragiDecode.lightingLayer(layerBytes) : null;
-        if (layer) lightingLayers.push({ resourceId: entry.resourceId, layer });
-        else lightingComplete = false;
+      if (!listBytes) {
+        hasLightingReadError = true;
+      } else {
+        const entries = corsairBragiDecode.lightingList(listBytes);
+        for (const entry of entries) {
+          if (entry.resourceId === 0) continue;
+          const layerBytes = await this.readResource(slot, entry.resourceId);
+          if (!layerBytes) {
+            hasLightingReadError = true;
+            continue;
+          }
+          const layer = corsairBragiDecode.lightingLayer(layerBytes);
+          if (layer) lightingLayers.push({ resourceId: entry.resourceId, layer });
+          else hasUnsupportedLighting = true;
+        }
       }
     }
+
+    const lightingState: OnboardLightingState = hasLightingReadError
+      ? "unreadable"
+      : hasUnsupportedLighting
+        ? "unsupported"
+        : "complete";
 
     if (!parsed && lightingLayers.length === 0) return null;
     return {
@@ -1108,7 +1135,7 @@ export class CorsairBragiHidClient {
       stages: parsed?.stages ?? [],
       sniper: parsed?.sniper ?? null,
       lightingLayers,
-      lightingComplete,
+      lightingState,
     };
   }
 
