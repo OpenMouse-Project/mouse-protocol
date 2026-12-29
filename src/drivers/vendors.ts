@@ -63,6 +63,10 @@ import {
   GEARHUB_VENDOR_ID,
 } from "@openmouse/protocol/gearhub";
 import {
+  LINGBAO_M1_PRO_PRODUCT_IDS,
+  LINGBAO_M1_PRO_VENDOR_ID,
+} from "@openmouse/protocol/gearhub/sprime";
+import {
   AM35_ALT_VENDOR_ID,
   AM35_PRODUCT_IDS,
   AM35_VENDOR_ID,
@@ -173,6 +177,12 @@ import {
 } from "@openmouse/protocol/ryunix";
 import { AMKETTE_XS_PRODUCT_IDS, AMKETTE_XS_USAGE } from "@openmouse/protocol/amkette";
 import {
+  AOC_GM210_PRODUCT_IDS,
+  AOC_GM210_USAGE,
+  AOC_GM210_USAGE_PAGE,
+  AOC_VENDOR_ID,
+} from "../aoc/index.ts";
+import {
   AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID,
   AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
   AMKETTE_XS_FLOW_USAGE,
@@ -273,6 +283,8 @@ export const VENDOR_ID = {
   amkette: RYUNIX_VENDOR_ID,
   // The first-generation XS Flow is a different chip with its own vendor id.
   amketteXsFlow: AMKETTE_XS_FLOW_VENDOR_ID,
+  // AOC GM210 Tri-Mode shares OnMicro's 0x32C2 vendor id; disjoint by PID and usage page (0xFF0F).
+  aoc: AOC_VENDOR_ID,
   rapoo: RAPOO_VENDOR_ID,
   motospeed: MOTOSPEED_VENDOR_ID,
   pulsar: 0x3710,
@@ -284,6 +296,7 @@ export const VENDOR_ID = {
   unius: 0x373e,
   pwnage: PWNAGE_VENDOR_ID,
   leobog: LEOBOG_GM3_VENDOR_ID,
+  lingbao: LINGBAO_M1_PRO_VENDOR_ID,
   bytech: 0x372e,
   lamzuInca: LAMZU_INCA_VENDOR_ID,
   attackshark: 0x373e,
@@ -1037,6 +1050,16 @@ export const GEARHUB_RY6601_HID_FILTERS: HIDDeviceFilter[] = [
   usage: profile.transport === "bluetooth" ? GEARHUB_BLUETOOTH_USAGE : 0x02,
 }));
 
+/** Lingbao M1 Pro (`CDevSprime`) wired (`0x052E`) and 2.4 GHz receiver (`0x052F`). */
+export const GEARHUB_SPRIME_HID_FILTERS: HIDDeviceFilter[] = LINGBAO_M1_PRO_PRODUCT_IDS.map(
+  (productId) => ({
+    vendorId: LINGBAO_M1_PRO_VENDOR_ID,
+    productId,
+    usagePage: 0xff00,
+    usage: 0x01,
+  }),
+);
+
 /** Angry Miao mice and receivers, on Yichip's shared vendor id. */
 export const ANGRY_MIAO_HID_FILTERS: HIDDeviceFilter[] = [...ANGRY_MIAO_PRODUCTS].map(
   ([productId, { usagePage, usage }]) => ({ vendorId: ANGRY_MIAO_VENDOR_ID, productId, usagePage, usage }),
@@ -1152,6 +1175,14 @@ export const AMKETTE_XS_FLOW_HID_FILTERS: HIDDeviceFilter[] = [{
   usagePage: AMKETTE_XS_FLOW_USAGE_PAGE,
   usage: AMKETTE_XS_FLOW_USAGE,
 }, { vendorId: AMKETTE_XS_FLOW_VENDOR_ID, productId: AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID }];
+
+/** AOC GM210 Tri-Mode (OnMicro OM6239 / BYKC-V10): report 0x0E on vendor collection 0xFF0F:0x0001. */
+export const AOC_HID_FILTERS: HIDDeviceFilter[] = AOC_GM210_PRODUCT_IDS.map((productId) => ({
+  vendorId: AOC_VENDOR_ID,
+  productId,
+  usagePage: AOC_GM210_USAGE_PAGE,
+  usage: AOC_GM210_USAGE,
+}));
 
 export const RAPOO_HID_FILTERS: HIDDeviceFilter[] = [
   ...[...RAPOO_PRODUCT_IDS, ...RAPOO_MT760_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_CONFIG_USAGE })),
@@ -1380,6 +1411,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...LOGITECH_BLUETOOTH_FILTERS,
   ...GEARHUB_HID_FILTERS,
   ...GEARHUB_RY6601_HID_FILTERS,
+  ...GEARHUB_SPRIME_HID_FILTERS,
   ...ANGRY_MIAO_HID_FILTERS,
   ...ANGRY_MIAO_AM35_HID_FILTERS,
   // Fantech mice use vendor usage page 0xFFFF, usage 0x02 for configuration.
@@ -1409,6 +1441,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...RYUNIX_HID_FILTERS,
   ...AMKETTE_XS_HID_FILTERS,
   ...AMKETTE_XS_FLOW_HID_FILTERS,
+  ...AOC_HID_FILTERS,
   ...RAPOO_HID_FILTERS,
   { vendorId: VENDOR_ID.coolermaster, usagePage: COOLERMASTER_USAGE_PAGE, usage: COOLERMASTER_USAGE },
   ...MM712_PRODUCT_IDS.map((productId) => ({

@@ -14,6 +14,7 @@
   },
   "files": [
     "dist",
+    "docs/aoc-gm210.md",
     "docs/attackshark-rs3-ultra.md",
     "docs/darmoshark-m5-v2.md",
     "docs/eweadn-z7.md",
@@ -34,6 +35,10 @@
     "./a4tech": {
       "types": "./dist/a4tech/index.d.ts",
       "import": "./dist/a4tech/index.js"
+    },
+    "./aoc": {
+      "types": "./dist/aoc/index.d.ts",
+      "import": "./dist/aoc/index.js"
     },
     "./redgear": {
       "types": "./dist/redgear/index.d.ts",
@@ -90,6 +95,10 @@
     "./gearhub/ry6601": {
       "types": "./dist/gearhub/ry6601.d.ts",
       "import": "./dist/gearhub/ry6601.js"
+    },
+    "./gearhub/sprime": {
+      "types": "./dist/gearhub/sprime.d.ts",
+      "import": "./dist/gearhub/sprime.js"
     },
     "./angry-miao": {
       "types": "./dist/angry-miao/index.d.ts",
