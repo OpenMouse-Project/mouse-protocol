@@ -471,6 +471,9 @@ export class AtkHidClient {
     const a9Extras = this.hasVerifiedFullSettings()
       ? await this.readA9Extras(stageCount)
       : null;
+    const f1V3StageColors = this.isF1V3UltimatePlus()
+      ? await this.readR1DpiColors(stageCount).catch(() => undefined)
+      : undefined;
     const stored = this.usesR1ProMaxUiTransport() || this.usesR1CompxReceiver() || this.hasVerifiedFullSettings()
       ? await this.readR1StoredConfiguration().catch(() => null)
       : null;
@@ -514,7 +517,7 @@ export class AtkHidClient {
         // Only the transports whose stage writes are accepted get an editor:
         // the others reject `setDpiStageValue` outright, so offering a stage
         // list there would promise an edit the connection refuses.
-        dpiStageEditor: this.usesR1ProMaxUiTransport() || this.usesR1CompxReceiver() || this.hasVerifiedFullSettings() ? {
+        dpiStageEditor: this.usesR1ProMaxUiTransport() || this.usesR1CompxReceiver() || this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus() ? {
           maxStages: R1_MAX_DPI_STAGES,
           // The gate above is the same set of transports `setDpiStageCount`
           // accepts, so a listed editor is always editable.
@@ -526,7 +529,7 @@ export class AtkHidClient {
           // PAW3950 one above 30,000, so a consumer generating choices from
           // min/max/step would offer values the setter rejects. Supply the
           // exact selectable values.
-          ...(this.hasVerifiedFullSettings() ? { dpiValues: this.getDpiOptions() } : {}),
+          ...((this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus()) ? { dpiValues: this.getDpiOptions() } : {}),
         } : undefined,
         // The catalog's noDpiRGB flag marks models without a body RGB zone;
         // the A9 Ultimate still reports a readable/writable 0x004c DPI-light
@@ -550,7 +553,7 @@ export class AtkHidClient {
       dpi: stage.x,
       dpiY: stage.y,
       dpiStages: dpiStages.map(({ x }) => x),
-      dpiStageColors: extras?.dpiStageColors,
+      dpiStageColors: extras?.dpiStageColors ?? f1V3StageColors,
       activeDpiStage,
       supportsSeparateDpiAxes: this.isR1ProMax() && this.features().noXyDpi !== true,
       pollingRateHz,
@@ -1346,6 +1349,7 @@ export class AtkHidClient {
       && !this.usesVerifiedR1ProMaxReceiverTransport()
       && !this.usesR1CompxReceiver()
       && !this.hasVerifiedFullSettings()
+      && !this.isF1V3UltimatePlus()
     ) {
       throw new Error("R1 DPI stage count editing is not available on this connection.");
     }
@@ -1529,6 +1533,7 @@ export class AtkHidClient {
       !this.usesVerifiedR1WiredTransport()
       && !this.usesVerifiedR1ProMaxReceiverTransport()
       && !this.hasVerifiedFullSettings()
+      && !this.isF1V3UltimatePlus()
     ) {
       throw new Error("DPI stage colors are not available on this connection.");
     }
@@ -2527,7 +2532,7 @@ export class AtkHidClient {
   }
 
   private stageCount(system: Uint8Array): number {
-    const max = this.isR1() || this.hasVerifiedFullSettings() ? R1_MAX_DPI_STAGES : MAX_DPI_STAGES;
+    const max = this.isR1() || this.hasVerifiedFullSettings() || this.isF1V3UltimatePlus() ? R1_MAX_DPI_STAGES : MAX_DPI_STAGES;
     return Math.min(Math.max(system[2], 1), max);
   }
 
