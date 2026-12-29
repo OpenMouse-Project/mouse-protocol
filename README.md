@@ -185,9 +185,10 @@ AOC GM210 Tri-Mode (`32c2:0024` wired, `32c2:0027` 2.4 GHz receiver) uses the
 Beijing OnMicro OM6239 / `BYKC-V10` report-`0x0E` protocol on usage page
 `0xFF0F:0x0001`, identified by model ID `0x00710004` (unknown models sharing
 these OEM product IDs are rejected). Wired USB profile switching, DPI stages
-(200–6400 in 50 DPI steps, up to 8 stages), polling rate (125–1000 Hz),
+(200 to 6400 in 50 DPI steps, up to 8 stages), polling rate (125 to 1000 Hz),
 lift-off distance, ripple control, sleep timeout, DPI indicator color config
 block and flash button remapping were written, read back and restored
 bit-for-bit on hardware (firmware `7.02`). The GM210 has no main RGB lighting
-zone. The 2.4 GHz receiver path and Bluetooth remain unverified on hardware.
+zone. The 2.4 GHz receiver path and Bluetooth remain unverified on hardware, so
+buttons and stage colors can only be changed over the USB cable.
 See [docs/aoc-gm210.md](docs/aoc-gm210.md).

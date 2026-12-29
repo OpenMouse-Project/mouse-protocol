@@ -564,6 +564,18 @@ export function aocGm210EncodeFlashRead(
   );
 }
 
+export function aocGm210FlashReadRange(
+  reply: Uint8Array,
+): { readonly address: number; readonly length: number } | null {
+  const body = normalizePayload(reply);
+  const address = body[1]! | (body[2]! << 8);
+  const length = body[3]!;
+  if (length < 1 || length > AOC_GM210_FLASH_READ_CHUNK || address + length > AOC_GM210_FLASH_LIMIT) {
+    return null;
+  }
+  return { address, length };
+}
+
 export function aocGm210DecodeFlashRead(
   reply: Uint8Array,
   expectedLength: number,

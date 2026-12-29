@@ -33,6 +33,7 @@ import {
   aocGm210EncodeSetDpi,
   aocGm210EncodeSetPollingRates,
   aocGm210EncodeSetProfile,
+  aocGm210FlashReadRange,
   aocGm210FlashSectorChecksum,
   aocGm210PollingCodeToHz,
   aocGm210PollingHzToCode,
@@ -101,6 +102,30 @@ test("decodes captured AOC GM210 DPI reply and validates DPI grid boundaries", (
 
   const partial = fromHex("0e 22 12 10 20 30 40 ff ff ff ff" + "00".repeat(21));
   assert.deepEqual(aocGm210DecodeDpi(partial).stages, [800, 1600, 2400, 3200]);
+});
+
+test("rejects a DPI table with a gap, a short table and a table without a stage", () => {
+  assert.throws(() => aocGm210EncodeSetDpi([0x10, 0xff, 0x20, 0xff, 0xff, 0xff, 0xff, 0xff]), /contiguous/);
+  assert.throws(() => aocGm210EncodeSetDpi([0x10, 0x20]), RangeError);
+  assert.throws(() => aocGm210EncodeSetDpi(new Array(8).fill(0xff)), /at least one/);
+  assert.throws(
+    () => aocGm210EncodeSetActiveStages([1, 2] as unknown as [number, number, number, number]),
+    /exactly 4/,
+  );
+});
+
+test("matches a flash read reply to the range it names", () => {
+  const reply = new Uint8Array(31);
+  reply.set([AOC_GM210_COMMAND.flashRead, 0x1b, 0x0c, 0x05, 0x81, 0x41]);
+  assert.deepEqual(aocGm210FlashReadRange(reply), { address: 0x0c1b, length: 5 });
+  assert.deepEqual(Array.from(aocGm210DecodeFlashRead(reply, 5, 0x0c1b)), [0x81, 0x41, 0, 0, 0]);
+  assert.throws(() => aocGm210DecodeFlashRead(reply, 5, 0x0c00), /does not match/);
+  assert.throws(() => aocGm210DecodeFlashRead(reply, 4, 0x0c1b), /does not match/);
+
+  for (const bytes of [[0, 0, 0], [0x81, 0x41, 0x82], [0xff, 0xff, 0xff], [0xf0, 0x10, 0x1b]]) {
+    reply.set(bytes, 1);
+    assert.equal(aocGm210FlashReadRange(reply), null);
+  }
 });
 
 test("encodes wired and dongle commands with exact framing and +0x40 dongle offset", () => {

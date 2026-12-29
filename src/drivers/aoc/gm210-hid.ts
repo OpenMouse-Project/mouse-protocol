@@ -55,6 +55,7 @@ import {
   aocGm210EncodeSetDpi,
   aocGm210EncodeSetPollingRates,
   aocGm210EncodeSetProfile,
+  aocGm210FlashReadRange,
   aocGm210IsValidConfigBlock,
   aocGm210LodCodeToLevel,
   aocGm210LodLevelToCode,
@@ -62,6 +63,7 @@ import {
   aocGm210PollingCodeToHz,
   aocGm210PollingHzToCode,
   type AocGm210DongleLinkStatus,
+  type AocGm210DpiTable,
   type AocGm210EncodeOptions,
   type AocGm210LiftOff,
   type AocGm210ModelInfo,
@@ -71,6 +73,11 @@ import type { MouseStatus } from "../mouse-types.js";
 const NAME = "GM210";
 const REPLY_TIMEOUT_MS = 400;
 const MAX_ATTEMPTS = 3;
+const SINGLE_READ_TIMEOUT_MS = REPLY_TIMEOUT_MS * MAX_ATTEMPTS;
+const LEFT_CLICK_CODE = 0x4181;
+const CABLE_ONLY_MESSAGE = "Connect the mouse with its USB cable to change buttons and stage colors.";
+const UNMARKED_READS_MESSAGE =
+  "Buttons and stage colors cannot be changed on this mouse: its replies do not show which setting they belong to.";
 
 const DPI_OPTIONS: readonly number[] = Array.from(
   { length: (AOC_GM210_MAX_DPI - AOC_GM210_MIN_DPI) / AOC_GM210_DPI_STEP + 1 },
@@ -152,6 +159,8 @@ export class AocGm210HidClient {
   } | null = null;
   private verifiedModel: AocGm210ModelInfo | null = null;
   private cachedConfigBlock: Uint8Array | null = null;
+  private flashEcho: boolean | null = null;
+  private flashReadOpen = false;
   private onChange: (() => void) | null = null;
 
   public constructor(public readonly device: HIDDevice) {}
@@ -197,6 +206,8 @@ export class AocGm210HidClient {
       this.waiter = null;
       this.verifiedModel = null;
       this.cachedConfigBlock = null;
+      this.flashEcho = null;
+      this.flashReadOpen = false;
       if (this.listening) {
         this.device.removeEventListener("inputreport", this.onInputReport);
         this.listening = false;
@@ -223,15 +234,17 @@ export class AocGm210HidClient {
       const model = await this.ensureVerifiedModel();
       const state = aocGm210DecodeState(await this.exchange(aocGm210EncodeReadState(this.encodeOptions)));
       const dpiTable = aocGm210DecodeDpi(await this.exchange(aocGm210EncodeReadDpi(this.encodeOptions)));
-      const stages = dpiTable.stages.length > 0 ? [...dpiTable.stages] : [...AOC_GM210_DEFAULT_DPI_STAGES];
+      const stagesRead = dpiTable.stages.length > 0;
+      const stages = stagesRead ? [...dpiTable.stages] : [...AOC_GM210_DEFAULT_DPI_STAGES];
       const activeStage = Math.min(state.activeDpiStages[state.activeProfile] ?? 0, stages.length - 1);
       const pollingCode = this.viaDongle
         ? state.wirelessPollingCodes[state.activeProfile]!
         : state.usbPollingCodes[state.activeProfile]!;
       const pollingRateHz = aocGm210PollingCodeToHz(pollingCode);
 
-      const { buttonMappings, fixedButtons } = await this.readProfileButtonMappings(state.activeProfile);
-      const configBlock = await this.getConfigBlockUnqueued();
+      const buttons = await this.readProfileButtonMappings(state.activeProfile);
+      const flashWritable = !this.viaDongle && this.flashEcho === true;
+      const configBlock = flashWritable ? await this.getConfigBlockUnqueued() : null;
       const allDpiColors = configBlock ? aocGm210DecodeConfigBlockColors(configBlock) : null;
       const dpiStageColors = allDpiColors ? allDpiColors.slice(0, stages.length) : undefined;
 
@@ -248,6 +261,20 @@ export class AocGm210HidClient {
       const sleepTimeout = AOC_GM210_SLEEP_SECONDS[state.advanced.wirelessSleepIndex] ?? null;
       const deepSleepMinutes = AOC_GM210_DEEP_SLEEP_MINUTES[state.advanced.wirelessDeepSleepIndex];
 
+      const notes: string[] = [];
+      if (this.viaDongle) {
+        notes.push(CABLE_ONLY_MESSAGE);
+      } else if (!buttons) {
+        notes.push("The button settings could not be read. Reconnect the mouse to try again.");
+      } else if (!flashWritable) {
+        notes.push(UNMARKED_READS_MESSAGE);
+      } else if (!buttons.valid) {
+        notes.push("The button settings stored in this mouse are damaged. Reset the buttons to repair them.");
+      }
+      if (!stagesRead) {
+        notes.push("The DPI stages could not be read, so the default stages are shown. Change the number of stages to store new ones.");
+      }
+
       return {
         brand: "AOC",
         name: NAME,
@@ -262,10 +289,14 @@ export class AocGm210HidClient {
         supportedPollingRates: [...AOC_GM210_POLLING_RATES],
         activeProfile: state.activeProfile + 1,
         profileCount: AOC_GM210_PROFILE_COUNT,
-        buttonMappings,
-        buttonOptions: [...BUTTON_OPTIONS],
-        defaultButtonMappings: { ...DEFAULT_BUTTON_MAPPINGS },
-        fixedButtons,
+        ...(buttons
+          ? {
+              buttonMappings: buttons.buttonMappings,
+              buttonOptions: [...BUTTON_OPTIONS],
+              fixedButtons: flashWritable ? buttons.fixedButtons : Object.keys(buttons.buttonMappings),
+            }
+          : {}),
+        ...(flashWritable ? { defaultButtonMappings: { ...DEFAULT_BUTTON_MAPPINGS } } : {}),
         connectionType: this.viaDongle ? "Wireless" : "Wired",
         connectionDetail: this.viaDongle ? "2.4 GHz receiver" : "USB-C",
         liftOffDistance: aocGm210LodCodeToLevel(state.advanced.lodCode),
@@ -277,6 +308,8 @@ export class AocGm210HidClient {
         ui: {
           family: "aoc-gm210",
           defaultDisplayName: `AOC ${NAME}`,
+          valuesVerified: stagesRead,
+          ...(notes.length > 0 ? { statusNote: notes.join(" ") } : {}),
           showAdvancedSection: true,
           hideMotionSync: true,
           hideAngleSnapping: true,
@@ -333,19 +366,19 @@ export class AocGm210HidClient {
       return Promise.reject(new RangeError(`Invalid AOC GM210 DPI stage color "${color}".`));
     }
     const normalized = `#${match[1]!.toLowerCase()}`;
+    if (this.viaDongle) return Promise.reject(new Error(CABLE_ONLY_MESSAGE));
     return this.enqueue(async () => {
       await this.ensureVerifiedModel();
-      const block = await this.getConfigBlockUnqueued(true);
-      if (!block || !aocGm210IsValidConfigBlock(block)) {
-        throw new Error("AOC GM210 configuration block is unavailable or invalid.");
+      this.cachedConfigBlock = null;
+      const block = await this.readFlashSectorForWrite(AOC_GM210_CONFIG_BLOCK_ADDR);
+      if (!aocGm210IsValidConfigBlock(block)) {
+        throw new Error("The stage colors stored in this mouse are damaged, so they cannot be changed.");
       }
       const nextBlock = aocGm210EncodeConfigBlockWithDpiColor(block, stage, normalized);
       const confirmed = await this.writeFlashSectorAndReload(
         AOC_GM210_CONFIG_BLOCK_ADDR,
         block,
         nextBlock,
-        AOC_GM210_FLASH_SECTOR_SIZE,
-        "configuration block",
       );
       this.cachedConfigBlock = confirmed;
       const decoded = aocGm210DecodeConfigBlockColors(confirmed);
@@ -401,7 +434,7 @@ export class AocGm210HidClient {
       await this.ensureVerifiedModel();
       const state = aocGm210DecodeState(await this.exchange(aocGm210EncodeReadState(this.encodeOptions)));
       const currentDpi = aocGm210DecodeDpi(await this.exchange(aocGm210EncodeReadDpi(this.encodeOptions)));
-      const stageCount = Math.max(1, currentDpi.stages.length);
+      const stageCount = this.requireDpiStages(currentDpi);
       if (!Number.isInteger(stage) || stage < 0 || stage >= stageCount) {
         throw new RangeError(`AOC GM210 DPI stage must be 0..${stageCount - 1}.`);
       }
@@ -501,55 +534,54 @@ export class AocGm210HidClient {
     if (!slotInfo || actionCode === null) {
       return Promise.reject(new RangeError("Unknown AOC GM210 button or action."));
     }
-    if (slotInfo.slot === 0 && actionCode !== 0x4181) {
-      return Promise.reject(new Error("The left button must stay assigned to Left Click."));
-    }
+    if (this.viaDongle) return Promise.reject(new Error(CABLE_ONLY_MESSAGE));
     return this.enqueue(async () => {
       await this.ensureVerifiedModel();
       const state = aocGm210DecodeState(await this.exchange(aocGm210EncodeReadState(this.encodeOptions)));
       const sectorAddr = state.activeProfile * AOC_GM210_PROFILE_FLASH_STRIDE;
-      const sector = await this.readFlashRange(sectorAddr, AOC_GM210_FLASH_SECTOR_SIZE);
+      const sector = await this.readFlashSectorForWrite(sectorAddr);
       const decoded = aocGm210DecodeProfileButtons(sector, state.activeProfile);
+      if (!decoded.valid) {
+        throw new Error("The button settings stored in this mouse are damaged. Reset the buttons first, then try again.");
+      }
       const nextCodes = decoded.codes.slice();
       nextCodes[slotInfo.slot] = actionCode;
-      nextCodes[0] = 0x4181;
+      if (!AOC_GM210_BUTTON_SLOTS.some(({ slot }) => nextCodes[slot] === LEFT_CLICK_CODE)) {
+        throw new Error("Keep Left Click on at least one button, or the mouse cannot click.");
+      }
 
       const updatedTable = aocGm210EncodeProfileButtons(nextCodes, state.activeProfile);
       const nextSector = sector.slice();
       nextSector.set(updatedTable, 0);
-      await this.writeFlashSectorAndReload(
-        sectorAddr,
-        sector,
-        nextSector,
-        AOC_GM210_KEY_TABLE_LENGTH,
-        "button table",
-      );
+      await this.writeFlashSectorAndReload(sectorAddr, sector, nextSector);
     });
   }
 
   public resetButtonMappings(): Promise<void> {
+    if (this.viaDongle) return Promise.reject(new Error(CABLE_ONLY_MESSAGE));
     return this.enqueue(async () => {
       await this.ensureVerifiedModel();
       const state = aocGm210DecodeState(await this.exchange(aocGm210EncodeReadState(this.encodeOptions)));
       const sectorAddr = state.activeProfile * AOC_GM210_PROFILE_FLASH_STRIDE;
-      const sector = await this.readFlashRange(sectorAddr, AOC_GM210_FLASH_SECTOR_SIZE);
+      const sector = await this.readFlashSectorForWrite(sectorAddr);
       const updatedTable = aocGm210EncodeProfileButtons(aocGm210DefaultKeyCodes(), state.activeProfile);
       const nextSector = sector.slice();
       nextSector.set(updatedTable, 0);
-      await this.writeFlashSectorAndReload(
-        sectorAddr,
-        sector,
-        nextSector,
-        AOC_GM210_KEY_TABLE_LENGTH,
-        "button table",
-      );
+      await this.writeFlashSectorAndReload(sectorAddr, sector, nextSector);
     });
+  }
+
+  private requireDpiStages(table: AocGm210DpiTable): number {
+    if (table.stages.length === 0) {
+      throw new Error("The DPI stages stored in this mouse could not be read. Change the number of stages first, then try again.");
+    }
+    return table.stages.length;
   }
 
   private async writeDpiStageUnqueued(stage: number, dpi: number): Promise<number> {
     const code = aocGm210DpiToCode(dpi);
     const current = aocGm210DecodeDpi(await this.exchange(aocGm210EncodeReadDpi(this.encodeOptions)));
-    const stageCount = Math.max(1, current.stages.length);
+    const stageCount = this.requireDpiStages(current);
     if (!Number.isInteger(stage) || stage < 0 || stage >= stageCount) {
       throw new RangeError(`AOC GM210 DPI stage must be 0..${stageCount - 1}.`);
     }
@@ -591,33 +623,40 @@ export class AocGm210HidClient {
 
   private async readProfileButtonMappings(
     profileIndex: number,
-  ): Promise<{ buttonMappings: Record<string, string>; fixedButtons: string[] }> {
-    const raw = await this.readFlashRange(
-      profileIndex * AOC_GM210_PROFILE_FLASH_STRIDE,
-      AOC_GM210_KEY_TABLE_LENGTH,
-    );
+  ): Promise<{ valid: boolean; buttonMappings: Record<string, string>; fixedButtons: string[] } | null> {
+    let raw: Uint8Array;
+    try {
+      raw = await this.readFlashRange(
+        profileIndex * AOC_GM210_PROFILE_FLASH_STRIDE,
+        AOC_GM210_KEY_TABLE_LENGTH,
+      );
+    } catch (error) {
+      if (this.flashEcho === true) throw error;
+      return null;
+    }
     const decoded = aocGm210DecodeProfileButtons(raw, profileIndex);
     const buttonMappings: Record<string, string> = {};
-    const fixedButtons: string[] = ["Left"];
+    const fixedButtons: string[] = [];
     for (const slotInfo of AOC_GM210_BUTTON_SLOTS) {
       const code = decoded.codes[slotInfo.slot]!;
       const label = aocGm210ButtonActionLabel(code);
-      if (label !== null) {
+      if (!decoded.valid) {
+        buttonMappings[slotInfo.name] = "Unknown";
+        fixedButtons.push(slotInfo.name);
+      } else if (label !== null) {
         buttonMappings[slotInfo.name] = label;
       } else {
         buttonMappings[slotInfo.name] = (code & 0x8000) !== 0
           ? `Macro (0x${code.toString(16).padStart(4, "0")})`
           : `Custom (0x${code.toString(16).padStart(4, "0")})`;
-        if (!fixedButtons.includes(slotInfo.name)) fixedButtons.push(slotInfo.name);
+        fixedButtons.push(slotInfo.name);
       }
     }
-    return { buttonMappings, fixedButtons };
+    return { valid: decoded.valid, buttonMappings, fixedButtons };
   }
 
-  private async getConfigBlockUnqueued(forceRefresh = false): Promise<Uint8Array | null> {
-    if (!forceRefresh && this.cachedConfigBlock) {
-      return this.cachedConfigBlock;
-    }
+  private async getConfigBlockUnqueued(): Promise<Uint8Array | null> {
+    if (this.cachedConfigBlock) return this.cachedConfigBlock;
     try {
       const block = await this.readFlashRange(AOC_GM210_CONFIG_BLOCK_ADDR, AOC_GM210_FLASH_SECTOR_SIZE);
       if (aocGm210IsValidConfigBlock(block)) {
@@ -625,7 +664,7 @@ export class AocGm210HidClient {
       }
       return block;
     } catch {
-      return forceRefresh ? null : this.cachedConfigBlock;
+      return null;
     }
   }
 
@@ -633,51 +672,79 @@ export class AocGm210HidClient {
     const out = new Uint8Array(length);
     for (let offset = 0; offset < length; offset += AOC_GM210_FLASH_READ_CHUNK) {
       const chunkLen = Math.min(AOC_GM210_FLASH_READ_CHUNK, length - offset);
-      const chunkAddress = address + offset;
-      const reply = await this.exchange(
-        aocGm210EncodeFlashRead(chunkAddress, chunkLen, this.encodeOptions),
-        (payload) => {
-          try {
-            aocGm210DecodeFlashRead(payload, chunkLen, chunkAddress);
-            return true;
-          } catch {
-            return false;
-          }
-        },
-      );
-      out.set(aocGm210DecodeFlashRead(reply, chunkLen, chunkAddress), offset);
+      out.set(await this.readFlashChunk(address + offset, chunkLen), offset);
     }
     return out;
+  }
+
+  private async readFlashChunk(address: number, length: number): Promise<Uint8Array> {
+    const request = aocGm210EncodeFlashRead(address, length, this.encodeOptions);
+    const echoes = (payload: Uint8Array): boolean => {
+      const range = aocGm210FlashReadRange(payload);
+      return range?.address === address && range.length === length;
+    };
+    if (this.flashEcho !== true && !this.flashReadOpen) {
+      const reply = await this.exchangeOnce(
+        request,
+        SINGLE_READ_TIMEOUT_MS,
+        (payload) => this.flashEcho === false || echoes(payload) || aocGm210FlashReadRange(payload) === null,
+      );
+      if (reply) {
+        this.flashEcho ??= echoes(reply);
+        return aocGm210DecodeFlashRead(reply, length);
+      }
+      this.flashReadOpen = true;
+    }
+    if (this.flashEcho === false) throw this.noAnswerError();
+    const reply = await this.exchange(request, echoes);
+    this.flashEcho = true;
+    return aocGm210DecodeFlashRead(reply, length, address);
+  }
+
+  private async readFlashSectorForWrite(sectorAddress: number): Promise<Uint8Array> {
+    const sector = await this.readFlashRange(sectorAddress, AOC_GM210_FLASH_SECTOR_SIZE);
+    if (this.flashEcho !== true) throw new Error(UNMARKED_READS_MESSAGE);
+    return sector;
   }
 
   private async writeFlashSectorAndReload(
     sectorAddress: number,
     currentSector: Uint8Array,
     nextSector: Uint8Array,
-    verifyLength: number,
-    label: string,
   ): Promise<Uint8Array> {
     if (bytesEqual(currentSector, nextSector)) return currentSector;
     this.cachedConfigBlock = null;
+    for (const sector of [nextSector, nextSector, currentSector, currentSector]) {
+      if (!(await this.tryWriteFlashSector(sectorAddress, sector))) continue;
+      if (sector === nextSector) return nextSector;
+      throw new Error("The mouse did not save the change, so its old settings were put back. Try again.");
+    }
+    throw new Error("The change failed, and it is not certain that the old settings are back. Reconnect the USB cable and check the mouse.");
+  }
+
+  private async tryWriteFlashSector(sectorAddress: number, sector: Uint8Array): Promise<boolean> {
+    try {
+      await this.writeFlashSector(sectorAddress, sector);
+      return bytesEqual(await this.readFlashRange(sectorAddress, AOC_GM210_FLASH_SECTOR_SIZE), sector);
+    } catch {
+      return false;
+    }
+  }
+
+  private async writeFlashSector(sectorAddress: number, sector: Uint8Array): Promise<void> {
     await this.exchange(aocGm210EncodeFlashErase(sectorAddress, this.encodeOptions));
     const fifoChunk = this.viaDongle
       ? AOC_GM210_FLASH_RECEIVER_FIFO_CHUNK
       : AOC_GM210_FLASH_WIRED_FIFO_CHUNK;
     for (let offset = 0; offset < AOC_GM210_FLASH_SECTOR_SIZE; offset += fifoChunk) {
-      const chunk = nextSector.subarray(
+      const chunk = sector.subarray(
         offset,
         Math.min(AOC_GM210_FLASH_SECTOR_SIZE, offset + fifoChunk),
       );
       await this.exchange(aocGm210EncodeFlashFifo(offset, chunk, this.encodeOptions));
     }
-    await this.exchange(aocGm210EncodeFlashCommit(sectorAddress, nextSector, this.encodeOptions));
+    await this.exchange(aocGm210EncodeFlashCommit(sectorAddress, sector, this.encodeOptions));
     await this.exchange(aocGm210EncodeReloadFlash(this.encodeOptions));
-
-    const confirmed = await this.readFlashRange(sectorAddress, verifyLength);
-    if (!bytesEqual(confirmed, nextSector.subarray(0, verifyLength))) {
-      throw new Error(`AOC GM210 ${label} did not match on read-back.`);
-    }
-    return confirmed;
   }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -719,26 +786,38 @@ export class AocGm210HidClient {
     request: Uint8Array<ArrayBuffer>,
     matches?: (payload: Uint8Array) => boolean,
   ): Promise<Uint8Array> {
-    const expectedOpcode = request[0]!;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const reply = new Promise<Uint8Array | null>((resolve) => {
-        this.waiter = { expectedOpcode, matches, resolve };
-        timer = setTimeout(() => {
-          if (this.waiter?.expectedOpcode === expectedOpcode) this.waiter = null;
-          resolve(null);
-        }, REPLY_TIMEOUT_MS);
-      });
-      try {
-        await this.device.sendReport(AOC_GM210_REPORT_ID, request);
-        const payload = await reply;
-        if (payload) return payload;
-      } finally {
-        clearTimeout(timer);
-        if (this.waiter?.expectedOpcode === expectedOpcode) this.waiter = null;
-      }
+      const payload = await this.exchangeOnce(request, REPLY_TIMEOUT_MS, matches);
+      if (payload) return payload;
     }
-    throw new Error(
+    throw this.noAnswerError();
+  }
+
+  private async exchangeOnce(
+    request: Uint8Array<ArrayBuffer>,
+    timeoutMs: number,
+    matches?: (payload: Uint8Array) => boolean,
+  ): Promise<Uint8Array | null> {
+    const expectedOpcode = request[0]!;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reply = new Promise<Uint8Array | null>((resolve) => {
+      this.waiter = { expectedOpcode, matches, resolve };
+      timer = setTimeout(() => {
+        if (this.waiter?.expectedOpcode === expectedOpcode) this.waiter = null;
+        resolve(null);
+      }, timeoutMs);
+    });
+    try {
+      await this.device.sendReport(AOC_GM210_REPORT_ID, request);
+      return await reply;
+    } finally {
+      clearTimeout(timer);
+      if (this.waiter?.expectedOpcode === expectedOpcode) this.waiter = null;
+    }
+  }
+
+  private noAnswerError(): Error {
+    return new Error(
       this.viaDongle
         ? "The AOC GM210 did not answer. Move the mouse to wake it and try again."
         : "The AOC GM210 did not answer. Check the USB connection and try again.",

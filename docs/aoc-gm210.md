@@ -10,7 +10,7 @@ The AOC GM210 Tri-Mode uses Beijing OnMicro's `OM6239` MCU running the
 | --- | ---: | ---: | --- | --- | --- |
 | Wired USB-C | `0x32C2` | `0x0024` | `USB Game Mouse` (Mfr `OM6239`, Ver `0x6239`) | `0xFF0F:0x0001`, report `0x0E` (31-byte payload in/out) | Yes (fw `7.02`) |
 | 2.4 GHz receiver | `0x32C2` | `0x0027` | shared OEM dongle | `0xFF0F:0x0001`, report `0x0E` (31-byte in / 15-byte out) | No |
-| Bluetooth | — | — | — | none | No |
+| Bluetooth | - | - | - | none | No |
 
 Because `32C2:0024` and `32C2:0027` are shared OnMicro OEM product IDs (also
 used by other `BYKC-V10` mice with different optical sensors and DPI encodings),
@@ -65,6 +65,9 @@ GM210 over USB:
     at `0xFE`, marker `0x01` at `0xFF`) holds 8 DPI-stage RGB indicator colors
     at `0x10 + i * 8 + 4`: `#ff0000`, `#ffff00`, `#00ff00`, `#0000ff`,
     `#00ffff`, `#ff00ff`, `#ffff00`, `#ff3f7f`.
+  - The data starts at payload byte 4. No raw `0x12` reply was captured, so it is
+    unknown whether bytes 1 to 3 repeat the requested address and length. See
+    "Flash writes".
 
 ## Verified write-and-restore operations
 
@@ -79,11 +82,42 @@ reading back from the mouse, and restored bit-for-bit to its original bytes:
 - Flash button table (`0x13` erase, `0x11` FIFO, `0x10` commit with `0xFA21` 16-bit word sum, `0x20 0x80` reload): modified Profile 4 slot 2 (`0x0C00`), confirmed read-back, and restored the original 256-byte sector bit-for-bit.
 - Flash configuration block (`0x1000` sector erase/FIFO/commit + `0x20 0x80` reload): confirmed write, `0x5A` XOR checksum update at `0x10FE`, read-back, and bit-for-bit restore.
 
+## Flash writes
+
+Button changes, button reset and DPI stage colors rewrite a whole 256-byte
+sector. The driver only does this when it can check every step:
+
+- **Cable only**: over the 2.4 GHz receiver these changes are refused, the
+  buttons are listed as fixed, and the stage colors and the button reset are left
+  out of the status.
+- **Replies must name their range**: a write needs every `0x12` reply to repeat
+  the requested address and length in payload bytes 1 to 3. If a mouse does not
+  repeat them, the driver sends one read at a time and never repeats a read that is
+  still unanswered. It still shows the status, but refuses flash writes and
+  offers no button or stage color controls. If the very first read gets no answer
+  within 1.2 seconds, it is repeated, but from then on only replies that name
+  their range are used.
+- **Read-back and undo**: after erase, FIFO, commit and reload the whole sector
+  is read back. If a step fails or the bytes differ, the sequence runs once more.
+  If that fails too, the old sector is written back and the change is reported as
+  failed. A mouse that is unplugged after the erase cannot be repaired this way.
+- **Commit status**: it is unknown whether the `0x10` reply carries a status byte.
+  The driver does not read one and relies on the read-back.
+- **Damaged button table**: a table with a wrong checksum or profile index is
+  shown as `Unknown`. Single buttons cannot be changed until the buttons are
+  reset, which writes the default table and keeps the macro bytes behind it.
+- **Left Click**: any button can be remapped as long as one button keeps Left Click.
+
+If no DPI stage can be decoded from `0x22`, the default stages are shown and
+marked as not read (`valuesVerified: false`). Setting the number of stages writes
+a new table.
+
 ## Remaining limitations and unknowns
 
 - The 2.4 GHz receiver path (`32C2:0027`, `+0x40` command offset, battery link
   query `0x20`) follows documented sibling `BYKC-V10` drivers and has unit-test
   coverage, but has not been exercised on a physical GM210 dongle yet (`verified: false`).
+  Buttons and stage colors are read-only there.
 - The GM210 has only a scroll-wheel DPI indicator LED and no main RGB lighting
   zone; main lighting controls are intentionally omitted (DPI indicator stage
   colors in `0x1000` remain supported).
