@@ -635,9 +635,15 @@ function corsairBragiHandlePacket(size: number, slot: number, command: number, .
   return packet;
 }
 
-/** True when `reply` answers `request`: same slot (low three bits) and the command echoed. */
+/**
+ * True when `reply` answers `request`: carries at least the 7-byte header,
+ * echoes the slot with upper bits clear (`0x00 | slot`), and echoes the command.
+ * Requiring >= 7 bytes and clear upper bits prevents short reports from sibling
+ * interfaces (e.g. 6-byte boot mouse motion packets on multiplexed native HID
+ * bridges) from matching a Bragi request and failing `decode.reply`.
+ */
 export function corsairBragiIsReplyTo(request: Uint8Array, reply: Uint8Array): boolean {
-  return reply.length >= 3 && (reply[0]! & 0x07) === (request[0]! & 0x07) && reply[1] === request[1];
+  return reply.length >= 7 && reply[0] === (request[0]! & 0x07) && reply[1] === request[1];
 }
 
 export function corsairBragiStatusText(status: number): string {

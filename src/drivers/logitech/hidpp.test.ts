@@ -5,6 +5,7 @@ import {
   DEVICE_INDEX_DIRECT,
   DEVICE_INDEX_RECEIVER,
   decodeBatteryLevelState,
+  decodeBatteryVoltageState,
   decodeReportRateBitmap,
   decodeUnifiedBatteryState,
   hidppDeviceIndexCandidates,
@@ -140,6 +141,27 @@ test("error frames are decoded by protocol and matched to their request", () => 
 
 test("an unrecognised HID++ error still reports its raw code", () => {
   assert.match(hidppErrorMessage(0x7f), /0x7f/);
+});
+
+test("the voltage feature reports a finished charge as full and a stopped one as neither", () => {
+  const states: [number, string][] = [
+    [0x00, "Discharging"],
+    [0x20, "Discharging"],
+    [0x01, "Discharging"],
+    [0x80, "Charging"],
+    [0x88, "Charging"],
+    [0x10, "Charging slowly"],
+    [0x90, "Charging slowly"],
+    [0x81, "Full"],
+    [0x91, "Full"],
+    [0x82, "Unknown"],
+    [0x92, "Unknown"],
+    [0x83, "Unknown"],
+    [0x87, "Unknown"],
+  ];
+  for (const [flags, state] of states) {
+    assert.equal(decodeBatteryVoltageState(flags), state, `flags 0x${flags.toString(16)}`);
+  }
 });
 
 test("the two battery features use different charging enums", () => {
@@ -299,15 +321,19 @@ class FakeHidDevice {
     const request = data.slice();
     this.probed.push({ reportId, data: request });
     const reply = this.onRequest(request);
-    if (reply) {
-      queueMicrotask(() => {
-        this.listeners.get("inputreport")?.({
-          reportId,
-          data: new DataView(reply.buffer.slice(reply.byteOffset, reply.byteOffset + reply.byteLength)),
-        });
-      });
-    }
+    if (reply) queueMicrotask(() => this.emit(echoSoftwareId(request, reply), reportId));
   }
+
+  emit(report: Uint8Array, reportId = 0x10): void {
+    this.listeners.get("inputreport")?.({ reportId, data: new DataView(report.slice().buffer) });
+  }
+}
+
+function echoSoftwareId(request: Uint8Array, reply: Uint8Array): Uint8Array {
+  const echoed = reply.slice();
+  const position = reply[1] === 0x8f || reply[1] === 0xff ? 3 : 2;
+  echoed[position] = (echoed[position] & 0xf0) | (request[2] & 0x0f);
+  return echoed;
 }
 
 function harness(
@@ -368,10 +394,73 @@ test("extended DPI writes zero for unsupported Y axes", async () => {
   assert.deepEqual(writeParameters, [0x00, 0x06, 0x40, 0x00, 0x00, 0x00]);
 });
 
+async function wiredFeatureLookup() {
+  const { client, device } = harness(G502_X, { [DEVICE_INDEX_DIRECT]: "mouse" });
+  await resolveIndex(client);
+  const driver = client as unknown as { getFeature(featureId: number): Promise<{ index: number }> };
+  return { device, lookup: async (featureId: number) => (await driver.getFeature(featureId)).index };
+}
+
+test("a late reply to an earlier feature lookup is not taken as the next answer", async () => {
+  const { device, lookup } = await wiredFeatureLookup();
+  let earlier: Uint8Array | null = null;
+  device.onRequest = (request) => {
+    if (earlier) device.emit(earlier);
+    const index = request[3] === 0x00 && request[4] === 0x03 ? 0x02 : 0x00;
+    earlier = new Uint8Array([request[0], 0x00, request[2], index, 0x00, 0x01]);
+    return earlier;
+  };
+
+  assert.equal(await lookup(0x0003), 0x02);
+  assert.equal(await lookup(0x1b0c), 0x00);
+});
+
+test("a late rejection of an earlier feature lookup does not fail the next one", async () => {
+  const { device, lookup } = await wiredFeatureLookup();
+  let rejection: Uint8Array | null = null;
+  device.onRequest = (request) => {
+    if (rejection) {
+      device.emit(rejection);
+      return new Uint8Array([request[0], 0x00, request[2], 0x12, 0x00, 0x01]);
+    }
+    rejection = new Uint8Array([request[0], 0xff, 0x00, request[2], 0x02, 0x00]);
+    return rejection;
+  };
+
+  await assert.rejects(lookup(0x0003), /invalid argument/);
+  assert.equal(await lookup(0x2201), 0x12);
+});
+
+test("wired requests change their software ID and avoid the ones other programs use", async () => {
+  const { device, lookup } = await wiredFeatureLookup();
+  device.probed.length = 0;
+  for (let count = 0; count < 32; count += 1) await lookup(0x2201);
+
+  const ids = device.probed.map(({ data }) => data[2] & 0x0f);
+  assert.ok(ids.every((id, position) => id !== ids[position - 1]));
+  const usedElsewhere = [0x00, 0x01, 0x05, 0x07, 0x08, 0x0a, 0x0b, 0x0c, 0x0d, 0x0f];
+  assert.deepEqual(ids.filter((id) => usedElsewhere.includes(id)), []);
+});
+
+test("long wired requests change their software ID too", async () => {
+  const { client, device } = harness(G502_X, { [DEVICE_INDEX_DIRECT]: "mouse" });
+  await resolveIndex(client);
+  const driver = client as unknown as {
+    requestLong(featureIndex: number, functionId: number, parameters: number[]): Promise<Uint8Array>;
+  };
+  device.onRequest = (request) => request;
+  device.probed.length = 0;
+  for (let count = 0; count < 8; count += 1) await driver.requestLong(0x12, 0x10, [1, 2, 3, 4]);
+
+  assert.deepEqual([...new Set(device.probed.map(({ reportId }) => reportId))], [0x11]);
+  const ids = device.probed.map(({ data }) => data[2] & 0x0f);
+  assert.ok(ids.every((id, position) => id !== ids[position - 1]));
+});
+
 test("HID++ rejections identify the feature and function that failed", async () => {
   const { client, device } = harness(LIGHTSPEED_RECEIVER, { 1: "mouse" });
   await resolveIndex(client);
-  device.onRequest = (request) => request[1] === 0x07 && request[2] === withSoftwareId(0x60)
+  device.onRequest = (request) => request[1] === 0x07 && (request[2] & 0xf0) === 0x60
     ? new Uint8Array([request[0], 0xff, request[1], request[2], 0x02, 0, 0])
     : null;
   const driver = client as unknown as {
@@ -568,6 +657,60 @@ test("HITS tuning reads rapid trigger's on/off state from bit 0, apart from its 
   assert.deepEqual((await read()).buttons[0], { actuation: 5, rapidTrigger: 3, haptics: 3, rapidTriggerEnabled: true });
 });
 
+test("HITS rejects incomplete or crossed replies instead of fabricating off values", async () => {
+  const { client } = analogButtonsMouse();
+  const driver = client as unknown as {
+    request(index: number, fn: number, button: number): Promise<Uint8Array>;
+    readAnalogButtonTuning(index: number): Promise<unknown>;
+  };
+  let sample: number[] = [];
+  driver.request = async (_, fn) => Uint8Array.from(fn === 0
+    ? [1, 0x16, 0, 0, 2, 40, 20, 20]
+    : [1, 0x16, 0x20, ...sample]);
+  for (sample of [[0, 20], [0, 20, 8], [1, 20, 8, 12], [0, 0, 0, 0], [0, 44, 8, 12]]) {
+    await assert.rejects(driver.readAnalogButtonTuning(0x16), /hall-effect/);
+  }
+});
+
+test("HITS accepts every settings and press reply captured from a PRO X3 SUPERSTRIKE", async () => {
+  const { client } = analogButtonsMouse();
+  await resolveIndex(client);
+  const driver = client as unknown as {
+    deviceIndex: number;
+    getFeature(id: number): Promise<unknown>;
+    onInputReport(event: { reportId: number; data: DataView }): void;
+    request(index: number, fn: number, button: number): Promise<Uint8Array>;
+    readAnalogButtonTuning(index: number): Promise<{ buttons: Array<Record<string, unknown>> }>;
+  };
+  await driver.getFeature(0x1b0c);
+  const long = (hex: string): Uint8Array => {
+    const report = new Uint8Array(19);
+    report.set(Buffer.from(hex.replaceAll(" ", ""), "hex"));
+    return report;
+  };
+  const request = driver.request;
+  for (const [values, actuation, rapidTrigger, haptics, rapidTriggerEnabled] of [
+    ["14 08 0C", 5, 2, 3, false], ["14 09 0C", 5, 2, 3, true], ["14 0D 0C", 5, 3, 3, true],
+    ["14 08 08", 5, 2, 2, false], ["14 09 10", 5, 2, 4, true], ["20 08 08", 8, 2, 2, false],
+  ] as const) {
+    driver.request = async (_index, fn, button) => long(fn === 0 ? "FF 14 05 00 03 28 14 14 01" : `FF 14 25 0${button} ${values}`);
+    const expected = { actuation, rapidTrigger, haptics, rapidTriggerEnabled };
+    assert.deepEqual((await driver.readAnalogButtonTuning(0x14)).buttons, [expected, expected]);
+  }
+  driver.request = request;
+
+  const seen: number[][] = [];
+  const stop = client.onAnalogPress((left, right) => seen.push([left, right]));
+  const presses = [[0, 0], [10, 0], [0, 10], [7, 3]];
+  for (const [left, right] of presses) {
+    const report = new Uint8Array(19);
+    report.set([driver.deviceIndex, 0x16, 0x00, left!, right!]);
+    driver.onInputReport({ reportId: 0x11, data: new DataView(report.buffer) });
+  }
+  stop();
+  assert.deepEqual(seen, presses);
+});
+
 test("HITS tuning turns rapid trigger on and off without touching sensitivity or the other button", async () => {
   const { client, wire } = analogButtonsMouse();
   await resolveIndex(client);
@@ -644,13 +787,17 @@ test("HITS press depth events reach listeners and stop after unsubscribing", asy
   };
   const seen: number[][] = [];
   const stop = client.onAnalogPress((left, right) => seen.push([left, right]));
+  internals.onInputReport({ reportId: 0x11, data: new DataView(Uint8Array.of(internals.deviceIndex, 0x16, 0, 6).buffer) });
+  push(0x16, 0x00, 11);
+  push(0x16, 0x00, 0, 255);
+  push(0x16, 0x00, 0, 0);
   push(0x16, 0x00, 4);
   push(0x16, 0x00, 0, 10);
   push(0x16, 0x3b, 1); // a different event on the same feature
   push(0x05, 0x00, 7); // another feature
   stop();
   push(0x16, 0x00, 2);
-  assert.deepEqual(seen, [[4, 0], [0, 10]]);
+  assert.deepEqual(seen, [[0, 0], [4, 0], [0, 10]]);
 });
 
 test("onboard DPI button events report the new stage and ignore replies to our own 0x8100 requests", async () => {

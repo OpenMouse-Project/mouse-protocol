@@ -15,6 +15,15 @@ import {
   REDRAGON_M690_PRO_USAGE_PAGE,
   REDRAGON_M690_PRO_VENDOR_ID,
   REDRAGON_M690_PRO_WIRED_PRODUCT_ID,
+  REDRAGON_M910_KS_BUTTONS,
+  REDRAGON_M910_KS_EFFECT_FLICKER,
+  REDRAGON_M910_KS_EFFECT_NEON,
+  REDRAGON_M910_KS_EFFECT_OFF,
+  REDRAGON_M910_KS_EFFECT_STEADY,
+  REDRAGON_M910_KS_EFFECT_STREAMING,
+  REDRAGON_M910_KS_EFFECT_TAIL,
+  REDRAGON_M910_KS_EFFECT_TWINKLE,
+  REDRAGON_M910_KS_EFFECT_WAVE,
   redragonM690ProDecodeButtonAction,
   redragonM690ProDecodeButtons,
   redragonM690ProDecodeConfig,
@@ -23,12 +32,15 @@ import {
   redragonM690ProDecodeStatus,
   redragonM690ProEncodeBlockWrite,
   redragonM690ProEncodeButtonAction,
+  redragonM690ProIsEmptyButtonBlock,
   redragonM690ProNearestDpi,
   redragonM690ProWithButtonAction,
   redragonM690ProWithLighting,
   redragonM690ProWithPollingRate,
   redragonM690ProWithStageColor,
   redragonM690ProWithStageDpi,
+  redragonM910KsDecodeLighting,
+  redragonM910KsWithLighting,
 } from "@openmouse/protocol/redragon";
 import { sinowealthDecodeKilonovaConfig } from "@openmouse/protocol/sinowealth";
 import type { MouseLighting } from "../mouse-types.ts";
@@ -573,16 +585,198 @@ test("re-requests a block read that failed", async () => {
   assert.equal(stuck.blockWrites.length, 0);
 });
 
-test("identifies Redragon M910-KS (2876) and uses its DPI table", async () => {
-  const fake = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID);
+const M910_KS_RECEIVER_CONFIG = bytes(`
+  082100000000000064130325000200050008000c001000000000000000000000
+  00000000000000000000000000ff00000000ff00ff00ff00ffffff0000ffffff
+  ffffff460001420140ff00004207ff000000ff000000ffff00ffffff00ff8000
+  00ffff024240ff000000ff000000ffff00ffffff00ffff000000000000000000
+  0000000042ff000000ff00424202ff000000000102ff0000a500`);
+
+const M910_KS_EMPTY_BUTTONS = (() => {
+  const block = new Uint8Array(REDRAGON_M690_PRO_BUTTONS_LENGTH);
+  block[0] = REDRAGON_M690_PRO_BLOCK_REPORT_ID;
+  block[1] = 0x22;
+  return block;
+})();
+
+const M910_KS_FACTORY_BUTTONS = bytes(`
+  0822000000000000110100001102000011040000310132031110000011080000
+  4101000041020000500700005004000050010000500100005001000050010000
+  500100005001000050010000500100005001000050010000`);
+
+test("identifies Redragon M910-KS (2876), uses its DPI table, and decodes/writes all 10 lighting modes", async () => {
+  const fake = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID, { config: M910_KS_RECEIVER_CONFIG });
   fake.deviceId = "2876";
+  fake.banks.set(0x22, Uint8Array.from(M910_KS_EMPTY_BUTTONS));
   const mouse = client(fake);
   const status = await mouse.readStatus();
   assert.equal(status.name, "Redragon M910-KS");
   assert.equal(mouse.getDpiOptions()[2], 750);
   assert.equal(mouse.getDpiOptions()[12], 3250);
+  // Unreadable all-zero button bank (0x22 on receiver firmware 0117) is omitted rather than shown as Custom (00 00 00 00).
+  assert.equal(redragonM690ProIsEmptyButtonBlock(M910_KS_EMPTY_BUTTONS), true);
+  assert.equal(status.buttonMappings, undefined);
+  assert.equal(status.lighting?.mode, "Spectrum");
+  assert.equal(status.lighting?.modes.length, 10);
+  assert.deepEqual(status.lighting?.modes.filter((mode) => !status.lighting?.brightnessModes?.includes(mode)), ["Chase", "Off"]);
+  assert.equal(status.lighting?.color, "#ff0000");
+
+  // Config writes on M910-KS write only 0x21 and never overwrite the 0x22 button bank.
   await mouse.setDpiStageValue(0, 750);
-  const after = await mouse.readStatus();
-  assert.equal(after.dpiStages?.[0], 750);
+  assert.deepEqual(fake.blockWrites.map((frame) => frame[1]), [0x21]);
+  const afterDpi = await mouse.readStatus();
+  assert.equal(afterDpi.dpiStages?.[0], 750);
   assert.equal(fake.banks.get(0x21)![0x0d], 3);
+
+  // Static writes direct RGB at 0x49..0x4b without touching Colorful Steady palette at 0x66.
+  const paletteBefore = Uint8Array.from(fake.banks.get(0x21)!.subarray(0x66, 0x69));
+  await mouse.setLighting({ ...afterDpi.lighting!, mode: "Static", brightness: 50, color: "#0088ff" } as MouseLighting);
+  assert.equal(fake.banks.get(0x21)![0x45], REDRAGON_M910_KS_EFFECT_STEADY);
+  assert.equal(fake.banks.get(0x21)![0x48], 0x20);
+  assert.deepEqual([...fake.banks.get(0x21)!.subarray(0x49, 0x4c)], [0x00, 0x88, 0xff]);
+  assert.deepEqual([...fake.banks.get(0x21)!.subarray(0x66, 0x69)], [...paletteBefore]);
+  assert.equal((await mouse.readStatus()).lighting?.color, "#0088ff");
+
+  // Neon, Chase (Tail), Cycling (Colorful Steady), Cycling Flash (Flicker), Single Flash (Twinkle), Wave, and Off (0x00).
+  await mouse.setLighting({ ...afterDpi.lighting!, mode: "Neon", brightness: 75, speed: 5 } as MouseLighting);
+  assert.equal(fake.banks.get(0x21)![0x45], REDRAGON_M910_KS_EFFECT_NEON);
+  assert.equal(fake.banks.get(0x21)![0x64], 0x34);
+
+  await mouse.setLighting({ ...afterDpi.lighting!, mode: "Chase", speed: 4 } as MouseLighting);
+  assert.equal(fake.banks.get(0x21)![0x45], REDRAGON_M910_KS_EFFECT_TAIL);
+  assert.equal(fake.banks.get(0x21)![0x63], 0x03);
+
+  await mouse.setLighting({ ...afterDpi.lighting!, mode: "Cycling Flash", brightness: 75, speed: 2, color: "#112233", color2: "#445566" } as MouseLighting);
+  assert.equal(fake.banks.get(0x21)![0x45], REDRAGON_M910_KS_EFFECT_FLICKER);
+  assert.equal(fake.banks.get(0x21)![0x84], 0x31);
+  assert.deepEqual([...fake.banks.get(0x21)!.subarray(0x85, 0x8b)], [0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+  const flickerStatus = (await mouse.readStatus()).lighting!;
+  assert.equal(flickerStatus.mode, "Cycling Flash");
+  assert.equal(flickerStatus.color, "#112233");
+  assert.equal(flickerStatus.color2, "#445566");
+
+  await mouse.setLighting({ ...afterDpi.lighting!, mode: "Single Flash", brightness: 50, speed: 5 } as MouseLighting);
+  assert.equal(fake.banks.get(0x21)![0x45], REDRAGON_M910_KS_EFFECT_TWINKLE);
+  assert.equal(fake.banks.get(0x21)![0x8b], 0x24);
+
+  await mouse.setLighting({ ...afterDpi.lighting!, mode: "Wave", brightness: 100, speed: 2 } as MouseLighting);
+  assert.equal(fake.banks.get(0x21)![0x45], REDRAGON_M910_KS_EFFECT_WAVE);
+  assert.equal(fake.banks.get(0x21)![0x8c], 0x41);
+
+  await mouse.setLighting({ ...afterDpi.lighting!, mode: "Off" } as MouseLighting);
+  assert.equal(fake.banks.get(0x21)![0x45], REDRAGON_M910_KS_EFFECT_OFF);
+  assert.equal((await mouse.readStatus()).lighting?.mode, "Off");
+
+  // Button remapping refuses to write when the button bank is empty.
+  const writesBefore = fake.blockWrites.length;
+  await assert.rejects(mouse.setButtonMapping("Lighting (8)", "Disabled"), /does not return its current button assignments/);
+  assert.equal(fake.blockWrites.length, writesBefore);
+
+  // Codec direct check on decoded M910-KS lighting fixture.
+  const decoded = redragonM910KsDecodeLighting(M910_KS_RECEIVER_CONFIG);
+  assert.equal(decoded.effect, REDRAGON_M910_KS_EFFECT_STREAMING);
+  assert.deepEqual(decoded.steady, { brightness: 4, color: { r: 0xff, g: 0, b: 0 } });
+  const toggled = redragonM910KsWithLighting(M910_KS_RECEIVER_CONFIG, { effect: REDRAGON_M910_KS_EFFECT_OFF });
+  assert.equal(toggled[0x45], REDRAGON_M910_KS_EFFECT_OFF);
+});
+
+test("decodes and remaps the Redragon M910-KS 9-button layout when the button bank is readable", async () => {
+  assert.deepEqual(redragonM690ProDecodeButtons(M910_KS_FACTORY_BUTTONS, REDRAGON_M910_KS_BUTTONS), {
+    "Left (1)": "Left click",
+    "Right (2)": "Right click",
+    "Wheel click (3)": "Middle click",
+    "Forward (4)": "Forward",
+    "Back (5)": "Back",
+    "DPI up (6)": "DPI up",
+    "DPI down (7)": "DPI down",
+    "Lighting (8)": "Lighting switch",
+    "Fire (9)": "Three click",
+  });
+  assert.deepEqual(redragonM690ProEncodeButtonAction("Double click"), [0x31, 0x01, 0x32, 0x02]);
+  assert.deepEqual(redragonM690ProEncodeButtonAction("Scroll up"), [0x12, 0x01, 0x00, 0x00]);
+  assert.deepEqual(redragonM690ProEncodeButtonAction("Scroll down"), [0x12, 0xff, 0x00, 0x00]);
+  assert.deepEqual(redragonM690ProEncodeButtonAction("DPI loop"), [0x41, 0x00, 0x00, 0x00]);
+  assert.deepEqual(redragonM690ProEncodeButtonAction("Polling rate switch"), [0x50, 0x06, 0x00, 0x00]);
+  assert.deepEqual(redragonM690ProEncodeButtonAction("Lighting switch"), [0x50, 0x07, 0x00, 0x00]);
+
+  const fake = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID, { config: M910_KS_RECEIVER_CONFIG });
+  fake.deviceId = "2876";
+  fake.banks.set(0x22, Uint8Array.from(M910_KS_FACTORY_BUTTONS));
+  const mouse = client(fake);
+  const status = await mouse.readStatus();
+  assert.equal(status.buttonMappings?.["Lighting (8)"], "Lighting switch");
+  assert.equal(status.buttonMappings?.["Fire (9)"], "Three click");
+  assert.deepEqual(status.fixedButtons, []);
+
+  // Remapping Lighting (8) writes slot 9 (offset 0x28) and Fire (9) writes slot 4 (offset 0x14).
+  await mouse.setButtonMapping("Lighting (8)", "Polling rate switch");
+  await mouse.setButtonMapping("Fire (9)", "Double click");
+  assert.deepEqual(fake.blockWrites.map((frame) => frame[1]), [0x22, 0x22]);
+  assert.deepEqual([...fake.banks.get(0x22)!.subarray(0x28, 0x2c)], [0x50, 0x06, 0x00, 0x00]);
+  assert.deepEqual([...fake.banks.get(0x22)!.subarray(0x14, 0x18)], [0x31, 0x01, 0x32, 0x02]);
+  await assert.rejects(mouse.setButtonMapping("Left (1)", "Disabled"), /Left click/);
+});
+
+for (const [name, prepare] of [
+  ["whose identify answer Chrome cannot read", (fake: FakeM690Pro) => { fake.chromeReads = true; }],
+  ["that answered identify with zeros", (fake: FakeM690Pro) => { fake.deviceId = "\0\0\0\0"; }],
+  ["that lost the identify answer", (fake: FakeM690Pro) => {
+    const receive = fake.receiveFeatureReport.bind(fake);
+    let lost = false;
+    fake.receiveFeatureReport = async (reportId: number) => {
+      if (!lost && reportId === REDRAGON_M690_PRO_COMMAND_REPORT_ID) {
+        lost = true;
+        throw new Error("Failed to receive the feature report.");
+      }
+      return await receive(reportId);
+    };
+  }],
+] as const) {
+  test(`never writes an empty button bank to an M910-KS ${name}`, async () => {
+    const fake = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID, { config: M910_KS_RECEIVER_CONFIG });
+    fake.deviceId = "2876";
+    fake.banks.set(0x22, Uint8Array.from(M910_KS_EMPTY_BUTTONS));
+    prepare(fake);
+    const mouse = client(fake);
+    assert.equal(await mouse.setPollingRate(500), 500);
+    const status = await mouse.readStatus();
+    assert.equal(status.pollingRateHz, 500);
+    assert.equal(status.buttonMappings, undefined);
+    await assert.rejects(mouse.setButtonMapping("Fire (8)", "Disabled"), /does not return its current button assignments|no button/);
+    assert.deepEqual(fake.blockWrites.map((frame) => frame[1]), [0x21]);
+  });
+}
+
+test("asks an M910-KS that connected asleep for its model again", async () => {
+  const fake = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID, { config: M910_KS_RECEIVER_CONFIG });
+  fake.banks.set(0x22, Uint8Array.from(M910_KS_FACTORY_BUTTONS));
+  fake.deviceId = "\0\0\0\0";
+  fake.linked = false;
+  const mouse = client(fake);
+  await mouse.readStatus();
+  fake.deviceId = "2876";
+  fake.linked = true;
+  const status = await mouse.readStatus();
+  assert.equal(status.name, "Redragon M910-KS");
+  assert.equal(status.lighting?.modes.length, 10);
+  await mouse.setButtonMapping("Back (5)", "Disabled");
+  assert.deepEqual([...fake.banks.get(0x22)!.subarray(0x1c, 0x20)], [0x50, 0x01, 0x00, 0x00]);
+});
+
+test("offers the M910-KS button actions only on the M910-KS", async () => {
+  const extra = ["DPI loop", "Double click", "Scroll up", "Scroll down", "Lighting switch", "Polling rate switch"];
+  const m690 = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID);
+  const m690Mouse = client(m690);
+  const m690Options = (await m690Mouse.readStatus()).buttonOptions ?? [];
+  assert.equal(m690Options.length, 139);
+  assert.deepEqual(extra.filter((action) => m690Options.includes(action)), []);
+  await assert.rejects(m690Mouse.setButtonMapping("Fire (8)", "Polling rate switch"), /no button action "Polling rate switch"/);
+  assert.equal(m690.blockWrites.length, 0);
+
+  const m910 = new FakeM690Pro(REDRAGON_M690_PRO_RECEIVER_PRODUCT_ID, { config: M910_KS_RECEIVER_CONFIG });
+  m910.deviceId = "2876";
+  m910.banks.set(0x22, Uint8Array.from(M910_KS_FACTORY_BUTTONS));
+  const m910Options = (await client(m910).readStatus()).buttonOptions ?? [];
+  assert.equal(m910Options.length, 145);
+  assert.deepEqual(extra.filter((action) => !m910Options.includes(action)), []);
 });

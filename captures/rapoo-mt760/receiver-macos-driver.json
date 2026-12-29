@@ -1,0 +1,111 @@
+{
+  "model": "Rapoo MT760",
+  "device": "24ae:1870",
+  "connection": "2.4 GHz receiver",
+  "system": "macOS 27",
+  "date": "2026-12-25",
+  "timing": {
+    "note": "One command, a first read after the given wait, then more reads. Three rounds each of 0x630, 0x638 and battery.",
+    "firstReadAnswered": {
+      "1 ms": "2 of 9",
+      "10 ms": "8 of 9",
+      "30 ms": "9 of 9",
+      "100 ms": "9 of 9",
+      "450 ms": "9 of 9"
+    },
+    "otherFirstReads": "02, and the answer never came",
+    "everyLaterRead": "IOHIDDeviceGetReport failed: 0xE0005000"
+  },
+  "reads": {
+    "note": "Status reads with this driver: 60 in a row, none repeated.",
+    "0x630": "010000000201ffff01020003140018001b0010003000400050000200",
+    "0x638": "01000000140018001b00100030004000500002000200020310001400",
+    "battery": "010159"
+  },
+  "writes": [
+    {
+      "change": "stage 1 (inactive) to 1050 DPI",
+      "request": "baa5a51038060000150018001b00100030004000500002000000000000000000",
+      "answer": "01",
+      "readBack": "as expected"
+    },
+    {
+      "change": "back to 1000 DPI",
+      "request": "baa5a51038060000140018001b00100030004000500002000000000000000000",
+      "answer": "01",
+      "readBack": "as expected"
+    },
+    {
+      "change": "500 Hz",
+      "request": "baa5a504300600000202ffff0000000000000000000000000000000000000000",
+      "answer": "01",
+      "readBack": "as expected"
+    },
+    {
+      "change": "1000 Hz",
+      "request": "baa5a504300600000201ffff0000000000000000000000000000000000000000",
+      "answer": "01",
+      "readBack": "as expected"
+    },
+    {
+      "change": "250 Hz",
+      "request": "baa5a504300600000204ffff0000000000000000000000000000000000000000",
+      "answer": "01",
+      "readBack": "as expected"
+    },
+    {
+      "change": "125 Hz",
+      "request": "baa5a504300600000208ffff0000000000000000000000000000000000000000",
+      "answer": "01",
+      "readBack": "as expected"
+    },
+    {
+      "change": "1000 Hz",
+      "request": "baa5a504300600000201ffff0000000000000000000000000000000000000000",
+      "answer": "01",
+      "readBack": "as expected"
+    },
+    {
+      "change": "stage 3 (active) to 1400 DPI",
+      "request": "baa5a51038060000140018001c00100030004000500002000000000000000000",
+      "answer": "01",
+      "readBack": "as expected"
+    },
+    {
+      "change": "back to 1350 DPI",
+      "request": "baa5a51038060000140018001b00100030004000500002000000000000000000",
+      "answer": "01",
+      "readBack": "as expected"
+    }
+  ],
+  "stageWrites": {
+    "note": "Sent once each with a standalone tool, no driver. The block is 0x638 without its four header bytes.",
+    "before": "140018001b00100030004000500002000200020310001400",
+    "writes": [
+      {
+        "change": "3 to 4 stages",
+        "request": "baa5a51038060000140018001b00100030004000500003000000000000000000",
+        "answer": "01",
+        "readBack": "140018001b00100030004000500003000200020310001400"
+      },
+      {
+        "change": "back to 3 stages",
+        "request": "baa5a51038060000140018001b00100030004000500002000000000000000000",
+        "answer": "01",
+        "readBack": "140018001b00100030004000500002000200020310001400"
+      },
+      {
+        "change": "active stage 3 to 1",
+        "request": "baa5a50448060000000002030000000000000000000000000000000000000000",
+        "answer": "01",
+        "readBack": "140018001b00100030004000500002000000020310001400"
+      },
+      {
+        "change": "active stage back to 3",
+        "request": "baa5a50448060000020002030000000000000000000000000000000000000000",
+        "answer": "01",
+        "readBack": "140018001b00100030004000500002000200020310001400"
+      }
+    ]
+  }
+}

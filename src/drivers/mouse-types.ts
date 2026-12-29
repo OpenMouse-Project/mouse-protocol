@@ -4,6 +4,7 @@
  * stays free of brand-specific branching.
  */
 import type { AtkDeviceFeatures } from "./atk/device-catalog.generated.js";
+import type { KmartMacroPlayback } from "../kmart/index.js";
 import type { LeobogGm3Macro } from "../leobog/index.js";
 import type { Rival650ButtonMappings } from "../steelseries/rival650.js";
 import type { AsusButtonName, AsusMouseAction, AsusMultimediaAction } from "../asus/index.js";
@@ -21,6 +22,8 @@ export interface MouseUiHints {
   receiverOnly?: boolean;
   /** Stable driver id, e.g. "egg-we". */
   family?: string;
+  /** Shared-PID model selector key when multiple OEM retail models share USB IDs. */
+  sharedModelFamily?: string;
   /**
    * The battery is not in any HID report, only in the mouse's Bluetooth LE
    * Battery Service; a host with Bluetooth access can read it there.
@@ -321,7 +324,7 @@ export interface MouseStatus {
     dynamicDpi: KeychronDynamicDpi | null;
     factoryReset: boolean;
   };
-  brand: "Darmoshark" | "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Unius" | "Pwnage" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "XINMENG" | "Angry Miao" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "HUAWEI" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech" | "INPHIC" | "HECATE" | "Bloody" | "AQIRYS" | "Royal Kludge" | "VortexSeries" | "ARDOR GAMING";
+  brand: "Darmoshark" | "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Unius" | "Pwnage" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Zeromouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "XINMENG" | "Angry Miao" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "Scyrox" | "EWEADN" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "HUAWEI" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech" | "INPHIC" | "HECATE" | "Bloody" | "AQIRYS" | "Royal Kludge" | "VortexSeries" | "ARDOR GAMING" | "Hator" | "AOC";
   name: string;
   /** Optional LunaFury controls, populated only after successful device reads. */
   lunafury?: import("../lamzu/lunafury.js").LunaFurySettings;
@@ -418,9 +421,10 @@ export interface MouseStatus {
    */
   atkAntiMistouchMs?: number | null;
   /**
-   * Dongle LED effect last written (0 off, 1 polling, 2 battery, 3 low
-   * battery). Write-only: no read command is known, so this mirrors the
-   * driver's last write rather than the hardware.
+   * Dongle LED effect (0 off, 1 polling, 2 battery, 3 low battery). A9
+   * Ultimate wireless connections read the receiver with command 0x15 and
+   * report null on failure; wired A9 reports undefined. F1 Ultimate mirrors
+   * its last write, matching the pre-existing write-only behavior.
    */
   atkDongleLight?: number | null;
   /**
@@ -482,17 +486,33 @@ export interface MouseStatus {
   finalmouseDongleLedMode?: number | null;
   finalmouseTournamentScrollMode?: number | null;
   finalmouseTournamentScrollTimeoutMs?: number | null;
+  /**
+   * Presence means editable Finalmouse fields are from this poll only, except
+   * the ones named here. A partial reply may keep their last readings. These
+   * flags distinguish those from fresh values. Starlight X has the first two.
+   */
+  finalmouseReadback?: {
+    dpi: boolean;
+    pollingRateHz: boolean;
+    liftOffDistance?: boolean;
+    motionSync?: boolean;
+    dongleLedMode?: boolean;
+    tournamentScrollMode?: boolean;
+    tournamentScrollTimeoutMs?: boolean;
+  };
   /** True on Starlight X dongles or wired mice; false/undefined on Ultralight X. */
   finalmouseIsSlx?: boolean | null;
   /** True when Starlight X is connected directly over USB (wired). */
   finalmouseIsSlxMouse?: boolean | null;
+  /** SLX firmware capability. Null if versions are missing, absent on earlier drivers. */
+  finalmouseUltraclickSupported?: boolean | null;
   /** Starlight X click mode per switch: 0 mechanical, 1 TMR analog. */
   finalmouseClickModeL?: number | null;
   finalmouseClickModeR?: number | null;
   /** Starlight X release point per switch: 0 normal, 1 early, 2 late. */
   finalmouseClickReleaseL?: number | null;
   finalmouseClickReleaseR?: number | null;
-  /** Starlight X Intent Trigger per switch: 0 on, 1 off. */
+  /** SLX click flags per switch. Bit 0 stores Intent Trigger off, bit 1 selects Ultraclick in analog mode. */
   finalmouseClickIntentL?: number | null;
   finalmouseClickIntentR?: number | null;
   /** Starlight X TMR actuation steps in 0.01 mm units (1-40). */
@@ -543,10 +563,17 @@ export interface MouseStatus {
   incottFireKeyTimes?: number | null;
   incottFireKeyIntervalMs?: number | null;
   /**
-   * GM3 onboard macros. The device answers no read for them, so this is the
-   * driver's own copy of what it uploaded; null entries are empty slots.
+   * GM3 and original Ninjutso Sora onboard macros. The device answers no read
+   * for them, so this is the driver's own copy of what it uploaded; null entries are empty slots.
    */
   leobogMacros?: Array<LeobogGm3Macro | null> | null;
+  /** How each onboard macro slot plays when its button is pressed (original Ninjutso Sora); null entries are unknown. */
+  macroPlayback?: Array<KmartMacroPlayback | null> | null;
+  /**
+   * Everything the driver knows about a mouse that cannot report its settings,
+   * for a backup. Pass it back to the client's `restoreSettings`.
+   */
+  savedSettings?: string;
   signalStrength?: number | null;
   motionSync?: boolean | null;
   /** On-device DPI stages, where supported (Teevolution, Ninjutso, …). */
@@ -654,6 +681,11 @@ export interface MouseStatus {
    * receivers that offer it (ATK calls it Ultra Long Range).
    */
   longRangeMode?: boolean | null;
+  /**
+   * DPI quick toggle (ATK HUB's name), stored as a 0/128 value/checksum pair
+   * in system-row bytes 8-9. Currently published by the ATK F1 V3 Ultimate+.
+   */
+  dpiQuickToggle?: boolean | null;
   hyperMode?: boolean | null;
   /** Hitscan web-protocol SPDT speed mode, per primary button. */
   hitscanSpdt?: { left: boolean; right: boolean } | null;

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FinalmouseHidClient } from "./hid.ts";
+import { readFileSync } from "node:fs";
+import { FalconUsbHidClient, FinalmouseHidClient } from "./hid.ts";
 import {
   buildFinalmouseReport,
   decodeFinalmouseReport,
+  decodeFinalmouseTmrFrame,
   encodeFinalmouseClickMode,
   encodeFinalmouseDongleLedData,
   encodeFinalmouseIndicatorColor,
@@ -267,45 +269,26 @@ test("Finalmouse RSSI maps to xpanel's 1-4 signal scale", () => {
 });
 
 test("Finalmouse SLX setters frame TMR, profiles and PAW LOD on report 0x01", async () => {
-  const { client, writes } = slxDevice();
+  const { client, sent } = replyingDevice(0x0300, slxReplies);
+  await client.readStatus();
+  sent.length = 0;
   await client.setClickMode(0, 1, 0, 2);
   await client.setTmrActuation(0.1, 0.2, 220, 230);
   await client.setActiveProfile(2);
   await client.setLiftOffScale(12);
-  assert.deepEqual(writes.map((write) => write.reportId), [1, 1, 1, 1]);
-  assert.deepEqual(writes[0]!.bytes.slice(0, 7), [6, 0x9f, 4, 1, 0, 2, 0]);
-  assert.deepEqual(writes[1]!.bytes.slice(0, 11), [10, 0xb5, 8, 20, 0, 10, 0, 230, 0, 220, 0]);
-  assert.deepEqual(writes[2]!.bytes.slice(0, 4), [3, 0xb9, 1, 2]);
-  assert.deepEqual(writes[3]!.bytes.slice(0, 4), [3, 0x99, 1, 12]);
+  assert.deepEqual(sent.map(([reportId]) => reportId), [1, 1, 1, 1]);
+  assert.deepEqual(sent[0]!.slice(1, 8), [6, 0x9f, 4, 1, 0, 2, 0]);
+  assert.deepEqual(sent[1]!.slice(1, 12), [10, 0xb5, 8, 20, 0, 10, 0, 230, 0, 220, 0]);
+  assert.deepEqual(sent[2]!.slice(1, 5), [3, 0xb9, 1, 2]);
+  assert.deepEqual(sent[3]!.slice(1, 5), [3, 0x99, 1, 12]);
 });
 
 test("Finalmouse Starlight X exposes a fixed PerfectPolling rate, not a picker", async () => {
   // SLX answers the poll-rate read (so readStatus still needs it) but has no
   // adjustable rate, so it advertises none and refuses a write; the app then
   // hides the selector via `pollingReadOnly` / `hideMotionSync`.
-  let listener: ((event: HIDInputReportEvent) => void) | null = null;
-  const device = {
-    vendorId: 0x361d,
-    productId: 0x0300,
-    productName: "Finalmouse SLX",
-    collections: [{ usagePage: 0xff00, usage: 1 }],
-    opened: true,
-    async open() {},
-    async close() {},
-    addEventListener(_type: string, handler: (event: HIDInputReportEvent) => void) { listener = handler; },
-    removeEventListener() {},
-    async sendReport() {},
-  } as unknown as HIDDevice;
-  const client = new FinalmouseHidClient(device);
-  // Attach the input listener before emitting, mirroring a real burst that
-  // arrives after the driver opens the interface.
-  await client.open();
-  const emit = (command: number, payload: number[]): void => {
-    listener?.({ reportId: FINALMOUSE_REPORT.slxInput, data: input(command, payload) } as HIDInputReportEvent);
-  };
-  emit(3, [0x40, 0x06]); // DPI 1600
-  emit(4, [0x40, 0x1f]); // the fixed rate the SLX reports
-
+  const { client } = replyingDevice(0x0300, command =>
+    command === FINALMOUSE_COMMAND.wakeAll ? [[3, [0x40, 0x06]], [4, [0x40, 0x1f]]] : []);
   const status = await client.readStatus();
   assert.deepEqual(status.supportedPollingRates, []);
   assert.equal(status.ui?.pollingReadOnly, true);
@@ -365,9 +348,9 @@ test("Finalmouse SLX supports Intent Trigger (cmd 31), TMR release (cmd 53), TMR
   assert.deepEqual(writes[2]!.bytes.slice(0, 11), [10, 0xa9, 8, 0x70, 0x61, 0x69, 0x72, 0xef, 0xbe, 0xad, 0xde]);
 });
 
-type Reply = [command: number, payload: number[]];
+type Reply = [command: number, payload: number[], reportId?: number];
 
-function replyingDevice(productId: number, answer: (command: number, id: number) => Reply[], gapMs = 0) {
+function replyingDevice(productId: number, answer: (command: number, id: number, high: number) => Reply[], gapMs = 0) {
   const sent: number[][] = [];
   const timing = { gapMs };
   const inputReportId = productId === 0x0100 ? FINALMOUSE_REPORT.mainInput : FINALMOUSE_REPORT.slxInput;
@@ -385,14 +368,14 @@ function replyingDevice(productId: number, answer: (command: number, id: number)
     async sendReport(reportId: number, data: ArrayBuffer) {
       const bytes = new Uint8Array(data);
       sent.push([reportId, ...bytes]);
-      for (const [command, payload] of answer(bytes[1]! & 0x7f, bytes[3]!)) {
-        const deliver = (): void => listener?.({ reportId: inputReportId, data: input(command, payload) } as unknown as HIDInputReportEvent);
+      for (const [command, payload, reportId = inputReportId] of answer(bytes[1]! & 0x7f, bytes[3]!, bytes[4]!)) {
+        const deliver = (): void => listener?.({ reportId, data: input(command, payload) } as unknown as HIDInputReportEvent);
         if (timing.gapMs === 0) deliver();
         else queue = queue.then(() => new Promise<void>((resolve) => setTimeout(resolve, timing.gapMs))).then(deliver);
       }
     },
   } as unknown as HIDDevice;
-  return { sent, timing, client: new FinalmouseHidClient(device) };
+  return { sent, timing, client: new FinalmouseHidClient(device), newClient: () => new FinalmouseHidClient(device) };
 }
 
 function slxReplies(command: number, id: number): Reply[] {
@@ -451,11 +434,175 @@ test("Finalmouse readStatus on a reused client waits for a fresh reply", async (
     return command === FINALMOUSE_COMMAND.profile ? [[57, [0, 4]]] : [];
   });
   assert.equal((await client.readStatus()).finalmouseProfileCount, 5);
+  await client.setDpi(800);
+  await client.setProfileName(0, "Changed");
+  await client.setTournamentScrollMode(3);
+  await client.setIndicatorColor(4, 5, 6);
   fresh = true;
   timing.gapMs = 150;
   const status = await client.readStatus();
   assert.equal(status.finalmouseProfileCount, 4);
   assert.equal(status.dpi, 1600);
+  assert.deepEqual(status.finalmouseReadback, { dpi: false, pollingRateHz: false });
+  assert.equal(status.finalmouseProfileNames, null);
+  assert.equal(status.finalmouseTournamentScrollMode, null);
+  assert.equal(status.finalmouseIndicatorColor, null);
+  assert.equal(status.finalmouseClickModeL, null);
+});
+
+test("ULX optional settings and rate never echo a write into a partial burst", async () => {
+  let full = true;
+  const { client } = replyingDevice(0x0100, cmd => cmd !== 96 ? [] : full
+    ? [[3, [32, 3]], [4, [232, 3]], [18, [1]], [23, [1]]] : [[3, [64, 6]]]);
+  const first = await client.readStatus();
+  const readback = {
+    dpi: true, pollingRateHz: true, liftOffDistance: false, motionSync: true,
+    dongleLedMode: false, tournamentScrollMode: true, tournamentScrollTimeoutMs: false,
+  };
+  assert.deepEqual(first.finalmouseReadback, readback);
+  assert.equal(first.motionSync, true);
+  await client.setMotionSync(false);
+  await client.setPollingRate(4000);
+  full = false;
+  const second = await client.readStatus();
+  assert.equal(second.dpi, 1600);
+  assert.equal(second.pollingRateHz, 1000);
+  assert.equal(second.motionSync, true);
+  assert.equal(second.finalmouseTournamentScrollMode, 1);
+  assert.deepEqual(second.finalmouseReadback, {
+    ...readback, pollingRateHz: false, motionSync: false, tournamentScrollMode: false,
+  });
+});
+
+test("a sleeping Ultralight X keeps its last settings while only the receiver answers", async () => {
+  let awake = true;
+  const { client, newClient } = replyingDevice(0x0100, (cmd) => {
+    if (cmd === FINALMOUSE_COMMAND.dongleInfo) return [[10, [49, 0], FINALMOUSE_REPORT.dongleInput]];
+    if (!awake) return [];
+    if (cmd === FINALMOUSE_COMMAND.liftOffDistance) return [[21, [1]]];
+    return cmd === FINALMOUSE_COMMAND.wakeAll
+      ? [[3, [64, 6]], [4, [64, 31]], [12, [1, 2]], [18, [1]], [20, [1]], [23, [2]], [24, [15]]] : [];
+  });
+  const settings = (status: Awaited<ReturnType<typeof client.readStatus>>) => [
+    status.dpi, status.pollingRateHz, status.liftOffDistance, status.motionSync, status.finalmouseDongleLedMode,
+    status.finalmouseTournamentScrollMode, status.finalmouseTournamentScrollTimeoutMs,
+  ];
+  const reported = await client.readStatus();
+  assert.deepEqual(settings(reported), [1600, 8000, "Medium", true, 1, 2, 1500]);
+  assert.ok(Object.values(reported.finalmouseReadback!).every((fresh) => fresh));
+  assert.ok(reported.firmware.some((line) => line.startsWith("Mouse ")));
+  awake = false;
+  const asleep = await client.readStatus();
+  assert.deepEqual(asleep.firmware, reported.firmware);
+  assert.deepEqual(settings(asleep), [1600, 8000, "Medium", true, 1, 2, 1500]);
+  assert.deepEqual(Object.values(asleep.finalmouseReadback!), Array(7).fill(false));
+  await assert.rejects(newClient().readStatus(), /did not return its current settings/);
+});
+
+test("a silent second poll never presents the previous mouse as connected", async () => {
+  let ready = true;
+  const { client } = replyingDevice(0x0300, (cmd, id) => ready ? slxReplies(cmd, id) : []);
+  await client.readStatus();
+  ready = false;
+  await assert.rejects(client.readStatus(), /did not return/);
+});
+
+test("SLX rejects readings split between profiles, preserves custom 1.0 mm and rejects malformed reports", async () => {
+  const { client } = replyingDevice(0x0300, (cmd, id) =>
+    cmd === FINALMOUSE_COMMAND.profileEnable ? [[63, [1, 5, 31]]] : slxReplies(cmd, id));
+  await assert.rejects(client.readStatus(), /profile changed/);
+  const custom = replyingDevice(0x0300, (cmd, id) =>
+    cmd === FINALMOUSE_COMMAND.pawLod ? [[25, [10]]] : slxReplies(cmd, id));
+  assert.equal((await custom.client.readStatus()).liftOffScale?.value, 10);
+  for (const cmd of [3, 4, 18, 20, 23, 24, 25, 54, 62]) {
+    const truncated = input(cmd, [0, 1, 0, 0]).subarray(0, 6);
+    assert.equal(decodeFinalmouseReport(FINALMOUSE_REPORT.slxInput, truncated), null);
+  }
+});
+
+test("SLX re-reads calibration after a late profile reply and never reuses unscoped values", async () => {
+  for (const responds of [true, false]) {
+    let queries = 0;
+    const { client, timing } = replyingDevice(0x0300, (cmd, id): Reply[] => {
+      if (cmd === FINALMOUSE_COMMAND.profile) return [];
+      if (cmd === FINALMOUSE_COMMAND.tmrMsp && ++queries === 2) {
+        // The calibration report arrives after the click and actuation retries.
+        timing.gapMs = 15;
+        return responds ? [[55, [120, 0, 130, 0]]] : [];
+      }
+      return slxReplies(cmd, id);
+    });
+    const status = await client.readStatus();
+    assert.equal(status.finalmouseProfileActive, 0);
+    assert.equal(queries, 2);
+    assert.equal(status.finalmouseTmrMspL, responds ? 130 : null);
+    assert.equal(status.finalmouseTmrMspR, responds ? 120 : null);
+  }
+});
+
+test("a profile change during a late SLX button retry also invalidates the poll", async () => {
+  let clicks = 0;
+  const { client } = replyingDevice(0x0300, (cmd, id) => {
+    if (cmd === FINALMOUSE_COMMAND.profile) return [];
+    if (cmd === FINALMOUSE_COMMAND.clickMode && ++clicks === 2) return [[57, [1, 5]], [31, [1, 0]]];
+    return slxReplies(cmd, id);
+  });
+  await assert.rejects(client.readStatus(), /profile changed/);
+  assert.equal(clicks, 2);
+});
+
+test("closing an SLX during either click query stops the poll before another report", async () => {
+  for (const stopAt of [1, 2]) {
+    let clicks = 0;
+    let sentAtClose = 0;
+    let close: Promise<void> | undefined;
+    const { client, sent } = replyingDevice(0x0300, (cmd, id): Reply[] => {
+      if (cmd === FINALMOUSE_COMMAND.clickMode && ++clicks === stopAt) {
+        sentAtClose = sent.length;
+        close = client.close();
+      }
+      if (cmd === FINALMOUSE_COMMAND.clickMode || cmd === FINALMOUSE_COMMAND.tmrActuation) return [];
+      return slxReplies(cmd, id);
+    });
+    await assert.rejects(client.readStatus(), /session changed/);
+    await close;
+    assert.equal(clicks, stopAt);
+    assert.equal(sent.length, sentAtClose);
+    await assert.rejects(client.setClickMode(1, 1), /settings are incomplete/);
+  }
+});
+
+test("SLX travel accepts only framed input and preserves independent validity", async () => {
+  const bytes = Uint8Array.of(8, 30, 6, 50, 0, 44, 1, 0, 1);
+  const sample = { rUm: 50, lUm: 300, rValid: false, lValid: true };
+  assert.deepEqual(decodeFinalmouseTmrFrame(2, bytes), sample);
+  assert.equal(decodeFinalmouseTmrFrame(5, bytes), null);
+  assert.equal(decodeFinalmouseTmrFrame(2, bytes.subarray(0, 8)), null);
+  for (const [index, value] of [[0, 7], [1, 29], [2, 12], [7, 255]]) {
+    const invalid = bytes.slice();
+    invalid[index] = value;
+    assert.equal(decodeFinalmouseTmrFrame(2, invalid), null);
+  }
+  for (const productId of [0x0300, 0x0310]) {
+    const { client, sent } = replyingDevice(productId, (cmd, id) => cmd === 29 && id ? [[30, [...bytes.slice(3)]]] : []);
+    await client.open();
+    const samples: unknown[] = [];
+    const leave = client.onTmrTravel(s => samples.push(s));
+    const other = client.onTmrTravel(() => {});
+    assert.deepEqual(samples, [sample]);
+    leave();
+    assert.deepEqual(sent, [frame(1, 29, 208, 7)]);
+    other();
+    other();
+    assert.deepEqual(sent, [frame(1, 29, 208, 7), frame(1, 29, 0, 0)]);
+    client.onTmrTravel(() => {});
+    await client.close();
+    assert.deepEqual(sent.slice(-2), [frame(1, 29, 208, 7), frame(1, 29, 0, 0)]);
+  }
+  const { client, sent } = replyingDevice(0x0100, () => []);
+  await client.open();
+  assert.throws(() => client.onTmrTravel(() => {}));
+  assert.deepEqual(sent, []);
 });
 
 test("Finalmouse wired Starlight X keeps its shorter request sequence", async () => {
@@ -516,4 +663,180 @@ test("Finalmouse Starlight X dongle asks for DPI and polling rate before the pro
   assert.deepEqual(status.finalmouseIndicatorColor, { r: 1, g: 2, b: 3 });
   assert.deepEqual(status.finalmouseProfileNames, { 0: "P1", 1: "P2", 2: "P3", 3: "P4", 4: "P5" });
   assert.deepEqual(status.finalmouseProfileLeds?.[4], { id: 4, mode: 2, brightness: 200, r: 4, g: 4, b: 4 });
+});
+
+test("Blade II wired Falcon provides identity only on its vendor interface", async () => {
+  let opened = false;
+  const device = {
+    vendorId: 0x361d, productId: 0x0104, productName: "Falcon module",
+    collections: [{ usagePage: 0xff00, usage: 1 }],
+    get opened() { return opened; },
+    async open() { opened = true; },
+    async close() { opened = false; },
+  } as unknown as HIDDevice;
+  assert.ok(FalconUsbHidClient.isSupported(device));
+  assert.ok(!FinalmouseHidClient.isSupported(device));
+  assert.ok(!FalconUsbHidClient.isSupported({ ...device, collections: [] }));
+  const client = new FalconUsbHidClient(device);
+  const status = await client.readStatus();
+  assert.ok(opened);
+  assert.equal(status.name, "Zeromouse Blade II");
+  assert.equal(status.ui?.settingsReady, false);
+  assert.deepEqual(client.getDpiOptions(), []);
+  assert.ok(!("setDpi" in client));
+  await client.close();
+  assert.ok(!opened);
+});
+
+test("Blade II receiver replays captured WebHID status and DPI / rate round trips", async () => {
+  const frames = readFileSync(new URL("./blade-ii.hex", import.meta.url), "utf8")
+    .trim().split(/\s+/).map((line) => Buffer.from(line, "hex"));
+  let listener: (event: HIDInputReportEvent) => void;
+  const device = {
+    vendorId: 0x361d, productId: 0x0100, opened: true,
+    collections: [{ usagePage: 0xff00, usage: 1 }],
+    addEventListener(_: string, handler: typeof listener) { listener = handler; },
+    async sendReport(reportId: number, data: ArrayBuffer) {
+      assert.deepEqual(Buffer.from([reportId, ...new Uint8Array(data)]), frames.shift());
+      while (frames[0]?.[0] === 3 || frames[0]?.[0] === 5) {
+        const frame = frames.shift()!;
+        const data = new DataView(frame.buffer, frame.byteOffset + 1, frame.length - 1);
+        listener({ reportId: frame[0], data } as HIDInputReportEvent);
+      }
+    },
+  } as unknown as HIDDevice;
+  const client = new FinalmouseHidClient(device);
+  const status = await client.readStatus();
+  assert.equal(status.dpi, 1600);
+  assert.equal(status.pollingRateHz, 8000);
+  assert.equal(status.motionSync, true);
+  assert.equal(status.batteryVoltageMv, 3684);
+  assert.deepEqual(status.firmware, ["Mouse 8.0.4-6e96f6a", "Dongle RF 8.0.4-924165a", "Dongle USB 8.0.4-a5c5db0"]);
+  assert.equal(await client.setDpi(1550), 1500);
+  assert.equal(await client.setDpi(1500), 1500);
+  assert.equal(await client.setDpi(1600), 1600);
+  assert.equal(await client.setPollingRate(4000), 4000);
+  assert.equal(await client.setPollingRate(8000), 8000);
+  assert.equal(frames.length, 0);
+});
+
+test("the strict frame check accepts every captured reply, also text one byte short", () => {
+  const replies = readFileSync(new URL("./blade-ii.hex", import.meta.url), "utf8")
+    .trim().split(/\s+/).map((line) => Buffer.from(line, "hex")).filter(([reportId]) => reportId === 3 || reportId === 5);
+  assert.equal(replies.length, 20);
+  const short: number[] = [];
+  for (const [reportId, ...frame] of replies) {
+    const [outer, command, inner] = frame;
+    const data = Uint8Array.from(frame);
+    const update = decodeFinalmouseReport(reportId!, data);
+    assert.ok(update, `command ${command}`);
+    assert.deepEqual(decodeFinalmouseReport(FINALMOUSE_REPORT.slxInput, data), update);
+    if (outer !== inner! + 2) {
+      assert.equal(outer, inner! + 1);
+      short.push(command!);
+      data[0] = outer! - 1;
+      if (command === 10) assert.equal(decodeFinalmouseReport(FINALMOUSE_REPORT.slxInput, data), null);
+    } else if (![5, 13, 36, 37].includes(command!)) {
+      data[0] = outer - (command === 12 ? 2 : 1);
+      assert.equal(decodeFinalmouseReport(FINALMOUSE_REPORT.slxInput, data), null, `truncated command ${command}`);
+    }
+  }
+  assert.deepEqual(short, [10, 11]);
+
+  const text = Uint8Array.from(replies.find((frame) => frame[2] === 11)!.subarray(1));
+  const read = (command: number) => {
+    text[1] = command;
+    return decodeFinalmouseReport(FINALMOUSE_REPORT.slxInput, text);
+  };
+  assert.deepEqual(read(10), { dongleUsbFirmware: "8.0.4-924165a" });
+  assert.deepEqual(read(11), { dongleRfFirmware: "8.0.4-924165a" });
+  assert.deepEqual(read(12), { mouseFirmware: "8.0.4-924165a" });
+  assert.deepEqual(read(14), { mouseSerial: "8.0.4-924165a" });
+  text[3] = 2;
+  assert.deepEqual(read(62), { profileNames: { 2: ".0.4-924165a" } });
+});
+
+test("a late DPI reply never answers the next write, and rounding is still reported", async () => {
+  const falcon = (gapMs: number, lost?: number) => replyingDevice(0x0100, (command, low, high) => {
+    const requested = low | (high << 8);
+    if (command !== FINALMOUSE_COMMAND.dpi || requested === lost) return [];
+    const applied = Math.floor(requested / 100) * 100;
+    return [[3, [applied & 255, applied >> 8]]];
+  }, gapMs);
+  const { client, timing } = falcon(100);
+  assert.equal(await client.setDpi(800), 800);
+  assert.equal(await client.setDpi(1600), 1600);
+  timing.gapMs = 5;
+  assert.equal(await client.setDpi(1550), 1500);
+  assert.equal(await client.setDpi(1550), 1500);
+  assert.equal(await client.setDpi(1600), 1600);
+  timing.gapMs = 95;
+  assert.equal(await client.setDpi(1550), 1550);
+  assert.equal(await client.setDpi(1600), 1600);
+
+  const lossy = falcon(5, 800).client;
+  assert.equal(await lossy.setDpi(800), 800);
+  assert.equal(await lossy.setDpi(1550), 1500);
+
+  for (const [requested, applied] of [[1600, 1600], [1550, 1500]] as const) {
+    const mouse = falcon(100);
+    assert.equal(await mouse.client.setDpi(800), 800);
+    await mouse.client.close();
+    mouse.timing.gapMs = 5;
+    assert.equal(await mouse.newClient().setDpi(requested), applied);
+  }
+});
+
+test("closing waits for queued DPI writes instead of reopening the mouse", async () => {
+  const log: string[] = [];
+  let opened = false;
+  const device = {
+    vendorId: 0x361d, productId: 0x0100, collections: [{ usagePage: 0xff00, usage: 1 }],
+    get opened() { return opened; },
+    async open() { opened = true; log.push("open"); },
+    async close() { opened = false; log.push("close"); },
+    addEventListener() {},
+    removeEventListener() {},
+    async sendReport(_reportId: number, data: ArrayBuffer) { log.push(String(new DataView(data).getUint16(3, true))); },
+  } as unknown as HIDDevice;
+  const client = new FinalmouseHidClient(device);
+  const writes = [client.setDpi(800), client.setDpi(1600)];
+  await client.close();
+  assert.deepEqual(await Promise.all(writes), [800, 1600]);
+  assert.deepEqual(log, ["open", "800", "1600", "close"]);
+  assert.equal(opened, false);
+});
+
+test("a DPI write that never finishes does not keep the mouse open or reopen it", async () => {
+  let opened = true;
+  let opens = 0;
+  let release = (): void => undefined;
+  let writes = 0;
+  const device = {
+    vendorId: 0x361d,
+    productId: 0x0100,
+    productName: "UltralightX",
+    get opened() { return opened; },
+    collections: [],
+    async open() { opened = true; opens += 1; },
+    async close() { opened = false; },
+    addEventListener() {},
+    removeEventListener() {},
+    sendReport() {
+      writes += 1;
+      return new Promise<void>((resolve) => { release = resolve; });
+    },
+  } as unknown as HIDDevice;
+  const client = new FinalmouseHidClient(device);
+  const stuck = client.setDpi(800).catch(() => undefined);
+  const waiting = client.setDpi(1600);
+  const refused = assert.rejects(waiting, /closed before the DPI change was sent/);
+  await client.close();
+  assert.equal(opened, false);
+  release();
+  await stuck;
+  await refused;
+  assert.equal(writes, 1);
+  assert.equal(opens, 0);
+  assert.equal(opened, false);
 });

@@ -40,6 +40,7 @@ checklist.
 | Brand | Import |
 | --- | --- |
 | A4Tech Bloody R36 Ultra | `@openmouse/protocol/a4tech` |
+| [AOC GM210 Tri-Mode](docs/aoc-gm210.md) | `@openmouse/protocol/aoc` |
 | AJAZZ | `@openmouse/protocol/ajazz` |
 | Angry Miao | `@openmouse/protocol/angry-miao` |
 | ATK | `@openmouse/protocol/atk` |
@@ -54,10 +55,12 @@ checklist.
 | G-Wolves | `@openmouse/protocol/gwolves` |
 | GearHub (AJAZZ / Attack Shark / Lingbao) | `@openmouse/protocol/gearhub` |
 | GearHub RY6601 (XINMENG M3) | `@openmouse/protocol/gearhub/ry6601` |
+| [GearHub Sprime (Lingbao M1 Pro)](docs/lingbao-m1-pro.md) | `@openmouse/protocol/gearhub/sprime` |
 | Glorious | `@openmouse/protocol/glorious` |
 | Glorious classic (Model O/D, Series One Pro) | `@openmouse/protocol/glorious-classic` |
 | Glorious Model I (original, wired) | `@openmouse/protocol/glorious-model-i` |
 | Glorious core2 (O2/D2 Pro 4K/8K) | `@openmouse/protocol/glorious-core2` |
+| [Hator Quasar 3 Ultra 8K (2.4 GHz receiver)](docs/hator-quasar-3-ultra.md) | `@openmouse/protocol/hator` |
 | [HECATE G3M Pro (USB-C and 2.4 GHz receiver)](docs/hecate-g3m-pro.md) | `@openmouse/protocol/hecate` |
 | Hitscan (Hyperlight web control / native Utility) | `@openmouse/protocol/hitscan` |
 | HyperX | `@openmouse/protocol/hyperx` |
@@ -73,12 +76,13 @@ checklist.
 | Microsoft | `@openmouse/protocol/microsoft` |
 | Motospeed | `@openmouse/protocol/motospeed` |
 | moddoMOUSE | `@openmouse/protocol/moddo` |
-| Ninjutso | `@openmouse/protocol/ninjutso` |
+| Ninjutso (Sora 4K / Sora V2 / V3 / TEN) | `@openmouse/protocol/ninjutso` |
+| Ninjutso Sora (original, 2022) | `@openmouse/protocol/kmart` |
 | Orbital | `@openmouse/protocol/orbital` |
 | RAWM | `@openmouse/protocol/rawm` |
 | Pulsar / GravaStar | `@openmouse/protocol/pulsar` |
 | Razer legacy/current | `@openmouse/protocol/razer` |
-| Rapoo VT9 Pro, VT2 | `@openmouse/protocol/rapoo` |
+| Rapoo VT9 Pro, VT2, [MT760](docs/rapoo-mt760.md) | `@openmouse/protocol/rapoo` |
 | Razer V4 | `@openmouse/protocol/razer-v4` |
 | Redragon (M612 / M724 / M690 PRO / M719RGB-PRO / M991) | `@openmouse/protocol/redragon` |
 | ROCCAT Kone Pro Air / Kone XP | `@openmouse/protocol/roccat` |
@@ -177,3 +181,15 @@ zones and the active onboard profile are read and written; every write is read
 back, and a block that reads back different is written back as it was.
 Buttons and macros are not built. See
 [docs/roccat-kone-pro-air-testing.md](docs/roccat-kone-pro-air-testing.md).
+
+AOC GM210 Tri-Mode (`32c2:0024` wired, `32c2:0027` 2.4 GHz receiver) uses the
+Beijing OnMicro OM6239 / `BYKC-V10` report-`0x0E` protocol on usage page
+`0xFF0F:0x0001`, identified by model ID `0x00710004` (unknown models sharing
+these OEM product IDs are rejected). Wired USB profile switching, DPI stages
+(200 to 6400 in 50 DPI steps, up to 8 stages), polling rate (125 to 1000 Hz),
+lift-off distance, ripple control, sleep timeout, DPI indicator color config
+block and flash button remapping were written, read back and restored
+bit-for-bit on hardware (firmware `7.02`). The GM210 has no main RGB lighting
+zone. The 2.4 GHz receiver path and Bluetooth remain unverified on hardware, so
+buttons and stage colors can only be changed over the USB cable.
+See [docs/aoc-gm210.md](docs/aoc-gm210.md).

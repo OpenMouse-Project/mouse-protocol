@@ -97,15 +97,17 @@ import {
   type LogitechHapticFlag,
   DEVICE_INDEX_DIRECT,
   decodeBatteryLevelState,
+  decodeBatteryVoltageState,
   decodeReportRateBitmap,
   decodeUnifiedBatteryState,
   hidppDeviceIndexCandidates,
-  hidppErrorForRequest,
+  hidpp10ErrorMessage,
   hidppErrorMessage,
   isBoltReceiverProduct,
   isDirectConnectProduct,
   isDirectConnection,
   OnboardOnlyError,
+  secondarySoftwareIdClaimed,
   withSoftwareId,
 } from "@openmouse/protocol/logitech";
 
@@ -352,6 +354,15 @@ export function hasLiftOffControl(legacyDpi: boolean, lodByte: number | null): b
 const SHORT_REPORT_ID = 0x10;
 const LONG_REPORT_ID = 0x11;
 const REQUEST_TIMEOUT_MS = 6000;
+const FREE_SOFTWARE_IDS = [0x02, 0x03, 0x04, 0x06, 0x09, 0x0e];
+let softwareIdTurn = Math.floor(Math.random() * FREE_SOFTWARE_IDS.length);
+
+function nextRequestAddress(functionId: number): number {
+  if (secondarySoftwareIdClaimed()) return withSoftwareId(functionId);
+  softwareIdTurn = (softwareIdTurn + 1) % FREE_SOFTWARE_IDS.length;
+  return (functionId & 0xf0) | FREE_SOFTWARE_IDS[softwareIdTurn];
+}
+
 /**
  * A host switch succeeds by disconnecting, so the usual request timeout would
  * spend six seconds waiting for an answer that cannot arrive before concluding
@@ -581,8 +592,9 @@ export class LogitechHidppClient {
       }
     }
     // HITS pushes the live press depth of each button (0..10) as event 0 while one is held.
-    if (report[0] === this.deviceIndex && report[1] === this.analogButtonsFeatureIndex && report[2] === 0x00) {
-      this.analogPressListeners.forEach((listener) => listener(report[3] ?? 0, report[4] ?? 0));
+    if (report[0] === this.deviceIndex && report[1] === this.analogButtonsFeatureIndex && report[2] === 0x00
+      && report.length >= 5 && report[3]! <= 10 && report[4]! <= 10) {
+      this.analogPressListeners.forEach((listener) => listener(report[3]!, report[4]!));
     }
     // The button listener pushes the buttons held right now as a bitmask in event 0.
     if (report[0] === this.deviceIndex && report[1] === this.buttonListenerFeatureIndex && report[2] === 0x00) {
@@ -605,7 +617,7 @@ export class LogitechHidppClient {
     const matchingIndex = this.waiters.findIndex(
       (waiter) => report[0] === this.deviceIndex
         && report[1] === waiter.featureIndex
-        && report[2] === withSoftwareId(waiter.functionId),
+        && report[2] === waiter.address,
     );
     if (matchingIndex >= 0) {
       this.waiters.splice(matchingIndex, 1)[0].resolve(report);
@@ -615,17 +627,15 @@ export class LogitechHidppClient {
     // HID++ can emit a status notification between a write acknowledgement and
     // the matching read response. Leave the pending request in place and wait.
     if (report[0] === this.deviceIndex && (report[1] === 0x8f || report[1] === 0xff)) {
-      let failure: string | null = null;
-      const failedIndex = this.waiters.findIndex((waiter) => {
-        failure = hidppErrorForRequest(report, waiter.featureIndex, waiter.functionId);
-        return failure !== null;
-      });
+      const failedIndex = this.waiters.findIndex(
+        (waiter) => report[2] === waiter.featureIndex && report[3] === waiter.address,
+      );
       if (failedIndex >= 0) {
         const [waiter] = this.waiters.splice(failedIndex, 1);
-        const request = waiter
-          ? ` (feature 0x${waiter.featureIndex.toString(16).padStart(2, "0")}, function 0x${waiter.functionId.toString(16).padStart(2, "0")})`
-          : "";
-        waiter?.reject(new Error(`${failure ?? "The mouse rejected that request."}${request}`));
+        const failure = report[1] === 0x8f ? hidpp10ErrorMessage(report[4] ?? 0) : hidppErrorMessage(report[4] ?? 0);
+        const feature = waiter.featureIndex.toString(16).padStart(2, "0");
+        const functionId = (waiter.address & 0xf0).toString(16).padStart(2, "0");
+        waiter.reject(new Error(`${failure} (feature 0x${feature}, function 0x${functionId})`));
       }
       return;
     }
@@ -633,7 +643,7 @@ export class LogitechHidppClient {
 
   private readonly waiters: Array<{
     featureIndex: number;
-    functionId: number;
+    address: number;
     resolve: (report: Uint8Array) => void;
     reject: (reason: Error) => void;
   }> = [];
@@ -924,8 +934,9 @@ export class LogitechHidppClient {
     const profileState = await this.readProfileState(profilesFeature.index);
     this.rgbOriginalMode = profileState.deviceMode;
     const firmware = await this.readFirmware(firmwareFeature.index);
+    // A partial HITS reply must not imply "Off" or hide the other settings.
     const analogButtonTuning = analogButtonsFeature.index
-      ? await this.readAnalogButtonTuning(analogButtonsFeature.index)
+      ? await this.readAnalogButtonTuning(analogButtonsFeature.index).catch(() => undefined)
       : undefined;
     const haptics = await this.readHapticConfig();
     const forceButtons = await this.readForceButtons().catch(() => []);
@@ -1423,8 +1434,9 @@ export class LogitechHidppClient {
     // sensitivity 2, captured from a PRO X 3 Superstrike). A write that does not
     // name a state keeps the current one.
     const currentWire = await this.request(feature.index, 0x20, button);
+    if (currentWire.length < 7 || currentWire[3] !== button) throw new Error("Incomplete hall-effect button settings.");
     const enabledBit = tuning.rapidTriggerEnabled === undefined
-      ? (currentWire[5] ?? 0) & 0x01
+      ? currentWire[5]! & 0x01
       : tuning.rapidTriggerEnabled ? 1 : 0;
     await this.requestLong(feature.index, 0x10, [
       button,
@@ -3793,19 +3805,9 @@ export class LogitechHidppClient {
   private async readBatteryVoltage(featureIndex: number): Promise<BatteryReading> {
     const reply = await this.request(featureIndex, 0x00);
     const voltageMv = ((reply[3] ?? 0) << 8) | (reply[4] ?? 0);
-    const flags = reply[5] ?? 0;
-    const charging = (flags & 0x80) !== 0;
-    const full = charging && (flags & 0x03) === 0x02;
-    const state: BatteryReading["state"] = full
-      ? "Full"
-      : (flags & 0x10) !== 0
-        ? "Charging slowly"
-        : charging
-          ? "Charging"
-          : "Discharging";
     return {
       percent: voltageMv ? this.estimateBatteryPercent(voltageMv) : null,
-      state,
+      state: decodeBatteryVoltageState(reply[5] ?? 0),
       voltageMv: voltageMv || null,
     };
   }
@@ -3854,18 +3856,21 @@ export class LogitechHidppClient {
     const maxActuation = (capabilities[5] ?? 0) >> 2;
     const maxRapidTrigger = (capabilities[6] ?? 0) >> 2;
     const maxHaptics = (capabilities[7] ?? 0) >> 2;
-    if (!buttonCount || !maxActuation || !maxRapidTrigger) {
+    if (capabilities.length < 8 || !buttonCount || !maxActuation || !maxRapidTrigger) {
       throw new Error("The mouse returned invalid hall-effect button capabilities.");
     }
     const buttons: AnalogButtonTuning["buttons"] = [];
     for (let button = 0; button < buttonCount; button += 1) {
       const reply = await this.request(featureIndex, 0x20, button);
-      buttons.push({
-        actuation: (reply[4] ?? 0) >> 2,
-        rapidTrigger: (reply[5] ?? 0) >> 2,
-        haptics: (reply[6] ?? 0) >> 2,
-        rapidTriggerEnabled: ((reply[5] ?? 0) & 0x01) === 1,
-      });
+      if (reply.length < 7 || reply[3] !== button) throw new Error("Incomplete hall-effect button settings.");
+      const values = {
+        actuation: reply[4]! >> 2,
+        rapidTrigger: reply[5]! >> 2,
+        haptics: reply[6]! >> 2,
+        rapidTriggerEnabled: (reply[5]! & 0x01) === 1,
+      };
+      this.assertAnalogTuningInRange({ maxActuation, maxRapidTrigger, maxHaptics }, values);
+      buttons.push(values);
     }
     return { maxActuation, maxRapidTrigger, maxHaptics, buttons };
   }
@@ -4170,16 +4175,17 @@ export class LogitechHidppClient {
       throw new Error("This WebHID client only sends short, read-only HID++ requests.");
     }
 
+    const address = nextRequestAddress(functionId);
     const report = new Uint8Array([
       this.deviceIndex,
       featureIndex,
-      withSoftwareId(functionId),
+      address,
       parameters[0] ?? 0,
       parameters[1] ?? 0,
       parameters[2] ?? 0,
     ]);
     if (this.receiver) return this.requestReceiver(SHORT_REPORT_ID, report, options.timeoutMs);
-    const response = this.waitForResponse(featureIndex, functionId, options.timeoutMs);
+    const response = this.waitForResponse(featureIndex, address, options.timeoutMs);
     // Keep the timeout rejection observed even when sendReport itself fails
     // (for example, when a browser selected a protected mouse collection).
     // The original sendReport error is then shown by the control panel.
@@ -4197,13 +4203,14 @@ export class LogitechHidppClient {
     if (parameters.length > 16) {
       throw new Error("HID++ long requests support at most 16 parameter bytes.");
     }
+    const address = nextRequestAddress(functionId);
     const report = new Uint8Array(19);
     report[0] = this.deviceIndex;
     report[1] = featureIndex;
-    report[2] = withSoftwareId(functionId);
+    report[2] = address;
     report.set(parameters, 3);
     if (this.receiver) return this.requestReceiver(LONG_REPORT_ID, report, timeoutMs);
-    const response = this.waitForResponse(featureIndex, functionId, timeoutMs);
+    const response = this.waitForResponse(featureIndex, address, timeoutMs);
     void response.catch(() => undefined);
     await this.reportDevice.sendReport(LONG_REPORT_ID, report);
     return await response;
@@ -4224,7 +4231,7 @@ export class LogitechHidppClient {
 
   private waitForResponse(
     featureIndex: number,
-    functionId: number,
+    address: number,
     timeoutMs = REQUEST_TIMEOUT_MS,
   ): Promise<Uint8Array> {
     return new Promise<Uint8Array>((resolve, reject) => {
@@ -4242,7 +4249,7 @@ export class LogitechHidppClient {
 
       this.waiters.push({
         featureIndex,
-        functionId,
+        address,
         resolve: (report) => {
           window.clearTimeout(timeout);
           resolve(report);

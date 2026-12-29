@@ -23,8 +23,16 @@ import { LamzuAtlantisHidClient } from "./lamzu-atlantis/hid.ts";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "./vendors.ts";
 import { LAMZU_ATLANTIS_PRODUCTS, LAMZU_PRODUCTS } from "@openmouse/protocol/lamzu";
 import { SCYROX_PRODUCTS } from "@openmouse/protocol/scyrox";
+import { HATOR_PRODUCTS } from "@openmouse/protocol/hator";
 import { ZAOPIN_PRODUCTS } from "@openmouse/protocol/zaopin";
 import { REDRAGON_COMPX_PRODUCTS } from "@openmouse/protocol/redragon";
+import {
+  NINJUTSO_SORA_4K_PRODUCTS,
+  NINJUTSO_SORA_4K_VENDOR_ID,
+  NINJUTSO_SORA_4K_WIRED_PID,
+  NINJUTSO_SORA_4K_WIRELESS_PID,
+} from "@openmouse/protocol/ninjutso";
+import { NinjutsoSora4kHidClient } from "./ninjutso/sora-4k-hid.ts";
 import { HITSCAN_PRODUCTS, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
 import { ORBITAL_DEVICES } from "@openmouse/protocol/orbital";
 import {
@@ -58,8 +66,16 @@ import {
   A4TECH_VENDOR_ID,
 } from "@openmouse/protocol/a4tech";
 import { BLOODY_PRODUCT_IDS } from "../bloody/index.ts";
-import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
+import { KMART_PRODUCT_IDS, KMART_RECEIVER_PRODUCT_ID, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
 import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
+import {
+  AOC_GM210_PRODUCT_IDS,
+  AOC_GM210_REPORT_ID,
+  AOC_GM210_USAGE,
+  AOC_GM210_USAGE_PAGE,
+  AOC_VENDOR_ID,
+} from "../aoc/index.ts";
+import { AocGm210HidClient } from "./aoc/gm210-hid.js";
 import {
   REDGEAR_X13_VENDOR_ID,
   REDGEAR_X13_PRODUCT_ID,
@@ -107,6 +123,26 @@ test("HyperX Pulsefire Haste 2 S routes to HyperXUniversalHidClient without over
   assert.equal(deviceBrand(wClient), "HyperX");
   assert.equal(HyperXHidClient.isSupported(haste2w), false);
   assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(haste2w)).length, 1);
+});
+
+test("Ninjutso Sora 4K routes exclusively to NinjutsoSora4kHidClient on wired and 4K dongle", () => {
+  for (const productId of [NINJUTSO_SORA_4K_WIRED_PID, NINJUTSO_SORA_4K_WIRELESS_PID]) {
+    assert.deepEqual(
+      SUPPORTED_HID_FILTERS.filter(
+        (filter) => filter.vendorId === NINJUTSO_SORA_4K_VENDOR_ID && filter.productId === productId,
+      ),
+      [{ vendorId: NINJUTSO_SORA_4K_VENDOR_ID, productId, usagePage: 0xff02, usage: 2 }],
+    );
+    const device = {
+      vendorId: NINJUTSO_SORA_4K_VENDOR_ID,
+      productId,
+      collections: [collection(0xff02, 2, { input: [8], output: [8] })],
+    } as unknown as HIDDevice;
+    const client = createSupportedClient(device)!;
+    assert.ok(client instanceof NinjutsoSora4kHidClient);
+    assert.equal(deviceBrand(client), "Ninjutso");
+    assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(device)).length, 1);
+  }
 });
 
 test("Redgear picker filter uses the protocol identity constants", () => {
@@ -158,9 +194,12 @@ test("Kmart picker filters use the protocol identity constants", () => {
   assert.equal(VENDOR_ID.kmart, KMART_VENDOR_ID);
   assert.deepEqual(
     SUPPORTED_HID_FILTERS.filter((filter) => filter.vendorId === KMART_VENDOR_ID),
-    KMART_PRODUCT_IDS.map((productId) => ({
-      vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
-    })),
+    [
+      ...KMART_PRODUCT_IDS.map((productId) => ({
+        vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
+      })),
+      { vendorId: KMART_VENDOR_ID, productId: KMART_RECEIVER_PRODUCT_ID, usagePage: 0x0001, usage: 0x0000 },
+    ],
   );
 });
 
@@ -172,6 +211,37 @@ test("8BitDo picker filters ask for the receiver's vendor collection only", () =
       vendorId: EIGHTBITDO_VENDOR_ID, productId, usagePage: EIGHTBITDO_USAGE_PAGE, usage: EIGHTBITDO_USAGE,
     })),
   );
+});
+
+test("AOC GM210 routes cleanly on VID 0x32C2 without overlapping Amkette XS Flow", () => {
+  assert.equal(VENDOR_ID.aoc, AOC_VENDOR_ID);
+  assert.deepEqual(
+    SUPPORTED_HID_FILTERS.filter(
+      (filter) => filter.vendorId === AOC_VENDOR_ID && filter.usagePage === AOC_GM210_USAGE_PAGE,
+    ),
+    AOC_GM210_PRODUCT_IDS.map((productId) => ({
+      vendorId: AOC_VENDOR_ID,
+      productId,
+      usagePage: AOC_GM210_USAGE_PAGE,
+      usage: AOC_GM210_USAGE,
+    })),
+  );
+  for (const productId of AOC_GM210_PRODUCT_IDS) {
+    const device = {
+      vendorId: AOC_VENDOR_ID,
+      productId,
+      collections: [
+        collection(AOC_GM210_USAGE_PAGE, AOC_GM210_USAGE, {
+          input: [AOC_GM210_REPORT_ID],
+          output: [AOC_GM210_REPORT_ID],
+        }),
+      ],
+    } as unknown as HIDDevice;
+    const client = createSupportedClient(device)!;
+    assert.ok(client instanceof AocGm210HidClient);
+    assert.equal(deviceBrand(client), "AOC");
+    assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(device)).length, 1);
+  }
 });
 
 test("Darmoshark M5 V2 wired and 8KPL receiver route to DarmosharkHidClient without clashing on 0x1915", () => {
@@ -215,7 +285,7 @@ test("A4Tech Bloody R90 Plus routes to A4techHidClient on usage page 0xff30 with
 const DEVICES_DIR = dirname(fileURLToPath(import.meta.url));
 
 const REPORT_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0x09, 0x0e, 0x0f, 0x10, 0x11, 0x20, 0x51, 0xa0, 0xa1, 0xb3, 0xb4, 0xb5];
-const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff13, 0xff1c, 0xff30, 0xff32, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffb5, 0xffc0, 0xffc1, 0xffc2, 0xffff];
+const USAGE_PAGES = [0x01, 0x08, 0x0a, 0x0c, 0x8c, 0xFF07, 0xff, 0xff00, 0xff01, 0xff02, 0xff05, 0xff0a, 0xff0f, 0xff13, 0xff1c, 0xff30, 0xff32, 0xff42, 0xff43, 0xff55, 0xff60, 0xffa0, 0xffb5, 0xffc0, 0xffc1, 0xffc2, 0xffff];
 // Usage 4 is the Corsair config collection; 0x61 is VIA raw HID; 0xc7 is
 // Ryunix telemetry; 0x0e is Rapoo's 0xBA configuration channel; 0x4b on the
 // LED page is the Thermaltake Iris config collection.
@@ -314,8 +384,10 @@ function candidateProductIds(): number[] {
     // Scyrox's ids live in the codec package, not under src/drivers/, so the
     // source scan below would not find them.
     ...SCYROX_PRODUCTS.keys(),
+    ...HATOR_PRODUCTS.keys(),
     ...ZAOPIN_PRODUCTS.keys(),
     ...REDRAGON_COMPX_PRODUCTS.keys(),
+    ...NINJUTSO_SORA_4K_PRODUCTS.keys(),
     // Likewise defined in src/hitscan/.
     ...HITSCAN_PRODUCTS.keys(),
     ...HITSCAN_XVI_PRODUCTS.keys(),
@@ -415,6 +487,10 @@ const NAMED_PROBES = [
   { vendorId: 0x3151, productId: 0x402a, productName: "Angry Miao Infinity", collections: [collection(0xffff, 0x02)] },
   { vendorId: 0x3151, productId: 0x5007, productName: "AM INFINITY 8K MOUSE", collections: [collection(0xffff, 0x02)] },
   { vendorId: 0x3151, productId: 0x402c, productName: "AM INFINITY BT MOUSE", collections: [collection(0xff55, 0x0202)] },
+  // EWEADN is claimed by name: the Z7 reuses both CompX product ids, and
+  // Scyrox's isSupported steps aside for the foreign name so the claim stays
+  // disjoint.
+  { vendorId: 0x3554, productId: 0xf517, productName: "EWEADN 8K", collections: [collection(0xff02, 2, { input: [8], output: [8] })] },
   // AJAZZ AJ139 V2 MC over Bluetooth, on Xiaomi's vendor id.
   { vendorId: 0x2717, productId: 0x32b0, productName: "AJ139 V2 MC", collections: [collection(0x01, 0x02, { input: [1] })] },
   // HUAWEI Wireless Mouse GT over Bluetooth on Linux.

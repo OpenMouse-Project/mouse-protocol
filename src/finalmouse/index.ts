@@ -60,9 +60,11 @@ export const FINALMOUSE_SLX_DONGLE_PRODUCT_IDS = [0x0300, 0x0301] as const;
 export const FINALMOUSE_SLX_MOUSE_PRODUCT_IDS = [0x0310, 0x0311] as const;
 export const FINALMOUSE_ULX_DONGLE_PRODUCT_ID = 0x0100;
 export const FINALMOUSE_ULX_MOUSE_PRODUCT_ID = 0x0102;
+export const FINALMOUSE_FALCON_USB_PRODUCT_ID = 0x0104;
 export const FINALMOUSE_VENDOR_ID = 0x361d;
 
 const OUTPUT_REPORT_LENGTH = 63;
+const TEXT_COMMANDS: readonly number[] = [10, 11, 12, 14, 62];
 
 export interface FinalmouseTelemetry {
   dpi?: number;
@@ -94,7 +96,7 @@ export interface FinalmouseTelemetry {
   /** 0 = normal, 1 = early, 2 = late. Null until a 4-byte reply arrives. */
   clickReleaseL?: number | null;
   clickReleaseR?: number | null;
-  /** Intent Trigger per switch: 0 = on, 1 = off. Null until a 6-byte reply arrives. */
+  /** Raw command 31 flags. Bit 0 stores Intent Trigger off, bit 1 selects Ultraclick. */
   clickIntentL?: number | null;
   clickIntentR?: number | null;
   /** Actuation steps in 0.01 mm units (1-40); 0 = not reported / uncalibrated. */
@@ -177,8 +179,34 @@ export const FINALMOUSE_CLICK_MODE = { mechanical: 0, analog: 1 } as const;
 export const FINALMOUSE_RELEASE_POINT = { normal: 0, early: 1, late: 2 } as const;
 /** Intent Trigger values (xpanel: 0 = on, 1 = off). */
 export const FINALMOUSE_CLICK_INTENT = { on: 0, off: 1 } as const;
+/** Independent of the stored manual Intent Trigger preference. */
+export const FINALMOUSE_ULTRACLICK_FLAG = 0x02;
 /** Ultraclick preset actuation point in mm (analog + Intent Trigger on). */
 export const FINALMOUSE_ULTRACLICK_ACTUATION_MM = 0.1;
+
+/** XPanel checks the mouse and, for wireless connections, the receiver USB firmware. */
+export function finalmouseUltraclickSupported(
+  state: FinalmouseTelemetry,
+  wireless: boolean,
+): boolean | null {
+  const atLeast = (version: string | undefined, patch: number): boolean | null => {
+    const parts = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+][\w.-]+)?$/.exec(version ?? "");
+    if (!parts) return null;
+    const [major, minor, fix] = parts.slice(1).map(Number);
+    if (![major, minor, fix].every(Number.isSafeInteger)) return null;
+    if (!major && !minor && !fix) return null;
+    return major > 1 || (major === 1 && (minor > 2 || (minor === 2 && fix >= patch)));
+  };
+  const mouse = atLeast(state.mouseFirmware, 8);
+  const receiver = wireless ? atLeast(state.dongleUsbFirmware, 0) : true;
+  if (mouse === false || receiver === false) return false;
+  return mouse && receiver;
+}
+
+export function finalmouseUltraclickActive(mode: number | undefined, flags: number | null | undefined): boolean {
+  return mode === FINALMOUSE_CLICK_MODE.analog
+    && (flags === FINALMOUSE_ULTRACLICK_FLAG || flags === (FINALMOUSE_ULTRACLICK_FLAG | FINALMOUSE_CLICK_INTENT.off));
+}
 
 /**
  * TMR-DS actuation limits from xpanel (Bebg4M4T: min 0.01, max 0.40,
@@ -299,7 +327,9 @@ export function encodeFinalmouseClickMode(
   if (intR !== undefined || intL !== undefined) {
     if (intR === undefined || intL === undefined) throw new Error("Finalmouse intent trigger must be set for both switches together.");
     for (const intent of [intR, intL]) {
-      if (intent !== 0 && intent !== 1) throw new Error("Finalmouse intent trigger must be 0 (on) or 1 (off).");
+      if (!Number.isInteger(intent) || intent < 0 || intent > 3) {
+        throw new Error("Unknown Finalmouse Intent Trigger or Ultraclick flags.");
+      }
     }
     bytes.push(intR, intL);
   }
@@ -308,29 +338,36 @@ export function encodeFinalmouseClickMode(
 
 /** Encode command 53. Wire order is [thrR, thrL] + optional [hystR, hystL] + optional [relR, relL] u16le. */
 export function encodeFinalmouseTmrActuation(
-  thrR: number,
-  thrL: number,
-  hystR?: number,
-  hystL?: number,
+  thrR: number | null,
+  thrL: number | null,
+  hystR?: number | null,
+  hystL?: number | null,
   relR?: number,
   relL?: number,
 ): Uint8Array {
+  // XPanel sends zero for a locked side when changing the opposite switch or RT.
+  // Keep a numeric 0 invalid so an uncalibrated reading cannot become an edit.
+  if (thrR === null && thrL === null && hystR === undefined) {
+    throw new Error("No Finalmouse actuation or rapid-trigger change requested.");
+  }
   for (const thr of [thrR, thrL]) {
+    if (thr === null) continue;
     if (!Number.isInteger(thr) || thr < 1 || thr > 40) {
       throw new Error("Finalmouse actuation steps must be 1-40 (0.01-0.40 mm).");
     }
   }
-  const bytes = [...u16Bytes(thrR), ...u16Bytes(thrL)];
+  const bytes = [...u16Bytes(thrR ?? 0), ...u16Bytes(thrL ?? 0)];
   if (hystR !== undefined || hystL !== undefined || relR !== undefined || relL !== undefined) {
     if (hystR === undefined || hystL === undefined) {
       throw new Error("Finalmouse rapid-trigger sensitivity must be set for both switches together.");
     }
     for (const hyst of [hystR, hystL]) {
+      if (hyst === null) continue;
       if (!Number.isInteger(hyst) || hyst < FINALMOUSE_TMR.rtMinUm || hyst > FINALMOUSE_TMR.rtMaxUm) {
         throw new Error(`Finalmouse rapid-trigger sensitivity must be ${FINALMOUSE_TMR.rtMinUm}-${FINALMOUSE_TMR.rtMaxUm} µm.`);
       }
     }
-    bytes.push(...u16Bytes(hystR), ...u16Bytes(hystL));
+    bytes.push(...u16Bytes(hystR ?? 0), ...u16Bytes(hystL ?? 0));
   }
   if (relR !== undefined || relL !== undefined) {
     if (relR === undefined || relL === undefined) {
@@ -455,6 +492,15 @@ export function decodeFinalmouseTmrLiveReport(payload: Uint8Array): FinalmouseTm
   return sample;
 }
 
+/** WebHID strips the ID but leaves report padding. Never count it as travel. */
+export function decodeFinalmouseTmrFrame(reportId: number, data: Uint8Array): FinalmouseTmrLiveSample | null {
+  if (reportId !== FINALMOUSE_REPORT.slxInput || data[1] !== FINALMOUSE_COMMAND.tmrLiveReport
+    || data.length < 3 || data[0] !== data[2]! + 2 || data.length <= data[0]!) return null;
+  const payload = data.subarray(3, 3 + data[2]!);
+  if ((payload.length !== 6 && payload.length !== 12) || payload[4]! > 1 || payload[5]! > 1) return null;
+  return decodeFinalmouseTmrLiveReport(payload);
+}
+
 /** Decode command 28 user TMR calibration readback (xpanel `Es`). */
 export function decodeFinalmouseTmrCal(payload: Uint8Array): FinalmouseTmrCal | null {
   if (payload.length < 18) return null;
@@ -519,12 +565,20 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
   const body = data.subarray(1, innerLength + 1);
   if (body.length < 2) return null;
   const command = body[0] ?? -1;
+  // HID padding is outside the declared frame. Truncated settings must never
+  // count as confirmation, even if the first bytes look like a valid value.
+  if ([3, 4, 16, 17, 18, 20, 21, 23, 24, 25, 31, 53, 54, 55, 57, 61, 62, 63].includes(command)
+    || (reportId === FINALMOUSE_REPORT.slxInput && [10, 12].includes(command))) {
+    const missing = body[1]! + 2 - innerLength;
+    const unterminated = missing === 1 && TEXT_COMMANDS.includes(command);
+    if (data[0] !== innerLength || (missing !== 0 && !unterminated)) return null;
+  }
   const payloadLength = Math.min(body[1] ?? 0, Math.max(0, body.length - 2));
   const payload = body.subarray(2, 2 + payloadLength);
 
   if (reportId === FINALMOUSE_REPORT.dongleInput) {
     return command === FINALMOUSE_COMMAND.dongleInfo
-      ? { dongleUsbFirmware: decodeAscii(payload, payloadLength - 1) }
+      ? { dongleUsbFirmware: decodeAscii(payload) }
       : null;
   }
 
@@ -548,11 +602,15 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
         batteryPercent: finalmouseBatteryPercent(millivolts),
       };
     }
-    case 11: return { dongleRfFirmware: decodeAscii(payload, payloadLength - 1) };
-    case 12: return { mouseFirmware: decodeAscii(payload, payloadLength - 1) };
+    case FINALMOUSE_COMMAND.dongleInfo:
+      return reportId === FINALMOUSE_REPORT.slxInput
+        ? { dongleUsbFirmware: decodeFirmware(payload) }
+        : null;
+    case 11: return { dongleRfFirmware: decodeAscii(payload) };
+    case 12: return { mouseFirmware: decodeFirmware(payload) };
     case 13: return payload.length < 1 ? null : { rssiDbm: payload[0]! > 127 ? payload[0]! - 256 : payload[0]! };
-    case 14: return { mouseSerial: decodeAscii(payload, payloadLength - 1) };
-    case 18: return payload.length < 1 ? null : { motionSync: payload[0] === 1 };
+    case 14: return { mouseSerial: decodeAscii(payload) };
+    case 18: return payload.length < 1 || payload[0]! > 1 ? null : { motionSync: payload[0] === 1 };
     case 20: return payload.length < 1 ? null : { dongleLedMode: payload[0] };
     case 21: return payload.length < 1 ? null : { liftOffDistanceMm: payload[0] };
     case 23: return payload.length < 1 ? null : { tournamentScrollMode: payload[0] };
@@ -565,7 +623,10 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
     }
     case 26: return payload.length < 1 ? null : { ledBrightness: payload[0] };
     case 31: {
-      if (payload.length < 2) return null;
+      // A truncated six-byte reply is not a legacy two- or four-byte reply.
+      if (body[1] !== payload.length || ![2, 4, 6].includes(payload.length)
+        || payload[0] > 1 || payload[1] > 1 || payload[2] > 2 || payload[3] > 2
+        || payload[4] > 3 || payload[5] > 3) return null;
       const update: Partial<FinalmouseTelemetry> = { clickModeR: payload[0], clickModeL: payload[1] };
       if (payload.length >= 4) {
         update.clickReleaseR = payload[2]!;
@@ -600,7 +661,7 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
       return pairingResult ? { pairingResult } : null;
     }
     case 53: {
-      if (payload.length < 8) return null;
+      if (payload.length < 8 || (reportId === FINALMOUSE_REPORT.slxInput && ![8, 12].includes(payload.length))) return null;
       const thrR = u16le(payload.subarray(0));
       const thrL = u16le(payload.subarray(2));
       const hystR = u16le(payload.subarray(4));
@@ -623,9 +684,14 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
       const mspL = u16le(payload.subarray(2));
       return mspR === null || mspL === null ? null : { tmrMspR: mspR, tmrMspL: mspL };
     }
-    case 57: {
-      if (payload.length < 2) return null;
-      return { profileActive: payload[0], profileCount: payload[1] };
+    case 57:
+    case 63: {
+      const [active, count, mask] = payload;
+      if (payload.length < (command === 63 ? 3 : 2) || count < 1 || count > FINALMOUSE_PROFILE.maxCount
+        || active >= count) return null;
+      return command === 63
+        ? { profileActive: active, profileCount: count, profileEnabledMask: mask }
+        : { profileActive: active, profileCount: count };
     }
     case 61: {
       if (payload.length < 6) return null;
@@ -645,10 +711,6 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
       const end = bytes.indexOf(0);
       const name = new TextDecoder().decode(end < 0 ? bytes : bytes.subarray(0, end));
       return { profileNames: { [payload[0]!]: name } };
-    }
-    case 63: {
-      if (payload.length < 3) return null;
-      return { profileActive: payload[0], profileCount: payload[1], profileEnabledMask: payload[2] };
     }
     default: return null;
   }
@@ -686,8 +748,13 @@ function u32le(payload: Uint8Array): number | null {
   return (payload[0]! | (payload[1]! << 8) | (payload[2]! << 16) | (payload[3]! << 24)) >>> 0;
 }
 
-function decodeAscii(payload: Uint8Array, length: number): string {
-  if (length <= 0) return "";
-  return new TextDecoder("ascii").decode(payload.subarray(0, Math.min(length, payload.length))).replace(/[\0 ]+$/, "");
+// Falcon receiver firmware strings can fill the frame without a trailing NUL.
+function decodeAscii(payload: Uint8Array): string {
+  return new TextDecoder("ascii").decode(payload).replace(/[\0 ]+$/, "");
+}
+
+function decodeFirmware(payload: Uint8Array): string {
+  const end = payload.indexOf(0);
+  return decodeAscii(end === -1 ? payload : payload.subarray(0, end));
 }
 

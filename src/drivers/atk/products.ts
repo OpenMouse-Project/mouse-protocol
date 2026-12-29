@@ -93,6 +93,7 @@ export const ATK_PRODUCTS: Record<string, AtkProduct> = {
    */
   "1,3": { brand: "ATK", model: "A9 Ultimate", sensor: "PAW3950Ultra", verified: true },
   "1,8": { brand: "ATK", model: "F1 Ultimate 2.0", sensor: "PAW3950Ultra", verified: true },
+  "1,62": { brand: "ATK", model: "F1 V3 Ultimate+", sensor: "PAW3955Master", verified: true },
   "1,31": { brand: "ATK", model: "A9 Mini +", sensor: "PAW3955Master", verified: false },
   "1,52": { brand: "ATK", model: "A9 Mini +", sensor: "PAW3955Master", verified: true },
   "2,11": { brand: "VXE", model: "R1", sensor: "PAW3395", family: "r1", verified: false },
@@ -100,6 +101,12 @@ export const ATK_PRODUCTS: Record<string, AtkProduct> = {
   "2,27": { brand: "VXE", model: "R1 Pro Max", sensor: "PAW3395", family: "r1", verified: true },
   "2,29": { brand: "VXE", model: "R1 SE", sensor: "PAW3395SE", family: "r1", verified: true },
   "2,32": { brand: "VXE", model: "R1 SE+", sensor: "PAW3395SE", family: "r1", verified: true },
+  /**
+   * ATK F1 Pro Max: exercised on hardware over both the wired 0x373b:0x1015
+   * mouse and the shared 0x373b:0x101b 8K receiver (firmware 3.01,
+   * 2026-12-25); see docs/atk-testing.md.
+   */
+  "2,37": { brand: "ATK", model: "F1 Pro Max", sensor: "PAW3950", verified: true },
   "2,39": { brand: "ATK", model: "X1 Pro Max", sensor: "PAW3950", verified: true },
   "2,83": { brand: "ATK", model: "A9 Plus Nearlink", sensor: "PAW3395", maxPollingHz: 1000, verified: true },
 };

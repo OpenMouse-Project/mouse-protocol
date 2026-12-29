@@ -5,6 +5,7 @@ import {
   REDGEAR_X13_USAGE,
 } from "../redgear/index.ts";
 import { PWNAGE_PRODUCT_IDS, PWNAGE_VENDOR_ID } from "../pwnage/index.ts";
+import { HATOR_PRODUCTS, HATOR_VENDOR_ID } from "../hator/index.ts";
 import {
   ASUS_OMNI_PRODUCT_ID,
   ASUS_OMNI_USAGE_PAGE,
@@ -23,6 +24,7 @@ import {
 import { ATK_COMPX_PRODUCT_IDS, ATK_VENDOR_PAGE_PRODUCT_IDS } from "./atk/products.ts";
 import { MICROSOFT_PRODUCT_CLASSIC, MICROSOFT_PRODUCT_PRO, MICROSOFT_VENDOR_ID, MICROSOFT_CLASSIC_USAGE_PAGE, MICROSOFT_CLASSIC_USAGE, MICROSOFT_PRO_USAGE_PAGE, MICROSOFT_PRO_USAGE } from "../microsoft/index.ts";
 import {
+  FINALMOUSE_FALCON_USB_PRODUCT_ID,
   FINALMOUSE_SLX_DONGLE_PRODUCT_IDS,
   FINALMOUSE_SLX_MOUSE_PRODUCT_IDS,
 } from "../finalmouse/index.ts";
@@ -50,7 +52,7 @@ import {
 } from "../glorious-model-i/index.ts";
 import { EGG_WE_HID_FILTERS } from "./endgame/egg-we-control.ts";
 import { HITSCAN_PRODUCTS, HITSCAN_VENDOR_ID, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
-import { KMART_PRODUCT_IDS, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
+import { KMART_PRODUCT_IDS, KMART_RECEIVER_PRODUCT_ID, KMART_USAGE, KMART_USAGE_PAGE, KMART_VENDOR_ID } from "@openmouse/protocol/kmart";
 import { EIGHTBITDO_PRODUCT_IDS, EIGHTBITDO_USAGE, EIGHTBITDO_USAGE_PAGE, EIGHTBITDO_VENDOR_ID } from "../8bitdo/index.ts";
 import { VAXEE_PRODUCT_IDS, VAXEE_USAGE, VAXEE_USAGE_PAGE, VAXEE_VENDOR_ID } from "@openmouse/protocol/vaxee";
 import {
@@ -61,6 +63,10 @@ import {
   GEARHUB_VENDOR_ID,
 } from "@openmouse/protocol/gearhub";
 import {
+  LINGBAO_M1_PRO_PRODUCT_IDS,
+  LINGBAO_M1_PRO_VENDOR_ID,
+} from "@openmouse/protocol/gearhub/sprime";
+import {
   AM35_ALT_VENDOR_ID,
   AM35_PRODUCT_IDS,
   AM35_VENDOR_ID,
@@ -68,7 +74,7 @@ import {
   ANGRY_MIAO_VENDOR_ID,
 } from "@openmouse/protocol/angry-miao";
 import { GWOLVES_PRODUCTS } from "./gwolves/products.ts";
-import { LAMZU_INCA_PRODUCTS, LAMZU_INCA_VENDOR_ID } from "@openmouse/protocol/lamzu";
+import { LAMZU_ATLANTIS_USAGE, LAMZU_ATLANTIS_USAGE_PAGE, LAMZU_INCA_PRODUCTS, LAMZU_INCA_VENDOR_ID } from "@openmouse/protocol/lamzu";
 import {
   LEOBOG_GM3_PRODUCT_IDS,
   LEOBOG_GM3_USAGE,
@@ -106,6 +112,8 @@ import {
   NINJUTSO_LEGACY_VENDOR_ID,
   NINJUTSO_MOUSE_PRODUCT_IDS,
   NINJUTSO_RECEIVER_PRODUCT_IDS,
+  NINJUTSO_SORA_4K_PRODUCT_IDS,
+  NINJUTSO_SORA_4K_VENDOR_ID,
   NINJUTSO_VENDOR_ID,
 } from "@openmouse/protocol/ninjutso";
 import {
@@ -169,6 +177,12 @@ import {
 } from "@openmouse/protocol/ryunix";
 import { AMKETTE_XS_PRODUCT_IDS, AMKETTE_XS_USAGE } from "@openmouse/protocol/amkette";
 import {
+  AOC_GM210_PRODUCT_IDS,
+  AOC_GM210_USAGE,
+  AOC_GM210_USAGE_PAGE,
+  AOC_VENDOR_ID,
+} from "../aoc/index.ts";
+import {
   AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID,
   AMKETTE_XS_FLOW_RECEIVER_PRODUCT_ID,
   AMKETTE_XS_FLOW_USAGE,
@@ -178,6 +192,7 @@ import {
 import {
   RAPOO_CONFIG_USAGE,
   RAPOO_CONFIG_USAGE_PAGE,
+  RAPOO_MT760_PRODUCT_IDS,
   RAPOO_PRODUCT_IDS,
   RAPOO_VENDOR_ID,
   RAPOO_VT2_PRODUCT_IDS,
@@ -264,6 +279,7 @@ export const VENDOR_ID = {
   ajazz: 0x1a2c,
   vaxee: VAXEE_VENDOR_ID,
   kmart: KMART_VENDOR_ID,
+  hator: HATOR_VENDOR_ID,
   eightBitDo: EIGHTBITDO_VENDOR_ID,
   asus: ASUS_VENDOR_ID,
   ryunix: RYUNIX_VENDOR_ID,
@@ -272,6 +288,8 @@ export const VENDOR_ID = {
   amkette: RYUNIX_VENDOR_ID,
   // The first-generation XS Flow is a different chip with its own vendor id.
   amketteXsFlow: AMKETTE_XS_FLOW_VENDOR_ID,
+  // AOC GM210 Tri-Mode shares OnMicro's 0x32C2 vendor id; disjoint by PID and usage page (0xFF0F).
+  aoc: AOC_VENDOR_ID,
   rapoo: RAPOO_VENDOR_ID,
   motospeed: MOTOSPEED_VENDOR_ID,
   pulsar: 0x3710,
@@ -283,6 +301,7 @@ export const VENDOR_ID = {
   unius: 0x373e,
   pwnage: PWNAGE_VENDOR_ID,
   leobog: LEOBOG_GM3_VENDOR_ID,
+  lingbao: LINGBAO_M1_PRO_VENDOR_ID,
   bytech: 0x372e,
   lamzuInca: LAMZU_INCA_VENDOR_ID,
   attackshark: 0x373e,
@@ -1036,6 +1055,16 @@ export const GEARHUB_RY6601_HID_FILTERS: HIDDeviceFilter[] = [
   usage: profile.transport === "bluetooth" ? GEARHUB_BLUETOOTH_USAGE : 0x02,
 }));
 
+/** Lingbao M1 Pro (`CDevSprime`) wired (`0x052E`) and 2.4 GHz receiver (`0x052F`). */
+export const GEARHUB_SPRIME_HID_FILTERS: HIDDeviceFilter[] = LINGBAO_M1_PRO_PRODUCT_IDS.map(
+  (productId) => ({
+    vendorId: LINGBAO_M1_PRO_VENDOR_ID,
+    productId,
+    usagePage: 0xff00,
+    usage: 0x01,
+  }),
+);
+
 /** Angry Miao mice and receivers, on Yichip's shared vendor id. */
 export const ANGRY_MIAO_HID_FILTERS: HIDDeviceFilter[] = [...ANGRY_MIAO_PRODUCTS].map(
   ([productId, { usagePage, usage }]) => ({ vendorId: ANGRY_MIAO_VENDOR_ID, productId, usagePage, usage }),
@@ -1152,8 +1181,16 @@ export const AMKETTE_XS_FLOW_HID_FILTERS: HIDDeviceFilter[] = [{
   usage: AMKETTE_XS_FLOW_USAGE,
 }, { vendorId: AMKETTE_XS_FLOW_VENDOR_ID, productId: AMKETTE_XS_FLOW_BLUETOOTH_PRODUCT_ID }];
 
+/** AOC GM210 Tri-Mode (OnMicro OM6239 / BYKC-V10): report 0x0E on vendor collection 0xFF0F:0x0001. */
+export const AOC_HID_FILTERS: HIDDeviceFilter[] = AOC_GM210_PRODUCT_IDS.map((productId) => ({
+  vendorId: AOC_VENDOR_ID,
+  productId,
+  usagePage: AOC_GM210_USAGE_PAGE,
+  usage: AOC_GM210_USAGE,
+}));
+
 export const RAPOO_HID_FILTERS: HIDDeviceFilter[] = [
-  ...[...RAPOO_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_CONFIG_USAGE })),
+  ...[...RAPOO_PRODUCT_IDS, ...RAPOO_MT760_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_CONFIG_USAGE })),
   ...[...RAPOO_VT2_PRODUCT_IDS].map((productId) => ({ productId, usage: RAPOO_VT2_USAGE })),
 ].map((filter) => ({ ...filter, vendorId: RAPOO_VENDOR_ID, usagePage: RAPOO_CONFIG_USAGE_PAGE }));
 
@@ -1171,9 +1208,13 @@ export const BLOODY_HID_FILTERS: HIDDeviceFilter[] = BLOODY_PRODUCT_IDS.map((pro
   vendorId: BLOODY_VENDOR_ID, productId, usagePage: 0xff00,
 }));
 
-export const KMART_HID_FILTERS: HIDDeviceFilter[] = KMART_PRODUCT_IDS.map((productId) => ({
-  vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
-}));
+export const KMART_HID_FILTERS: HIDDeviceFilter[] = [
+  ...KMART_PRODUCT_IDS.map((productId) => ({
+    vendorId: KMART_VENDOR_ID, productId, usagePage: KMART_USAGE_PAGE, usage: KMART_USAGE,
+  })),
+  // The Sora's DPI-button report arrives on a separate interface of the receiver, which the browser only grants if a filter matches it.
+  { vendorId: KMART_VENDOR_ID, productId: KMART_RECEIVER_PRODUCT_ID, usagePage: 0x0001, usage: 0x0000 },
+];
 
 /** 8BitDo Retro R8 receiver: its 0xFF00 vendor collection only, never the mouse/keyboard ones. */
 export const EIGHTBITDO_HID_FILTERS: HIDDeviceFilter[] = EIGHTBITDO_PRODUCT_IDS.map((productId) => ({
@@ -1222,6 +1263,14 @@ export const DARMOSHARK_HID_FILTERS: HIDDeviceFilter[] = DARMOSHARK_PRODUCT_IDS.
   usage: DARMOSHARK_USAGE,
 }));
 
+/** Original Ninjutso Sora 4K (wired 0xf51a and 4K dongle 0xf51b) CompX report-8 config collection. */
+export const NINJUTSO_SORA_4K_HID_FILTERS: HIDDeviceFilter[] = [...NINJUTSO_SORA_4K_PRODUCT_IDS].map((productId) => ({
+  vendorId: NINJUTSO_SORA_4K_VENDOR_ID,
+  productId,
+  usagePage: LAMZU_ATLANTIS_USAGE_PAGE,
+  usage: LAMZU_ATLANTIS_USAGE,
+}));
+
 export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...[HECATE_G3M_PRO_RECEIVER_ID, HECATE_G3M_PRO_WIRED_ID].map((productId) => ({
     vendorId: VENDOR_ID.hecate, productId, usagePage: HECATE_G3M_PRO_USAGE_PAGE, usage: HECATE_G3M_PRO_USAGE,
@@ -1262,6 +1311,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   })),
   ...CORSAIR_HID_FILTERS,
   ...CORSAIR_BRAGI_HID_FILTERS,
+  { vendorId: VENDOR_ID.finalmouse, productId: FINALMOUSE_FALCON_USB_PRODUCT_ID, usagePage: 0xff00, usage: 1 },
   { vendorId: VENDOR_ID.finalmouse, productId: 0x0100, usagePage: 0xff00, usage: 0x0001 },
   // Starlight X dongles and direct-USB mice share 0xff00; the exact usage is
   // not pinned down, so the picker matches on the page alone.
@@ -1332,6 +1382,8 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   // verified transport. Re-evaluate with a per-interface collection dump if an
   // ATK mouse ever fails to appear in the picker.
   { vendorId: VENDOR_ID.atk, usagePage: 0xff02, usage: 2 },
+  ...[...HATOR_PRODUCTS.keys()].map((productId) => (
+    { vendorId: VENDOR_ID.hator, productId, usagePage: 0xff02, usage: 2 })),
   ...ATK_VENDOR_PAGE_PRODUCT_IDS.flatMap((productId) => [
     { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff04, usage: 2 },
     { vendorId: VENDOR_ID.atk, productId, usagePage: 0xff05, usage: 1 },
@@ -1359,10 +1411,12 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
     .map((productId) => ({ vendorId: NINJUTSO_LEGACY_VENDOR_ID, productId })),
   ...[...NINJUTSO_MOUSE_PRODUCT_IDS, ...NINJUTSO_RECEIVER_PRODUCT_IDS]
     .map((productId) => ({ vendorId: NINJUTSO_VENDOR_ID, productId })),
+  ...NINJUTSO_SORA_4K_HID_FILTERS,
   ...LOGITECH_RECEIVER_FILTERS,
   ...LOGITECH_BLUETOOTH_FILTERS,
   ...GEARHUB_HID_FILTERS,
   ...GEARHUB_RY6601_HID_FILTERS,
+  ...GEARHUB_SPRIME_HID_FILTERS,
   ...ANGRY_MIAO_HID_FILTERS,
   ...ANGRY_MIAO_AM35_HID_FILTERS,
   // Fantech mice use vendor usage page 0xFFFF, usage 0x02 for configuration.
@@ -1392,6 +1446,7 @@ export const SUPPORTED_HID_FILTERS: HIDDeviceFilter[] = [
   ...RYUNIX_HID_FILTERS,
   ...AMKETTE_XS_HID_FILTERS,
   ...AMKETTE_XS_FLOW_HID_FILTERS,
+  ...AOC_HID_FILTERS,
   ...RAPOO_HID_FILTERS,
   { vendorId: VENDOR_ID.coolermaster, usagePage: COOLERMASTER_USAGE_PAGE, usage: COOLERMASTER_USAGE },
   ...MM712_PRODUCT_IDS.map((productId) => ({
