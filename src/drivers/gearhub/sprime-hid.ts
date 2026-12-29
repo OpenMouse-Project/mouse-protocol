@@ -78,12 +78,14 @@ function readDurableState(key: string): LingbaoPersistedState | null {
   }
 }
 
-function writeDurableState(key: string, state: LingbaoPersistedState): void {
+function writeDurableState(key: string, state: LingbaoPersistedState): boolean {
   try {
-    if (typeof localStorage === "undefined") return;
+    if (typeof localStorage === "undefined") return false;
     localStorage.setItem(key, JSON.stringify(state));
+    return true;
   } catch {
     // Ignore storage quota or private browsing errors.
+    return false;
   }
 }
 
@@ -105,7 +107,7 @@ function clonePersistedState(state: LingbaoPersistedState): LingbaoPersistedStat
 }
 
 function loadPersistedState(device: HIDDevice): LingbaoPersistedState | null {
-  return readDurableState(storageKey(device)) ?? persistedStates.get(device) ?? null;
+  return persistedStates.get(device) ?? readDurableState(storageKey(device));
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -161,12 +163,17 @@ export class LingbaoM1ProHidClient {
     ) {
       this.stages = [...saved.stages];
     }
-    if (Array.isArray(saved.stageColors) && saved.stageColors.length > 0) {
+    if (
+      Array.isArray(saved.stageColors) &&
+      saved.stageColors.length > 0 &&
+      saved.stageColors.every((color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color))
+    ) {
       this.stageColors = [...saved.stageColors];
     }
     if (
       Array.isArray(saved.buttonTable) &&
-      saved.buttonTable.length === LINGBAO_M1_PRO_DEFAULT_MATRIX.length
+      saved.buttonTable.length === LINGBAO_M1_PRO_DEFAULT_MATRIX.length &&
+      saved.buttonTable.flat().every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 0xff)
     ) {
       this.buttonTable = saved.buttonTable.map((c) => [c[0], c[1], c[2]]);
     }
@@ -177,8 +184,8 @@ export class LingbaoM1ProHidClient {
 
   private persistState(changes: LingbaoPersistedState): void {
     const snapshot = clonePersistedState({ ...loadPersistedState(this.device), ...changes });
-    persistedStates.set(this.device, snapshot);
-    writeDurableState(storageKey(this.device), snapshot);
+    if (writeDurableState(storageKey(this.device), snapshot)) persistedStates.delete(this.device);
+    else persistedStates.set(this.device, snapshot);
   }
 
   static isSupported(device: HIDDevice): boolean {
@@ -206,7 +213,11 @@ export class LingbaoM1ProHidClient {
   getButtonOptions(): string[] {
     return [
       ...LINGBAO_M1_PRO_BUTTON_ACTIONS.map((a) => a.label),
-      ...Array.from({ length: LINGBAO_M1_PRO_MACRO_SLOTS }, (_, slot) => `Macro ${slot + 1}`),
+      ...this.macros.flatMap((macro, slot) =>
+        macro || this.buttonTable.some((code) => lingbaoMacroBindingSlot(code) === slot)
+          ? [`Macro ${slot + 1}`]
+          : [],
+      ),
     ];
   }
 
@@ -445,11 +456,17 @@ export class LingbaoM1ProHidClient {
     matches: (info: LingbaoDeviceInfo) => boolean,
     message: string,
   ): Promise<void> {
+    let failure: unknown = new Error(message);
     for (let attempt = 0; attempt < CONFIRM_MAX_ATTEMPTS; attempt++) {
       if (attempt > 0) await sleep(BUSY_RETRY_DELAY_MS);
-      if (matches(await this.readDeviceInfo())) return;
+      try {
+        if (matches(await this.readDeviceInfo())) return;
+        failure = new Error(message);
+      } catch (error) {
+        failure = error;
+      }
     }
-    throw new Error(message);
+    throw failure;
   }
 
   async readStatus(): Promise<MouseStatus> {

@@ -507,3 +507,59 @@ test("a macro stays stored when sending its button again fails", withLocalStorag
   await assert.rejects(mouse.client().setMacro(0, "Quick A", STEPS), /did not accept the command/);
   assert.equal((await mouse.client().readStatus()).leobogMacros?.[0]?.name, "Quick A");
 }));
+
+test("a mouse that stays busy after accepting a DPI change is asked again", withLocalStorage(async () => {
+  const mouse = new FakeMouse();
+  const device = mouse.connect();
+  const receive = device.receiveFeatureReport.bind(device);
+  let busyReads = 0;
+  device.receiveFeatureReport = async (reportId) => {
+    const reply = await receive(reportId);
+    const lastSent = mouse.log.filter((entry) => entry.startsWith("send:")).at(-1);
+    const confirming = mouse.written(LINGBAO_M1_PRO_CMD.SET_DPI).length > 0
+      && lastSent === `send:${LINGBAO_M1_PRO_CMD.GET_DEVICE_INFO}`;
+    if (confirming && busyReads < 4) {
+      busyReads += 1;
+      reply.setUint8(3, 0x01);
+    }
+    return reply;
+  };
+  await new LingbaoM1ProHidClient(device).setDpiStages([400, 900], 0);
+  assert.equal(busyReads, 4);
+  assert.deepEqual((await mouse.client().readStatus()).dpiStages, [400, 900]);
+}));
+
+test("with full browser storage the newest settings stay in use", withLocalStorage(async () => {
+  const mouse = new FakeMouse();
+  const client = mouse.client();
+  await client.setDpiStages([800, 1600, 3200, 6400], 0);
+  localStorage.setItem = () => { throw new Error("QuotaExceededError"); };
+  await client.setDpiStageValue(0, 400);
+  assert.deepEqual((await client.readStatus()).dpiStages, [400, 1600, 3200, 6400]);
+  await client.setDpiStageValue(3, 5000);
+  assert.deepEqual(mouse.stages, [400, 1600, 3200, 5000]);
+}));
+
+test("stored colours and button codes that cannot be right are ignored", withLocalStorage(async () => {
+  const mouse = new FakeMouse();
+  await mouse.client().resetButtonMappings();
+  const healthy = await mouse.client().readStatus();
+  const read = localStorage.getItem.bind(localStorage);
+  localStorage.getItem = (key) => {
+    const state = JSON.parse(read(key)!);
+    state.buttonTable[3] = [999, -5, 1e99];
+    state.stageColors = [null, {}, [], "x"];
+    return JSON.stringify(state);
+  };
+  const status = await mouse.client().readStatus();
+  assert.deepEqual(status.buttonMappings, healthy.buttonMappings);
+  assert.deepEqual(status.dpiStageColors, healthy.dpiStageColors);
+}));
+
+test("only macros that exist are offered for a button", withLocalStorage(async () => {
+  const mouse = new FakeMouse();
+  const offered = async () => (await mouse.client().readStatus()).buttonOptions!.filter((label) => label.startsWith("Macro"));
+  assert.deepEqual(await offered(), []);
+  await mouse.client().setMacro(2, "Quick A", STEPS);
+  assert.deepEqual(await offered(), ["Macro 3"]);
+}));
