@@ -47,7 +47,7 @@ RX: 07 02 00 1f 20 1c 00 00
 4. Commit marker: `07 2f 01 1f 00 00 00 00 a4 a4`
 5. Apply config: `07 13 00 00 80 00 00 00 c3`
 6. Lock flash: `07 20 00 00 00 00 00 00`
-7. Read the page back and compare it with the written words. On a mismatch or a failed transfer the original page is written back, with up to five attempts.
+7. Read the page back and compare it with the written words. On a mismatch or a failed transfer the original page is written back, with up to five attempts. If the receiver is gone by then, the original page is written back the next time the mouse is read in the same session.
 
 ### Key Response / Debounce (`0x0c` and profile block `0x2000..0x224f`)
 Captured in `BloodyR90Plus(Naraka).pcapng` (`1 ms` ↔ `5 ms`):
@@ -72,7 +72,7 @@ Verified against both live captures (`BloodyR90Plus(Naraka)2.pcapng` / Chrome We
   - `runningAdc = (raw >>> 20) & 0x3ff`
   - `usbPlugged = (report[5] & 0x80) !== 0`
   - `chargeDone = (report[5] & 0x40) !== 0` (active-low charging: `0x80` = Charging capped at 99%, `0xc0` = Full 100%, `0x00`/`0x40` = Discharging)
-- Voltage conversion: `volts = (adc / refAdc) * 4.2`, mapped to `0..100%` via the 101-entry `T1_DISCHARGE` (`VA 0x01613DE4`) and `T2_CHARGE` (`VA 0x01613F78`, evaluated at `volts - 0.01`) lookup tables.
+- Voltage conversion: `volts = (adc / refAdc) * 4.2`, mapped to `0..100%` via the 101-entry `T1_DISCHARGE` (`VA 0x01613DE4`) and `T2_CHARGE` (`VA 0x01613F78`, evaluated at `volts - 0.01`) lookup tables. A result above 4.3 V is not a cell voltage, so `voltageMv` is `null` then; both captures below are such readings, taken with a full battery.
 - Measured live frames:
   - `07 09 ff fb ff 7f 01` → `Discharging` (`usbPlugged=0, chargeDone=1, stable=1022, running=1023`, `100%`)
   - `07 09 ff fb ff bf 01` → `Charging` (`usbPlugged=1, chargeDone=0`, `99%`)

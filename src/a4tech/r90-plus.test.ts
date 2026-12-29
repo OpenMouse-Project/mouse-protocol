@@ -230,6 +230,7 @@ test("Bloody R90 Plus 0x09 battery reports decode captured discharging, charging
   assert.equal(discharging.refAdc, A4TECH_R90_PLUS_DEFAULT_REF_ADC);
   assert.equal(discharging.stableAdc, 1022);
   assert.equal(discharging.runningAdc, 1023);
+  assert.equal(discharging.voltageMv, null);
 
   // Captured charging frame: 07 09 ff fb ff bf 01 (usbPlugged=1, chargeDone=0 -> capped at 99%)
   const charging = a4techR90PlusParseBatteryReport(

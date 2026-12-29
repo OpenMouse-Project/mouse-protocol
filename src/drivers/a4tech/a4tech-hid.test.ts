@@ -316,6 +316,11 @@ test("only verified A4Tech vendor collections are claimed", () => {
   assert.equal(A4techHidClient.isSupported(noCollection as unknown as HIDDevice), false);
 });
 
+test("only the R90 Plus client carries a button reset", () => {
+  assert.equal("resetButtonMappings" in clientOf().client, false);
+  assert.equal("resetButtonMappings" in r90PlusClientOf().client, true);
+});
+
 test("readStatus reports the active preset and rate the R36 Ultra pushed", async () => {
   const { client, sent } = clientOf({ code: 0x48, pollingCode: 0x11 });
   const status = await client.readStatus();
@@ -500,18 +505,24 @@ test("Bloody R90 Plus enables passive report 7 notifications and updates battery
   const discharging = await client.readStatus();
   assert.equal(discharging.batteryPercent, 100);
   assert.equal(discharging.batteryState, "Discharging");
-  assert.ok(typeof discharging.batteryVoltageMv === "number" && discharging.batteryVoltageMv > 4000);
+  assert.equal(discharging.batteryVoltageMv, null);
+
+  emitInput(Uint8Array.from([0x09, 0xff, 0xc3, 0x0d, 0x77, 0x01, 0x00]));
+  assert.equal(changes, 2);
+  const lower = await client.readStatus();
+  assert.equal(lower.batteryPercent, 48);
+  assert.equal(lower.batteryVoltageMv, 3787);
 
   // Captured charging report
   emitInput(Uint8Array.from([0x09, 0xff, 0xfb, 0xff, 0xbf, 0x01, 0x00]));
-  assert.equal(changes, 2);
+  assert.equal(changes, 3);
   const charging = await client.readStatus();
   assert.equal(charging.batteryPercent, 99);
   assert.equal(charging.batteryState, "Charging");
 
   // Full charge report
   emitInput(Uint8Array.from([0x09, 0xff, 0xfb, 0xff, 0xff, 0x01, 0x00]));
-  assert.equal(changes, 3);
+  assert.equal(changes, 4);
   const full = await client.readStatus();
   assert.equal(full.batteryPercent, 100);
   assert.equal(full.batteryState, "Full");
@@ -633,7 +644,7 @@ test("A4techHidClient resetButtonMappings restores defaults and getMacros preser
   assert.equal(macros[btn1Idx]?.repeat, 3);
   assert.equal(macros[btn1Idx]?.events.length, 2);
 
-  await client.resetButtonMappings();
+  await client.resetButtonMappings!();
   const status = await client.readStatus();
   assert.equal(status.buttonMappings?.["Forward"], "Forward");
   assert.equal(status.buttonMappings?.["Button 1"], "DPI +");
@@ -728,12 +739,12 @@ test("Bloody R90 Plus reset keeps a factory-fresh button layout", async () => {
   assert.deepEqual(factory.defaultButtonMappings, factory.buttonMappings);
 
   const words = factoryWords("0x20");
-  await client.resetButtonMappings();
+  await client.resetButtonMappings!();
   assert.deepEqual(fake.page20.slice(16, words[7]), words.slice(16, words[7]));
 
   await client.setButtonMapping("Button 1", "Mute");
   await client.setButtonMapping("Button 3", "Disabled");
-  await client.resetButtonMappings();
+  await client.resetButtonMappings!();
   assert.deepEqual((await client.readStatus()).buttonMappings, factory.buttonMappings);
   assert.deepEqual(fake.page20.slice(16, words[7]), words.slice(16, words[7]));
 });
@@ -759,6 +770,67 @@ for (const [name, writes, change] of r90PlusChanges) {
     }
   });
 }
+
+for (const [name, writes, change] of r90PlusChanges) {
+  test(`Bloody R90 Plus ${name} gets its page back when the receiver returns after leaving mid-write`, async () => {
+    for (let first = 1; first < writes; first += 1) {
+      const fake = fakeR90PlusDevice({ factory: true });
+      let gone = false;
+      onFlashWrite(fake, (index) => {
+        if (index === first) gone = true;
+        return gone ? "fail" : "store";
+      });
+      await assert.rejects(() => change(new A4techHidClient(fake.device as unknown as HIDDevice)), /Simulated USB failure/);
+      assert.equal(name.startsWith("setDpi") || name.startsWith("setPolling") ? fake.page1f[0] : fake.page20[0], 0xffff);
+
+      gone = false;
+      const status = await new A4techHidClient(fake.device as unknown as HIDDevice).readStatus();
+      assertFactoryFlash(fake, `${name}, write ${first}`);
+      assert.equal(status.dpi, 1000);
+      assert.equal(status.debounceMs, 1);
+      assert.equal(status.buttonMappings?.["Forward"], "Forward");
+    }
+  });
+
+  test(`Bloody R90 Plus ${name} succeeds when one reply is lost after the page is stored`, async () => {
+    for (let lost = 0; ; lost += 1) {
+      const fake = fakeR90PlusDevice({ factory: true });
+      const receive = fake.device.receiveFeatureReport.bind(fake.device);
+      let replies = 0;
+      fake.device.receiveFeatureReport = async (reportId: number) => {
+        const committed = fake.sent.some((frame) => frame[1] === A4TECH_COMMAND.configBlock && frame[2] === 0x01);
+        if (committed && replies++ === lost) throw new Error("Simulated missing reply");
+        return receive(reportId);
+      };
+      await change(new A4techHidClient(fake.device as unknown as HIDDevice));
+      if (replies <= lost) break;
+    }
+  });
+}
+
+test("Bloody R90 Plus leaves a readable page alone after an interrupted write", async () => {
+  const broken = fakeR90PlusDevice({ factory: true });
+  onFlashWrite(broken, (index) => (index === 0 ? "store" : "fail"));
+  await assert.rejects(() => new A4techHidClient(broken.device as unknown as HIDDevice).setDpi(1600), /Simulated USB failure/);
+
+  const other = fakeR90PlusDevice({ oscar: true });
+  const status = await new A4techHidClient(other.device as unknown as HIDDevice).readStatus();
+  assert.equal(status.dpi, 5000);
+  assert.equal(other.sent.some((frame) => frame[1] === A4TECH_COMMAND.configBlock), false);
+});
+
+test("Bloody R90 Plus setDebounceTime repeats a live update that fails once", async () => {
+  const fake = fakeR90PlusDevice({ factory: true });
+  const send = fake.device.sendFeatureReport.bind(fake.device);
+  let failures = 0;
+  fake.device.sendFeatureReport = async (reportId: number, data: BufferSource) => {
+    if ((data as Uint8Array)[0] === A4TECH_COMMAND.keyResponse && failures++ === 0) throw new Error("Simulated USB failure");
+    return send(reportId, data);
+  };
+  assert.equal(await new A4techHidClient(fake.device as unknown as HIDDevice).setDebounceTime(7), 7);
+  assert.equal(fake.page20[6], 7);
+  assert.equal(fake.sent.filter((frame) => frame[1] === A4TECH_COMMAND.keyResponse).length, 1);
+});
 
 test("Bloody R90 Plus skips live DPI rollback when flash recovery fails", async () => {
   const fake = fakeR90PlusDevice({ factory: true });

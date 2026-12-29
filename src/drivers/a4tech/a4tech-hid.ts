@@ -77,6 +77,7 @@ const STATUS_ATTEMPTS = 4;
 const LEGACY_FLASH_READ_ATTEMPTS = 3;
 const LEGACY_FLASH_RESTORE_ATTEMPTS = 5;
 const LEGACY_FLASH_RETRY_MS = 50;
+const interruptedLegacyPages = new Map<number, readonly number[]>();
 
 async function withRetries<T>(attempts: number, action: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
@@ -136,6 +137,7 @@ function legacyFrame(...fields: number[]): Uint8Array {
  */
 export class A4techHidClient {
   readonly device: HIDDevice;
+  declare resetButtonMappings?: () => Promise<void>;
   private readonly isLegacy72: boolean;
   private queue: Promise<unknown> = Promise.resolve();
   private latestStatus: Uint8Array | null = null;
@@ -152,6 +154,7 @@ export class A4techHidClient {
   constructor(device: HIDDevice) {
     this.device = device;
     this.isLegacy72 = hasUsagePage(device.collections, A4TECH_LEGACY_USAGE_PAGE);
+    if (this.isLegacy72) this.resetButtonMappings = () => this.resetLegacyButtonMappings();
     device.addEventListener("inputreport", this.onInputReport);
   }
 
@@ -237,9 +240,8 @@ export class A4techHidClient {
       return {
         brand: "A4Tech",
         name: this.device.productName || "A4Tech Bloody mouse",
-        batteryPercent: this.legacyBattery?.percent ?? null,
-        batteryVoltageMv: this.legacyBattery?.voltageMv ?? null,
-        batteryState: this.legacyBattery?.state ?? "Unknown",
+        batteryPercent: null,
+        batteryState: "Unknown",
         dpi: cpi,
         pollingRateHz: rate,
         supportedPollingRates: this.getSupportedPollingRates(),
@@ -337,9 +339,7 @@ export class A4techHidClient {
       await this.verifiedLegacyInfo();
       const { words } = await this.readLegacyProfilePage();
       const patched = a4techR90PlusPatchProfilePage(words, ms);
-      await this.writeLegacyProfilePage(ms, patched, words);
-
-      const { profile: confirmed } = await this.readLegacyProfilePage();
+      const confirmed = a4techR90PlusParseProfilePage(await this.writeLegacyProfilePage(ms, patched, words));
       if (confirmed.debounceMs !== ms) {
         throw new Error("Bloody R90 Plus debounce write did not persist.");
       }
@@ -374,12 +374,7 @@ export class A4techHidClient {
       }
       profile.buttons[def.index] = slot;
       const encoded = a4techOscarEncodeImage(image, maxWords);
-      await this.writeLegacyProfileWords(encoded, words);
-
-      const { image: confirmed } = await this.readLegacyProfilePage();
-      if (!confirmed) {
-        throw new Error("Bloody R90 Plus button remap did not persist.");
-      }
+      const confirmed = a4techOscarDecodeImage(await this.writeLegacyProfileWords(encoded, words));
       const mapped = a4techR90PlusButtonMappings(confirmed)[button];
       if (mapped !== action) {
         throw new Error(`Bloody R90 Plus button remap did not persist (expected ${action}, got ${mapped ?? "none"}).`);
@@ -389,10 +384,7 @@ export class A4techHidClient {
     });
   }
 
-  async resetButtonMappings(): Promise<void> {
-    if (!this.isLegacy72) {
-      throw new Error("Button remapping is not verified on this A4Tech model.");
-    }
+  private async resetLegacyButtonMappings(): Promise<void> {
     return this.run(async () => {
       await this.verifiedLegacyInfo();
       const maxWords = await this.readLegacyOscarMaxWords();
@@ -405,12 +397,7 @@ export class A4techHidClient {
         profile.buttons[def.index] = a4techOscarActionFromLabel(def.defaultAction)!;
       }
       const encoded = a4techOscarEncodeImage(image, maxWords);
-      await this.writeLegacyProfileWords(encoded, words);
-
-      const { image: confirmed } = await this.readLegacyProfilePage();
-      if (!confirmed) {
-        throw new Error("Bloody R90 Plus button reset did not persist.");
-      }
+      const confirmed = a4techOscarDecodeImage(await this.writeLegacyProfileWords(encoded, words));
       const mapped = a4techR90PlusButtonMappings(confirmed);
       for (const def of A4TECH_R90_PLUS_BUTTONS) {
         if (mapped[def.label] !== def.defaultAction) {
@@ -476,12 +463,7 @@ export class A4techHidClient {
       const profile = image.profiles[image.activeProfile] ?? image.profiles[0]!;
       profile.buttons[def.index] = slot;
       const encoded = a4techOscarEncodeImage(image, maxWords);
-      await this.writeLegacyProfileWords(encoded, words);
-
-      const { image: confirmed } = await this.readLegacyProfilePage();
-      if (!confirmed) {
-        throw new Error("Bloody R90 Plus macro write did not persist.");
-      }
+      const confirmed = a4techOscarDecodeImage(await this.writeLegacyProfileWords(encoded, words));
       const confirmedSlot = (confirmed.profiles[confirmed.activeProfile] ?? confirmed.profiles[0]!).buttons[def.index]!;
       if (!a4techOscarSlotsEqual(confirmedSlot, slot)) {
         throw new Error("Bloody R90 Plus macro write did not persist.");
@@ -576,7 +558,7 @@ export class A4techHidClient {
 
       const active = config.slots[config.activeSlot]!;
       const patched = a4techR90PlusPatchConfigPage(words, { activeSlot: config.activeSlot, dpiCode });
-      await this.writeLegacyConfig(
+      const stored = await this.writeLegacyConfig(
         config.mode,
         config.activeSlot,
         dpiCode,
@@ -587,8 +569,7 @@ export class A4techHidClient {
         { x: active.x, y: active.y, pollingCode: config.pollingCode },
       );
 
-      const { config: confirmed } = await this.readLegacyConfigPage();
-      const confirmedSlot = confirmed.slots[config.activeSlot]!;
+      const confirmedSlot = a4techR90PlusParseConfigPage(stored).slots[config.activeSlot]!;
       if (confirmedSlot.x !== dpiCode || confirmedSlot.y !== dpiCode) {
         throw new Error("Bloody R90 Plus DPI write did not persist.");
       }
@@ -607,7 +588,7 @@ export class A4techHidClient {
       const active = config.slots[config.activeSlot]!;
 
       const patched = a4techR90PlusPatchConfigPage(words, { pollingCode });
-      await this.writeLegacyConfig(
+      const stored = await this.writeLegacyConfig(
         config.mode,
         config.activeSlot,
         active.x,
@@ -618,8 +599,7 @@ export class A4techHidClient {
         { x: active.x, y: active.y, pollingCode: config.pollingCode },
       );
 
-      const { config: confirmed } = await this.readLegacyConfigPage();
-      const measured = a4techR90PlusPollingRate(confirmed.pollingCode);
+      const measured = a4techR90PlusPollingRate(a4techR90PlusParseConfigPage(stored).pollingCode);
       if (measured !== rate) {
         throw new Error("Bloody R90 Plus polling-rate write did not persist.");
       }
@@ -676,12 +656,13 @@ export class A4techHidClient {
     );
   }
 
-  private async verifyLegacyFlashPage(page: number, written: readonly number[]): Promise<void> {
+  private async verifyLegacyFlashPage(page: number, written: readonly number[]): Promise<number[]> {
     const expected = [A4TECH_OSCAR_MAGIC, ...written.slice(1)];
     const stored = await this.readLegacyFlashWords(page, expected.length);
     if (expected.some((word, index) => word !== stored[index])) {
       throw new Error(`Bloody R90 Plus flash page 0x${page.toString(16)} did not store the written data.`);
     }
+    return stored;
   }
 
   private async readLegacyFlashWords(page: number, length: number): Promise<number[]> {
@@ -714,7 +695,7 @@ export class A4techHidClient {
     originalWords: readonly number[],
     afterCommit?: () => Promise<void>,
     onRollback?: () => Promise<void>,
-  ): Promise<void> {
+  ): Promise<number[]> {
     let touched = false;
     let locked = false;
     const store = async (words: readonly number[]) => {
@@ -724,11 +705,11 @@ export class A4techHidClient {
       if (afterCommit) await afterCommit();
       await withRetries(LEGACY_FLASH_READ_ATTEMPTS, () => this.setLegacyFlashLock(true));
       locked = true;
-      await withRetries(LEGACY_FLASH_READ_ATTEMPTS, () => this.verifyLegacyFlashPage(page, words));
+      return withRetries(LEGACY_FLASH_READ_ATTEMPTS, () => this.verifyLegacyFlashPage(page, words));
     };
     try {
       await this.setLegacyFlashLock(false);
-      await store(patchedWords);
+      return await store(patchedWords);
     } catch (err) {
       let restored = !touched;
       if (touched) {
@@ -739,6 +720,7 @@ export class A4techHidClient {
         }).catch(() => false);
       }
       if (restored) await onRollback?.().catch(() => undefined);
+      else interruptedLegacyPages.set(page, originalWords);
       if (!locked) await this.setLegacyFlashLock(true).catch(() => undefined);
       throw err;
     }
@@ -753,7 +735,7 @@ export class A4techHidClient {
     patchedWords: readonly number[],
     originalWords: readonly number[],
     originalLive: { x: number; y: number; pollingCode: number },
-  ): Promise<void> {
+  ): Promise<number[]> {
     // 1. Live RAM update (`07 0d`)
     await this.write(
       legacyFrame(
@@ -762,7 +744,7 @@ export class A4techHidClient {
         ...a4techR90PlusSensitivityRequest(mode, activeSlot, codeX, codeY, pollingCode),
       ),
     );
-    await this.writeLegacyFlashWithRollback(
+    return this.writeLegacyFlashWithRollback(
       A4TECH_R90_PLUS_CONFIG_PAGE,
       patchedWords,
       originalWords,
@@ -862,24 +844,46 @@ export class A4techHidClient {
   private async writeLegacyProfileWords(
     patchedWords: readonly number[],
     originalWords: readonly number[],
-  ): Promise<void> {
-    await this.writeLegacyFlashWithRollback(A4TECH_R90_PLUS_PROFILE_PAGE, patchedWords, originalWords);
+  ): Promise<number[]> {
+    return this.writeLegacyFlashWithRollback(A4TECH_R90_PLUS_PROFILE_PAGE, patchedWords, originalWords);
   }
 
   private async writeLegacyProfilePage(
     debounceMs: number,
     patchedWords: readonly number[],
     originalWords: readonly number[],
-  ): Promise<void> {
-    await this.writeLegacyProfileWords(patchedWords, originalWords);
+  ): Promise<number[]> {
+    const stored = await this.writeLegacyProfileWords(patchedWords, originalWords);
     // 5. Live RAM Key Response update (`07 0c ... 00 80 <ms> 00`)
-    await this.write(
+    await withRetries(LEGACY_FLASH_READ_ATTEMPTS, () => this.write(
       legacyFrame(
         A4TECH_REPORT_ID,
         A4TECH_COMMAND.keyResponse,
         ...a4techR90PlusKeyResponseRequest(debounceMs),
       ),
-    );
+    ));
+    return stored;
+  }
+
+  private async restoreInterruptedPages(): Promise<void> {
+    for (const [page, words] of interruptedLegacyPages) {
+      const isConfig = page === A4TECH_R90_PLUS_CONFIG_PAGE;
+      const intact = await withRetries<unknown>(
+        LEGACY_FLASH_READ_ATTEMPTS,
+        () => (isConfig ? this.readLegacyConfigPage() : this.readLegacyProfilePage()),
+      ).then(() => true, () => false);
+      if (!intact) {
+        const restored = [0xffff, 0xffff, ...words.slice(2)];
+        if (isConfig) {
+          const { mode, activeSlot, slots, pollingCode } = a4techR90PlusParseConfigPage(words);
+          const { x, y } = slots[activeSlot]!;
+          await this.writeLegacyConfig(mode, activeSlot, x, y, pollingCode, restored, words, { x, y, pollingCode });
+        } else {
+          await this.writeLegacyProfilePage(words[6]!, restored, words);
+        }
+      }
+      interruptedLegacyPages.delete(page);
+    }
   }
 
   private onInputReport = (event: HIDInputReportEvent): void => {
@@ -930,6 +934,7 @@ export class A4techHidClient {
     if (info.family !== A4TECH_R90_PLUS_FAMILY) {
       throw new Error(`Unverified A4Tech configuration family 0x${info.family.toString(16)}.`);
     }
+    await this.restoreInterruptedPages().catch(() => undefined);
     return info;
   }
 

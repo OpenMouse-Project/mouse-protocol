@@ -612,6 +612,8 @@ export const A4TECH_R90_PLUS_BATTERY_EXTENDED_REPORT_TYPE = 0x19;
 /** Default 10-bit 4.2 V reference ADC for A7127 / SN8F22E83B Bloody R-series dongles (`0x03d0`). */
 export const A4TECH_R90_PLUS_DEFAULT_REF_ADC = 976;
 
+const A4TECH_R90_PLUS_MAX_CELL_MV = 4300;
+
 /**
  * Voltage (V) -> percentage (0..100) discharging lookup table from
  * BloodyWorkShop8 `Sys_battery::InitTables` (`VA 0x01613DE4`).
@@ -654,7 +656,7 @@ export type A4TechR90PlusBatteryState = "Charging" | "Full" | "Discharging";
 export interface A4TechR90PlusBattery {
   percent: number;
   state: A4TechR90PlusBatteryState;
-  voltageMv: number;
+  voltageMv: number | null;
   refAdc: number;
   factoryAdc: number;
   stableAdc: number;
@@ -753,10 +755,11 @@ export function a4techR90PlusParseBatteryReport(
     percent = a4techR90PlusLookupDischarge(sampleV);
   }
 
+  const voltageMv = Math.round((runningAdc > 0 ? runningV : stableV) * 1000);
   return {
     percent,
     state,
-    voltageMv: Math.round((runningAdc > 0 ? runningV : stableV) * 1000),
+    voltageMv: voltageMv <= A4TECH_R90_PLUS_MAX_CELL_MV ? voltageMv : null,
     refAdc,
     factoryAdc,
     stableAdc,
