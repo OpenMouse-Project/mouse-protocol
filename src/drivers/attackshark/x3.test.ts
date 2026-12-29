@@ -317,11 +317,11 @@ test("M600 Pro keeps its 51-byte DPI write through the Bridge shape", async () =
   assert.equal(device.sent[0].data.length, 51);
 });
 
-test("an R1 battery packet before any X3 is named still reads as an R1", async () => {
+test("a battery packet with the id shared by the R1, X3 and X6 names no model", async () => {
   fresh();
   const { client } = await named(0x10);
   const status = await client.readStatus();
-  assert.equal(status.name, "Attack Shark R1");
+  assert.equal(status.name, "Attack Shark mouse (2.4 GHz receiver)");
   assert.equal(status.ui?.family, "attackshark");
   assert.equal(client.getSupportedPollingRates().length, 4);
 });

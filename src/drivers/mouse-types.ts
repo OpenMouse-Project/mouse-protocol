@@ -665,6 +665,11 @@ export interface MouseStatus {
    * receivers that offer it (ATK calls it Ultra Long Range).
    */
   longRangeMode?: boolean | null;
+  /**
+   * DPI quick toggle (ATK HUB's name), stored as a 0/128 value/checksum pair
+   * in system-row bytes 8-9. Currently published by the ATK F1 V3 Ultimate+.
+   */
+  dpiQuickToggle?: boolean | null;
   hyperMode?: boolean | null;
   /** Hitscan web-protocol SPDT speed mode, per primary button. */
   hitscanSpdt?: { left: boolean; right: boolean } | null;

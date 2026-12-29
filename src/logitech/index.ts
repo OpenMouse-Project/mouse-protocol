@@ -343,6 +343,16 @@ export function decodeBatteryLevelState(batteryStatus: number): BatteryChargeSta
   }
 }
 
+/** 0x1001 BATTERY_VOLTAGE flags. */
+export function decodeBatteryVoltageState(flags: number): BatteryChargeState {
+  const powered = (flags & 0x80) !== 0;
+  const status = flags & 0x07;
+  if (powered && status === 0x01) return "Full";
+  if (powered && status !== 0x00) return "Unknown";
+  if ((flags & 0x10) !== 0) return "Charging slowly";
+  return powered ? "Charging" : "Discharging";
+}
+
 /**
  * The mouse keeps its settings in onboard memory and will not hand control to
  * software, so the only way to change anything is to write its profile — which

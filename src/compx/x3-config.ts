@@ -334,13 +334,34 @@ function normalizeX3Report(reportId: number, lengthByte: number, data: Uint8Arra
   return null;
 }
 
+export type SharkModel = "R1" | "X3" | "X6";
+
+export function readX3DpiTable(data: Uint8Array): Uint8Array | null {
+  const r = normalizeX3Report(X3_REPORT.sensor, 0x38, data);
+  if (!r || r.length < 52 || r[2] !== 0x01) return null;
+  return sum(r, 3, 49) === ((r[50] << 8) | r[51]) ? r : null;
+}
+
+export function sharkModelFromSettings(buttons: readonly X3Slot[], dpiTable: Uint8Array): SharkModel | null {
+  const fifth = buttons[4][0];
+  const ninth = buttons[8][0];
+  if (dpiTable[49] === 0x02) return fifth === 0x3c && ninth !== 0x3c ? "R1" : null;
+  if (dpiTable[49] !== 0x01 && dpiTable[49] !== 0x03) return null;
+  if (ninth !== 0x3c || ((dpiTable[6] | dpiTable[7]) & ~1) !== 0) return null;
+  if (fifth === 0x3c) return "X3";
+  return fifth === 0x0e ? "X6" : null;
+}
+
+export function acceptsX3Settings(buttons: readonly X3Slot[], dpiTable: Uint8Array): boolean {
+  return dpiTable[49] !== 0x02 || buttons[8][0] === 0x3c;
+}
+
 export function decodeX3Sensor(data: Uint8Array): (Pick<
   X3Settings,
   "dpiStages" | "enabledMask" | "activeStage" | "stageColors" | "lod" | "ripple" | "angleSnap" | "motionSync"
 > & { sensorBase: Uint8Array }) | null {
-  const r = normalizeX3Report(X3_REPORT.sensor, 0x38, data);
-  if (!r || r.length < 52 || r[2] !== 0x01) return null;
-  if (sum(r, 3, 49) !== ((r[50] << 8) | r[51])) return null;
+  const r = readX3DpiTable(data);
+  if (!r) return null;
   // PAW3311/R1 firmware uses byte 6 bit 5 (0x20) as a DPI double flag, whereas
   // PAW3395 X3 stores boolean angle-snap and motion-sync flags (0 or 1).
   if ((r[6] & ~1) !== 0 || (r[7] & ~1) !== 0) return null;

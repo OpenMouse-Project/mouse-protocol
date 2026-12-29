@@ -22,6 +22,7 @@ import {
   lamzuAtlantisDecodeBattery,
   lamzuAtlantisDecodeDpiStage,
   lamzuAtlantisDecodeDpiStage3955,
+  lamzuAtlantisDecodeDpiStageDoubled,
   lamzuAtlantisDecodeDpiStageOm76,
   lamzuAtlantisDecodeFirmware,
   lamzuAtlantisDecodeLiftOffDistance,
@@ -30,11 +31,13 @@ import {
   lamzuAtlantisEncodeAngleTuning,
   lamzuAtlantisEncodeDpiStage,
   lamzuAtlantisEncodeDpiStage3955,
+  lamzuAtlantisEncodeDpiStageDoubled,
   lamzuAtlantisEncodeDpiStageOm76,
   lamzuAtlantisEncodeLiftOffDistance,
   lamzuAtlantisEncodePollingRate,
   lamzuAtlantisEncodeRequest,
   lamzuAtlantisFieldIsIntact,
+  lamzuAtlantisDoubledDpiOptions,
   lamzuAtlantisLiftOffScale,
   lamzuAtlantisModelFromProductName,
   lamzuAtlantisNearestLiftOffStop,
@@ -179,6 +182,10 @@ export class LamzuAtlantisHidClient {
     return this.dpiLayout() === "om76";
   }
 
+  private isLegacyDoubled(): boolean {
+    return this.dpiLayout() === "legacy-doubled";
+  }
+
   private dpiStageAddress(stage: number): number {
     return this.isSensor3955()
       ? FLASH.sensor3955DpiValues + stage * SENSOR3955_STAGE_STRIDE
@@ -192,12 +199,14 @@ export class LamzuAtlantisHidClient {
   private decodeDpiStage(field: Uint8Array): LamzuAtlantisDpiStage | null {
     if (this.isSensor3955()) return lamzuAtlantisDecodeDpiStage3955(field);
     if (this.isOm76()) return lamzuAtlantisDecodeDpiStageOm76(field);
+    if (this.isLegacyDoubled()) return lamzuAtlantisDecodeDpiStageDoubled(field);
     return lamzuAtlantisDecodeDpiStage(field);
   }
 
   private encodeDpiStage(dpiX: number, dpiY: number = dpiX): number[] {
     if (this.isSensor3955()) return lamzuAtlantisEncodeDpiStage3955(dpiX, dpiY);
     if (this.isOm76()) return lamzuAtlantisEncodeDpiStageOm76(dpiX, dpiY);
+    if (this.isLegacyDoubled()) return lamzuAtlantisEncodeDpiStageDoubled(dpiX);
     return lamzuAtlantisEncodeDpiStage(dpiX);
   }
 
@@ -427,6 +436,7 @@ export class LamzuAtlantisHidClient {
 
   getDpiOptions(): number[] {
     if (this.isOm76()) return lamzuAtlantisOm76DpiOptions(this.minimumDpi(), this.maximumDpi());
+    if (this.isLegacyDoubled()) return lamzuAtlantisDoubledDpiOptions(this.minimumDpi(), this.maximumDpi());
     const options: number[] = [];
     for (let dpi = this.minimumDpi(); dpi <= this.maximumDpi(); dpi += this.dpiStep()) options.push(dpi);
     return options;
@@ -447,7 +457,8 @@ export class LamzuAtlantisHidClient {
         // identify() so subclasses with their own handshake retry here too.
         const named = this.displayName();
         await this.identify();
-        if (this.displayName() === named) return await this.readLiveStatus(this.lastStatus);
+        // Identification can drop the cache without changing the name.
+        if (this.lastStatus && this.displayName() === named) return await this.readLiveStatus(this.lastStatus);
         // Newly identified: a full read publishes the model's own limits.
       }
 
@@ -553,7 +564,7 @@ export class LamzuAtlantisHidClient {
             minDpi: this.minimumDpi(),
             maxDpi: this.maximumDpi(),
             stepDpi: this.dpiStep(),
-            ...(this.isOm76() ? { dpiValues: this.getDpiOptions() } : {}),
+            ...(this.isOm76() || this.isLegacyDoubled() ? { dpiValues: this.getDpiOptions() } : {}),
           },
           ...(dpiLighting ? {
             dpiLighting: {
@@ -1349,6 +1360,13 @@ export class LamzuAtlantisHidClient {
     const run = this.queue.then(operation, operation);
     this.queue = run.catch(() => undefined);
     return await run;
+  }
+
+  /** Drops model-dependent cached status so the next poll publishes fresh limits. */
+  protected invalidateStatus(): void {
+    this.lastStatus = null;
+    this.stagesY = [];
+    this.longRangeState = undefined;
   }
 
   /**
