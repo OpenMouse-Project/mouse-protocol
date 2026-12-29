@@ -26,6 +26,13 @@ import { SCYROX_PRODUCTS } from "@openmouse/protocol/scyrox";
 import { HATOR_PRODUCTS } from "@openmouse/protocol/hator";
 import { ZAOPIN_PRODUCTS } from "@openmouse/protocol/zaopin";
 import { REDRAGON_COMPX_PRODUCTS } from "@openmouse/protocol/redragon";
+import {
+  NINJUTSO_SORA_4K_PRODUCTS,
+  NINJUTSO_SORA_4K_VENDOR_ID,
+  NINJUTSO_SORA_4K_WIRED_PID,
+  NINJUTSO_SORA_4K_WIRELESS_PID,
+} from "@openmouse/protocol/ninjutso";
+import { NinjutsoSora4kHidClient } from "./ninjutso/sora-4k-hid.ts";
 import { HITSCAN_PRODUCTS, HITSCAN_XVI_PRODUCTS } from "@openmouse/protocol/hitscan";
 import { ORBITAL_DEVICES } from "@openmouse/protocol/orbital";
 import {
@@ -100,6 +107,26 @@ test("HyperX Pulsefire Haste 2 S routes to HyperXUniversalHidClient without over
   assert.equal(deviceBrand(wClient), "HyperX");
   assert.equal(HyperXHidClient.isSupported(haste2w), false);
   assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(haste2w)).length, 1);
+});
+
+test("Ninjutso Sora 4K routes exclusively to NinjutsoSora4kHidClient on wired and 4K dongle", () => {
+  for (const productId of [NINJUTSO_SORA_4K_WIRED_PID, NINJUTSO_SORA_4K_WIRELESS_PID]) {
+    assert.deepEqual(
+      SUPPORTED_HID_FILTERS.filter(
+        (filter) => filter.vendorId === NINJUTSO_SORA_4K_VENDOR_ID && filter.productId === productId,
+      ),
+      [{ vendorId: NINJUTSO_SORA_4K_VENDOR_ID, productId, usagePage: 0xff02, usage: 2 }],
+    );
+    const device = {
+      vendorId: NINJUTSO_SORA_4K_VENDOR_ID,
+      productId,
+      collections: [collection(0xff02, 2, { input: [8], output: [8] })],
+    } as unknown as HIDDevice;
+    const client = createSupportedClient(device)!;
+    assert.ok(client instanceof NinjutsoSora4kHidClient);
+    assert.equal(deviceBrand(client), "Ninjutso");
+    assert.equal(DEVICE_DRIVERS.filter((driver) => driver.supports(device)).length, 1);
+  }
 });
 
 test("Redgear picker filter uses the protocol identity constants", () => {
@@ -290,6 +317,7 @@ function candidateProductIds(): number[] {
     ...HATOR_PRODUCTS.keys(),
     ...ZAOPIN_PRODUCTS.keys(),
     ...REDRAGON_COMPX_PRODUCTS.keys(),
+    ...NINJUTSO_SORA_4K_PRODUCTS.keys(),
     // Likewise defined in src/hitscan/.
     ...HITSCAN_PRODUCTS.keys(),
     ...HITSCAN_XVI_PRODUCTS.keys(),

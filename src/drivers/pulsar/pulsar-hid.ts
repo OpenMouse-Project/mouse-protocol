@@ -32,6 +32,7 @@ import { SCYROX_PRODUCT_IDS } from "@openmouse/protocol/scyrox";
 import { FANTECH_COMPX_PRODUCT_IDS } from "@openmouse/protocol/fantech";
 import { ZAOPIN_PRODUCT_IDS } from "@openmouse/protocol/zaopin";
 import { REDRAGON_COMPX_PRODUCT_IDS } from "@openmouse/protocol/redragon";
+import { NINJUTSO_SORA_4K_PRODUCT_IDS } from "@openmouse/protocol/ninjutso";
 
 // The Pulsar 4K Wireless Receiver is sold as a Pulsar product but enumerates
 // under the shared Teevolution/VGN vendor id (0x3554) and speaks the same
@@ -50,6 +51,7 @@ const CLAIMED_VGN_PRODUCT_IDS: ReadonlySet<number> = new Set([
   ...FANTECH_COMPX_PRODUCT_IDS, // FantechCompxHidClient (Helios II Pro)
   ...ZAOPIN_PRODUCT_IDS, // Zaopin's wired mouse and receivers
   ...REDRAGON_COMPX_PRODUCT_IDS, // Redragon M933-ULT (CompX 0x3554:0xfb35 / 0xfb36)
+  ...NINJUTSO_SORA_4K_PRODUCT_IDS, // Original Ninjutso Sora 4K (CompX 0x3554:0xf51a / 0xf51b)
 ]);
 /** Nordic-chipset Pulsar mice: 0xf507 by cable, 0xf508/0xf509 through a receiver. */
 const PULSAR_NORDIC_PRODUCT_IDS: ReadonlySet<number> = new Set([0xf507, 0xf508, 0xf509]);
