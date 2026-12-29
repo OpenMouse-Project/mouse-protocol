@@ -127,7 +127,7 @@ takes the channel over: once it is attached, the receiver stops answering
   nothing offers it as a choice;
 - the DPI floor and ceiling as the vendor tool enforces them - only the seven
   values this mouse stores were read;
-- the meaning of `0x880[1]` and `[3]`, `0x884[2..3]`, `0x8C4[1..3]`,
+- the meaning of `0x880[1]` on the VT9 Pro and of `0x880[3]`, `0x884[2..3]`, `0x8C4[1..3]`,
   `0x898[1..3]`, the `0x888[15]` byte that follows the stage count, the `0x2A`
   block beyond its battery byte, and `0xBB` bytes 2 and 3. All of them are
   preserved untouched by the codec rather than interpreted;
@@ -151,6 +151,17 @@ read-only, and has two shapes on purpose:
 Nothing writes yet. This is a block read-modify-write protocol with no partial
 update, so a setter has to read a block, edit the decoded object, write it back
 and read it again - which needs the same `receiveInputReport` the reads need.
+
+## VT9S
+
+The VT9S answers on the same channel with the same register map: cable
+`24ae:4199`, 1K receiver `24ae:1851`, 4K receiver `24ae:1611`. On the 4K
+receiver the active rate is `0x880[1]`: `0x88` = 1000 Hz, `0x84` = 2000 Hz,
+`0x82` = 4000 Hz, `0x81` = 8000 Hz, so `01 82 01 ff` is 4000 Hz. `0x88` is only
+read, never written.
+
+Only the 4K receiver was read on real hardware. The other two ids come from the
+vendor software.
 
 ## Re-verifying
 

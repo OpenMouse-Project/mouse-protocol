@@ -136,6 +136,11 @@ for (const [productId, link, connectionType] of [[0x4622, 0xff, "Wired"], [0x142
     assert.equal(after.dpi, 1200);
     assert.deepEqual(after.dpiStagesY, [400, 1250, 1700]);
     assert.equal(after.pollingRateHz, 1000);
+    const rateAddress = 0x880 + offset;
+    assert.deepEqual(
+      mock.sent.filter((frame) => frame[1] === 0xa5 && (frame[3]! | frame[4]! << 8) === rateAddress).map((frame) => frame.slice(7)),
+      [[0x01]],
+    );
     assert.equal(after.debounceMs, 6);
     assert.equal(after.sleepTimeout, 600);
     assert.equal(after.motionSync, false);

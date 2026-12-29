@@ -174,6 +174,12 @@ test("the driver claims both of the interfaces the mouse has been seen on", () =
   wired.productId = 0x4405;
   assert.equal(RapooHidClient.isSupported(wired.asHidDevice()), true);
 
+  for (const vt9sPid of [0x1611, 0x1851, 0x4199]) {
+    const vt9s = new FakeDevice();
+    vt9s.productId = vt9sPid;
+    assert.equal(RapooHidClient.isSupported(vt9s.asHidDevice()), true);
+  }
+
   const wrongVendor = new FakeDevice();
   wrongVendor.vendorId = 0x046d;
   assert.equal(RapooHidClient.isSupported(wrongVendor.asHidDevice()), false);
@@ -410,4 +416,74 @@ test("closing detaches the listener it installed", async () => {
   fake.emitNotification("b0 51 20 03 01 45");
   const status = await client.readStatus();
   assert.equal(status.batteryPercent, null);
+});
+
+test("VT9S 4K receiver reads byte 1 polling rate and reports Rapoo VT9S", async () => {
+  const fake = new FakeDevice();
+  fake.productId = 0x1611;
+  fake.productName = "Rapoo 4K Wireless Gaming Dongle";
+  fake.attachNativeTransport();
+  // Override 0x880 response to VT9S 4K layout: b0=1000Hz (0x01), b1=4000Hz (0x82), b2=1000Hz (0x01)
+  const origSend = fake.sendReport.bind(fake);
+  fake.sendReport = async (reportId: number, data: BufferSource) => {
+    await origSend(reportId, data);
+    const view = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data as ArrayBuffer);
+    const address = view[3] | (view[4] << 8) | (view[5] << 16) | (view[6] << 24);
+    if (reportId === 0xba && view[1] === 0xa4 && address === 0x880) {
+      // Replace buffered answer with VT9S 4K performance block
+      (fake as unknown as { pending: Uint8Array[] }).pending = [
+        busy(),
+        answered("01 82 01 ff", false),
+      ];
+    }
+  };
+
+  const client = new RapooHidClient(fake.asHidDevice());
+  const status = await client.readStatus();
+
+  assert.equal(status.name, "Rapoo VT9S");
+  assert.equal(status.pollingRateHz, 4000);
+  assert.equal(status.connectionType, "Wireless");
+  assert.equal(status.connectionDetail, "2.4 GHz 4K receiver");
+});
+
+test("VT9S 4K receiver reports 0 instead of falling back to byte 0 when byte 1 is unknown", async () => {
+  const fake = new FakeDevice();
+  fake.productId = 0x1611;
+  fake.attachNativeTransport();
+  const origSend = fake.sendReport.bind(fake);
+  fake.sendReport = async (reportId: number, data: BufferSource) => {
+    await origSend(reportId, data);
+    const view = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data as ArrayBuffer);
+    const address = view[3] | (view[4] << 8) | (view[5] << 16) | (view[6] << 24);
+    if (reportId === 0xba && view[1] === 0xa4 && address === 0x880) {
+      (fake as unknown as { pending: Uint8Array[] }).pending = [
+        busy(),
+        answered("01 7f 01 ff", false),
+      ];
+    }
+  };
+
+  const client = new RapooHidClient(fake.asHidDevice());
+  const status = await client.readStatus();
+
+  assert.equal(status.pollingRateHz, 0);
+});
+
+test("VT9S wired reports USB and sends wired connection byte 0xFF", async () => {
+  const fake = new FakeDevice();
+  fake.productId = 0x4199;
+  fake.attachNativeTransport();
+  const client = new RapooHidClient(fake.asHidDevice());
+
+  const status = await client.readStatus();
+
+  assert.equal(status.name, "Rapoo VT9S");
+  assert.equal(status.connectionType, "Wired");
+  assert.equal(status.connectionDetail, "USB");
+  assert.equal(fake.sent[0].data[0], 0xff);
 });

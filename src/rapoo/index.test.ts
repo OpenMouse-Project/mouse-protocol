@@ -11,6 +11,9 @@ import {
   RAPOO_PRODUCT_IDS,
   RAPOO_STATUS_REPORT_ID,
   RAPOO_VENDOR_ID,
+  RAPOO_VT9S_WIRED_PRODUCT_ID,
+  RAPOO_VT9S_WIRELESS_1K_PRODUCT_ID,
+  RAPOO_VT9S_WIRELESS_4K_PRODUCT_ID,
   decodeRapooActiveStage,
   decodeRapooAngle,
   decodeRapooAnswer,
@@ -26,6 +29,7 @@ import {
   rapooAnswerBlock,
   rapooLinkConnection,
   rapooPollingRateHz,
+  rapooProductName,
   rapooStatusBatteryPercent,
 } from "./index.ts";
 
@@ -110,8 +114,16 @@ test("a block is only taken from an answered frame of the right size", () => {
 test("the performance block decodes both links and keeps what it cannot explain", () => {
   assert.deepEqual(decodeRapooPerformance(PERF_BLOCK), {
     receiverHz: 4000,
+    receiver4kHz: null,
     wiredHz: 4000,
     reserved: [0x00, 0xff],
+  });
+  // VT9S 4K stores the 4K wireless polling rate in byte 1 (0x0881).
+  assert.deepEqual(decodeRapooPerformance(fromHex("01 82 01 ff")), {
+    receiverHz: 1000,
+    receiver4kHz: 4000,
+    wiredHz: 1000,
+    reserved: [0x82, 0xff],
   });
   // An unknown rate code stays null instead of becoming a wrong number.
   assert.equal(decodeRapooPerformance(fromHex("7f 00 82 ff"))?.receiverHz, null);
@@ -121,6 +133,7 @@ test("the performance block decodes both links and keeps what it cannot explain"
 test("the vendor driver's polling table is carried in full", () => {
   assert.equal(rapooPollingRateHz(0x08), 125);
   assert.equal(rapooPollingRateHz(0x01), 1000);
+  assert.equal(rapooPollingRateHz(0x88), 1000);
   assert.equal(rapooPollingRateHz(0x84), 2000);
   assert.equal(rapooPollingRateHz(0x82), 4000);
   assert.equal(rapooPollingRateHz(0x81), 8000);
@@ -246,9 +259,16 @@ test("the 0x2A feature block yields the battery a browser can read", () => {
   assert.equal(rapooStatusBatteryPercent(fromHex("2a 01 00 00 04 21 50 00 00 7f 00")), null);
 });
 
-test("the catalog names the two interfaces this mouse has been seen on", () => {
+test("the catalog names all VT9 Pro and VT9S interfaces", () => {
   assert.equal(RAPOO_VENDOR_ID, 0x24ae);
-  assert.deepEqual([...RAPOO_PRODUCT_IDS].sort((a, b) => a - b), [0x1205, 0x4405]);
+  assert.deepEqual(
+    [...RAPOO_PRODUCT_IDS].sort((a, b) => a - b),
+    [0x1205, 0x1611, 0x1851, 0x4199, 0x4405],
+  );
+  assert.equal(rapooProductName(RAPOO_VT9S_WIRED_PRODUCT_ID), "Rapoo VT9S");
+  assert.equal(rapooProductName(RAPOO_VT9S_WIRELESS_1K_PRODUCT_ID), "Rapoo VT9S");
+  assert.equal(rapooProductName(RAPOO_VT9S_WIRELESS_4K_PRODUCT_ID), "Rapoo VT9S");
+  assert.equal(rapooProductName(0x1205), null);
 });
 
 test("commands and report ids match the vendor driver's constants", () => {

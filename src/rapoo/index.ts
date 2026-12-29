@@ -55,16 +55,50 @@ export const RAPOO_VENDOR_ID = 0x24ae;
 export * from "./mt760.js";
 export * from "./vt2.js";
 
-/** The 2.4 GHz receiver's configuration interface. */
+/** The 2.4 GHz receiver's configuration interface (VT9 Pro). */
 export const RAPOO_WIRELESS_PRODUCT_ID = 0x1205;
 
-/** The same mouse reached over its cable. */
+/** The same mouse reached over its cable (VT9 Pro). */
 export const RAPOO_WIRED_PRODUCT_ID = 0x4405;
+
+/** Rapoo VT9S over wired USB (`FDeviceVT9S`). */
+export const RAPOO_VT9S_WIRED_PRODUCT_ID = 0x4199;
+
+/** Rapoo VT9S over its 1K 2.4 GHz receiver (`FDeviceVT9S_Wireless`). */
+export const RAPOO_VT9S_WIRELESS_1K_PRODUCT_ID = 0x1851;
+
+/** Rapoo VT9S over its 4K 2.4 GHz receiver (`FDeviceVT9S_4K`). */
+export const RAPOO_VT9S_WIRELESS_4K_PRODUCT_ID = 0x1611;
+
+export const RAPOO_WIRELESS_PRODUCT_IDS: ReadonlySet<number> = new Set([
+  RAPOO_WIRELESS_PRODUCT_ID,
+  RAPOO_VT9S_WIRELESS_1K_PRODUCT_ID,
+  RAPOO_VT9S_WIRELESS_4K_PRODUCT_ID,
+]);
+
+/** Receivers whose active polling rate lives in byte 1 (`0x0881`) of the performance block. */
+export const RAPOO_4K_WIRELESS_PRODUCT_IDS: ReadonlySet<number> = new Set([
+  RAPOO_VT9S_WIRELESS_4K_PRODUCT_ID,
+]);
 
 export const RAPOO_PRODUCT_IDS: ReadonlySet<number> = new Set([
   RAPOO_WIRELESS_PRODUCT_ID,
   RAPOO_WIRED_PRODUCT_ID,
+  RAPOO_VT9S_WIRED_PRODUCT_ID,
+  RAPOO_VT9S_WIRELESS_1K_PRODUCT_ID,
+  RAPOO_VT9S_WIRELESS_4K_PRODUCT_ID,
 ]);
+
+export function rapooProductName(productId: number): string | null {
+  switch (productId) {
+    case RAPOO_VT9S_WIRED_PRODUCT_ID:
+    case RAPOO_VT9S_WIRELESS_1K_PRODUCT_ID:
+    case RAPOO_VT9S_WIRELESS_4K_PRODUCT_ID:
+      return "Rapoo VT9S";
+    default:
+      return null;
+  }
+}
 
 export const RAPOO_CONFIG_USAGE_PAGE = 0xff00;
 export const RAPOO_CONFIG_USAGE = 0x000e;
@@ -149,8 +183,10 @@ export const RAPOO_POLLING_RATES: Readonly<Record<number, number>> = {
   0x81: 8000,
 };
 
+const RAPOO_4K_RECEIVER_1000_HZ = 0x88;
+
 export function rapooPollingRateHz(code: number): number | null {
-  return RAPOO_POLLING_RATES[code] ?? null;
+  return code === RAPOO_4K_RECEIVER_1000_HZ ? 1000 : RAPOO_POLLING_RATES[code] ?? null;
 }
 
 /** Debounce values the vendor driver's table indexes, in milliseconds. */
@@ -300,19 +336,22 @@ function readUint16(bytes: Uint8Array, offset: number): number {
 }
 
 export interface RapooPerformance {
-  /** Polling rate while the mouse talks to its receiver. */
+  /** Polling rate while the mouse talks to its 1K / standard receiver (`0x0880`). */
   receiverHz: number | null;
-  /** Polling rate while it is on the cable. */
+  /** Polling rate while the mouse talks to a 4K wireless receiver (`0x0881`, e.g. VT9S 4K `0x1611`). */
+  receiver4kHz: number | null;
+  /** Polling rate while it is on the cable (`0x0882`). */
   wiredHz: number | null;
-  /** Bytes 1 and 3, whose meaning is not established. Preserved unread. */
+  /** Raw bytes 1 and 3, kept for read-modify-write callers. */
   reserved: readonly [number, number];
 }
 
-/** {@link RAPOO_ADDRESS.performance}: `82 00 82 ff` on a 4000 Hz VT9 Pro. */
+/** {@link RAPOO_ADDRESS.performance}: `82 00 82 ff` on a 4000 Hz VT9 Pro, `01 82 01 ff` on a 4000 Hz VT9S 4K. */
 export function decodeRapooPerformance(block: Uint8Array): RapooPerformance | null {
   if (block.length < 4) return null;
   return {
     receiverHz: rapooPollingRateHz(block[0]),
+    receiver4kHz: rapooPollingRateHz(block[1]),
     wiredHz: rapooPollingRateHz(block[2]),
     reserved: [block[1], block[3]],
   };
