@@ -497,6 +497,27 @@ test("a profile change during a late SLX button retry also invalidates the poll"
   assert.equal(clicks, 2);
 });
 
+test("closing an SLX during either click query stops the poll before another report", async () => {
+  for (const stopAt of [1, 2]) {
+    let clicks = 0;
+    let sentAtClose = 0;
+    let close: Promise<void> | undefined;
+    const { client, sent } = replyingDevice(0x0300, (cmd, id): Reply[] => {
+      if (cmd === FINALMOUSE_COMMAND.clickMode && ++clicks === stopAt) {
+        sentAtClose = sent.length;
+        close = client.close();
+      }
+      if (cmd === FINALMOUSE_COMMAND.clickMode || cmd === FINALMOUSE_COMMAND.tmrActuation) return [];
+      return slxReplies(cmd, id);
+    });
+    await assert.rejects(client.readStatus(), /session changed/);
+    await close;
+    assert.equal(clicks, stopAt);
+    assert.equal(sent.length, sentAtClose);
+    await assert.rejects(client.setClickMode(1, 1), /settings are incomplete/);
+  }
+});
+
 test("SLX travel accepts only framed input and preserves independent validity", async () => {
   const bytes = Uint8Array.of(8, 30, 6, 50, 0, 44, 1, 0, 1);
   const sample = { rUm: 50, lUm: 300, rValid: false, lValid: true };

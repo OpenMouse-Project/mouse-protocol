@@ -67,8 +67,9 @@ checkout. In the sibling OpenMouse checkout, run `npm ci`, then
 This keeps the other dependencies at their locked versions. A subsequent
 `npm ci` restores the published driver, so repeat the local install after it.
 
-In OpenMouse, open **Buttons → TMR-DS Actuation**. Use the click mode menu
-for both buttons or select **Independent** for separate left and right modes.
+In OpenMouse, open **Clicks → Actuation**. Select the left button, the right
+button or both. The diagram shows the last reading from the mouse. Compare it
+with the proposed settings before applying any changes.
 
 - Mouse firmware must be at least 1.2.8. Wireless connections also require
   receiver **USB** firmware 1.2.0 or later (command 10). Check wired and
@@ -87,3 +88,15 @@ for both buttons or select **Independent** for separate left and right modes.
   manual settings after leaving Ultraclick, then reconnect and read again
   before drawing any conclusion about onboard storage. Restore the original
   settings at the end.
+
+### SLX button travel
+
+- In **Clicks**, press and release each button separately, then both together.
+  Compare the live travel readings in µm with the valid sides of command 30
+  reports. Pressing a button must not move the configured actuation point or
+  stage a change.
+- Check that a valid zero is shown as zero. An invalid side or a silent stream
+  should show as unavailable. Verify that the other side still works.
+- Leave **Clicks** and check that command 29 stops renewing the stream.
+  Reopen the panel, then disconnect. The old session must not reopen the mouse
+  or supply readings to a new session. Repeat on wired USB and the receiver.

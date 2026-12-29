@@ -258,7 +258,9 @@ export class FinalmouseHidClient {
   }
 
   async readStatus(): Promise<MouseStatus> {
+    const session = this.telemetry;
     await this.open();
+    if (session !== this.telemetry) throw new Error("The Finalmouse session changed while opening settings.");
     const revision = this.reportRevision;
     const profileRevision = this.profileRevision;
     const slx = this.isSlx;
@@ -281,32 +283,44 @@ export class FinalmouseHidClient {
       dongleRfFirmware: old.dongleRfFirmware,
     };
     const state = this.telemetry;
+    const checkPoll = () => {
+      if (state !== this.telemetry) throw new Error("The Finalmouse session changed while reading settings.");
+      if (this.profileRevision !== profileRevision) {
+        throw new Error("The SLX profile changed while reading settings. Refresh the mouse.");
+      }
+    };
+    // A poll owns an already-open session. Never let a late query reopen it
+    // after close(), or append readings to a replacement poll.
+    const query = (reportId: number, command: number, payload?: Uint8Array) => {
+      checkPoll();
+      return this.send(reportId, command, payload);
+    };
     if (slx) {
       // No data from a preceding mouse, profile or poll can authorize a new write.
       this.polledSlx = true;
     }
-    await this.write(tx, slx ? FINALMOUSE_COMMAND.profile : FINALMOUSE_COMMAND.liftOffDistance);
+    await query(tx, slx ? FINALMOUSE_COMMAND.profile : FINALMOUSE_COMMAND.liftOffDistance);
     if (slx) {
       // xpanel polls these only for Starlight X; ULX never answers them, so
       // they stay gated here to keep the ULX burst byte-identical.
-      await this.write(tx, FINALMOUSE_COMMAND.clickMode);
-      await this.write(tx, FINALMOUSE_COMMAND.tmrActuation);
-      await this.write(tx, FINALMOUSE_COMMAND.tmrMsp);
-      await this.write(tx, FINALMOUSE_COMMAND.profileEnable);
-      await this.write(tx, FINALMOUSE_COMMAND.pawLod);
+      await query(tx, FINALMOUSE_COMMAND.clickMode);
+      await query(tx, FINALMOUSE_COMMAND.tmrActuation);
+      await query(tx, FINALMOUSE_COMMAND.tmrMsp);
+      await query(tx, FINALMOUSE_COMMAND.profileEnable);
+      await query(tx, FINALMOUSE_COMMAND.pawLod);
     }
     // On SLX every command shares output report 0x01 (xpanel `_r`); on ULX
     // the wake/all + dongle-info reports keep their historical IDs.
-    await this.write(tx, FINALMOUSE_COMMAND.wakeAll);
+    await query(tx, FINALMOUSE_COMMAND.wakeAll);
     if (!slxMouse) {
-      await this.write(slx ? tx : FINALMOUSE_REPORT.dongle, FINALMOUSE_COMMAND.dongleInfo);
+      await query(slx ? tx : FINALMOUSE_REPORT.dongle, FINALMOUSE_COMMAND.dongleInfo);
     }
     if (slx) {
-      await this.write(tx, FINALMOUSE_COMMAND.indicatorColor);
+      await query(tx, FINALMOUSE_COMMAND.indicatorColor);
       if (!slxMouse) {
         for (let id = 0; id < FINALMOUSE_PROFILE.maxCount; id += 1) {
-          await this.write(tx, FINALMOUSE_COMMAND.profileName, new Uint8Array([id]));
-          await this.write(tx, FINALMOUSE_COMMAND.dongleLedData, new Uint8Array([id]));
+          await query(tx, FINALMOUSE_COMMAND.profileName, new Uint8Array([id]));
+          await query(tx, FINALMOUSE_COMMAND.dongleLedData, new Uint8Array([id]));
         }
       }
     }
@@ -316,15 +330,12 @@ export class FinalmouseHidClient {
     );
     // Status arrives as a short burst of separate feature reports.
     const settled = Date.now() + 500;
-    for (let seen = -1; seen !== this.reportRevision && Date.now() < settled;) {
+    for (let seen = -1; state === this.telemetry && seen !== this.reportRevision && Date.now() < settled;) {
       seen = this.reportRevision;
-      await this.waitFor(() => this.reportRevision > seen, 75);
+      await this.waitFor(() => state !== this.telemetry || this.reportRevision > seen, 75);
     }
 
-    if (state !== this.telemetry) throw new Error("The Finalmouse session changed while reading settings.");
-    if (this.profileRevision !== profileRevision) {
-      throw new Error("The SLX profile changed while reading settings. Refresh the mouse.");
-    }
+    checkPoll();
     if (this.reportRevision === revision || state.dpi === undefined || state.pollingRateHz === undefined) {
       throw new Error(`The ${this.displayName()} did not return its current settings. Make sure the mouse is on and close xpanel or other Finalmouse software.`);
     }
@@ -333,14 +344,11 @@ export class FinalmouseHidClient {
       // Query missing readings once with the profile known, including on 63-only devices.
       if (state.profileActive != null && (state.clickModeL == null || state.tmrThrL == null)) {
         const profile = state.profileActive;
-        if (state.clickModeL == null) await this.write(tx, FINALMOUSE_COMMAND.clickMode);
-        if (state.tmrThrL == null) await this.write(tx, FINALMOUSE_COMMAND.tmrActuation);
+        if (state.clickModeL == null) await query(tx, FINALMOUSE_COMMAND.clickMode);
+        if (state.tmrThrL == null) await query(tx, FINALMOUSE_COMMAND.tmrActuation);
         await this.waitFor(() => state !== this.telemetry || state.profileActive !== profile
           || (state.clickModeL != null && state.tmrThrL != null), 500);
-        if (state !== this.telemetry) throw new Error("The Finalmouse session changed while reading settings.");
-        if (this.profileRevision !== profileRevision) {
-          throw new Error("The SLX profile changed while reading settings. Refresh the mouse.");
-        }
+        checkPoll();
       }
       this.polledProfile = state.profileActive;
     }
@@ -741,6 +749,10 @@ export class FinalmouseHidClient {
 
   private async write(reportId: number, command: number, payload: Uint8Array = new Uint8Array(0)): Promise<void> {
     await this.open();
+    await this.send(reportId, command, payload);
+  }
+
+  private async send(reportId: number, command: number, payload: Uint8Array = new Uint8Array(0)): Promise<void> {
     const report = buildFinalmouseReport(command, payload);
     await this.device.sendReport(reportId, report.buffer as ArrayBuffer);
   }
