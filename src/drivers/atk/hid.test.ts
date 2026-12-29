@@ -2446,6 +2446,25 @@ test("F1 V3 Ultimate+ DPI quick toggle patches the system row pair", async () =>
   );
 });
 
+test("F1 V3 Ultimate+ DPI quick toggle rejects an unreadable readback", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  const before = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x0a, 0x4b, 0x00, 0x55];
+  const unreadable = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x0a, 0x4b, 0x01, 0x54];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, before),
+    reply(0x08, 0x0000, unreadable),
+  ];
+
+  const client = new AtkHidClient(fake);
+  (client as unknown as { lastStatus: unknown }).lastStatus = { dpiQuickToggle: false };
+  await assert.rejects(
+    client.setDpiQuickToggle(true),
+    /unreadable DPI quick toggle state/,
+  );
+  assert.equal((client as unknown as { lastStatus: unknown }).lastStatus, null);
+});
+
 test("F1 V3 Ultimate+ stage count accepts eight stages and preserves the system row", async () => {
   const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
   const before = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0xaa, 0xbb, 0xcc, 0xdd];
