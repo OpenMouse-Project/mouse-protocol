@@ -29,11 +29,13 @@ function mouse(productId = 0x0300) {
     writeError: false,
     queryError: false,
     switchOnRead: false,
+    shortText: false,
     onClickQuery: undefined as (() => void) | undefined,
     afterProfileEnable: undefined as (() => void) | undefined,
   };
   function emit(cmd: number, bytes: number[], id: number = REPORT.slxInput) {
     const frame = input(cmd, bytes);
+    if (sim.shortText && [10, 11, 12].includes(cmd)) frame[2]! += 1;
     listener?.({ reportId: id, data: new DataView(frame.buffer) } as HIDInputReportEvent);
   }
   const device = {
@@ -67,7 +69,7 @@ function mouse(productId = 0x0300) {
       } else if (cmd === CMD.clickMode && sim.writeError) throw new Error("Write interrupted");
     },
   } as unknown as HIDDevice;
-  return { client: new FinalmouseHidClient(device), sent, sim, emit };
+  return { client: new FinalmouseHidClient(device), newClient: () => new FinalmouseHidClient(device), sent, sim, emit };
 }
 
 test("SLX six-byte click reports preserve the manual Intent bit independently for each side", () => {
@@ -141,14 +143,14 @@ test("SLX verifies enabling, editing and leaving Ultraclick with a fresh click-m
 });
 
 test("missing, uncalibrated or incompatible reports cannot authorize flagged SLX writes", async () => {
-  const { sim, client, sent } = mouse();
-  const enable = () => client.setClickMode(1, 1, 0, 2, 3, 0);
-  await assert.rejects(enable, /Ultraclick requires/);
+  const { sim, client, newClient, sent } = mouse();
   for (const patch of [{ mouse: "1.2.7" }, { mouse: "1.2.8", usb: "1.1.9" },
-    { usb: "1.2.0", click: ordinary.slice(0, 4) }, { click: ordinary, travel: [0, 0, 20, 0, 220, 0, 220, 0] }]) {
+    { usb: "1.2.0", click: ordinary.slice(0, 4) }, { click: ordinary, travel: [20, 0, 0, 0, 220, 0, 220, 0] }]) {
     Object.assign(sim, patch);
+    await assert.rejects(newClient().setClickMode(1, 1, 0, 2, 3, 0), /Ultraclick requires|left button is not calibrated/);
+    await client.close();
     await client.readStatus();
-    await assert.rejects(enable, /Ultraclick requires|click settings are incomplete/);
+    await assert.rejects(client.setClickMode(1, 1, 0, 2, 3, 0), /Ultraclick requires|click settings are incomplete|left button is not calibrated/);
   }
   assert.equal(sent.some(([cmd, value]) => cmd === 31 && value != null), false);
 });
@@ -184,14 +186,138 @@ test("a new poll must provide every prerequisite on the SLX report, even after a
   }
 });
 
-test("switching profiles invalidates SLX button readings until the next poll", async () => {
-  const { client, sent } = mouse();
-  await client.readStatus();
-  await client.setActiveProfile(1);
+const writes = (sent: number[][]) => sent.filter(([cmd, value]) => (cmd === 31 || cmd === 53) && value !== undefined);
+
+test("a click or actuation change right after a profile switch reads the new profile once", async () => {
+  for (const polled of [true, false]) {
+    const { client, sim, sent } = mouse();
+    sim.profile = [0, 5];
+    sim.click = ultraLeft;
+    if (polled) await client.readStatus();
+    await client.setActiveProfile(2);
+    sim.profile = [2, 5];
+    sim.click = ordinary;
+    sent.length = 0;
+    await client.setClickMode(1, 0, 0, 2, 1, 0);
+    await client.setTmrActuation(0.10, 0.15, 210, 220);
+    assert.deepEqual(writes(sent), [[31, 0, 1, 2, 0, 0, 1], [53, 15, 0, 10, 0, 220, 0, 210, 0]]);
+    assert.equal(sent.filter(([cmd]) => cmd === CMD.wakeAll).length, 1);
+
+    await client.setActiveProfile(1);
+    sim.profile = [1, 5];
+    sim.click = ultraLeft;
+    await client.setTmrActuation(0.10, 0.15, 210, 220);
+    assert.deepEqual(sent.at(-1), [53, 15, 0, 0, 0, 220, 0, 210, 0]);
+  }
+});
+
+test("a click or actuation change is refused when the mouse does not report the selected profile", async () => {
+  for (const reported of [[0, 5], null]) {
+    const { client, sim, sent } = mouse();
+    sim.profile = [0, 5];
+    await client.readStatus();
+    await client.setActiveProfile(2);
+    sim.profile = reported;
+    sent.length = 0;
+    await assert.rejects(client.setClickMode(1, 1, 0, 2, 3, 0), /did not confirm the profile change/);
+    await assert.rejects(client.setTmrActuation(0.10, 0.15, 210, 220), /did not confirm the profile change/);
+    assert.deepEqual(writes(sent), []);
+  }
+});
+
+test("a new client reads the mouse before an actuation or Ultraclick change", async () => {
+  const { newClient, sim, sent } = mouse();
+  sim.click = ultraLeft;
+  await newClient().setTmrActuation(0.20, 0.18, 210, 220);
+  assert.deepEqual(writes(sent), [[53, 18, 0, 0, 0, 220, 0, 210, 0]]);
+
   sent.length = 0;
-  await assert.rejects(client.setClickMode(1, 1, 0, 2, 3, 0));
-  await assert.rejects(client.setTmrActuation(0.10, 0.15));
-  assert.deepEqual(sent, []);
+  sim.onClickQuery = () => { sim.click = writes(sent).length ? ultraLeft : ordinary; };
+  await newClient().setClickMode(1, 1, 0, 2, 3, 0);
+  assert.deepEqual(writes(sent), [[31, ...ultraLeft]]);
+
+  sent.length = 0;
+  sim.onClickQuery = undefined;
+  await newClient().setClickMode(1, 1, 0, 2, 1, 0);
+  assert.deepEqual(sent, [[31, ...ordinary]]);
+
+  sent.length = 0;
+  sim.click = null;
+  await assert.rejects(newClient().setTmrActuation(0.20, 0.18, 210, 220), /settings are incomplete/);
+  await assert.rejects(newClient().setClickMode(1, 1, 0, 2, 3, 0), /settings are incomplete/);
+  assert.deepEqual(writes(sent), []);
+});
+
+test("an uncalibrated side gets 0 while the other side stays adjustable", async () => {
+  for (const [travel, rtL, rtR, expected] of [
+    [[0, 0, 20, 0, 220, 0, 230, 0], 210, 220, [53, 0, 0, 10, 0, 220, 0, 210, 0]],
+    [[20, 0, 0, 0, 220, 0, 230, 0], 210, 220, [53, 15, 0, 0, 0, 220, 0, 210, 0]],
+    [[0, 0, 20, 0, 0, 0, 230, 0], 210, 0, [53, 0, 0, 10, 0, 0, 0, 210, 0]],
+  ] as const) {
+    const { client, newClient, sim, sent } = mouse();
+    sim.travel = [...travel];
+    await client.readStatus();
+    for (const target of [client, newClient()]) {
+      sent.length = 0;
+      await target.setTmrActuation(0.10, 0.15, rtL, rtR);
+      assert.deepEqual(writes(sent), [expected]);
+    }
+  }
+  const { client, newClient, sim, sent } = mouse();
+  sim.travel = [0, 0, 0, 0, 220, 0, 230, 0];
+  await client.readStatus();
+  for (const target of [client, newClient()]) {
+    await assert.rejects(target.setTmrActuation(0.10, 0.15, 210, 220), /Neither mouse button is calibrated/);
+  }
+  assert.deepEqual(writes(sent), []);
+});
+
+test("Ultraclick needs calibration only for the side being switched to it", async () => {
+  const { client, newClient, sim, sent } = mouse();
+  sim.travel = [0, 0, 20, 0, 220, 0, 230, 0];
+  await client.readStatus();
+  for (const target of [client, newClient()]) {
+    sent.length = 0;
+    sim.click = ordinary;
+    await assert.rejects(target.setClickMode(1, 1, 0, 2, 1, 2), /right button is not calibrated/);
+    assert.deepEqual(writes(sent), []);
+    sim.onClickQuery = () => { sim.click = writes(sent).length ? ultraLeft : ordinary; };
+    await target.setClickMode(1, 1, 0, 2, 3, 0);
+    assert.deepEqual(writes(sent), [[31, ...ultraLeft]]);
+    sim.onClickQuery = undefined;
+  }
+});
+
+test("leaving Ultraclick works without calibration or known firmware", async () => {
+  for (const [before, args, after] of [
+    [ultraLeft, [1, 1, 0, 2, 1, 0], ordinary],
+    [[1, 1, 2, 0, 2, 3], [1, 1, 0, 2, 3, 0], ultraLeft],
+    [ultraLeft, [0, 1, 0, 2, 3, 0], [1, 0, 2, 0, 0, 3]],
+    [ultraLeft, [0, 1, 0, 2], [1, 0, 2, 0, 0, 3]],
+  ] as const) {
+    for (const polled of [true, false]) {
+      if (!polled && args.length === 4) continue;
+      const { client, sim, sent } = mouse();
+      Object.assign(sim, { travel: [0, 0, 0, 0, 220, 0, 230, 0], mouse: "", usb: "" });
+      sim.onClickQuery = () => { sim.click = [...(writes(sent).length ? after : before)]; };
+      if (polled) assert.equal((await client.readStatus()).finalmouseUltraclickSupported, null);
+      const [modeL, modeR, ...rest] = args;
+      await client.setClickMode(modeL, modeR, ...rest);
+      assert.deepEqual(writes(sent), [[31, ...after]]);
+    }
+  }
+});
+
+test("Ultraclick stays available when the receiver leaves the last text byte out of the outer length", async () => {
+  const { client, newClient, sim, sent } = mouse();
+  sim.shortText = true;
+  const status = await client.readStatus();
+  assert.equal(status.finalmouseUltraclickSupported, true);
+  assert.deepEqual(status.firmware, ["Mouse 1.2.8", "Dongle RF 9.9.9", "Dongle USB 1.2.0"]);
+  sent.length = 0;
+  sim.onClickQuery = () => { sim.click = writes(sent).length ? ultraLeft : ordinary; };
+  await newClient().setClickMode(1, 1, 0, 2, 3, 0);
+  assert.deepEqual(writes(sent), [[31, ...ultraLeft]]);
 });
 
 test("after a profile has been reported, only a fresh valid 57 or 63 report authorizes writes", async () => {

@@ -324,7 +324,7 @@ export interface MouseStatus {
     dynamicDpi: KeychronDynamicDpi | null;
     factoryReset: boolean;
   };
-  brand: "Darmoshark" | "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Unius" | "Pwnage" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "XINMENG" | "Angry Miao" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "HUAWEI" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech" | "INPHIC" | "HECATE" | "Bloody" | "AQIRYS" | "Royal Kludge" | "VortexSeries" | "ARDOR GAMING" | "Hator";
+  brand: "Darmoshark" | "RAWM" | "Motospeed" | "Logitech" | "Pulsar" | "Endgame Gear" | "WLMouse" | "G-Wolves" | "Lamzu" | "CRDRAKO" | "Attack Shark" | "LunaFury" | "Vancer" | "Unius" | "Pwnage" | "Orbital" | "Razer" | "Teevolution" | "ATK" | "VXE" | "VGN" | "VAXEE" | "Finalmouse" | "Zeromouse" | "Keychron" | "moddoMOUSE" | "Ninjutso" | "Zaunkoenig" | "Fantech" | "Wooting" | "WALLHACK" | "SteelSeries" | "Glorious" | "MCHOSE" | "K-snake" | "Noir Gear" | "Lingbao" | "GearHub" | "AJAZZ" | "XINMENG" | "Angry Miao" | "Corsair" | "Microsoft" | "Dareu" | "Redragon" | "UtechSmart" | "Incott" | "HyperX" | "ASUS" | "Ryunix" | "Amkette" | "Delux" | "GravaStar" | "IPI" | "Rapoo" | "Fater" | "Cooler Master" | "Scyrox" | "Hitscan" | "ROCCAT" | "Thermaltake" | "Redgear" | "AULA" | "Sades" | "Xiaomi" | "HUAWEI" | "LEOBOG" | "Kmart" | "Cosmic Byte" | "Fallen" | "Zaopin" | "8BitDo" | "A4Tech" | "INPHIC" | "HECATE" | "Bloody" | "AQIRYS" | "Royal Kludge" | "VortexSeries" | "ARDOR GAMING" | "Hator";
   name: string;
   /** Optional LunaFury controls, populated only after successful device reads. */
   lunafury?: import("../lamzu/lunafury.js").LunaFurySettings;
@@ -487,11 +487,19 @@ export interface MouseStatus {
   finalmouseTournamentScrollMode?: number | null;
   finalmouseTournamentScrollTimeoutMs?: number | null;
   /**
-   * Presence means editable Finalmouse fields are from this poll only.
-   * DPI and rate are required by MouseStatus, so a partial reply may keep
-   * their last readings. These flags distinguish those from fresh values.
+   * Presence means editable Finalmouse fields are from this poll only, except
+   * the ones named here. A partial reply may keep their last readings. These
+   * flags distinguish those from fresh values. Starlight X has the first two.
    */
-  finalmouseReadback?: { dpi: boolean; pollingRateHz: boolean };
+  finalmouseReadback?: {
+    dpi: boolean;
+    pollingRateHz: boolean;
+    liftOffDistance?: boolean;
+    motionSync?: boolean;
+    dongleLedMode?: boolean;
+    tournamentScrollMode?: boolean;
+    tournamentScrollTimeoutMs?: boolean;
+  };
   /** True on Starlight X dongles or wired mice; false/undefined on Ultralight X. */
   finalmouseIsSlx?: boolean | null;
   /** True when Starlight X is connected directly over USB (wired). */
@@ -673,6 +681,11 @@ export interface MouseStatus {
    * receivers that offer it (ATK calls it Ultra Long Range).
    */
   longRangeMode?: boolean | null;
+  /**
+   * DPI quick toggle (ATK HUB's name), stored as a 0/128 value/checksum pair
+   * in system-row bytes 8-9. Currently published by the ATK F1 V3 Ultimate+.
+   */
+  dpiQuickToggle?: boolean | null;
   hyperMode?: boolean | null;
   /** Hitscan web-protocol SPDT speed mode, per primary button. */
   hitscanSpdt?: { left: boolean; right: boolean } | null;

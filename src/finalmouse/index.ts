@@ -60,9 +60,11 @@ export const FINALMOUSE_SLX_DONGLE_PRODUCT_IDS = [0x0300, 0x0301] as const;
 export const FINALMOUSE_SLX_MOUSE_PRODUCT_IDS = [0x0310, 0x0311] as const;
 export const FINALMOUSE_ULX_DONGLE_PRODUCT_ID = 0x0100;
 export const FINALMOUSE_ULX_MOUSE_PRODUCT_ID = 0x0102;
+export const FINALMOUSE_FALCON_USB_PRODUCT_ID = 0x0104;
 export const FINALMOUSE_VENDOR_ID = 0x361d;
 
 const OUTPUT_REPORT_LENGTH = 63;
+const TEXT_COMMANDS: readonly number[] = [10, 11, 12, 14, 62];
 
 export interface FinalmouseTelemetry {
   dpi?: number;
@@ -338,8 +340,8 @@ export function encodeFinalmouseClickMode(
 export function encodeFinalmouseTmrActuation(
   thrR: number | null,
   thrL: number | null,
-  hystR?: number,
-  hystL?: number,
+  hystR?: number | null,
+  hystL?: number | null,
   relR?: number,
   relL?: number,
 ): Uint8Array {
@@ -360,11 +362,12 @@ export function encodeFinalmouseTmrActuation(
       throw new Error("Finalmouse rapid-trigger sensitivity must be set for both switches together.");
     }
     for (const hyst of [hystR, hystL]) {
+      if (hyst === null) continue;
       if (!Number.isInteger(hyst) || hyst < FINALMOUSE_TMR.rtMinUm || hyst > FINALMOUSE_TMR.rtMaxUm) {
         throw new Error(`Finalmouse rapid-trigger sensitivity must be ${FINALMOUSE_TMR.rtMinUm}-${FINALMOUSE_TMR.rtMaxUm} µm.`);
       }
     }
-    bytes.push(...u16Bytes(hystR), ...u16Bytes(hystL));
+    bytes.push(...u16Bytes(hystR ?? 0), ...u16Bytes(hystL ?? 0));
   }
   if (relR !== undefined || relL !== undefined) {
     if (relR === undefined || relL === undefined) {
@@ -566,14 +569,16 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
   // count as confirmation, even if the first bytes look like a valid value.
   if ([3, 4, 16, 17, 18, 20, 21, 23, 24, 25, 31, 53, 54, 55, 57, 61, 62, 63].includes(command)
     || (reportId === FINALMOUSE_REPORT.slxInput && [10, 12].includes(command))) {
-    if (data[0] !== innerLength || body[1]! + 2 !== innerLength) return null;
+    const missing = body[1]! + 2 - innerLength;
+    const unterminated = missing === 1 && TEXT_COMMANDS.includes(command);
+    if (data[0] !== innerLength || (missing !== 0 && !unterminated)) return null;
   }
   const payloadLength = Math.min(body[1] ?? 0, Math.max(0, body.length - 2));
   const payload = body.subarray(2, 2 + payloadLength);
 
   if (reportId === FINALMOUSE_REPORT.dongleInput) {
     return command === FINALMOUSE_COMMAND.dongleInfo
-      ? { dongleUsbFirmware: decodeAscii(payload, payloadLength - 1) }
+      ? { dongleUsbFirmware: decodeAscii(payload) }
       : null;
   }
 
@@ -601,10 +606,10 @@ export function decodeFinalmouseReport(reportId: number, data: Uint8Array): Part
       return reportId === FINALMOUSE_REPORT.slxInput
         ? { dongleUsbFirmware: decodeFirmware(payload) }
         : null;
-    case 11: return { dongleRfFirmware: decodeAscii(payload, payloadLength - 1) };
+    case 11: return { dongleRfFirmware: decodeAscii(payload) };
     case 12: return { mouseFirmware: decodeFirmware(payload) };
     case 13: return payload.length < 1 ? null : { rssiDbm: payload[0]! > 127 ? payload[0]! - 256 : payload[0]! };
-    case 14: return { mouseSerial: decodeAscii(payload, payloadLength - 1) };
+    case 14: return { mouseSerial: decodeAscii(payload) };
     case 18: return payload.length < 1 || payload[0]! > 1 ? null : { motionSync: payload[0] === 1 };
     case 20: return payload.length < 1 ? null : { dongleLedMode: payload[0] };
     case 21: return payload.length < 1 ? null : { liftOffDistanceMm: payload[0] };
@@ -743,13 +748,13 @@ function u32le(payload: Uint8Array): number | null {
   return (payload[0]! | (payload[1]! << 8) | (payload[2]! << 16) | (payload[3]! << 24)) >>> 0;
 }
 
-function decodeAscii(payload: Uint8Array, length: number): string {
-  if (length <= 0) return "";
-  return new TextDecoder("ascii").decode(payload.subarray(0, Math.min(length, payload.length))).replace(/[\0 ]+$/, "");
+// Falcon receiver firmware strings can fill the frame without a trailing NUL.
+function decodeAscii(payload: Uint8Array): string {
+  return new TextDecoder("ascii").decode(payload).replace(/[\0 ]+$/, "");
 }
 
 function decodeFirmware(payload: Uint8Array): string {
   const end = payload.indexOf(0);
-  return decodeAscii(payload, end === -1 ? payload.length : end);
+  return decodeAscii(end === -1 ? payload : payload.subarray(0, end));
 }
 

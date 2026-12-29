@@ -672,6 +672,45 @@ test("HITS rejects incomplete or crossed replies instead of fabricating off valu
   }
 });
 
+test("HITS accepts every settings and press reply captured from a PRO X3 SUPERSTRIKE", async () => {
+  const { client } = analogButtonsMouse();
+  await resolveIndex(client);
+  const driver = client as unknown as {
+    deviceIndex: number;
+    getFeature(id: number): Promise<unknown>;
+    onInputReport(event: { reportId: number; data: DataView }): void;
+    request(index: number, fn: number, button: number): Promise<Uint8Array>;
+    readAnalogButtonTuning(index: number): Promise<{ buttons: Array<Record<string, unknown>> }>;
+  };
+  await driver.getFeature(0x1b0c);
+  const long = (hex: string): Uint8Array => {
+    const report = new Uint8Array(19);
+    report.set(Buffer.from(hex.replaceAll(" ", ""), "hex"));
+    return report;
+  };
+  const request = driver.request;
+  for (const [values, actuation, rapidTrigger, haptics, rapidTriggerEnabled] of [
+    ["14 08 0C", 5, 2, 3, false], ["14 09 0C", 5, 2, 3, true], ["14 0D 0C", 5, 3, 3, true],
+    ["14 08 08", 5, 2, 2, false], ["14 09 10", 5, 2, 4, true], ["20 08 08", 8, 2, 2, false],
+  ] as const) {
+    driver.request = async (_index, fn, button) => long(fn === 0 ? "FF 14 05 00 03 28 14 14 01" : `FF 14 25 0${button} ${values}`);
+    const expected = { actuation, rapidTrigger, haptics, rapidTriggerEnabled };
+    assert.deepEqual((await driver.readAnalogButtonTuning(0x14)).buttons, [expected, expected]);
+  }
+  driver.request = request;
+
+  const seen: number[][] = [];
+  const stop = client.onAnalogPress((left, right) => seen.push([left, right]));
+  const presses = [[0, 0], [10, 0], [0, 10], [7, 3]];
+  for (const [left, right] of presses) {
+    const report = new Uint8Array(19);
+    report.set([driver.deviceIndex, 0x16, 0x00, left!, right!]);
+    driver.onInputReport({ reportId: 0x11, data: new DataView(report.buffer) });
+  }
+  stop();
+  assert.deepEqual(seen, presses);
+});
+
 test("HITS tuning turns rapid trigger on and off without touching sensitivity or the other button", async () => {
   const { client, wire } = analogButtonsMouse();
   await resolveIndex(client);
