@@ -5,6 +5,7 @@ import {
   ATK_BUTTON_CLASS,
   ATK_R1_MACRO_START_TYPES,
   atkDpiOptionsForSensor,
+  atkDpiStageLength,
   atkPackDpiStage,
   atkPackDpiStageForSensor,
   atkUnpackDpiStageForSensor,
@@ -2284,6 +2285,7 @@ test("F1 V3 Ultimate+ status publishes sensor mode, receiver state and system-ro
     reply(0x08, 0x00b5, [0x01, 0x54, 0x03, 0x52, 0x01, 0x54]),
     reply(0x08, 0x0000, [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0x0a, 0x4b, 0x80, 0xd5]),
     reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
+    reply(0x08, 0x002c, [0xff, 0x00, 0x00, 0x56, 0x00, 0xff, 0x00, 0x56]),
     reply(0x03, 0, [1, 0xaa, 0xbb, 0xcc]),
     reply(0x15, 0, [0x02]),
     reply(0x17, 0, [0x01]),
@@ -2299,6 +2301,10 @@ test("F1 V3 Ultimate+ status publishes sensor mode, receiver state and system-ro
   assert.equal(status.atkAntiMistouchMs, 100);
   assert.equal(status.longRangeMode, true);
   assert.equal(status.dpiQuickToggle, true);
+  assert.deepEqual(status.dpiStageColors, ["#ff0000"]);
+  assert.equal(status.ui?.dpiStageEditor?.maxStages, 8);
+  assert.equal(status.ui?.dpiStageEditor?.countEditable, true);
+  assert.equal(status.ui?.dpiStageEditor?.dpiValues?.at(-1), 40000);
   assert.equal((fake as unknown as FakeAtkDevice).sent.some(({ data }) => data[0] === 0x08 && data[2] === 0x00 && data[3] === 0xb5), true);
 });
 
@@ -2435,6 +2441,42 @@ test("F1 V3 Ultimate+ DPI quick toggle patches the system row pair", async () =>
     new AtkHidClient(other).setDpiQuickToggle(true),
     /DPI quick toggle is not available on this connection/,
   );
+});
+
+test("F1 V3 Ultimate+ stage count accepts eight stages and preserves the system row", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  const before = [0x10, 0x45, 0x03, 0x52, 0x01, 0x54, 0xaa, 0xbb, 0xcc, 0xdd];
+  const after = [0x10, 0x45, 0x08, 0x4d, 0x01, 0x54, 0xaa, 0xbb, 0xcc, 0xdd];
+  const dpis = [400, 800, 1200, 1600, 2000, 3200, 6400, 8000];
+  const stageLength = atkDpiStageLength("PAW3955Master");
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, before),
+    reply(0x08, 0x0000, after),
+    ...dpis.map((dpi, index) =>
+      reply(0x08, 0x1b00 + index * stageLength, atkPackDpiStageForSensor("PAW3955Master", dpi, dpi)!)),
+  ];
+
+  assert.equal(await new AtkHidClient(fake).setDpiStageCount(8), 8);
+  const write = wrote(fake);
+  assert.deepEqual([write[2], write[3], write[4]], [0x00, 0x00, 10]);
+  assert.deepEqual(Array.from(write.subarray(5, 15)), after, "polling and unknown tail stay put");
+});
+
+test("F1 V3 Ultimate+ stage color writes preserve the neighboring stage", async () => {
+  const fake = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  const expected = [0x04, 0x00, 0xff, 0x52, 0x01, 0x02, 0x03, 0x4f];
+  (fake as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x0000, [0x10, 0x45, 0x08, 0x4d, 0x01, 0x54]),
+    reply(0x08, 0x002c, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
+    reply(0x08, 0x002c, expected),
+  ];
+
+  assert.equal(await new AtkHidClient(fake).setDpiStageColor(1, "#010203"), "#010203");
+  const write = wrote(fake);
+  assert.deepEqual([write[2], write[3], write[4]], [0x00, 0x2c, 8]);
+  assert.deepEqual(Array.from(write.subarray(5, 13)), expected);
 });
 
 test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
