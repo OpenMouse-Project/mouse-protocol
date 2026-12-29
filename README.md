@@ -39,7 +39,7 @@ checklist.
 
 | Brand | Import |
 | --- | --- |
-| A4Tech Bloody R36 Ultra | `@openmouse/protocol/a4tech` |
+| [A4Tech Bloody R36 Ultra](docs/a4tech-r36-ultra.md) / [R90 Plus](docs/a4tech-r90-plus.md) | `@openmouse/protocol/a4tech` |
 | [AOC GM210 Tri-Mode](docs/aoc-gm210.md) | `@openmouse/protocol/aoc` |
 | AJAZZ | `@openmouse/protocol/ajazz` |
 | Angry Miao | `@openmouse/protocol/angry-miao` |
@@ -130,12 +130,19 @@ Bluetooth) uses the newer RY6601 (`0x50xx`) individual-command protocol under
 and Bluetooth settings were written, read back and restored bit-for-bit on
 hardware. See [docs/xinmeng-m3.md](docs/xinmeng-m3.md).
 
-A4Tech Bloody R36 Ultra (`09da:fa38`, 2.4 GHz receiver) is the only A4Tech
-model with a driver. Its configuration channel is report 7 on usage page
-`0xFF32`; identification, DPI and polling rate were written and read back on
-hardware. Battery has no confirmed command on this firmware, so the status
-reports `null` rather than a guess. See
-[docs/a4tech-r36-ultra.md](docs/a4tech-r36-ultra.md) for the measured frames.
+A4Tech Bloody R36 Ultra (`09da:fa38`, 2.4 GHz receiver) keeps its
+configuration channel in report 7 on usage page `0xFF32`; identification, DPI
+and polling rate were written and read back on hardware. Battery has no
+confirmed command on this firmware, so the status reports `null` rather than a
+guess. See [docs/a4tech-r36-ultra.md](docs/a4tech-r36-ultra.md) for the
+measured frames.
+
+A4Tech Bloody R90 Plus (`09da:56dc`, 2.4 GHz receiver) uses the older 72-byte
+report 7 on usage page `0xFF30`. DPI, polling rate and key response, plus
+button remaps and onboard macros, are stored in flash pages `0x1f` and
+`0x20`; every page is read back after a write and restored when it does not
+match. Battery reports have only been captured from a full battery. See
+[docs/a4tech-r90-plus.md](docs/a4tech-r90-plus.md) for the measured frames.
 
 The SteelSeries Rival 3 Gen 1 codec and driver are derived from the public
 rivalcfg project, corroborated against libratbag and OpenRGB. The device is

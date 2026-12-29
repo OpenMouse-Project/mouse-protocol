@@ -14,6 +14,8 @@
   },
   "files": [
     "dist",
+    "docs/a4tech-r36-ultra.md",
+    "docs/a4tech-r90-plus.md",
     "docs/aoc-gm210.md",
     "docs/attackshark-rs3-ultra.md",
     "docs/darmoshark-m5-v2.md",
