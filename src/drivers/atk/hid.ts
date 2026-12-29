@@ -2192,16 +2192,25 @@ export class AtkHidClient {
       ...wePackScalarPair(enabled ? 1 : 0),
     ]);
     await delay(20);
-    const confirmed = this.decodeA9Angle(await this.read(REGISTER.angle, ANGLE_LENGTH));
-    if (!confirmed) throw new Error("The mouse returned an invalid sensor rotation state.");
-    if (confirmed.degrees !== degrees || confirmed.enabled !== enabled) {
-      throw new Error(
-        `The mouse kept a ${confirmed.degrees}° sensor angle (${confirmed.enabled ? "on" : "off"}) instead of ${degrees}°.`,
-      );
+    let confirmedDegrees: number;
+    try {
+      const confirmed = this.decodeA9Angle(await this.read(REGISTER.angle, ANGLE_LENGTH));
+      if (!confirmed) throw new Error("The mouse returned an invalid sensor rotation state.");
+      if (confirmed.degrees !== degrees || confirmed.enabled !== enabled) {
+        throw new Error(
+          `The mouse kept a ${confirmed.degrees}° sensor angle (${confirmed.enabled ? "on" : "off"}) instead of ${degrees}°.`,
+        );
+      }
+      confirmedDegrees = confirmed.degrees;
+      this.patch({ angleTuning: confirmed.degrees });
+    } catch (error) {
+      // The write may already be on the device; drop the stale cache so
+      // the next full read recovers the actual angle.
+      this.lastStatus = null;
+      throw error;
     }
-    this.patch({ angleTuning: confirmed.degrees });
     await this.commitA9Settings();
-    return confirmed.degrees;
+    return confirmedDegrees;
   }
 
   private decodeA9Angle(raw: Uint8Array): { degrees: number; enabled: boolean } | null {
