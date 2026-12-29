@@ -74,7 +74,7 @@ checklist.
 | Microsoft | `@openmouse/protocol/microsoft` |
 | Motospeed | `@openmouse/protocol/motospeed` |
 | moddoMOUSE | `@openmouse/protocol/moddo` |
-| Ninjutso | `@openmouse/protocol/ninjutso` |
+| Ninjutso (Sora 4K / Sora V2 / V3 / TEN) | `@openmouse/protocol/ninjutso` |
 | Ninjutso Sora (original, 2022) | `@openmouse/protocol/kmart` |
 | Orbital | `@openmouse/protocol/orbital` |
 | RAWM | `@openmouse/protocol/rawm` |
