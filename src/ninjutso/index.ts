@@ -164,3 +164,5 @@ export function ninjutsoLegacyEncodeDpi(dpi: number): [number, number] {
 export function ninjutsoLegacyDecodeDpi(low: number, high: number): number {
   return (((high & 0xff) << 8) | (low & 0xff)) * 50 + 50;
 }
+
+export * from "./sora-4k.js";
