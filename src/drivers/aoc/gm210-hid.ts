@@ -160,6 +160,7 @@ export class AocGm210HidClient {
   private verifiedModel: AocGm210ModelInfo | null = null;
   private cachedConfigBlock: Uint8Array | null = null;
   private flashEcho: boolean | null = null;
+  private flashAddressEchoed = false;
   private flashReadOpen = false;
   private onChange: (() => void) | null = null;
 
@@ -207,6 +208,7 @@ export class AocGm210HidClient {
       this.verifiedModel = null;
       this.cachedConfigBlock = null;
       this.flashEcho = null;
+      this.flashAddressEchoed = false;
       this.flashReadOpen = false;
       if (this.listening) {
         this.device.removeEventListener("inputreport", this.onInputReport);
@@ -243,7 +245,7 @@ export class AocGm210HidClient {
       const pollingRateHz = aocGm210PollingCodeToHz(pollingCode);
 
       const buttons = await this.readProfileButtonMappings(state.activeProfile);
-      const flashWritable = !this.viaDongle && this.flashEcho === true;
+      const flashWritable = !this.viaDongle && this.flashEcho === true && buttons !== null;
       const configBlock = flashWritable ? await this.getConfigBlockUnqueued() : null;
       const allDpiColors = configBlock ? aocGm210DecodeConfigBlockColors(configBlock) : null;
       const dpiStageColors = allDpiColors ? allDpiColors.slice(0, stages.length) : undefined;
@@ -270,6 +272,9 @@ export class AocGm210HidClient {
         notes.push(UNMARKED_READS_MESSAGE);
       } else if (!buttons.valid) {
         notes.push("The button settings stored in this mouse are damaged. Reset the buttons to repair them.");
+      }
+      if (configBlock && !allDpiColors) {
+        notes.push("The stage colors stored in this mouse are damaged and cannot be changed here.");
       }
       if (!stagesRead) {
         notes.push("The DPI stages could not be read, so the default stages are shown. Change the number of stages to store new ones.");
@@ -547,7 +552,7 @@ export class AocGm210HidClient {
       const nextCodes = decoded.codes.slice();
       nextCodes[slotInfo.slot] = actionCode;
       if (!AOC_GM210_BUTTON_SLOTS.some(({ slot }) => nextCodes[slot] === LEFT_CLICK_CODE)) {
-        throw new Error("Keep Left Click on at least one button, or the mouse cannot click.");
+        throw new Error("Give another button Left Click first, then change this one. Otherwise the mouse cannot click.");
       }
 
       const updatedTable = aocGm210EncodeProfileButtons(nextCodes, state.activeProfile);
@@ -631,7 +636,7 @@ export class AocGm210HidClient {
         AOC_GM210_KEY_TABLE_LENGTH,
       );
     } catch (error) {
-      if (this.flashEcho === true) throw error;
+      if (this.flashAddressEchoed) throw error;
       return null;
     }
     const decoded = aocGm210DecodeProfileButtons(raw, profileIndex);
@@ -691,6 +696,7 @@ export class AocGm210HidClient {
       );
       if (reply) {
         this.flashEcho ??= echoes(reply);
+        this.flashAddressEchoed ||= address !== 0 && echoes(reply);
         return aocGm210DecodeFlashRead(reply, length);
       }
       this.flashReadOpen = true;
@@ -698,6 +704,7 @@ export class AocGm210HidClient {
     if (this.flashEcho === false) throw this.noAnswerError();
     const reply = await this.exchange(request, echoes);
     this.flashEcho = true;
+    this.flashAddressEchoed ||= address !== 0;
     return aocGm210DecodeFlashRead(reply, length, address);
   }
 

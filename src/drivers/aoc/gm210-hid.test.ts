@@ -435,7 +435,7 @@ test("verifies all settings writes and flash button remapping via read-back", as
   assert.equal(status.sleepTimeout, 120);
   assert.equal(status.buttonMappings?.["Middle"], "Mute");
 
-  await assert.rejects(client.setButtonMapping("Left", "Disabled"), /Keep Left Click/);
+  await assert.rejects(client.setButtonMapping("Left", "Disabled"), /another button Left Click first/);
 
   // Reset buttons restores Middle Click.
   await client.resetButtonMappings();
@@ -552,14 +552,14 @@ test("swapped left and right buttons survive another button change", async () =>
   assert.deepEqual(status.fixedButtons, []);
 
   const before = erases(dev);
-  await assert.rejects(client.setButtonMapping("Right", "Right Click"), /Keep Left Click/);
+  await assert.rejects(client.setButtonMapping("Right", "Right Click"), /another button Left Click first/);
   assert.equal(erases(dev), before);
 
   await client.setButtonMapping("Left", "Left Click");
   await client.setButtonMapping("Right", "Right Click");
   assert.equal(storedButton(dev, 0), LEFT_CLICK);
   assert.equal(storedButton(dev, 1), RIGHT_CLICK);
-  await assert.rejects(client.setButtonMapping("Left", "Middle Click"), /Keep Left Click/);
+  await assert.rejects(client.setButtonMapping("Left", "Middle Click"), /another button Left Click first/);
   await client.close();
 });
 
@@ -763,4 +763,33 @@ test("a mouse that never answers flash reads still connects and refuses flash wr
   assert.equal(status.dpiStageColors, undefined);
   await assert.rejects(new AocGm210HidClient(dev).setButtonMapping("DPI", "Mute"), /did not answer/);
   assert.equal(erases(dev), 0);
+});
+
+test("a mouse whose replies repeat only the length still connects and is never written", async () => {
+  const dev = deviceWithMacros();
+  const emit = dev.emit.bind(dev);
+  dev.emit = (reportId, payload) => {
+    if (payload[0] === 0x12) payload.set([0, 0], 1);
+    emit(reportId, payload);
+  };
+  const before = dev.flash.slice();
+  const status = await new AocGm210HidClient(dev).readStatus();
+  assert.equal(status.ui!.valuesVerified, true);
+  assert.equal(status.dpiStages!.length, 8);
+  assert.equal(status.buttonMappings, undefined);
+  assert.equal(status.defaultButtonMappings, undefined);
+  assert.equal(status.dpiStageColors, undefined);
+  assert.match(status.ui!.statusNote!, /could not be read/);
+  await assert.rejects(new AocGm210HidClient(dev).setButtonMapping("DPI", "Mute"));
+  assert.equal(erases(dev), 0);
+  assert.deepEqual(dev.flash, before);
+});
+
+test("damaged stage colors are named in the status", async () => {
+  const dev = deviceWithMacros();
+  dev.flash.fill(0xff, 0x1000, 0x1100);
+  const status = await new AocGm210HidClient(dev).readStatus();
+  assert.equal(status.dpiStageColors, undefined);
+  assert.match(status.ui!.statusNote!, /stage colors stored in this mouse are damaged/);
+  assert.equal(status.buttonMappings!.Left, "Left Click");
 });
