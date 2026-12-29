@@ -2776,6 +2776,28 @@ test("F1 V3 Ultimate+ rotation writes signed degrees plus the switch", async () 
   assert.deepEqual(Array.from(wrote(zero).subarray(5, 9)), [0x00, 0x55, 0x00, 0x55]);
 });
 
+test("F1 V3 Ultimate+ rotation clears the cached status when verification fails", async () => {
+  const invalid = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (invalid as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x00bd, [0x00, 0x00, 0x00, 0x00]),
+  ];
+  const invalidClient = new AtkHidClient(invalid);
+  (invalidClient as unknown as { lastStatus: unknown }).lastStatus = { angleTuning: 0 };
+  await assert.rejects(invalidClient.setAngleTuning(10), /invalid sensor rotation state/);
+  assert.equal((invalidClient as unknown as { lastStatus: unknown }).lastStatus, null);
+
+  const mismatch = device(0x12a7, "ATK F1 V3 ULTIMATE+");
+  (mismatch as unknown as FakeAtkDevice).replies = [
+    reply(0x10, 0, [0x01, 0x3e]),
+    reply(0x08, 0x00bd, [0x00, 0x55, 0x01, 0x54]),
+  ];
+  const mismatchClient = new AtkHidClient(mismatch);
+  (mismatchClient as unknown as { lastStatus: unknown }).lastStatus = { angleTuning: 0 };
+  await assert.rejects(mismatchClient.setAngleTuning(10), /kept a 0° sensor angle/);
+  assert.equal((mismatchClient as unknown as { lastStatus: unknown }).lastStatus, null);
+});
+
 test("A9 Ultimate dongle-light read rejects a reply with no declared payload byte", async () => {
   const fake = device(0x11d9, "Wireless mouse 8k dongle-L");
   (fake as unknown as FakeAtkDevice).replies = [reply(0x15, 0x0000, [])];
