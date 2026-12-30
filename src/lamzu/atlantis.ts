@@ -198,6 +198,9 @@ export interface LamzuAtlantisProduct {
   maxDebounceMs?: number;
   /** Controls below default to off: no Lamzu unit has exercised them. */
   supportsAngleTuning?: boolean;
+  /** Both angle fields are 0xff until the first explicit angle write. */
+  angleTuningStartsErased?: boolean;
+  angleTuningMaxDegrees?: number;
   supportsFactoryReset?: boolean;
   /**
    * Whether a sleep write also goes to `performanceTime` (flash 183). Scyrox's
