@@ -24,6 +24,8 @@ export interface MouseUiHints {
   family?: string;
   /** Shared-PID model selector key when multiple OEM retail models share USB IDs. */
   sharedModelFamily?: string;
+  /** A shared Attack Shark connection can query the X3 settings channel. */
+  x3ConfigurationAvailable?: boolean;
   /**
    * The battery is not in any HID report, only in the mouse's Bluetooth LE
    * Battery Service; a host with Bluetooth access can read it there.

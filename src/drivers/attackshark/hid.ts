@@ -722,6 +722,12 @@ function detectFamily(device: HIDDevice): ProtocolFamily {
       return "1d57-x11";
     }
 
+    // The wired X3 exposes the same config collection as its receiver on
+    // Linux. Keep fa61 out of X11_DPI_PIDS: an X11 table would corrupt it.
+    // An unnamed unit still needs explicit selection before any X3 queries.
+    if (device.productId === 0xfa61 && x11ConfigReportBytes(device) !== null
+      && SHARK_USB_NAME.exec(device.productName?.trim() ?? "")?.[1].toUpperCase() !== "R1") return "1d57-x11";
+
     if (device.collections.some(hasFeatureReports)) return "1d57";
 
     // Real X11/R1 units declare no feature reports anywhere (see header
@@ -813,6 +819,7 @@ export class AttackSharkHidClient {
   private sharedModelSelection: string | null = null;
   /** Per-client/per-session X3 settings state (battery TTL stays cached per PID). */
   private x3SessionState: X3State | null = null;
+  private x3RefreshState: X3State | null = null;
   private sharkChecked = false;
   private modelHeard = false;
   private unknownModelHeard = false;
@@ -993,6 +1000,7 @@ export class AttackSharkHidClient {
 
   private attackSharkSharedModelFamily(): string | undefined {
     if (this.family !== "1d57-x11" || !X3_PIDS.has(this.device.productId)) return undefined;
+    if (!this.isWireless() && SHARK_USB_NAME.test(this.device.productName?.trim() ?? "")) return undefined;
     if (this.receiverModelId !== null && this.receiverModelId !== SHARED_SHARK_MODEL_ID) return undefined;
     return X3_SHARED_FAMILY;
   }
@@ -1024,6 +1032,13 @@ export class AttackSharkHidClient {
 
   static isSupported(device: HIDDevice): boolean {
     return detectFamily(device) !== null;
+  }
+
+  /** A composite device can grant both status and settings in either order. */
+  static supportScore(device: HIDDevice): number {
+    if (!this.isSupported(device)) return 0;
+    return device.vendorId === VID_1D57 && X3_PIDS.has(device.productId)
+      && x11ConfigReportBytes(device) !== null ? 6 : 5;
   }
 
   // Battery packets arrive as inputreport events; the raw packet's leading
@@ -1062,6 +1077,16 @@ export class AttackSharkHidClient {
       }
       if (packet[2] === 0x10) {
         const hwStage = packet[3] - 1;
+        // A detached refresh can already have read the sensor while the
+        // remaining reports are in flight. Resolve the hardware slot against
+        // its own enabled mask, which may differ from the previous one.
+        const refreshing = this.x3RefreshState;
+        if (refreshing?.hasSensor) {
+          const index = x3EnabledSlots(refreshing.settings).indexOf(hwStage);
+          if (index >= 0 && index < refreshing.settings.dpiStages.length) {
+            refreshing.settings.activeStage = index;
+          }
+        }
         const activeStage = x3EnabledSlots(state.settings).indexOf(hwStage);
         if (activeStage >= 0 && activeStage < state.settings.dpiStages.length) {
           state.settings.activeStage = activeStage;
@@ -1410,6 +1435,7 @@ export class AttackSharkHidClient {
       ui: {
         family: "attackshark",
         sharedModelFamily: this.attackSharkSharedModelFamily(),
+        x3ConfigurationAvailable: this.sharkChannel,
         settingsReady: this.family === "1d57"
           || this.family === "25a7"
           || (this.family === "1d57-x11" && this.x11ConfigReachable),
@@ -2128,18 +2154,35 @@ export class AttackSharkHidClient {
     }
   }
 
+  // WebHID report sizes exclude the id. Only discard documented padding,
+  // never a checksum, the polling complement or the query flag.
+  private x3Payload(id: number, data: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+    const length = this.device.collections.map(c => featureReportBytes(c, id)).find(n => n !== null && n > 0);
+    if (!length || length === data.length) return data;
+    const required = id === X11_QUERY_REPORT_ID || id === X3_REPORT.polling ? 4
+      : id === X3_REPORT.sensor ? 51 : id === X3_REPORT.power ? 12
+      : id === X3_REPORT.commit ? 5 : data.length;
+    if (length < required || length > 63 || data.subarray(length).some(byte => byte !== 0)) {
+      throw new Error("The X3 report size is incompatible with this connection. Try OpenMouse Bridge.");
+    }
+    const payload = new Uint8Array(length);
+    payload.set(data.subarray(0, length));
+    return payload;
+  }
+
   /** Retry transient Windows HID SetFeature STALLs (`err=31`) up to `x3WriteRetries` attempts. */
   private async sendX3FeatureReport(
     reportId: number,
     data: Uint8Array<ArrayBuffer>,
     session = this.paw3395SessionId,
   ): Promise<void> {
+    const payload = this.x3Payload(reportId, data);
     const backoff = this.x3BurstGapMs === 0 ? 0 : 150;
     let lastError: unknown;
     for (let attempt = 0; attempt < this.x3WriteRetries; attempt++) {
       this.assertX3Session(session);
       try {
-        await this.device.sendFeatureReport(reportId, data);
+        await this.device.sendFeatureReport(reportId, payload);
         return;
       } catch (error) {
         lastError = error;
@@ -2182,8 +2225,44 @@ export class AttackSharkHidClient {
     return null;
   }
 
-  private async loadX3State(session = this.paw3395SessionId): Promise<void> {
-    const state = this.x3State();
+  /** Explicit refresh after Apply. Ordinary status polls can echo the last
+   * burst, so they cannot confirm what the mouse actually stored. */
+  async readX3Configuration(): Promise<MouseStatus> {
+    this.requireX3();
+    const session = this.paw3395SessionId;
+    await this.open();
+    return this.exclusive(async () => {
+      this.assertX3Session(session);
+      const previous = this.x3State();
+      const next = createX3State();
+      next.firmware = previous.firmware;
+      this.x3RefreshState = next;
+      try {
+        await this.loadX3State(session, next);
+        this.assertX3Session(session);
+        if (!next.loaded) throw new Error(this.x3LoadError(next));
+      } catch (error) {
+        // Preserve the last displayed values, but require a complete read
+        // before another burst. Never restore a disconnected session.
+        if (this.paw3395SessionId === session && this.x3SessionState === previous) {
+          this.x3SessionState = {
+            ...createX3State(), settings: previous.settings, battery: previous.battery,
+            firmware: previous.firmware, refused: next.refused, probeFailed: true,
+            lastLoadAttemptAt: next.lastLoadAttemptAt,
+          };
+        }
+        throw error;
+      } finally {
+        if (this.x3RefreshState === next) this.x3RefreshState = null;
+      }
+      next.battery = previous.battery;
+      next.activityAt = previous.activityAt;
+      this.x3SessionState = next;
+      return this.readX3Status();
+    });
+  }
+
+  private async loadX3State(session = this.paw3395SessionId, state = this.x3State()): Promise<void> {
     const stale = (): boolean => session !== this.paw3395SessionId || !this.x3Active;
     if (stale()) return;
     const now = Math.max(Date.now(), state.activityAt);
@@ -2283,6 +2362,8 @@ export class AttackSharkHidClient {
     change(next);
     const changedActiveStage = next.activeStage !== prevActiveStage;
     const burst = buildX3Burst(next);
+    // Reject an incompatible descriptor before sending the commit lead.
+    for (const report of burst) this.x3Payload(report[0], report.slice(1));
     const gap = this.x3BurstGapMs ?? (this.isWireless() ? X3_RECEIVER_GAP_MS : X3_WIRED_GAP_MS);
     try {
       await this.run(async () => {
@@ -2398,6 +2479,7 @@ export class AttackSharkHidClient {
       ui: {
         family: "attackshark",
         sharedModelFamily: this.attackSharkSharedModelFamily(),
+        x3ConfigurationAvailable: this.sharkChannel,
         settingsReady: !unread,
         valuesVerified: state.verified,
         x11MacroBindings: !unread,

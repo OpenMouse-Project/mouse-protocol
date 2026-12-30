@@ -1178,3 +1178,142 @@ test("X3 asks again when a settings reply is damaged or not ready", async (t) =>
     }
   }
 });
+
+function wiredWebHid(pollingBytes = 5, productName = "Beken X3 Mouse") {
+  const featureReports = [[0x04, 55], [0x05, 14], [0x06, pollingBytes], [0x08, 58], [0x0c, 9], [0xa0, 6]]
+    .map(([reportId, reportCount]) => ({ reportId, items: [{ reportCount, reportSize: 8 }] }));
+  const { unit, sent } = fakeDevice(0xfa61, [{ ...rebuilt(0x0b), featureReports }]);
+  Object.assign(unit, { productName });
+  const client = new AttackSharkHidClient(unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  return { client, sent, unit };
+}
+
+test("wired WebHID X3 uses the X3 table and descriptor-sized payloads, and refresh reads hardware", async () => {
+  fresh();
+  const { client, sent } = wiredWebHid();
+  const initial = await client.readStatus();
+  assert.equal(initial.name, "Attack Shark X3");
+  assert.equal(initial.connectionType, "Wired");
+  assert.equal(initial.ui?.valuesVerified, true);
+  assert.equal(initial.dpiStages?.length, 6);
+  assert.equal(client.getDpiOptions().at(-1), 26000);
+  await client.setPollingRate(500);
+  assert.deepEqual(sent.filter(r => r.reportId !== 0xa0).map(r => r.reportId), IDS);
+  assert.deepEqual(sent.find(r => r.reportId === 6)?.data, [9, 1, 2, 0xfd, 0]);
+  assert.ok(sent.filter(r => r.reportId === 0xa0).every(r => r.data.length === 6));
+  assert.equal((await client.readStatus()).pollingRateHz, 500);
+  // This fake never persists writes.
+  assert.equal((await client.readX3Configuration()).pollingRateHz, 1000);
+});
+
+test("wired WebHID rejects a short polling descriptor before writing any part of a burst", async () => {
+  fresh();
+  const { client, sent } = wiredWebHid(3);
+  await client.readStatus();
+  await assert.rejects(client.setPollingRate(500), /Bridge/);
+  assert.ok(sent.every(r => r.reportId === 0xa0));
+});
+
+test("a shared wired PID alone never triggers X3 settings reads or enables the X11 editor", async () => {
+  fresh();
+  const { client, sent } = wiredWebHid(8, "USB Gaming Mouse");
+  const status = await client.readStatus();
+  assert.equal(status.ui?.sharedModelFamily, "attackshark-1d57");
+  assert.equal(status.ui?.dpiStageEditor, undefined);
+  assert.equal(sent.length, 0);
+  client.setSharedModel("Attack Shark X3");
+  assert.equal((await client.readStatus()).ui?.valuesVerified, true);
+  client.setSharedModel(null);
+  assert.equal((await client.readStatus()).ui?.dpiStageEditor, undefined);
+});
+
+test("an X3 with only a WebHID consumer collection reports status and never tries settings", async () => {
+  fresh();
+  const { unit, sent } = fakeDevice(0xfa61, [rebuilt(0x0c)]);
+  Object.assign(unit, { productName: "X3 Mouse" });
+  const client = new AttackSharkHidClient(unit, { batteryWaitMs: 0, x11QueryWaitMs: 0 });
+  const status = await client.readStatus();
+  assert.equal(status.name, "Attack Shark X3");
+  assert.equal(status.ui?.settingsReady, false);
+  assert.equal(status.ui?.x3ConfigurationAvailable, false);
+  await assert.rejects(client.setPollingRate(500), /Bridge/);
+  assert.deepEqual(sent, []);
+});
+
+test("WebHID prefers the configuration interface over an identically named status entry", () => {
+  const { unit } = wiredWebHid();
+  const status = fakeDevice(0xfa61, [rebuilt(0x0c)]).unit;
+  assert.ok(AttackSharkHidClient.supportScore(unit) > AttackSharkHidClient.supportScore(status));
+});
+
+test("wireless WebHID X3 reads all four blocks again and keeps a live battery sample", async () => {
+  fresh();
+  const { unit } = wiredWebHid(8);
+  const { client, sent, push } = await namedX3(0xfa60, -1, unit.collections);
+  push([0x03, 0x10, 0x40, 1, 6]);
+  const initial = await client.readStatus();
+  assert.equal(initial.connectionType, "Wireless");
+  assert.equal(initial.ui?.valuesVerified, true);
+  await client.setDpiStageValue(0, 600);
+  sent.length = 0;
+  const actual = await client.readX3Configuration();
+  assert.equal(actual.dpiStages?.[0], 800);
+  assert.equal(actual.batteryPercent, 60);
+  assert.deepEqual(sent.filter(r => r.reportId === 0xa0).map(r => r.data[0]).slice(0, 4), [4, 5, 6, 8]);
+});
+
+test("incomplete X3 refresh keeps the previous values unverified until a full read succeeds", async () => {
+  fresh();
+  const { client, unit, sent } = wiredWebHid();
+  await client.readStatus();
+  await client.setPollingRate(500);
+  const receive = unit.receiveFeatureReport.bind(unit);
+  unit.receiveFeatureReport = id => id === 0x08 ? Promise.reject(new Error("missing buttons")) : receive(id);
+  sent.length = 0;
+  await assert.rejects(client.readX3Configuration(), /did not finish loading/);
+  const stale = await client.readStatus();
+  assert.equal(stale.pollingRateHz, 500);
+  assert.equal(stale.ui?.valuesVerified, false);
+  await assert.rejects(client.setPollingRate(250), /did not finish loading/);
+  assert.ok(sent.every(r => r.reportId === 0xa0));
+  unit.receiveFeatureReport = receive;
+  const recovered = await client.readX3Configuration();
+  assert.equal(recovered.ui?.valuesVerified, true);
+  assert.equal(recovered.pollingRateHz, 1000);
+});
+
+test("X3 refresh preserves a hardware stage change between the sensor and button replies", async () => {
+  fresh();
+  const { client, unit, push, sent } = await namedX3();
+  const initial = await client.readStatus();
+  const receive = unit.receiveFeatureReport.bind(unit);
+  unit.receiveFeatureReport = id => {
+    if (id === 0x08) push([0x03, 0x4d, 0x10, 0x03, 0x00]);
+    return receive(id);
+  };
+  const refreshed = await client.readX3Configuration();
+  assert.equal(refreshed.activeDpiStage, 2);
+  assert.equal(refreshed.dpi, initial.dpiStages![2]);
+  sent.length = 0;
+  await client.setPollingRate(500);
+  assert.equal(sent.find(report => report.reportId === 0x04)?.data[23], 3);
+});
+
+test("X3 refresh maps a new hardware slot using the freshly read enabled mask", async () => {
+  fresh();
+  const { client, unit, push, sent } = await namedX3();
+  await client.readStatus();
+  const receive = unit.receiveFeatureReport.bind(unit);
+  const sensor = buildX3Burst({ ...defaultX3Settings(), enabledMask: 0x81, dpiStages: [800, 3200], activeStage: 0 })[1];
+  unit.receiveFeatureReport = id => {
+    if (id === 0x04) return Promise.resolve(new DataView(sensor.slice().buffer));
+    if (id === 0x05) push([0x03, 0x4d, 0x10, 0x08, 0x00]);
+    return receive(id);
+  };
+  const refreshed = await client.readX3Configuration();
+  assert.equal(refreshed.activeDpiStage, 1);
+  assert.equal(refreshed.dpi, 3200);
+  sent.length = 0;
+  await client.setPollingRate(500);
+  assert.equal(sent.find(report => report.reportId === 0x04)?.data[23], 8);
+});
