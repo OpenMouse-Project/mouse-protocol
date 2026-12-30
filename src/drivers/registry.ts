@@ -211,7 +211,7 @@ export const DEVICE_DRIVERS: readonly DeviceDriver[] = [
   { brand: "Lamzu", supports: (device) => LamzuHidClient.isSupported(device), create: (device) => new LamzuHidClient(device), score: () => 5 },
   { brand: "Noir Gear", supports: (device) => NoirM1NexHidClient.isSupported(device), create: (device) => new NoirM1NexHidClient(device), score: () => 8 },
   { brand: "Lamzu", supports: (device) => LamzuAtlantisHidClient.isSupported(device), create: (device) => new LamzuAtlantisHidClient(device), score: () => 5 },
-  { brand: "Attack Shark", supports: (device) => AttackSharkCompxHidClient.isSupported(device) || AttackSharkHidClient.isSupported(device), create: (device) => AttackSharkCompxHidClient.isSupported(device) ? new AttackSharkCompxHidClient(device) : new AttackSharkHidClient(device), score: (device) => AttackSharkCompxHidClient.isSupported(device) ? 7 : 5 },
+  { brand: "Attack Shark", supports: (device) => AttackSharkCompxHidClient.isSupported(device) || AttackSharkHidClient.isSupported(device), create: (device) => AttackSharkCompxHidClient.isSupported(device) ? new AttackSharkCompxHidClient(device) : new AttackSharkHidClient(device), score: (device) => AttackSharkCompxHidClient.isSupported(device) ? 7 : AttackSharkHidClient.supportScore(device) },
   // EWEADN's CompX generation (Z7) sits on Scyrox's shared ids
   // (0x3554:0xf515 wired / 0xf517 receiver) under its own USB name, and the
   // receiver's generic "EWEADN 8K" string says nothing about the paired mouse,

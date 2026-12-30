@@ -1,9 +1,13 @@
 # Attack Shark X3 testing notes
 
-Native X3 support (`1d57:fa60` 2.4 GHz receiver, `1d57:fa61` wired USB).
+X3 support (`1d57:fa60` 2.4 GHz receiver, `1d57:fa61` wired USB).
 Settings are HID feature reports on the config collection (usage page `0x000B`,
-interface MI_02), which browsers on Windows cannot reach, so this runs through
-OpenMouse Bridge or the desktop app.
+interface MI_02). Direct WebHID needs the configuration interface with feature
+reports 0x04 and 0x06. When the browser only exposes status (notably on
+Windows), use OpenMouse Bridge or the desktop app. The wired WebHID route and
+descriptor sizing have synthetic test coverage and still need a hardware check.
+A fresh `readX3Configuration()` reads all four settings blocks after a write.
+Ordinary `readStatus()` can return the last burst and cannot confirm a write.
 
 Independent cross-check against the vendor Windows application:
 [attackshark-x3-vendor-app-protocol.md](attackshark-x3-vendor-app-protocol.md).

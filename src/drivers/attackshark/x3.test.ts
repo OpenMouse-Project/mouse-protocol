@@ -1178,3 +1178,86 @@ test("X3 asks again when a settings reply is damaged or not ready", async (t) =>
     }
   }
 });
+
+function wiredWebHid(pollingBytes = 5, productName = "Beken X3 Mouse") {
+  const featureReports = [[0x04, 55], [0x05, 14], [0x06, pollingBytes], [0x08, 58], [0x0c, 9], [0xa0, 6]]
+    .map(([reportId, reportCount]) => ({ reportId, items: [{ reportCount, reportSize: 8 }] }));
+  const { unit, sent } = fakeDevice(0xfa61, [{ ...rebuilt(0x0b), featureReports }]);
+  Object.assign(unit, { productName });
+  const client = new AttackSharkHidClient(unit, { batteryWaitMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
+  return { client, sent, unit };
+}
+
+test("wired WebHID X3 uses the X3 table and descriptor-sized payloads, and refresh reads hardware", async () => {
+  fresh();
+  const { client, sent } = wiredWebHid();
+  const initial = await client.readStatus();
+  assert.equal(initial.name, "Attack Shark X3");
+  assert.equal(initial.connectionType, "Wired");
+  assert.equal(initial.ui?.valuesVerified, true);
+  assert.equal(initial.dpiStages?.length, 6);
+  assert.equal(client.getDpiOptions().at(-1), 26000);
+  await client.setPollingRate(500);
+  assert.deepEqual(sent.filter(r => r.reportId !== 0xa0).map(r => r.reportId), IDS);
+  assert.deepEqual(sent.find(r => r.reportId === 6)?.data, [9, 1, 2, 0xfd, 0]);
+  assert.ok(sent.filter(r => r.reportId === 0xa0).every(r => r.data.length === 6));
+  assert.equal((await client.readStatus()).pollingRateHz, 500);
+  // This fake never persists writes.
+  assert.equal((await client.readX3Configuration()).pollingRateHz, 1000);
+});
+
+test("wired WebHID rejects a short polling descriptor before writing any part of a burst", async () => {
+  fresh();
+  const { client, sent } = wiredWebHid(3);
+  await client.readStatus();
+  await assert.rejects(client.setPollingRate(500), /Bridge/);
+  assert.ok(sent.every(r => r.reportId === 0xa0));
+});
+
+test("a shared wired PID alone never triggers X3 settings reads or enables the X11 editor", async () => {
+  fresh();
+  const { client, sent } = wiredWebHid(8, "USB Gaming Mouse");
+  const status = await client.readStatus();
+  assert.equal(status.ui?.sharedModelFamily, "attackshark-1d57");
+  assert.equal(status.ui?.dpiStageEditor, undefined);
+  assert.equal(sent.length, 0);
+  client.setSharedModel("Attack Shark X3");
+  assert.equal((await client.readStatus()).ui?.valuesVerified, true);
+  client.setSharedModel(null);
+  assert.equal((await client.readStatus()).ui?.dpiStageEditor, undefined);
+});
+
+test("an X3 with only a WebHID consumer collection reports status and never tries settings", async () => {
+  fresh();
+  const { unit, sent } = fakeDevice(0xfa61, [rebuilt(0x0c)]);
+  Object.assign(unit, { productName: "X3 Mouse" });
+  const client = new AttackSharkHidClient(unit, { batteryWaitMs: 0, x11QueryWaitMs: 0 });
+  const status = await client.readStatus();
+  assert.equal(status.name, "Attack Shark X3");
+  assert.equal(status.ui?.settingsReady, false);
+  assert.equal(status.ui?.x3ConfigurationAvailable, false);
+  await assert.rejects(client.setPollingRate(500), /Bridge/);
+  assert.deepEqual(sent, []);
+});
+
+test("WebHID prefers the configuration interface over an identically named status entry", () => {
+  const { unit } = wiredWebHid();
+  const status = fakeDevice(0xfa61, [rebuilt(0x0c)]).unit;
+  assert.ok(AttackSharkHidClient.supportScore(unit) > AttackSharkHidClient.supportScore(status));
+});
+
+test("wireless WebHID X3 reads all four blocks again and keeps a live battery sample", async () => {
+  fresh();
+  const { unit } = wiredWebHid(8);
+  const { client, sent, push } = await namedX3(0xfa60, -1, unit.collections);
+  push([0x03, 0x10, 0x40, 1, 6]);
+  const initial = await client.readStatus();
+  assert.equal(initial.connectionType, "Wireless");
+  assert.equal(initial.ui?.valuesVerified, true);
+  await client.setDpiStageValue(0, 600);
+  sent.length = 0;
+  const actual = await client.readX3Configuration();
+  assert.equal(actual.dpiStages?.[0], 800);
+  assert.equal(actual.batteryPercent, 60);
+  assert.deepEqual(sent.filter(r => r.reportId === 0xa0).map(r => r.data[0]).slice(0, 4), [4, 5, 6, 8]);
+});
