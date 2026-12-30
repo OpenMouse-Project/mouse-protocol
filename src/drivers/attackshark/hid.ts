@@ -819,6 +819,7 @@ export class AttackSharkHidClient {
   private sharedModelSelection: string | null = null;
   /** Per-client/per-session X3 settings state (battery TTL stays cached per PID). */
   private x3SessionState: X3State | null = null;
+  private x3RefreshState: X3State | null = null;
   private sharkChecked = false;
   private modelHeard = false;
   private unknownModelHeard = false;
@@ -1076,6 +1077,16 @@ export class AttackSharkHidClient {
       }
       if (packet[2] === 0x10) {
         const hwStage = packet[3] - 1;
+        // A detached refresh can already have read the sensor while the
+        // remaining reports are in flight. Resolve the hardware slot against
+        // its own enabled mask, which may differ from the previous one.
+        const refreshing = this.x3RefreshState;
+        if (refreshing?.hasSensor) {
+          const index = x3EnabledSlots(refreshing.settings).indexOf(hwStage);
+          if (index >= 0 && index < refreshing.settings.dpiStages.length) {
+            refreshing.settings.activeStage = index;
+          }
+        }
         const activeStage = x3EnabledSlots(state.settings).indexOf(hwStage);
         if (activeStage >= 0 && activeStage < state.settings.dpiStages.length) {
           state.settings.activeStage = activeStage;
@@ -2225,6 +2236,7 @@ export class AttackSharkHidClient {
       const previous = this.x3State();
       const next = createX3State();
       next.firmware = previous.firmware;
+      this.x3RefreshState = next;
       try {
         await this.loadX3State(session, next);
         this.assertX3Session(session);
@@ -2240,6 +2252,8 @@ export class AttackSharkHidClient {
           };
         }
         throw error;
+      } finally {
+        if (this.x3RefreshState === next) this.x3RefreshState = null;
       }
       next.battery = previous.battery;
       next.activityAt = previous.activityAt;

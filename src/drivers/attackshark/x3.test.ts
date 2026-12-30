@@ -1281,3 +1281,39 @@ test("incomplete X3 refresh keeps the previous values unverified until a full re
   assert.equal(recovered.ui?.valuesVerified, true);
   assert.equal(recovered.pollingRateHz, 1000);
 });
+
+test("X3 refresh preserves a hardware stage change between the sensor and button replies", async () => {
+  fresh();
+  const { client, unit, push, sent } = await namedX3();
+  const initial = await client.readStatus();
+  const receive = unit.receiveFeatureReport.bind(unit);
+  unit.receiveFeatureReport = id => {
+    if (id === 0x08) push([0x03, 0x4d, 0x10, 0x03, 0x00]);
+    return receive(id);
+  };
+  const refreshed = await client.readX3Configuration();
+  assert.equal(refreshed.activeDpiStage, 2);
+  assert.equal(refreshed.dpi, initial.dpiStages![2]);
+  sent.length = 0;
+  await client.setPollingRate(500);
+  assert.equal(sent.find(report => report.reportId === 0x04)?.data[23], 3);
+});
+
+test("X3 refresh maps a new hardware slot using the freshly read enabled mask", async () => {
+  fresh();
+  const { client, unit, push, sent } = await namedX3();
+  await client.readStatus();
+  const receive = unit.receiveFeatureReport.bind(unit);
+  const sensor = buildX3Burst({ ...defaultX3Settings(), enabledMask: 0x81, dpiStages: [800, 3200], activeStage: 0 })[1];
+  unit.receiveFeatureReport = id => {
+    if (id === 0x04) return Promise.resolve(new DataView(sensor.slice().buffer));
+    if (id === 0x05) push([0x03, 0x4d, 0x10, 0x08, 0x00]);
+    return receive(id);
+  };
+  const refreshed = await client.readX3Configuration();
+  assert.equal(refreshed.activeDpiStage, 1);
+  assert.equal(refreshed.dpi, 3200);
+  sent.length = 0;
+  await client.setPollingRate(500);
+  assert.equal(sent.find(report => report.reportId === 0x04)?.data[23], 8);
+});
