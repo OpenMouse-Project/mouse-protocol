@@ -1310,9 +1310,12 @@ export class LamzuAtlantisHidClient {
     const stateOffset = FLASH.angleTuneState - FLASH.angleTune;
     const fields = await this.readRaw(FLASH.angleTune, stateOffset + 2);
     if (fields.length !== stateOffset + 2) return undefined;
-    if (this.product()?.angleTuningStartsErased && fields.every((byte) => byte === 0xff)) return "erased";
     const angle = fields.subarray(0, 2);
     const state = fields.subarray(stateOffset, stateOffset + 2);
+    if (this.product()?.angleTuningStartsErased && state.every((byte) => byte === 0xff)) {
+      // A disconnect after writing the sealed zero can leave the enable field erased.
+      if (angle.every((byte) => byte === 0xff) || (angle[0] === 0 && lamzuAtlantisFieldIsIntact(angle))) return "erased";
+    }
     if (!lamzuAtlantisFieldIsIntact(angle) || !lamzuAtlantisFieldIsIntact(state)) return undefined;
     return lamzuAtlantisDecodeAngleTuning(angle[0] ?? 0);
   }

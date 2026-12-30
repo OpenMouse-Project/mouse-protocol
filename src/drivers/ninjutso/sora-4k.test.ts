@@ -358,7 +358,18 @@ for (const pid of NINJUTSO_SORA_4K_PRODUCT_IDS) {
   });
 }
 
-test("Sora 4K refuses to initialize partially erased angle fields", async () => {
+test("Sora 4K can retry an angle write interrupted after the initial sealed zero", async () => {
+  const device = new FakeSora4k();
+  device.flash.set(lamzuAtlantisSealField([0]), FLASH.angleTune);
+  const client = new NinjutsoSora4kHidClient(device as unknown as HIDDevice);
+  assert.equal((await client.readStatus()).angleTuning, 0);
+  assert.equal(device.sent.some(p => p[0] === COMMAND.writeFlashData), false);
+  assert.equal(await client.setAngleTuning(-5), -5);
+  assert.equal((await client.readStatus()).angleTuning, -5);
+  await client.close();
+});
+
+test("Sora 4K refuses to initialize an unsealed angle with an erased enable field", async () => {
   const device = new FakeSora4k();
   device.flash[FLASH.angleTune] = 0;
   const client = new NinjutsoSora4kHidClient(device as unknown as HIDDevice);
