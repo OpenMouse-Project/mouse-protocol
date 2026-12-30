@@ -543,6 +543,7 @@ export class LamzuAtlantisHidClient {
       const dpiLighting = this.supportsDpiLighting()
         ? await this.readDpiLighting()
         : undefined;
+      const angleLimit = this.product()?.angleTuningMaxDegrees;
       const angleTuning = this.product()?.supportsAngleTuning === true
         ? await this.readAngleTuning()
         : undefined;
@@ -555,6 +556,7 @@ export class LamzuAtlantisHidClient {
         name: this.displayName(),
         ui: {
           family: "lamzu-atlantis",
+          ...(angleLimit !== undefined ? { angleTuningRange: { min: -angleLimit, max: angleLimit } } : {}),
           forceShowBattery: true,
           hideUnsupportedPollingRates: true,
           hideSignalCard: true,
@@ -732,16 +734,27 @@ export class LamzuAtlantisHidClient {
   async setAngleTuning(degrees: number): Promise<number> {
     return await this.transaction(async () => {
       if (this.product()?.supportsAngleTuning !== true) throw new Error("This mouse does not expose angle tuning.");
-      if (!Number.isInteger(degrees) || Math.abs(degrees) > ANGLE_TUNING_MAX_DEGREES) {
-        throw new Error(`Angle tuning must be a whole number of degrees between -${ANGLE_TUNING_MAX_DEGREES} and ${ANGLE_TUNING_MAX_DEGREES}.`);
+      const limit = this.product()?.angleTuningMaxDegrees ?? ANGLE_TUNING_MAX_DEGREES;
+      if (!Number.isInteger(degrees) || Math.abs(degrees) > limit) {
+        throw new Error(`Angle tuning must be a whole number of degrees between -${limit} and ${limit}.`);
+      }
+      let erased = false;
+      if (this.product()?.angleTuningStartsErased) {
+        const fields = await this.readAngleFields();
+        if (fields === undefined) throw new Error("The mouse returned corrupt angle tuning fields.");
+        erased = fields === "erased";
+        if (erased) {
+          // Initialize a neutral angle before enabling rotation, as tested on the Sora 4K.
+          if (await this.writeCachedByte(FLASH.angleTune, 0) !== 0) throw new Error("Could not initialize angle tuning.");
+        }
       }
       // The vendor configurator switches the feature on before its first angle
       // write and never switches it off again.
-      if ((await this.readField(FLASH.angleTuneState, 1))[0] !== 1
-        && await this.writeByte(FLASH.angleTuneState, 1) !== 1) {
+      if ((erased || (await this.readField(FLASH.angleTuneState, 1))[0] !== 1)
+        && await this.writeCachedByte(FLASH.angleTuneState, 1) !== 1) {
         throw new Error("The mouse did not switch angle tuning on.");
       }
-      const stored = await this.writeByte(FLASH.angleTune, lamzuAtlantisEncodeAngleTuning(degrees));
+      const stored = await this.writeCachedByte(FLASH.angleTune, lamzuAtlantisEncodeAngleTuning(degrees));
       const confirmed = lamzuAtlantisDecodeAngleTuning(stored);
       if (confirmed !== degrees) throw new Error(`The mouse kept a ${confirmed} degree angle instead of ${degrees}.`);
       this.patch({ angleTuning: confirmed });
@@ -1237,6 +1250,18 @@ export class LamzuAtlantisHidClient {
     });
   }
 
+  // Live polls reuse angles and flags. A write may reach flash even when its
+  // acknowledgement or verification read fails, so refresh on the next poll.
+  private async writeCachedByte(address: number, value: number): Promise<number> {
+    let confirmed: number | undefined;
+    try {
+      confirmed = await this.writeByte(address, value);
+      return confirmed;
+    } finally {
+      if (confirmed !== value) this.lastStatus = null;
+    }
+  }
+
   private async setFlag(
     address: number,
     enabled: boolean,
@@ -1244,7 +1269,7 @@ export class LamzuAtlantisHidClient {
     label: string,
   ): Promise<boolean> {
     return await this.transaction(async () => {
-      const confirmed = (await this.writeByte(address, enabled ? 1 : 0)) === 1;
+      const confirmed = (await this.writeCachedByte(address, enabled ? 1 : 0)) === 1;
       if (confirmed !== enabled) throw new Error(`The mouse left ${label} ${confirmed ? "on" : "off"}.`);
       this.patch({ [field]: confirmed });
       return confirmed;
@@ -1286,17 +1311,23 @@ export class LamzuAtlantisHidClient {
     this.patch({ [first.field]: value, [second.field]: value });
   }
 
-  /**
-   * Both angle fields must carry their seal, which is what the vendor
-   * configurator checks before it shows the slider at all, so a firmware
-   * without them reads as unsupported rather than as a 0 degree angle. The
-   * value is shown whatever the state byte says, as the vendor tool does.
-   */
   private async readAngleTuning(): Promise<number | undefined> {
+    const fields = await this.readAngleFields();
+    return fields === "erased" ? 0 : fields;
+  }
+
+  // The vendor configurator requires both seals before showing the slider.
+  // Only models known to ship with erased angle fields can start at zero.
+  private async readAngleFields(): Promise<number | "erased" | undefined> {
     const stateOffset = FLASH.angleTuneState - FLASH.angleTune;
     const fields = await this.readRaw(FLASH.angleTune, stateOffset + 2);
+    if (fields.length !== stateOffset + 2) return undefined;
     const angle = fields.subarray(0, 2);
     const state = fields.subarray(stateOffset, stateOffset + 2);
+    if (this.product()?.angleTuningStartsErased && state.every((byte) => byte === 0xff)) {
+      // A disconnect after writing the sealed zero can leave the enable field erased.
+      if (angle.every((byte) => byte === 0xff) || (angle[0] === 0 && lamzuAtlantisFieldIsIntact(angle))) return "erased";
+    }
     if (!lamzuAtlantisFieldIsIntact(angle) || !lamzuAtlantisFieldIsIntact(state)) return undefined;
     return lamzuAtlantisDecodeAngleTuning(angle[0] ?? 0);
   }

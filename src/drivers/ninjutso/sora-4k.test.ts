@@ -100,6 +100,7 @@ class FakeSora4k extends EventTarget {
   canned: Map<number, Uint8Array>;
   handshake: [number, number, number] | null = null;
   silentHandshake = false;
+  dropReadAt: number | null = null;
 
   constructor(readonly productId: number = NINJUTSO_SORA_4K_WIRELESS_PID) {
     super();
@@ -127,6 +128,15 @@ class FakeSora4k extends EventTarget {
       this.emitReply(reply);
       return;
     }
+    if (command === 0x0f || command === 0x09) {
+      if (command === 0x0f) {
+        const profile = this.canned.get(0x0e)!.slice();
+        profile[6] = body[5]!;
+        this.canned.set(0x0e, profile);
+      }
+      this.emitReply(body.slice());
+      return;
+    }
     const canned = this.canned.get(command);
     if (canned) {
       this.emitReply(canned.slice(1));
@@ -137,6 +147,7 @@ class FakeSora4k extends EventTarget {
     const address = (body[2]! << 8) | body[3]!;
     const length = body[4]!;
     if (command === COMMAND.readFlashData) {
+      if (address === this.dropReadAt && length === 2) return;
       reply.set(this.flash.subarray(address, address + length), 5);
     } else if (command === COMMAND.writeFlashData) {
       this.flash.set(body.subarray(5, 5 + length), address);
@@ -217,8 +228,8 @@ test("wireless 4K dongle capture decodes full Sora 4K status accurately", async 
   assert.equal(status.batteryPercent, 25);
   assert.equal(status.batteryVoltageMv, 3620);
   assert.equal(status.batteryState, "Discharging");
-  assert.equal(status.activeProfile, null);
-  assert.equal(status.profileCount, undefined);
+  assert.equal(status.activeProfile, 1);
+  assert.equal(status.profileCount, 2);
   assert.equal(status.pollingRateHz, 4000);
   assert.deepEqual(status.supportedPollingRates, [125, 250, 500, 1000, 2000, 4000]);
   assert.deepEqual(status.dpiStages, [400, 800, 1600, 3200]);
@@ -233,8 +244,8 @@ test("wireless 4K dongle capture decodes full Sora 4K status accurately", async 
   assert.equal(status.angleSnapping, false);
   assert.equal(status.rippleControl, false);
   assert.equal(status.performanceMode, true);
-  assert.equal(status.hyperMode, undefined);
-  assert.equal(status.angleTuning, undefined);
+  assert.equal(status.hyperMode, false);
+  assert.equal(status.angleTuning, 0);
   assert.deepEqual(status.buttonMappings, {
     Left: "Left Click",
     Right: "Right Click",
@@ -317,12 +328,74 @@ test("wireless writes encode CompX fields, verify read-back, and reject unsuppor
   assert.equal(await client.setPerformanceMode(false), false);
   assert.equal(device.flash[FLASH.performanceState], 0);
 
-  // Unverified controls stay refused.
-  await assert.rejects(() => client.setProfile(2));
-  await assert.rejects(() => client.setHyperMode(true));
-  await assert.rejects(() => client.setAngleTuning(5));
-  await assert.rejects(() => client.factoryReset());
+  await client.close();
+});
 
+for (const pid of NINJUTSO_SORA_4K_PRODUCT_IDS) {
+  test(`Sora 4K ${pid.toString(16)} refreshes live status after a lost verification reply`, async () => {
+    const device = new FakeSora4k(pid);
+    const client = new NinjutsoSora4kHidClient(device as unknown as HIDDevice);
+    await client.readStatus();
+    await client.setAngleTuning(0);
+
+    device.dropReadAt = FLASH.angleTune;
+    await assert.rejects(() => client.setAngleTuning(5), /no answer/);
+    device.dropReadAt = null;
+    assert.equal((await client.readStatus(true)).angleTuning, 5);
+
+    device.dropReadAt = FLASH.highPerformance;
+    await assert.rejects(() => client.setHyperMode(true), /no answer/);
+    device.dropReadAt = null;
+    assert.equal((await client.readStatus(true)).hyperMode, true);
+    await client.close();
+  });
+
+  test(`Sora 4K ${pid.toString(16)} switches profiles, toggles hyper mode, tunes angles and resets once`, async () => {
+    const device = new FakeSora4k(pid);
+    const client = new NinjutsoSora4kHidClient(device as unknown as HIDDevice);
+    const status = await client.readStatus();
+    assert.deepEqual(status.ui?.angleTuningRange, { min: -5, max: 5 });
+    assert.equal(await client.setProfile(2), 2);
+    assert.equal((await client.readStatus()).activeProfile, 2);
+    assert.equal(await client.setProfile(1), 1);
+    await assert.rejects(() => client.setProfile(3), /profiles 1 to 2/);
+    assert.deepEqual(device.sent.filter(p => p[0] === 0x0f).map(p => p[5]), [1, 0]);
+
+    await assert.rejects(() => client.setAngleTuning(6), /between -5 and 5/);
+    assert.deepEqual(device.flash, capturedFlash());
+    for (const angle of [-5, 5, 0]) {
+      assert.equal(await client.setAngleTuning(angle), angle);
+      assert.equal((await client.readStatus()).angleTuning, angle);
+    }
+    assert.deepEqual([...device.flash.slice(FLASH.angleTuneState, FLASH.angleTuneState + 2)], lamzuAtlantisSealField([1]));
+    for (const enabled of [true, false]) {
+      assert.equal(await client.setHyperMode(enabled), enabled);
+      assert.equal((await client.readStatus()).hyperMode, enabled);
+    }
+    await client.factoryReset();
+    assert.equal(device.sent.filter(p => p[0] === 0x09).length, 1);
+    await client.close();
+  });
+}
+
+test("Sora 4K can retry an angle write interrupted after the initial sealed zero", async () => {
+  const device = new FakeSora4k();
+  device.flash.set(lamzuAtlantisSealField([0]), FLASH.angleTune);
+  const client = new NinjutsoSora4kHidClient(device as unknown as HIDDevice);
+  assert.equal((await client.readStatus()).angleTuning, 0);
+  assert.equal(device.sent.some(p => p[0] === COMMAND.writeFlashData), false);
+  assert.equal(await client.setAngleTuning(-5), -5);
+  assert.equal((await client.readStatus()).angleTuning, -5);
+  await client.close();
+});
+
+test("Sora 4K refuses to initialize an unsealed angle with an erased enable field", async () => {
+  const device = new FakeSora4k();
+  device.flash[FLASH.angleTune] = 0;
+  const client = new NinjutsoSora4kHidClient(device as unknown as HIDDevice);
+  assert.equal((await client.readStatus()).angleTuning, undefined);
+  await assert.rejects(() => client.setAngleTuning(1), /corrupt/);
+  assert.equal(device.sent.some(p => p[0] === COMMAND.writeFlashData), false);
   await client.close();
 });
 

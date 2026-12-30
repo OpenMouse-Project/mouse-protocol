@@ -59,9 +59,9 @@ field carried a valid `0x55` seal. Wired and wireless returned byte-identical fl
 | Angle Snapping | flash `0xaf` | `00 55` | Off |
 | Ripple Control | flash `0xb1` | `00 55` | Off |
 | Performance mode | flash `0xb5` / `0xb7` | `01 54` / `03 52` | On (30 s window) |
-| Flash `0xb9` | flash `0xb9` | `00 55` | Sealed zero; hyper mode left disabled until verified |
+| Flash `0xb9` | flash `0xb9` | `00 55` | Hyper mode off in the initial capture |
 | Flash `0xbb` | flash `0xbb` | `0a 4b` | Sealed `0x0a` (10); meaning unverified on Sora 4K, left untouched |
-| Flash `0xbd+` | flash `0xbd..0xe5` | `ff ...` | Erased; angle tuning not supported |
+| Flash `0xbd+` | flash `0xbd..0xe5` | `ff ...` | Erased before the first angle write |
 
 ## Linux `udev` Rule (for local testing on Linux)
 
@@ -86,7 +86,15 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="f51b", MODE="0660
   - Flash write round-trip passed: wrote `800 DPI` → read back → restored `3,200 DPI`; wrote `500 Hz` → read back → restored `1,000 Hz`; wrote `Medium` LOD → read back → restored `Low`.
   - Battery observation: the unit reported `25%` / `3,620 mV` discharging over wireless (and `20%` during the later wireless test) vs `35%` / `3,741 mV` charging over USB—consistent with voltage-based percentage reporting rising under charge current.
 
+## Follow-up WebHID tests via the 4K receiver (`3554:f51b`)
+
+- Profile switching (`0x0f`, read back with `0x0e`) went from 1 (3200 DPI, 4000 Hz) to 2 (800 DPI, 1000 Hz) and back. Only those two slots are exposed.
+- Hyper mode (`0xb9`) read back on and off. Its effect on sensor performance is unknown.
+- The first angle write initialized the erased fields at `0xbd` and `0xbf` with a sealed zero and enable byte. Settings of −5°, 0° and +5° read back correctly. One swipe per setting measured +2.9°, +0.7° and −2.9° respectively. Exact rotation accuracy remains unverified.
+- Factory reset (`0x09`) was acknowledged. After reconnecting, 3200 DPI and 4000 Hz became 800 DPI and 1000 Hz. The angle read +5° despite a pre-reset value of 0°. Explicitly setting 0° again persisted across a WebHID reconnect.
+
+The wired path shares the flash layout. These four operations were only exercised on hardware through the receiver.
+
 ## Not Yet Verified on Hardware
 
 - **Inherited CompX writes not individually round-tripped on hardware:** debounce time, sleep timer, Motion Sync, Angle Snapping, Ripple Control, performance mode, DPI stage count, DPI stage colors, and button remapping (all read cleanly with valid `0x55` seals and use the shared CompX report-8 layout).
-- **Disabled until verified:** onboard profile switching (`0x0f`, gated via `profileCount: 0`), flash `0xb9` hyper/sensor mode, and factory reset (`0x09`).

@@ -17,7 +17,7 @@ import type { LamzuAtlantisProduct } from "../lamzu/atlantis.js";
  * - Polling rates: CompX `"pulsar"` encoding (`0x08`=125, `0x04`=250, `0x02`=500,
  *   `0x01`=1000, `0x10`=2000, `0x20`=4000 Hz)
  * - Flash layout matches `LAMZU_ATLANTIS_FLASH` byte-for-byte with valid `0x55`
- *   field seals; addresses 189+ are erased (`0xff`), so angle tuning is absent.
+ *   field seals; addresses 189+ are erased (`0xff`), including the initial angle fields.
  *
  * See `docs/ninjutso-sora-4k-testing.md` for full read captures.
  */
@@ -40,9 +40,8 @@ const SORA_4K_SHARED = {
   maxDpi: 26000,
   dpiStep: 50,
   maxDpiStages: 8,
-  // Command 0x0e answered 0 (Profile 1), but onboard profile count and
-  // command 0x0f profile switching have not been verified on hardware.
-  profileCount: 0,
+  // Only profiles 1 and 2 have been exercised on hardware.
+  profileCount: 2,
   supportsLiftOffDistance: true,
   liftOffStopCodes: { Low: 1, Medium: 2 },
   supportsSleepTimeout: true,
@@ -50,11 +49,11 @@ const SORA_4K_SHARED = {
   supportsAngleSnapping: true,
   supportsRippleControl: true,
   supportsPerformanceMode: true,
-  // Flash 185 holds 0x00 (sealed) on hardware, but its semantics as a CompX
-  // sensor-mode enum vs boolean hyper mode are unverified on Sora 4K.
-  supportsHyperMode: false,
-  supportsAngleTuning: false,
-  supportsFactoryReset: false,
+  supportsHyperMode: true,
+  supportsAngleTuning: true,
+  angleTuningStartsErased: true,
+  angleTuningMaxDegrees: 5,
+  supportsFactoryReset: true,
 } as const satisfies Omit<LamzuAtlantisProduct, "wireless" | "pollingRates">;
 
 export const NINJUTSO_SORA_4K_PRODUCTS: ReadonlyMap<number, LamzuAtlantisProduct> = new Map([
