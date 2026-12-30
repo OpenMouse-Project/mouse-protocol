@@ -23,6 +23,7 @@ import {
   encodeDpiStages,
   encodeButtonAssignment,
   encodeMacroButtonAssignment,
+  macroJumpTargets,
   macroSectorOf,
   encodeMacroSector,
   encodeProfileName,
@@ -1757,4 +1758,22 @@ test("a format-10 button write cannot reach the Y DPI table", () => {
 test("reproducing a format-10 profile carries the Y table", () => {
   const after = encodeDpiStages(G502_X_PLUS_FORMAT_10_PROFILE, 10, { stages: [{ x: 1600, y: 800, lod: 0 }], defaultIndex: 0 });
   assert.deepEqual(reproduceProfile(G502_X_PLUS_FORMAT_10_PROFILE, after, 10).slice(0x56, 0x60), after.slice(0x56, 0x60));
+});
+
+test("a macro step can press mouse buttons instead of a key", () => {
+  const click = { key: 0, buttons: 0x01, modifiers: 0, delayMs: 0 };
+  assert.deepEqual([...encodeMacroSector(36, [click]).slice(0, 7)], [0x41, 0, 0x01, 0x42, 0, 0x01, 0xff]);
+  const shiftBack = { key: 0, buttons: 0x08, modifiers: 0x02, delayMs: 5, holdMs: 20, gapMs: 30 };
+  assert.deepEqual([...encodeMacroSector(36, [shiftBack], { kind: "hold" }).slice(0, 23)], [
+    0x40, 0, 5, 0x43, 0x02, 0, 0x41, 0, 0x08, 0x40, 0, 20, 0x42, 0, 0x08, 0x44, 0x02, 0, 0x40, 0, 30, 0x02, 0xff,
+  ]);
+  assert.deepEqual(macroJumpTargets(encodeMacroSector(36, [shiftBack, click])), []);
+});
+
+test("a macro step needs either a key or mouse buttons", () => {
+  const step = { key: 0x04, modifiers: 0, delayMs: 0 };
+  assert.throws(() => encodeMacroSector(36, [{ ...step, key: 0 }]), /invalid key/);
+  assert.throws(() => encodeMacroSector(36, [{ ...step, buttons: 1 }]), /invalid key/);
+  assert.throws(() => encodeMacroSector(36, [{ ...step, key: 0, buttons: 0x10000 }]), /invalid key/);
+  assert.throws(() => encodeMacroSector(36, [{ ...step, key: 0, buttons: 1.5 }]), /invalid key/);
 });
