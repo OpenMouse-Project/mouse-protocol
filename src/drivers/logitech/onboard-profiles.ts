@@ -498,6 +498,7 @@ export type LogitechButtonBinding =
 
 export interface LogitechMacroStep {
   key: number;
+  buttons?: number;
   modifiers: number;
   /** Pause before this chord, in milliseconds. */
   delayMs: number;
@@ -546,7 +547,10 @@ export function encodeMacroSector(sectorSize: number, steps: readonly LogitechMa
 
 function macroRecords(steps: readonly LogitechMacroStep[], records: number[][]): void {
   for (const step of steps) {
-    if (!Number.isInteger(step.key) || step.key < 1 || step.key > 0xff
+    const buttons = step.buttons ?? 0;
+    if (!Number.isInteger(step.key) || step.key < 0 || step.key > 0xff
+      || !Number.isInteger(buttons) || buttons < 0 || buttons > 0xffff
+      || (step.key > 0) === (buttons > 0)
       || !Number.isInteger(step.modifiers) || step.modifiers < 0 || step.modifiers > 0xff
       || !Number.isInteger(step.delayMs) || step.delayMs < 0 || step.delayMs > 0xffff
       || [step.holdMs ?? 0, step.gapMs ?? 0].some((ms) => !Number.isInteger(ms) || ms < 0 || ms > 0xffff)) {
@@ -556,9 +560,9 @@ function macroRecords(steps: readonly LogitechMacroStep[], records: number[][]):
     const modifiers = Array.from({ length: 8 }, (_, bit) => 1 << bit)
       .filter((bit) => (step.modifiers & bit) !== 0);
     for (const modifier of modifiers) records.push([0x43, modifier, 0x00]);
-    records.push([0x43, 0x00, step.key]);
+    records.push(buttons ? [0x41, buttons >> 8, buttons & 0xff] : [0x43, 0x00, step.key]);
     if (step.holdMs) records.push([0x40, step.holdMs >> 8, step.holdMs & 0xff]);
-    records.push([0x44, 0x00, step.key]);
+    records.push(buttons ? [0x42, buttons >> 8, buttons & 0xff] : [0x44, 0x00, step.key]);
     for (const modifier of modifiers.reverse()) records.push([0x44, modifier, 0x00]);
     if (step.gapMs) records.push([0x40, step.gapMs >> 8, step.gapMs & 0xff]);
   }
