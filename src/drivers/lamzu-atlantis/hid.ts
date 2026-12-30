@@ -745,16 +745,16 @@ export class LamzuAtlantisHidClient {
         erased = fields === "erased";
         if (erased) {
           // Initialize a neutral angle before enabling rotation, as tested on the Sora 4K.
-          if (await this.writeByte(FLASH.angleTune, 0) !== 0) throw new Error("Could not initialize angle tuning.");
+          if (await this.writeCachedByte(FLASH.angleTune, 0) !== 0) throw new Error("Could not initialize angle tuning.");
         }
       }
       // The vendor configurator switches the feature on before its first angle
       // write and never switches it off again.
       if ((erased || (await this.readField(FLASH.angleTuneState, 1))[0] !== 1)
-        && await this.writeByte(FLASH.angleTuneState, 1) !== 1) {
+        && await this.writeCachedByte(FLASH.angleTuneState, 1) !== 1) {
         throw new Error("The mouse did not switch angle tuning on.");
       }
-      const stored = await this.writeByte(FLASH.angleTune, lamzuAtlantisEncodeAngleTuning(degrees));
+      const stored = await this.writeCachedByte(FLASH.angleTune, lamzuAtlantisEncodeAngleTuning(degrees));
       const confirmed = lamzuAtlantisDecodeAngleTuning(stored);
       if (confirmed !== degrees) throw new Error(`The mouse kept a ${confirmed} degree angle instead of ${degrees}.`);
       this.patch({ angleTuning: confirmed });
@@ -1250,6 +1250,18 @@ export class LamzuAtlantisHidClient {
     });
   }
 
+  // Live polls reuse angles and flags. A write may reach flash even when its
+  // acknowledgement or verification read fails, so refresh on the next poll.
+  private async writeCachedByte(address: number, value: number): Promise<number> {
+    let confirmed: number | undefined;
+    try {
+      confirmed = await this.writeByte(address, value);
+      return confirmed;
+    } finally {
+      if (confirmed !== value) this.lastStatus = null;
+    }
+  }
+
   private async setFlag(
     address: number,
     enabled: boolean,
@@ -1257,7 +1269,7 @@ export class LamzuAtlantisHidClient {
     label: string,
   ): Promise<boolean> {
     return await this.transaction(async () => {
-      const confirmed = (await this.writeByte(address, enabled ? 1 : 0)) === 1;
+      const confirmed = (await this.writeCachedByte(address, enabled ? 1 : 0)) === 1;
       if (confirmed !== enabled) throw new Error(`The mouse left ${label} ${confirmed ? "on" : "off"}.`);
       this.patch({ [field]: confirmed });
       return confirmed;

@@ -100,6 +100,7 @@ class FakeSora4k extends EventTarget {
   canned: Map<number, Uint8Array>;
   handshake: [number, number, number] | null = null;
   silentHandshake = false;
+  dropReadAt: number | null = null;
 
   constructor(readonly productId: number = NINJUTSO_SORA_4K_WIRELESS_PID) {
     super();
@@ -146,6 +147,7 @@ class FakeSora4k extends EventTarget {
     const address = (body[2]! << 8) | body[3]!;
     const length = body[4]!;
     if (command === COMMAND.readFlashData) {
+      if (address === this.dropReadAt && length === 2) return;
       reply.set(this.flash.subarray(address, address + length), 5);
     } else if (command === COMMAND.writeFlashData) {
       this.flash.set(body.subarray(5, 5 + length), address);
@@ -330,6 +332,24 @@ test("wireless writes encode CompX fields, verify read-back, and reject unsuppor
 });
 
 for (const pid of NINJUTSO_SORA_4K_PRODUCT_IDS) {
+  test(`Sora 4K ${pid.toString(16)} refreshes live status after a lost verification reply`, async () => {
+    const device = new FakeSora4k(pid);
+    const client = new NinjutsoSora4kHidClient(device as unknown as HIDDevice);
+    await client.readStatus();
+    await client.setAngleTuning(0);
+
+    device.dropReadAt = FLASH.angleTune;
+    await assert.rejects(() => client.setAngleTuning(5), /no answer/);
+    device.dropReadAt = null;
+    assert.equal((await client.readStatus(true)).angleTuning, 5);
+
+    device.dropReadAt = FLASH.highPerformance;
+    await assert.rejects(() => client.setHyperMode(true), /no answer/);
+    device.dropReadAt = null;
+    assert.equal((await client.readStatus(true)).hyperMode, true);
+    await client.close();
+  });
+
   test(`Sora 4K ${pid.toString(16)} switches profiles, toggles hyper mode, tunes angles and resets once`, async () => {
     const device = new FakeSora4k(pid);
     const client = new NinjutsoSora4kHidClient(device as unknown as HIDDevice);
