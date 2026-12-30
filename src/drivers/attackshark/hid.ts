@@ -2224,17 +2224,31 @@ export class AttackSharkHidClient {
       this.assertX3Session(session);
       const previous = this.x3State();
       const next = createX3State();
-      next.battery = previous.battery;
       next.firmware = previous.firmware;
+      try {
+        await this.loadX3State(session, next);
+        this.assertX3Session(session);
+        if (!next.loaded) throw new Error(this.x3LoadError(next));
+      } catch (error) {
+        // Preserve the last displayed values, but require a complete read
+        // before another burst. Never restore a disconnected session.
+        if (this.paw3395SessionId === session && this.x3SessionState === previous) {
+          this.x3SessionState = {
+            ...createX3State(), settings: previous.settings, battery: previous.battery,
+            firmware: previous.firmware, refused: next.refused, probeFailed: true,
+            lastLoadAttemptAt: next.lastLoadAttemptAt,
+          };
+        }
+        throw error;
+      }
+      next.battery = previous.battery;
+      next.activityAt = previous.activityAt;
       this.x3SessionState = next;
-      await this.loadX3State(session);
-      this.assertX3Session(session);
       return this.readX3Status();
     });
   }
 
-  private async loadX3State(session = this.paw3395SessionId): Promise<void> {
-    const state = this.x3State();
+  private async loadX3State(session = this.paw3395SessionId, state = this.x3State()): Promise<void> {
     const stale = (): boolean => session !== this.paw3395SessionId || !this.x3Active;
     if (stale()) return;
     const now = Math.max(Date.now(), state.activityAt);

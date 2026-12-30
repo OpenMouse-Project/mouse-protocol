@@ -1261,3 +1261,23 @@ test("wireless WebHID X3 reads all four blocks again and keeps a live battery sa
   assert.equal(actual.batteryPercent, 60);
   assert.deepEqual(sent.filter(r => r.reportId === 0xa0).map(r => r.data[0]).slice(0, 4), [4, 5, 6, 8]);
 });
+
+test("incomplete X3 refresh keeps the previous values unverified until a full read succeeds", async () => {
+  fresh();
+  const { client, unit, sent } = wiredWebHid();
+  await client.readStatus();
+  await client.setPollingRate(500);
+  const receive = unit.receiveFeatureReport.bind(unit);
+  unit.receiveFeatureReport = id => id === 0x08 ? Promise.reject(new Error("missing buttons")) : receive(id);
+  sent.length = 0;
+  await assert.rejects(client.readX3Configuration(), /did not finish loading/);
+  const stale = await client.readStatus();
+  assert.equal(stale.pollingRateHz, 500);
+  assert.equal(stale.ui?.valuesVerified, false);
+  await assert.rejects(client.setPollingRate(250), /did not finish loading/);
+  assert.ok(sent.every(r => r.reportId === 0xa0));
+  unit.receiveFeatureReport = receive;
+  const recovered = await client.readX3Configuration();
+  assert.equal(recovered.ui?.valuesVerified, true);
+  assert.equal(recovered.pollingRateHz, 1000);
+});
