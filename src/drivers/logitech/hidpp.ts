@@ -154,6 +154,7 @@ import {
   factoryProfileForFormat,
   isBlankDirectory,
   validateDpiStagePlan,
+  validateProfileName,
   type DpiStagePlan,
   type LogitechButtonAction,
   type LogitechButtonBinding,
@@ -1903,8 +1904,18 @@ export class LogitechHidppClient {
     }>;
     /** Defaults to the running profile when omitted. */
     sector?: number;
-  }): Promise<void> {
-    const { featureIndex, sector, sectorSize, formatId, profile } = await this.openActiveProfile(values.sector);
+    copyAs?: string;
+  }): Promise<number> {
+    const source = await this.openActiveProfile(values.sector);
+    const { featureIndex, sectorSize, formatId } = source;
+    const known = new Map<number, Uint8Array>([[source.sector, source.profile]]);
+    const readOnce = async (wanted: number): Promise<Uint8Array> => {
+      const bytes = known.get(wanted) ?? await this.readProfileSector(featureIndex, wanted, sectorSize);
+      known.set(wanted, bytes);
+      return bytes;
+    };
+    const sector = values.copyAs === undefined ? source.sector : await this.findCopySector(source, values.copyAs, readOnce);
+    const profile = await readOnce(sector);
     const rateLayout = layoutForFormat(formatId);
     if (
       values.reportRateWirelessHz
@@ -1920,15 +1931,9 @@ export class LogitechHidppClient {
     if (values.buttonMacros?.length && !supportsOnboardMacros(formatId)) {
       throw new Error(`Onboard macros have not been verified on profile format ${formatId}.`);
     }
-    let updated: Uint8Array = profile.slice();
+    let updated: Uint8Array = source.profile.slice();
     const macroWrites: Array<{ sector: number; bytes: Uint8Array; backup: Uint8Array }> = [];
     const kept = new Set(values.keepMacroSectors);
-    const known = new Map<number, Uint8Array>();
-    const readOnce = async (wanted: number): Promise<Uint8Array> => {
-      const bytes = known.get(wanted) ?? await this.readProfileSector(featureIndex, wanted, sectorSize);
-      known.set(wanted, bytes);
-      return bytes;
-    };
 
     for (const macro of values.buttonMacros ?? []) {
       const encoded = encodeMacroSector(sectorSize, macro.steps, macro);
@@ -1938,6 +1943,7 @@ export class LogitechHidppClient {
       const profileSectors = new Set(parseDirectory(directoryBytes).map((entry) => entry.sector));
       const references = new Map<string, number>();
       for (const profileSector of profileSectors) {
+        if (profileSector === sector && sector !== source.sector) continue;
         const raw = await readOnce(profileSector);
         const decoded = decodeOnboardProfile(raw, formatId, { sector: profileSector, enabled: true }, false);
         for (const [layer, assignments] of [["primary", decoded.buttonAssignments], ["g-shift", decoded.gShiftAssignments]] as const) {
@@ -2070,8 +2076,9 @@ export class LogitechHidppClient {
       );
     }
 
-    if (values.name !== null && values.name !== undefined) {
-      updated = encodeProfileName(updated, formatId, values.name);
+    const name = values.copyAs ?? values.name;
+    if (name !== null && name !== undefined) {
+      updated = encodeProfileName(updated, formatId, name);
     }
     for (const assignment of values.buttonAssignments ?? []) {
       updated = encodeButtonAssignment(updated, formatId, assignment.layer, assignment.button, assignment.binding);
@@ -2112,6 +2119,32 @@ export class LogitechHidppClient {
       throw error;
     }
     if (values.dpiStages) await this.leaveRemovedDpiStage(featureIndex, sector, values.dpiStages);
+    return sector;
+  }
+
+  private async findCopySector(
+    source: { featureIndex: number; sector: number; sectorSize: number; formatId: number },
+    name: string,
+    read: (sector: number) => Promise<Uint8Array>,
+  ): Promise<number> {
+    const invalid = validateProfileName(name, capabilitiesForFormat(source.formatId).maxNameLength);
+    if (invalid) throw new Error(invalid);
+    const directory = parseDirectory(await this.readProfileSector(source.featureIndex, 0, Math.min(source.sectorSize, 64)));
+    const others = directory.filter((entry) => entry.sector !== source.sector);
+    const valid = (bytes: Uint8Array) => profileCrc(bytes) === storedCrc(bytes);
+    for (const entry of others) {
+      const bytes = await read(entry.sector);
+      if (valid(bytes) && decodeOnboardProfile(bytes, source.formatId, entry, false).name === name) return entry.sector;
+    }
+    const factory = factoryProfileForFormat(source.formatId, source.sectorSize);
+    for (const entry of others.filter(({ enabled }) => !enabled)) {
+      const bytes = await read(entry.sector);
+      if (isBlankSector(bytes) || (factory && sameBytes(bytes, factory))) return entry.sector;
+      for (const other of directory) {
+        if (other.sector !== entry.sector && valid(bytes) && sameBytes(bytes, await read(other.sector))) return entry.sector;
+      }
+    }
+    throw new Error("No unused profile slot is available on this mouse.");
   }
 
   /**

@@ -26,7 +26,7 @@ import {
   isWiredHidppConnection,
   supportsLiveLiftOffControl,
 } from "./hidpp.ts";
-import { applyCrc, encodeButtonAssignment, encodeMacroButtonAssignment, encodeMacroSector, factoryDirectoryForFormat, factoryProfileForFormat, profileCrc, storedCrc } from "./onboard-profiles.ts";
+import { applyCrc, encodeButtonAssignment, encodeMacroButtonAssignment, encodeMacroSector, encodeProfileName, factoryDirectoryForFormat, factoryProfileForFormat, profileCrc, setDirectoryEnabled, storedCrc } from "./onboard-profiles.ts";
 
 const G402 = 0xc07e;
 const G403_HERO = 0xc08f;
@@ -1032,6 +1032,66 @@ test("a macro that is still on the mouse is linked again without writing it a se
     await start();
   }
   assert.deepEqual(state.sectors, [7, 1, 1, 1, 1, 1, 1, 1]);
+});
+
+const COPY = { sector: 1, copyAs: "OpenMouse game", buttonMacros: [NEW_MACRO], keepMacroSectors: [6] };
+
+test("a copy of a profile goes to an unused slot, and making it again writes nothing", async () => {
+  const { client, memory, state, macro, profile } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  const untouched = [0, 1, 3, 4, 5, 6].map((sector) => [...memory.get(sector)!]);
+  assert.equal(await client.writeActiveProfile(COPY), 2);
+  assert.deepEqual(state.sectors, [7, 2]);
+  assert.deepEqual([...memory.get(2)!], [...encodeProfileName(encodeMacroButtonAssignment(profile, 8, "primary", 3, 7), 8, "OpenMouse game")]);
+  state.current = 2;
+  assert.equal(await client.writeActiveProfile(COPY), 2);
+  assert.deepEqual(state.sectors, [7, 2]);
+  assert.deepEqual([0, 1, 3, 4, 5, 6].map((sector) => [...memory.get(sector)!]), untouched);
+  assert.deepEqual([...memory.get(6)!], [...macro]);
+
+  await client.writeActiveProfile({ sector: 1, buttonAssignments: [{ layer: "primary", button: 4, binding: "Back" }] });
+  await client.writeActiveProfile(COPY);
+  assert.deepEqual(state.sectors, [7, 2, 1, 2], "a change to the own profile reaches the copy");
+  assert.deepEqual((await client.readOnboardProfiles()).slice(0, 2).map(({ name, buttonAssignments }) => [name, buttonAssignments[4]!.action]), [[null, "Back"], ["OpenMouse game", "Back"]]);
+});
+
+test("a copy never replaces a slot that is switched on or holds a profile of its own", async () => {
+  const { client, memory, state, profile } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  const own = [2, 3, 4, 5].map((sector) => encodeProfileName(profile, 8, `Mine ${sector}`));
+  own.forEach((bytes, index) => memory.set(index + 2, bytes));
+  await assert.rejects(client.writeActiveProfile(COPY), /No unused profile slot/);
+  memory.set(4, factoryProfileForFormat(8, 255)!);
+  memory.set(0, setDirectoryEnabled(memory.get(0)!, 4, true));
+  await assert.rejects(client.writeActiveProfile(COPY), /No unused profile slot/);
+  assert.equal(state.writes, 0);
+  memory.set(5, own[0]!);
+  assert.equal(await client.writeActiveProfile(COPY), 2, "slot 5 still holds what slot 2 held");
+  assert.deepEqual([3, 5].map((sector) => [...memory.get(sector)!]), [own[1]!, own[0]!].map((bytes) => [...bytes]));
+});
+
+test("a copy goes to its old slot even when that one was left switched on", async () => {
+  const { client, memory, state } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  memory.set(4, encodeProfileName(memory.get(4)!, 8, "OpenMouse game"));
+  memory.set(0, setDirectoryEnabled(memory.get(0)!, 4, true));
+  assert.equal(await client.writeActiveProfile(COPY), 4);
+  assert.deepEqual(state.sectors, [7, 4]);
+});
+
+test("a copy the mouse did not store leaves the slot and the own profile as they were", async () => {
+  const { client, memory } = mouseWithStoredMacro();
+  await resolveIndex(client);
+  const before = [...memory].map(([sector, bytes]) => [sector, [...bytes]]);
+  const set = memory.set.bind(memory);
+  let broken = true;
+  memory.set = (sector, bytes) => {
+    const spoiled = broken && sector === 2;
+    if (spoiled) broken = false;
+    return set(sector, spoiled ? bytes.map((byte, index) => (index === 40 ? byte ^ 1 : byte)) : bytes);
+  };
+  await assert.rejects(client.writeActiveProfile(COPY), /did not store the profile/);
+  assert.deepEqual([...memory].filter(([sector]) => sector !== 7).map(([sector, bytes]) => [sector, [...bytes]]), before);
 });
 
 test("a save refused for another setting leaves the stored macro alone", async () => {
