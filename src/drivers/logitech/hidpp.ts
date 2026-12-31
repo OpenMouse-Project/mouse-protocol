@@ -1935,7 +1935,23 @@ export class LogitechHidppClient {
     const macroWrites: Array<{ sector: number; bytes: Uint8Array; backup: Uint8Array }> = [];
     const kept = new Set(values.keepMacroSectors);
 
-    for (const macro of values.buttonMacros ?? []) {
+    const reachedFrom = async (starts: Iterable<number>, skip: (sector: number) => boolean): Promise<Set<number> | null> => {
+      const reached = new Set<number>();
+      const queue = [...starts];
+      while (queue.length) {
+        const next = queue.pop()!;
+        if (reached.has(next)) continue;
+        reached.add(next);
+        if (skip(next)) continue;
+        const targets = macroJumpTargets(await readOnce(next));
+        if (!targets) return null;
+        queue.push(...targets);
+      }
+      return reached;
+    };
+
+    const wantedMacros = new Map((values.buttonMacros ?? []).map((macro) => [`${macro.layer}:${macro.button}`, macro]));
+    for (const macro of wantedMacros.values()) {
       const encoded = encodeMacroSector(sectorSize, macro.steps, macro);
       const info = parseProfilesInfo(await this.request(featureIndex, PROFILE_FN.getInfo));
       if (info.macroFormatId === 0) throw new Error("This mouse does not advertise onboard macro storage.");
@@ -1961,14 +1977,25 @@ export class LogitechHidppClient {
       const ownSector = macroSectorOf(currentMacro);
       const owner = `${sector}:${macro.layer}:${macro.button}`;
       const shared = [...references].some(([key, target]) => target === ownSector && key !== owner);
-      let macroSector = ownSector && ownSector > info.profileCount && ownSector < info.sectorCount && currentMacro?.[3] === 0x00 && !shared && !profileSectors.has(ownSector) && !kept.has(ownSector) ? ownSector : undefined;
+      const isMacroSector = (candidate: number) => candidate > info.profileCount && candidate < info.sectorCount && !profileSectors.has(candidate);
+      const isTaken = (candidate: number) => macroWrites.some((write) => write.sector === candidate);
+      let macroSector: number | undefined;
+      for (const candidate of new Set([...(ownSector ? [ownSector] : []), ...referenced, ...kept])) {
+        if (!isMacroSector(candidate) || isTaken(candidate) || !sameBytes(await readOnce(candidate), encoded)) continue;
+        macroSector = candidate;
+        break;
+      }
+      if (!macroSector && ownSector && isMacroSector(ownSector) && currentMacro?.[3] === 0x00 && !shared && !isTaken(ownSector)) {
+        const protectedSectors = await reachedFrom(kept, (next) => !isMacroSector(next));
+        if (protectedSectors && !protectedSectors.has(ownSector)) macroSector = ownSector;
+      }
       const rejected: string[] = [];
       if (!macroSector) {
         const dead: number[] = [];
         for (let candidate = info.profileCount + 1; candidate < info.sectorCount; candidate += 1) {
           const reason = profileSectors.has(candidate) ? "is a profile"
             : referenced.has(candidate) ? "in use"
-              : macroWrites.some((write) => write.sector === candidate) ? "taken by this save"
+              : isTaken(candidate) ? "taken by this save"
                 : kept.has(candidate) ? "kept" : null;
           if (reason) {
             rejected.push(`${candidate} ${reason}`);
@@ -1982,19 +2009,10 @@ export class LogitechHidppClient {
           if (macroJumpTargets(bytes)) dead.push(candidate);
           rejected.push(`${candidate} holds data`);
         }
-        const inUse = new Set<number>();
-        const queue = [...referenced, ...kept];
-        let readable = !macroSector && dead.length > 0;
-        while (readable && queue.length) {
-          const next = queue.pop()!;
-          if (inUse.has(next)) continue;
-          inUse.add(next);
-          if (next <= info.profileCount || next >= info.sectorCount || profileSectors.has(next)) continue;
-          const targets = macroJumpTargets(await readOnce(next));
-          if (targets) queue.push(...targets);
-          else readable = false;
+        if (!macroSector && dead.length > 0) {
+          const inUse = await reachedFrom([...referenced, ...kept], (next) => !isMacroSector(next));
+          if (inUse) macroSector = dead.find((candidate) => !inUse.has(candidate));
         }
-        if (readable) macroSector = dead.find((candidate) => !inUse.has(candidate));
       }
       if (!macroSector) throw new Error(`No free onboard macro sector is available${rejected.length ? ` (${rejected.join(", ")})` : ""}.`);
       const backup = await readOnce(macroSector);
@@ -2124,18 +2142,21 @@ export class LogitechHidppClient {
 
   private async findCopySector(
     source: { featureIndex: number; sector: number; sectorSize: number; formatId: number },
-    name: string,
+    copyAs: string,
     read: (sector: number) => Promise<Uint8Array>,
   ): Promise<number> {
+    const name = copyAs.trim();
     const invalid = validateProfileName(name, capabilitiesForFormat(source.formatId).maxNameLength);
     if (invalid) throw new Error(invalid);
     const directory = parseDirectory(await this.readProfileSector(source.featureIndex, 0, Math.min(source.sectorSize, 64)));
-    const others = directory.filter((entry) => entry.sector !== source.sector);
     const valid = (bytes: Uint8Array) => profileCrc(bytes) === storedCrc(bytes);
-    for (const entry of others) {
-      const bytes = await read(entry.sector);
-      if (valid(bytes) && decodeOnboardProfile(bytes, source.formatId, entry, false).name === name) return entry.sector;
-    }
+    const holdsCopy = async (sector: number) => {
+      const bytes = await read(sector);
+      return valid(bytes) && decodeOnboardProfile(bytes, source.formatId, { sector, enabled: true }, false).name === name;
+    };
+    if (await holdsCopy(source.sector)) return source.sector;
+    const others = directory.filter((entry) => entry.sector !== source.sector);
+    for (const entry of others) if (await holdsCopy(entry.sector)) return entry.sector;
     const factory = factoryProfileForFormat(source.formatId, source.sectorSize);
     for (const entry of others.filter(({ enabled }) => !enabled)) {
       const bytes = await read(entry.sector);
