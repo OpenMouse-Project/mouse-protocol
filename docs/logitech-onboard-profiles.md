@@ -691,6 +691,16 @@ Automated writing is what destroys flash.
 5. **Maintain `write_counter`** and surface it. It is the format's own wear
    odometer.
 
+### A second profile without repeated writes
+
+`writeActiveProfile({ sector, copyAs })` stores the edited profile as a named copy
+in another slot and leaves `sector` alone. Going back and forth is then only
+`setCurrentProfile`, which writes nothing. The copy goes to a slot that already has
+that name, or to one that is switched off and blank, on factory contents or
+identical to another slot. Without such a slot it refuses. Making the same copy
+again writes nothing. Whether every mouse runs a slot that is switched off has not
+been verified on hardware.
+
 ### Power loss mid-write
 
 On a wireless mouse the device can sleep, be switched off, or leave range
