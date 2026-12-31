@@ -357,6 +357,10 @@ const REQUEST_TIMEOUT_MS = 6000;
 const FREE_SOFTWARE_IDS = [0x02, 0x03, 0x04, 0x06, 0x09, 0x0e];
 let softwareIdTurn = Math.floor(Math.random() * FREE_SOFTWARE_IDS.length);
 
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, index) => byte === b[index]);
+}
+
 function nextRequestAddress(functionId: number): number {
   if (secondarySoftwareIdClaimed()) return withSoftwareId(functionId);
   softwareIdTurn = (softwareIdTurn + 1) % FREE_SOFTWARE_IDS.length;
@@ -1889,6 +1893,7 @@ export class LogitechHidppClient {
     name?: string | null;
     buttonAssignments?: Array<{ layer: "primary" | "g-shift"; button: number; binding: LogitechButtonAction | LogitechButtonBinding }>;
     buttonMacros?: Array<{ layer: "primary" | "g-shift"; button: number; steps: LogitechMacroStep[] } & LogitechMacroShape>;
+    keepMacroSectors?: readonly number[];
     analogButtons?: ReadonlyArray<{
       button: 0 | 1;
       actuation: number;
@@ -1917,15 +1922,23 @@ export class LogitechHidppClient {
     }
     let updated: Uint8Array = profile.slice();
     const macroWrites: Array<{ sector: number; bytes: Uint8Array; backup: Uint8Array }> = [];
+    const kept = new Set(values.keepMacroSectors);
+    const known = new Map<number, Uint8Array>();
+    const readOnce = async (wanted: number): Promise<Uint8Array> => {
+      const bytes = known.get(wanted) ?? await this.readProfileSector(featureIndex, wanted, sectorSize);
+      known.set(wanted, bytes);
+      return bytes;
+    };
 
     for (const macro of values.buttonMacros ?? []) {
+      const encoded = encodeMacroSector(sectorSize, macro.steps, macro);
       const info = parseProfilesInfo(await this.request(featureIndex, PROFILE_FN.getInfo));
       if (info.macroFormatId === 0) throw new Error("This mouse does not advertise onboard macro storage.");
       const directoryBytes = await this.readProfileSector(featureIndex, 0, Math.min(sectorSize, 64));
       const profileSectors = new Set(parseDirectory(directoryBytes).map((entry) => entry.sector));
       const references = new Map<string, number>();
       for (const profileSector of profileSectors) {
-        const raw = await this.readProfileSector(featureIndex, profileSector, sectorSize);
+        const raw = await readOnce(profileSector);
         const decoded = decodeOnboardProfile(raw, formatId, { sector: profileSector, enabled: true }, false);
         for (const [layer, assignments] of [["primary", decoded.buttonAssignments], ["g-shift", decoded.gShiftAssignments]] as const) {
           for (const assignment of assignments) {
@@ -1942,20 +1955,21 @@ export class LogitechHidppClient {
       const ownSector = macroSectorOf(currentMacro);
       const owner = `${sector}:${macro.layer}:${macro.button}`;
       const shared = [...references].some(([key, target]) => target === ownSector && key !== owner);
-      let macroSector = ownSector && ownSector > info.profileCount && ownSector < info.sectorCount && currentMacro?.[3] === 0x00 && !shared && !profileSectors.has(ownSector) ? ownSector : undefined;
+      let macroSector = ownSector && ownSector > info.profileCount && ownSector < info.sectorCount && currentMacro?.[3] === 0x00 && !shared && !profileSectors.has(ownSector) && !kept.has(ownSector) ? ownSector : undefined;
       const rejected: string[] = [];
       if (!macroSector) {
         const dead: number[] = [];
         for (let candidate = info.profileCount + 1; candidate < info.sectorCount; candidate += 1) {
           const reason = profileSectors.has(candidate) ? "is a profile"
             : referenced.has(candidate) ? "in use"
-              : macroWrites.some((write) => write.sector === candidate) ? "taken by this save" : null;
+              : macroWrites.some((write) => write.sector === candidate) ? "taken by this save"
+                : kept.has(candidate) ? "kept" : null;
           if (reason) {
             rejected.push(`${candidate} ${reason}`);
             continue;
           }
-          const bytes = await this.readProfileSector(featureIndex, candidate, sectorSize);
-          if (isBlankSector(bytes)) {
+          const bytes = await readOnce(candidate);
+          if (isBlankSector(bytes) || sameBytes(bytes, encoded)) {
             macroSector = candidate;
             break;
           }
@@ -1963,22 +1977,21 @@ export class LogitechHidppClient {
           rejected.push(`${candidate} holds data`);
         }
         const inUse = new Set<number>();
-        const queue = [...referenced];
+        const queue = [...referenced, ...kept];
         let readable = !macroSector && dead.length > 0;
         while (readable && queue.length) {
           const next = queue.pop()!;
           if (inUse.has(next)) continue;
           inUse.add(next);
           if (next <= info.profileCount || next >= info.sectorCount || profileSectors.has(next)) continue;
-          const targets = macroJumpTargets(await this.readProfileSector(featureIndex, next, sectorSize));
+          const targets = macroJumpTargets(await readOnce(next));
           if (targets) queue.push(...targets);
           else readable = false;
         }
         if (readable) macroSector = dead.find((candidate) => !inUse.has(candidate));
       }
       if (!macroSector) throw new Error(`No free onboard macro sector is available${rejected.length ? ` (${rejected.join(", ")})` : ""}.`);
-      const backup = await this.readProfileSector(featureIndex, macroSector, sectorSize);
-      const encoded = encodeMacroSector(sectorSize, macro.steps, macro);
+      const backup = await readOnce(macroSector);
       updated = encodeMacroButtonAssignment(updated, formatId, macro.layer, macro.button, macroSector);
       macroWrites.push({ sector: macroSector, bytes: encoded, backup });
     }
@@ -2075,7 +2088,7 @@ export class LogitechHidppClient {
     let profileAttempted = false;
 
     try {
-      for (const write of macroWrites) {
+      for (const write of macroWrites.filter(({ bytes, backup }) => !sameBytes(bytes, backup))) {
         attempted.unshift(write);
         await this.writeProfileSector(featureIndex, write.sector, write.bytes);
         const stored = await this.readProfileSector(featureIndex, write.sector, sectorSize);
