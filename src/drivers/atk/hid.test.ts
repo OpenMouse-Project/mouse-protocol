@@ -1154,11 +1154,48 @@ test("R1 stays fail-closed after its CID/MID retry budget is exhausted", async (
   assert.deepEqual(raw.sent.map(({ data }) => data[0]), [0x10, 0x10, 0x10]);
 });
 
+test("a sleeping ATK mouse rejects a setting instead of falling back to the generic layout", async () => {
+  const fake = device(0x11b6, "ATK A9 Ultimate");
+  const raw = fake as unknown as FakeAtkDevice;
+  const client = new AtkHidClient(fake);
+  // More tries than the identify budget: a long sleep must not exhaust it.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    await assert.rejects(client.setAtkSensorMode(1), /did not answer — it may be asleep/);
+  }
+  assert.equal(raw.sent.some(({ data }) => data[0] === 0x07), false);
+
+  raw.replies = [
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00a9, [0x01, 0x54, 0x01, 0x54, 0x1e, 0x37, 0x00, 0x55, 0x00, 0x55]),
+    reply(0x08, 0x00a9, [0x01, 0x54, 0x01, 0x54, 0x1e, 0x37, 0x01, 0x54, 0x00, 0x55]),
+    ...a9CommitReplies(),
+  ];
+  assert.equal(await client.setAngleSnapping(true), true);
+});
+
+test("an ATK mouse that wakes after a missed CID/MID is identified before the write", async () => {
+  const fake = device(0x11b6, "ATK A9 Ultimate");
+  const raw = fake as unknown as FakeAtkDevice;
+  raw.identifyFailures = 1;
+  raw.replies = [
+    reply(0x08, 0x0000, [0x40, 0x15, 0x04, 0x51, 0x02, 0x53]),
+    reply(0x10, 0x0000, [0x01, 0x03]),
+    reply(0x08, 0x00a9, [0x01, 0x54, 0x01, 0x54, 0x1e, 0x37, 0x00, 0x55, 0x00, 0x55]),
+    reply(0x08, 0x00a9, [0x01, 0x54, 0x01, 0x54, 0x1e, 0x37, 0x01, 0x54, 0x00, 0x55]),
+    ...a9CommitReplies(),
+  ];
+  assert.equal(await new AtkHidClient(fake).setAngleSnapping(true), true);
+  // 0x00bd is the sensor rotation row on this mouse.
+  assert.deepEqual(raw.sent.filter(({ data }) => data[0] === 0x07).map(({ data }) => data[3]), [0xa9]);
+});
+
 test("generic ATK setDpi retains fallback when CID/MID does not answer", async () => {
   const fake = device(0x11d5, "ATK dongle");
   const raw = fake as unknown as FakeAtkDevice;
   raw.ignoredCommands.add(0x10);
   raw.replies = [
+    // The system row answers, so the mouse is awake and only lacks the command.
+    reply(0x08, 0x0000, [0x01, 0x54, 0x01, 0x54, 0x00, 0x55]),
     reply(0x08, 0x0000, [0x01, 0x54, 0x01, 0x54, 0x00, 0x55]),
     reply(0x08, 0x000c, atkPackDpiStage(800, 800)),
   ];
