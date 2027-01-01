@@ -349,7 +349,10 @@ export class AtkHidClient {
     return this.product === ATK_PRODUCTS["1,3"] || this.product === ATK_PRODUCTS["1,37"];
   }
 
-  /** ATK HUB offers no DPI light or stage colours on the A9 Ultra Max 2.0 Tri-Mode, though its rows read back. */
+  /**
+   * A9 Ultra Max 2.0 Tri-Mode: ATK HUB disables the DPI light and atk-control also
+   * hides the stage colours, though both rows read back.
+   */
   private lacksDpiLight(): boolean {
     return this.product === ATK_PRODUCTS["1,37"];
   }

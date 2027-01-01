@@ -1373,8 +1373,8 @@ test("the A9 Ultimate identity names the mouse on its wired and 8K receiver path
   }
 });
 
-/** Rows read from an ATK A9 Ultra Max 2.0 Tri-Mode (373b:1270 on the cable, firmware 3.03, CID/MID 1,37). */
-function a9UltraMaxReplies(): number[][] {
+/** Rows read from an ATK A9 Ultra Max 2.0 Tri-Mode (firmware 3.03, CID/MID 1,37); the RF id is a placeholder. */
+function a9UltraMaxReplies(withReceiver: boolean): number[][] {
   const system = [0x10, 0x45, 0x04, 0x51, 0x02, 0x53, 0x00, 0x55, 0x00, 0x55];
   return [
     reply(0x10, 0x0000, [0x01, 0x25]),
@@ -1390,23 +1390,31 @@ function a9UltraMaxReplies(): number[][] {
     reply(0x08, 0x00b5, [0x01, 0x54, 0x06, 0x4f, 0x02, 0x53]),
     reply(0x08, 0x0000, system),
     reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
+    ...(withReceiver ? [reply(0x17, 0x0000, [0x00])] : []),
     reply(0x0e, 0x0000, [0x00]),
     reply(0x08, 0x0060, [...button(1, 1), ...button(1, 2)]),
     reply(0x08, 0x0068, [...button(1, 4), ...button(1, 8)]),
     reply(0x08, 0x0070, [...button(1, 16), ...button(2, 1)]),
+    ...(withReceiver ? [reply(0x03, 0x0000, [0x01, 0xaa, 0xbb, 0xcc]), reply(0x15, 0x0000, [0x02])] : []),
   ];
 }
 
-test("the A9 Ultra Max 2.0 Tri-Mode reads the full A9 settings without a DPI light", async () => {
-  const fake = device(0x1270, "ATK A9 ULTRA MAX 2.0");
+for (const [pid, usbName, wireless] of [
+  [0x1270, "ATK A9 ULTRA MAX 2.0", false],
+  [0x11fe, "Wireless mouse 8k NANO dongle-L", true],
+] as const) test(`the A9 Ultra Max 2.0 Tri-Mode reads the full A9 settings without a DPI light through "${usbName}"`, async () => {
+  const fake = device(pid, usbName);
   const transport = fake as unknown as FakeAtkDevice;
-  transport.replies = a9UltraMaxReplies();
+  transport.replies = a9UltraMaxReplies(wireless);
   const client = new AtkHidClient(fake);
   const status = await client.readStatus();
 
   assert.equal(status.name, "ATK A9 Ultra Max 2.0 Tri-Mode");
   assert.equal(status.ui?.statusNote, undefined);
-  assert.equal(status.connectionType, "Wired");
+  assert.equal(status.connectionType, wireless ? "Wireless" : "Wired");
+  assert.equal(status.longRangeMode, wireless ? false : undefined);
+  assert.equal(status.atkDongleLight, wireless ? 2 : undefined);
+  assert.equal(status.atkReceiver?.online, wireless ? true : undefined);
   assert.deepEqual(status.dpiStages, [400, 800, 1600, 3200]);
   assert.equal(status.pollingRateHz, 2000);
   assert.equal(status.ui?.dpiStageEditor?.maxStages, 8);
