@@ -2699,11 +2699,7 @@ export class AtkHidClient {
       (frame) => frame[0] === CIDMID_COMMAND && frame[4] >= 2,
     ).catch(() => null);
     let reply = await requestCidMid();
-    if (!reply) {
-      if (this.usesSharedR1Transport()) {
-        this.identifyAttempts += 1;
-        throw new Error("The VXE R1 did not answer CID/MID; refusing to use the fallback DPI codec.");
-      }
+    if (!reply && !this.usesSharedR1Transport()) {
       // A sleeping mouse fails this read too, so it never gets the generic
       // layout; one that just woke up gets asked again.
       await this.read(REGISTER.system, SYSTEM_LENGTH);
@@ -2711,6 +2707,9 @@ export class AtkHidClient {
     }
     if (!reply) {
       this.identifyAttempts += 1;
+      if (this.usesSharedR1Transport()) {
+        throw new Error("The VXE R1 did not answer CID/MID; refusing to use the fallback DPI codec.");
+      }
       return;
     }
     this.identified = true;
