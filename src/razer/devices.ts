@@ -613,7 +613,11 @@ const PRODUCT_DEFINITIONS: ReadonlyArray<[number, Omit<RazerProduct, "transactio
   // Confirmed on hardware (PR #45): the dongle's Generic-Desktop-Mouse
   // interface is Chrome-protected, so every collection is feat[none] and
   // sendFeatureReport fails on any id. Native HAL only.
-  [0x007b, { model: "Viper Ultimate", ...VIPER_RECEIVER_WIRELESS, nativeOnly: true }],
+  // Verified over native hidapi (1532:007b, firmware "Mouse 1.6"): the status
+  // read returned battery, DPI and the 125/500/1000 ladder on `0x3f`; the
+  // extended polling command was refused as unsupported, and 1000 Hz written
+  // on the legacy divisor-of-1000 command read back.
+  [0x007b, { model: "Viper Ultimate", ...VIPER_RECEIVER_WIRELESS, nativeOnly: true, highRatePolling: false, verified: true }],
   [0x007c, { model: "DeathAdder V2 Pro (Wired)", ...VIPER_RECEIVER_WIRED }],
   [0x007d, { model: "DeathAdder V2 Pro", ...VIPER_RECEIVER_WIRELESS, highRatePolling: false }],
   [0x009e, { model: "Viper Mini Signature Edition (Wired)", ...VIPER_RECEIVER_WIRED, maxDpi: DPI_FOCUS_PRO }],
