@@ -8,9 +8,12 @@ import {
   RATES_8K,
 } from "@openmouse/protocol/razer-devices";
 import {
+  RAZER_PACKET_LENGTH,
+  RAZER_STATUS,
   RAZER_TRANSACTION_ID,
   RAZER_TRANSACTION_ID_FF,
   RAZER_TRANSACTION_ID_3F,
+  razerChecksum,
   razerSetExtendedPollingCommand,
   razerSetLegacyPollingCommand,
 } from "@openmouse/protocol/razer";
@@ -192,13 +195,49 @@ test("the DeathAdder V2 Pro receiver writes polling on the legacy command", () =
   assert.deepEqual(wireless?.pollingRates, RATES_1K);
 });
 
-test("the Viper Ultimate receiver writes polling on the legacy command", () => {
+test("the Viper Ultimate receiver writes polling on the legacy command", async () => {
   // Reported on hardware over native hidapi: the extended command was
   // refused as unsupported, and 1000 Hz written on the legacy command read
   // back. The status read also returned firmware, battery and the ladder.
   const wireless = RAZER_PRODUCTS.get(0x007b);
   assert.equal(wireless?.highRatePolling, false);
   assert.deepEqual(wireless?.pollingRates, RATES_1K);
+
+  Object.assign(globalThis, { window: globalThis });
+  const { RazerHidClient } = await import("./hid.ts");
+  const sent: Uint8Array[] = [];
+  let pending = new Uint8Array(RAZER_PACKET_LENGTH);
+  const fakeReceiver = {
+    vendorId: 0x1532,
+    productId: 0x007b,
+    productName: "Razer Viper Ultimate",
+    opened: true,
+    collections: [{ usagePage: 0x01, usage: 0x02, children: [], featureReports: [], inputReports: [], outputReports: [] }],
+    open: async () => {},
+    close: async () => {},
+    sendFeatureReport: async (_reportId: number, data: Uint8Array) => {
+      sent.push(data);
+      const packet = new Uint8Array(RAZER_PACKET_LENGTH);
+      packet[0] = RAZER_STATUS.ok;
+      packet[1] = RAZER_TRANSACTION_ID_3F;
+      packet[5] = 0x01;
+      packet[6] = data[6]!;
+      packet[7] = data[7]!;
+      // The legacy read returns the divisor last written on the legacy write.
+      packet[8] = data[7] === 0x85 ? 0x01 : (data[8] ?? 0x01);
+      packet[88] = razerChecksum(packet);
+      pending = packet;
+    },
+    receiveFeatureReport: async () => new DataView(pending.buffer.slice(0)),
+  } as unknown as HIDDevice;
+  const client = new RazerHidClient(fakeReceiver);
+  assert.equal(await client.setPollingRate(1000), 1000);
+  const write = sent.find((packet) => packet[6] === 0x00 && packet[7] === 0x05);
+  assert.ok(write, "legacy polling write");
+  assert.equal(write[1], RAZER_TRANSACTION_ID_3F);
+  assert.equal(write[8], 0x01);
+  assert.ok(sent.some((packet) => packet[6] === 0x00 && packet[7] === 0x85), "legacy polling read-back");
+  assert.ok(!sent.some((packet) => packet[6] === 0x00 && (packet[7] === 0x40 || packet[7] === 0xc0)), "no extended polling command");
 });
 
 test("the wireless Viper V3 Pro commits polling with selector 0x01", () => {
