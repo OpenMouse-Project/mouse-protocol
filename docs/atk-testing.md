@@ -393,7 +393,7 @@ command `0x15` and written with `0x14` (hidden on wired A9). Button macros,
 performance mode, firmware updates and resets remain outside this transport's
 exposed surface pending separate verification.
 
-## Verified ATK A9 Ultra Max 2.0 Tri-Mode (wired)
+## Verified ATK A9 Ultra Max 2.0 Tri-Mode
 
 ATK HUB maps CID/MID `1,37` on `373b:1270` to this mouse with a PAW3950Ultra.
 Its rows have the A9 Ultimate's layout, so it uses the same code paths,
@@ -409,8 +409,9 @@ Differences from the A9 Ultimate:
 - ATK HUB flags it `noZeroKeyDebounce`: debounce starts at 1 ms.
 
 Hardware verification on 2027-01-01 drove the actual `AtkHidClient` through a
-native HID adapter, on the cable (`373b:1270`, bcdDevice `0303`, mouse firmware
-3.03). Written, confirmed by driver readback and restored:
+native HID adapter, on the cable (`373b:1270`, bcdDevice `0303`) and through the
+8K NANO receiver (`373b:11fe`, bcdDevice `0301`), mouse firmware 3.03. Written,
+confirmed by driver readback and restored on **each connection**:
 
 - polling 1000, 8000 and 2000 Hz; active-stage DPI; lift-off codes 1, 4, 11 and 6;
 - debounce 1, 3, 20 and 4 ms; sleep; Motion Sync; ripple control; straight-line
@@ -423,15 +424,21 @@ native HID adapter, on the cable (`373b:1270`, bcdDevice `0303`, mouse firmware
 Afterwards `0000`-`00df` matched a backup taken before the test, once the unused
 stage 8 record was written back.
 
-Not covered by this unit:
+Long-range mode and the dongle light (commands `14`/`15`) were also switched and
+restored over the receiver; both are hidden on the cable.
 
-- The receiver. [atk-control](https://github.com/NasirA1991/atk-control) reports
-  the same identity and firmware 3.03 behind the 8K NANO receiver `373b:11fe`,
-  with polling, DPI, stages, buttons, sensor mode, rotation and profiles written
-  and restored. It was not exercised with this driver.
-- Retention across a power-off, Bluetooth, and the physical polling frequency.
+Debounce 8 ms, lift-off code 11 and a 3 degree rotation written over the receiver
+were kept after switching the mouse off and on with no cable attached. The DPI
+written in the same pass was inconclusive, because the active stage changed in
+between. [atk-control](https://github.com/NasirA1991/atk-control) reports DPI
+retention for this identity, firmware and receiver.
 
-The driver trace is in `captures/atk-a9-ultra-max-2/`.
+The radio drops shortly after the mouse stops moving. Until it moves
+again the receiver reports it offline and settings commands time out.
+
+Not covered: Bluetooth and the physical polling frequency.
+
+Driver traces are in `captures/atk-a9-ultra-max-2/`, without the RF identifier.
 
 ## Verified VXE R1 SE+
 

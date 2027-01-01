@@ -95,7 +95,7 @@ export const ATK_PRODUCTS: Record<string, AtkProduct> = {
   /**
    * ATK A9 Ultra Max 2.0 Tri-Mode: the A9 Ultimate's row layout and sensor under
    * its own identity, exercised on hardware over the wired 0x373b:0x1270 mouse
-   * (firmware 3.03, 2027-01-01); see docs/atk-testing.md.
+   * and the 0x373b:0x11fe 8K receiver (firmware 3.03, 2027-01-01); see docs/atk-testing.md.
    */
   "1,37": { brand: "ATK", model: "A9 Ultra Max 2.0 Tri-Mode", sensor: "PAW3950Ultra", verified: true },
   "1,8": { brand: "ATK", model: "F1 Ultimate 2.0", sensor: "PAW3950Ultra", verified: true },
