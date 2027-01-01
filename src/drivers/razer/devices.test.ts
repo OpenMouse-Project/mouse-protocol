@@ -79,6 +79,11 @@ const VERIFIED_SINCE: ReadonlyArray<[number, VerifiedProfile]> = [
   // sleep, low power, and all 14 buttons via class 0x02.
   [0x00e2, { model: "Basilisk V4 Pro", wireless: false, maxDpi: 50000, transactionId: RAZER_TRANSACTION_ID, rates: RATES_8K, highRate: true }],
   [0x00e3, { model: "Basilisk V4 Pro", wireless: true, maxDpi: 50000, transactionId: RAZER_TRANSACTION_ID, rates: RATES_8K, highRate: true }],
+  // Viper Ultimate (firmware "Mouse 1.6") on the stock dongle over native
+  // hidapi: the status read returned battery, DPI and the 125/500/1000
+  // ladder on `0x3f`; the extended polling command was refused as
+  // unsupported, and 1000 Hz written on the legacy command read back.
+  [0x007b, { model: "Viper Ultimate", wireless: true, maxDpi: 20_000, transactionId: RAZER_TRANSACTION_ID_3F, rates: RATES_1K, highRate: false }],
 ];
 
 const VERIFIED = [...REFACTOR_BASELINE, ...VERIFIED_SINCE];
@@ -91,7 +96,7 @@ const VERIFIED = [...REFACTOR_BASELINE, ...VERIFIED_SINCE];
  * hardware-tested", so it is pinned like the others without claiming to be
  * verified.
  */
-const HARDWARE_VERIFIED: readonly number[] = [0x00a4, 0x00a5, 0x00a6, 0x00a7, 0x00a8, 0x00c0, 0x00c1, 0x00b8, 0x00b7, 0x00b6, 0x004c, 0x00b4, 0x00e2, 0x00e3];
+const HARDWARE_VERIFIED: readonly number[] = [0x00a4, 0x00a5, 0x00a6, 0x00a7, 0x00a8, 0x00c0, 0x00c1, 0x00b8, 0x00b7, 0x00b6, 0x004c, 0x00b4, 0x00e2, 0x00e3, 0x007b];
 
 test("every pinned product keeps exactly the profile it was given", () => {
   // A silent change to any of these would only show up on hardware, which is
@@ -183,6 +188,15 @@ test("the wired DeathAdder V3 writes polling on the extended command", () => {
 
 test("the DeathAdder V2 Pro receiver writes polling on the legacy command", () => {
   const wireless = RAZER_PRODUCTS.get(0x007d);
+  assert.equal(wireless?.highRatePolling, false);
+  assert.deepEqual(wireless?.pollingRates, RATES_1K);
+});
+
+test("the Viper Ultimate receiver writes polling on the legacy command", () => {
+  // Reported on hardware over native hidapi: the extended command was
+  // refused as unsupported, and 1000 Hz written on the legacy command read
+  // back. The status read also returned firmware, battery and the ladder.
+  const wireless = RAZER_PRODUCTS.get(0x007b);
   assert.equal(wireless?.highRatePolling, false);
   assert.deepEqual(wireless?.pollingRates, RATES_1K);
 });
