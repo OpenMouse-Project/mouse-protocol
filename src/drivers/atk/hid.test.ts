@@ -1256,10 +1256,17 @@ function a9UltimateReplies(
     reply(0x08, 0x004c, [0x00, 0x55, 0x00, 0x55, 0x01, 0x54, 0x00, 0x55]),
     reply(0x08, 0x002c, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
     reply(0x08, 0x0034, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
+    ...a9TailReplies(withReceiver, options.profileBank),
+  ];
+}
+
+/** Long range, active bank, default buttons and receiver telemetry, in the order an A9 status read asks. */
+function a9TailReplies(withReceiver: boolean, profileBank = 0): number[][] {
+  return [
     // The receiver answers the long-range query (off), the wired link skips it.
     ...(withReceiver ? [reply(0x17, 0x0000, [0x00])] : []),
     // Active bank 1 and the six standard button records.
-    reply(0x0e, 0x0000, [options.profileBank ?? 0]),
+    reply(0x0e, 0x0000, [profileBank]),
     reply(0x08, 0x0060, [...button(1, 1), ...button(1, 2)]),
     reply(0x08, 0x0068, [...button(1, 4), ...button(1, 8)]),
     reply(0x08, 0x0070, [...button(1, 16), ...button(2, 1)]),
@@ -1390,12 +1397,7 @@ function a9UltraMaxReplies(withReceiver: boolean): number[][] {
     reply(0x08, 0x00b5, [0x01, 0x54, 0x06, 0x4f, 0x02, 0x53]),
     reply(0x08, 0x0000, system),
     reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
-    ...(withReceiver ? [reply(0x17, 0x0000, [0x00])] : []),
-    reply(0x0e, 0x0000, [0x00]),
-    reply(0x08, 0x0060, [...button(1, 1), ...button(1, 2)]),
-    reply(0x08, 0x0068, [...button(1, 4), ...button(1, 8)]),
-    reply(0x08, 0x0070, [...button(1, 16), ...button(2, 1)]),
-    ...(withReceiver ? [reply(0x03, 0x0000, [0x01, 0xaa, 0xbb, 0xcc]), reply(0x15, 0x0000, [0x02])] : []),
+    ...a9TailReplies(withReceiver),
   ];
 }
 
