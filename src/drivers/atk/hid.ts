@@ -2694,12 +2694,19 @@ export class AtkHidClient {
       }
       return;
     }
-    this.identifyAttempts += 1;
-    const reply = await this.exchange(
+    const requestCidMid = () => this.exchange(
       weBuildCmdPayload(CIDMID_COMMAND),
       (frame) => frame[0] === CIDMID_COMMAND && frame[4] >= 2,
     ).catch(() => null);
+    let reply = await requestCidMid();
+    if (!reply && !this.usesSharedR1Transport()) {
+      // A sleeping mouse fails this read too, so it never gets the generic
+      // layout; one that just woke up gets asked again.
+      await this.read(REGISTER.system, SYSTEM_LENGTH);
+      reply = await requestCidMid();
+    }
     if (!reply) {
+      this.identifyAttempts += 1;
       if (this.usesSharedR1Transport()) {
         throw new Error("The VXE R1 did not answer CID/MID; refusing to use the fallback DPI codec.");
       }
