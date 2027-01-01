@@ -1,0 +1,481 @@
+{
+ "connection": "373b:11fe Wireless mouse 8k NANO dongle-L, bcdDevice 0301",
+ "before": {
+  "brand": "ATK",
+  "name": "ATK A9 Ultra Max 2.0 Tri-Mode",
+  "ui": {
+   "family": "atk",
+   "hideUnsupportedPollingRates": true,
+   "forceShowBattery": true,
+   "dpiStageEditor": {
+    "maxStages": 8,
+    "countEditable": true,
+    "minDpi": 10,
+    "maxDpi": 42000,
+    "stepDpi": 50
+   },
+   "angleTuningWritable": true
+  },
+  "batteryPercent": 95,
+  "batteryState": "Discharging",
+  "batteryVoltageMv": null,
+  "dpi": 1600,
+  "dpiY": 1600,
+  "dpiStages": [
+   400,
+   800,
+   1600,
+   3200
+  ],
+  "activeDpiStage": 2,
+  "supportsSeparateDpiAxes": false,
+  "pollingRateHz": 2000,
+  "supportedPollingRates": [
+   125,
+   250,
+   500,
+   1000,
+   2000,
+   4000,
+   8000
+  ],
+  "activeProfile": 1,
+  "atkProfileCount": 4,
+  "atkButtonMappings": [
+   {
+    "id": "left",
+    "name": "Left button",
+    "address": 96,
+    "keyClass": 1,
+    "value1": 1,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "Left click",
+    "raw": "01 01 00 53"
+   },
+   {
+    "id": "right",
+    "name": "Right button",
+    "address": 100,
+    "keyClass": 1,
+    "value1": 2,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "Right click",
+    "raw": "01 02 00 52"
+   },
+   {
+    "id": "middle",
+    "name": "Middle button",
+    "address": 104,
+    "keyClass": 1,
+    "value1": 4,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "Middle click",
+    "raw": "01 04 00 50"
+   },
+   {
+    "id": "back",
+    "name": "Back button",
+    "address": 108,
+    "keyClass": 1,
+    "value1": 8,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "Back",
+    "raw": "01 08 00 4c"
+   },
+   {
+    "id": "forward",
+    "name": "Forward button",
+    "address": 112,
+    "keyClass": 1,
+    "value1": 16,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "Forward",
+    "raw": "01 10 00 44"
+   },
+   {
+    "id": "bottom",
+    "name": "Bottom button",
+    "address": 116,
+    "keyClass": 2,
+    "value1": 1,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "DPI cycle",
+    "raw": "02 01 00 52"
+   }
+  ],
+  "atkReceiver": {
+   "online": true,
+   "status": 1,
+   "pairingStatus": null,
+   "pairingSecondsRemaining": null
+  },
+  "connectionType": "Wireless",
+  "connectionDetail": "2.4 GHz receiver",
+  "atkCatalogFeatures": {
+   "noDpiRGB": true,
+   "noZeroKeyDebounce": true,
+   "upgradeTogether": true
+  },
+  "debounceMs": 4,
+  "motionSync": false,
+  "sleepTimeout": 300,
+  "rippleControl": false,
+  "longRangeMode": false,
+  "atkSensorMode": 2,
+  "atkAntiMistouchMs": 0,
+  "atkDongleLight": 2,
+  "dpiQuickToggle": null,
+  "angleSnapping": false,
+  "angleTuning": 0,
+  "liftOffDistance": "Medium",
+  "liftOffScale": {
+   "value": 6,
+   "min": 1,
+   "max": 11,
+   "millimetres": 1.2,
+   "minMillimetres": 0.7,
+   "maxMillimetres": 1.7
+  },
+  "firmware": [
+   "Mouse 3.03"
+  ]
+ },
+ "steps": [
+  {
+   "step": "polling 1000",
+   "result": 1000
+  },
+  {
+   "step": "polling 8000",
+   "result": 8000
+  },
+  {
+   "step": "polling 2000",
+   "result": 2000
+  },
+  {
+   "step": "dpi 1700",
+   "result": 1700
+  },
+  {
+   "step": "dpi 1600",
+   "result": 1600
+  },
+  {
+   "step": "lift-off code 1",
+   "result": 1
+  },
+  {
+   "step": "lift-off code 4",
+   "result": 4
+  },
+  {
+   "step": "lift-off code 11",
+   "result": 11
+  },
+  {
+   "step": "lift-off code 6",
+   "result": 6
+  },
+  {
+   "step": "debounce 1",
+   "result": 1
+  },
+  {
+   "step": "debounce 3",
+   "result": 3
+  },
+  {
+   "step": "debounce 20",
+   "result": 20
+  },
+  {
+   "step": "debounce 4",
+   "result": 4
+  },
+  {
+   "step": "sleep 120",
+   "result": 120
+  },
+  {
+   "step": "sleep 300",
+   "result": 300
+  },
+  {
+   "step": "setMotionSync true",
+   "result": true
+  },
+  {
+   "step": "setMotionSync false",
+   "result": false
+  },
+  {
+   "step": "setRippleControl true",
+   "result": true
+  },
+  {
+   "step": "setRippleControl false",
+   "result": false
+  },
+  {
+   "step": "setAngleSnapping true",
+   "result": true
+  },
+  {
+   "step": "setAngleSnapping false",
+   "result": false
+  },
+  {
+   "step": "sensor mode 0",
+   "result": 0
+  },
+  {
+   "step": "sensor mode 1",
+   "result": 1
+  },
+  {
+   "step": "sensor mode 2",
+   "result": 2
+  },
+  {
+   "step": "sensor mode 2",
+   "result": 2
+  },
+  {
+   "step": "rotation 7",
+   "result": 7
+  },
+  {
+   "step": "rotation -5",
+   "result": -5
+  },
+  {
+   "step": "rotation 0",
+   "result": 0
+  },
+  {
+   "step": "anti-mistouch 100",
+   "result": 100
+  },
+  {
+   "step": "anti-mistouch 0",
+   "result": 0
+  },
+  {
+   "step": "stage count 8",
+   "result": 8
+  },
+  {
+   "step": "stage 8 = 42000 DPI",
+   "result": 42000
+  },
+  {
+   "step": "stage count restored",
+   "result": 4
+  },
+  {
+   "step": "active stage 2",
+   "result": 1
+  },
+  {
+   "step": "active stage restored",
+   "result": 2
+  },
+  {
+   "step": "forward button -> back",
+   "result": "Back"
+  },
+  {
+   "step": "forward button -> forward",
+   "result": "Forward"
+  },
+  {
+   "step": "remove last left click",
+   "result": "rejected: Keep Left click on at least one button, or the mouse cannot click."
+  },
+  {
+   "step": "DPI lighting",
+   "result": "rejected: DPI lighting is not available on this connection."
+  },
+  {
+   "step": "DPI stage colour",
+   "result": "rejected: DPI stage colors are not available on this connection."
+  },
+  {
+   "step": "profile 2",
+   "result": 2
+  },
+  {
+   "step": "profile 1",
+   "result": 1
+  },
+  {
+   "step": "long range true",
+   "result": true
+  },
+  {
+   "step": "long range false",
+   "result": false
+  },
+  {
+   "step": "dongle light 1",
+   "result": 1
+  },
+  {
+   "step": "dongle light 2",
+   "result": 2
+  }
+ ],
+ "after": {
+  "brand": "ATK",
+  "name": "ATK A9 Ultra Max 2.0 Tri-Mode",
+  "ui": {
+   "family": "atk",
+   "hideUnsupportedPollingRates": true,
+   "forceShowBattery": true,
+   "dpiStageEditor": {
+    "maxStages": 8,
+    "countEditable": true,
+    "minDpi": 10,
+    "maxDpi": 42000,
+    "stepDpi": 50
+   },
+   "angleTuningWritable": true
+  },
+  "batteryPercent": 95,
+  "batteryState": "Discharging",
+  "batteryVoltageMv": null,
+  "dpi": 1600,
+  "dpiY": 1600,
+  "dpiStages": [
+   400,
+   800,
+   1600,
+   3200
+  ],
+  "activeDpiStage": 2,
+  "supportsSeparateDpiAxes": false,
+  "pollingRateHz": 2000,
+  "supportedPollingRates": [
+   125,
+   250,
+   500,
+   1000,
+   2000,
+   4000,
+   8000
+  ],
+  "activeProfile": 1,
+  "atkProfileCount": 4,
+  "atkButtonMappings": [
+   {
+    "id": "left",
+    "name": "Left button",
+    "address": 96,
+    "keyClass": 1,
+    "value1": 1,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "Left click",
+    "raw": "01 01 00 53"
+   },
+   {
+    "id": "right",
+    "name": "Right button",
+    "address": 100,
+    "keyClass": 1,
+    "value1": 2,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "Right click",
+    "raw": "01 02 00 52"
+   },
+   {
+    "id": "middle",
+    "name": "Middle button",
+    "address": 104,
+    "keyClass": 1,
+    "value1": 4,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "Middle click",
+    "raw": "01 04 00 50"
+   },
+   {
+    "id": "back",
+    "name": "Back button",
+    "address": 108,
+    "keyClass": 1,
+    "value1": 8,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "Back",
+    "raw": "01 08 00 4c"
+   },
+   {
+    "id": "forward",
+    "name": "Forward button",
+    "address": 112,
+    "keyClass": 1,
+    "value1": 16,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "Forward",
+    "raw": "01 10 00 44"
+   },
+   {
+    "id": "bottom",
+    "name": "Bottom button",
+    "address": 116,
+    "keyClass": 2,
+    "value1": 1,
+    "value2": 0,
+    "checksumValid": true,
+    "action": "DPI cycle",
+    "raw": "02 01 00 52"
+   }
+  ],
+  "atkReceiver": {
+   "online": true,
+   "status": 1,
+   "pairingStatus": null,
+   "pairingSecondsRemaining": null
+  },
+  "connectionType": "Wireless",
+  "connectionDetail": "2.4 GHz receiver",
+  "atkCatalogFeatures": {
+   "noDpiRGB": true,
+   "noZeroKeyDebounce": true,
+   "upgradeTogether": true
+  },
+  "debounceMs": 4,
+  "motionSync": false,
+  "sleepTimeout": 300,
+  "rippleControl": false,
+  "longRangeMode": false,
+  "atkSensorMode": 2,
+  "atkAntiMistouchMs": 0,
+  "atkDongleLight": 2,
+  "dpiQuickToggle": null,
+  "angleSnapping": false,
+  "angleTuning": 0,
+  "liftOffDistance": "Medium",
+  "liftOffScale": {
+   "value": 6,
+   "min": 1,
+   "max": 11,
+   "millimetres": 1.2,
+   "minMillimetres": 0.7,
+   "maxMillimetres": 1.7
+  },
+  "firmware": [
+   "Mouse 3.03"
+  ]
+ }
+}

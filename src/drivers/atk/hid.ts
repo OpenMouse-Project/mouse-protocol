@@ -341,9 +341,20 @@ export class AtkHidClient {
     return this.isR1() || this.sharesR1Settings() || this.isF1Ultimate() || this.isA9Ultimate() || this.isF1V3UltimatePlus();
   }
 
-  /** ATK A9 Ultimate (CID 1, MID 3): PAW3950Ultra with the newer 0xff02 row layout. */
+  /**
+   * ATK A9 Ultimate (CID 1, MID 3) and A9 Ultra Max 2.0 Tri-Mode (CID 1, MID 37):
+   * PAW3950Ultra with the newer 0xff02 row layout.
+   */
   private isA9Ultimate(): boolean {
-    return this.product === ATK_PRODUCTS["1,3"];
+    return this.product === ATK_PRODUCTS["1,3"] || this.product === ATK_PRODUCTS["1,37"];
+  }
+
+  /**
+   * A9 Ultra Max 2.0 Tri-Mode: ATK HUB disables the DPI light and atk-control also
+   * hides the stage colours, though both rows read back.
+   */
+  private lacksDpiLight(): boolean {
+    return this.product === ATK_PRODUCTS["1,37"];
   }
 
   /** ATK F1 V3 Ultimate+ (CID 1, MID 62): PAW3955Master on the 0x1278 8K dongle. */
@@ -1533,7 +1544,7 @@ export class AtkHidClient {
     if (
       !this.usesVerifiedR1WiredTransport()
       && !this.usesVerifiedR1ProMaxReceiverTransport()
-      && !this.hasVerifiedFullSettings()
+      && (!this.hasVerifiedFullSettings() || this.lacksDpiLight())
       && !this.isF1V3UltimatePlus()
     ) {
       throw new Error("DPI stage colors are not available on this connection.");
@@ -1886,7 +1897,7 @@ export class AtkHidClient {
     if (
       !this.usesVerifiedR1WiredTransport()
       && !this.usesVerifiedR1ProMaxReceiverTransport()
-      && !this.hasVerifiedFullSettings()
+      && (!this.hasVerifiedFullSettings() || this.lacksDpiLight())
     ) {
       throw new Error("DPI lighting is not available on this connection.");
     }
@@ -2344,18 +2355,20 @@ export class AtkHidClient {
       dpiLedSpeed?: number;
       longRangeMode?: boolean;
     } = {};
-    try {
-      const lighting = this.decodeR1DpiLighting(
-        await this.read(REGISTER.dpiLighting, R1_DPI_LIGHTING_LENGTH),
-      );
-      if (lighting) Object.assign(extras, lighting);
-    } catch {
-      // Keep the stage colours available when the lighting row is absent.
-    }
-    try {
-      extras.dpiStageColors = await this.readR1DpiColors(stageCount);
-    } catch {
-      // Lighting stays available when a colour group fails its checksum.
+    if (!this.lacksDpiLight()) {
+      try {
+        const lighting = this.decodeR1DpiLighting(
+          await this.read(REGISTER.dpiLighting, R1_DPI_LIGHTING_LENGTH),
+        );
+        if (lighting) Object.assign(extras, lighting);
+      } catch {
+        // Keep the stage colours available when the lighting row is absent.
+      }
+      try {
+        extras.dpiStageColors = await this.readR1DpiColors(stageCount);
+      } catch {
+        // Lighting stays available when a colour group fails its checksum.
+      }
     }
     if (this.isWireless()) {
       try {

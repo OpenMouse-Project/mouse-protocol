@@ -92,6 +92,12 @@ export const ATK_PRODUCTS: Record<string, AtkProduct> = {
    * Exercised through OpenMouse on hardware over both links (2026-12-19).
    */
   "1,3": { brand: "ATK", model: "A9 Ultimate", sensor: "PAW3950Ultra", verified: true },
+  /**
+   * ATK A9 Ultra Max 2.0 Tri-Mode: the A9 Ultimate's row layout and sensor under
+   * its own identity, exercised on hardware over the wired 0x373b:0x1270 mouse
+   * and the 0x373b:0x11fe 8K receiver (firmware 3.03, 2027-01-01); see docs/atk-testing.md.
+   */
+  "1,37": { brand: "ATK", model: "A9 Ultra Max 2.0 Tri-Mode", sensor: "PAW3950Ultra", verified: true },
   "1,8": { brand: "ATK", model: "F1 Ultimate 2.0", sensor: "PAW3950Ultra", verified: true },
   "1,62": { brand: "ATK", model: "F1 V3 Ultimate+", sensor: "PAW3955Master", verified: true },
   "1,31": { brand: "ATK", model: "A9 Mini +", sensor: "PAW3955Master", verified: false },

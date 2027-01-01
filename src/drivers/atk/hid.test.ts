@@ -1256,10 +1256,17 @@ function a9UltimateReplies(
     reply(0x08, 0x004c, [0x00, 0x55, 0x00, 0x55, 0x01, 0x54, 0x00, 0x55]),
     reply(0x08, 0x002c, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
     reply(0x08, 0x0034, [0x04, 0x00, 0xff, 0x52, 0xff, 0x00, 0x00, 0x56]),
+    ...a9TailReplies(withReceiver, options.profileBank),
+  ];
+}
+
+/** Long range, active bank, default buttons and receiver telemetry, in the order an A9 status read asks. */
+function a9TailReplies(withReceiver: boolean, profileBank = 0): number[][] {
+  return [
     // The receiver answers the long-range query (off), the wired link skips it.
     ...(withReceiver ? [reply(0x17, 0x0000, [0x00])] : []),
     // Active bank 1 and the six standard button records.
-    reply(0x0e, 0x0000, [options.profileBank ?? 0]),
+    reply(0x0e, 0x0000, [profileBank]),
     reply(0x08, 0x0060, [...button(1, 1), ...button(1, 2)]),
     reply(0x08, 0x0068, [...button(1, 4), ...button(1, 8)]),
     reply(0x08, 0x0070, [...button(1, 16), ...button(2, 1)]),
@@ -1371,6 +1378,77 @@ test("the A9 Ultimate identity names the mouse on its wired and 8K receiver path
       assert.equal(status.atkReceiver, undefined);
     }
   }
+});
+
+/** Rows read from an ATK A9 Ultra Max 2.0 Tri-Mode (firmware 3.03, CID/MID 1,37); the RF id is a placeholder. */
+function a9UltraMaxReplies(withReceiver: boolean): number[][] {
+  const system = [0x10, 0x45, 0x04, 0x51, 0x02, 0x53, 0x00, 0x55, 0x00, 0x55];
+  return [
+    reply(0x10, 0x0000, [0x01, 0x25]),
+    reply(0x04, 0x0000, [0x5f, 0x01]),
+    reply(0x08, 0x0000, system.slice(0, 6)),
+    reply(0x08, 0x000c, [0x27, 0x27, 0x00, 0x07]),
+    reply(0x08, 0x0010, [0x4f, 0x4f, 0x00, 0xb7]),
+    reply(0x08, 0x0014, [0x9f, 0x9f, 0x00, 0x17]),
+    reply(0x08, 0x0018, [0x3f, 0x3f, 0x44, 0x93]),
+    reply(0x12, 0x0000, [0x03, 0x03]),
+    reply(0x08, 0x000a, [0x06, 0x4f]),
+    reply(0x08, 0x00a9, [0x04, 0x51, 0x00, 0x55, 0x06, 0x4f, 0x00, 0x55, 0x00, 0x55]),
+    reply(0x08, 0x00b5, [0x01, 0x54, 0x06, 0x4f, 0x02, 0x53]),
+    reply(0x08, 0x0000, system),
+    reply(0x08, 0x00bd, [0x00, 0x55, 0x00, 0x55]),
+    ...a9TailReplies(withReceiver),
+  ];
+}
+
+for (const [pid, usbName, wireless] of [
+  [0x1270, "ATK A9 ULTRA MAX 2.0", false],
+  [0x11fe, "Wireless mouse 8k NANO dongle-L", true],
+] as const) test(`the A9 Ultra Max 2.0 Tri-Mode reads the full A9 settings without a DPI light through "${usbName}"`, async () => {
+  const fake = device(pid, usbName);
+  const transport = fake as unknown as FakeAtkDevice;
+  transport.replies = a9UltraMaxReplies(wireless);
+  const client = new AtkHidClient(fake);
+  const status = await client.readStatus();
+
+  assert.equal(status.name, "ATK A9 Ultra Max 2.0 Tri-Mode");
+  assert.equal(status.ui?.statusNote, undefined);
+  assert.equal(status.connectionType, wireless ? "Wireless" : "Wired");
+  assert.equal(status.longRangeMode, wireless ? false : undefined);
+  assert.equal(status.atkDongleLight, wireless ? 2 : undefined);
+  assert.equal(status.atkReceiver?.online, wireless ? true : undefined);
+  assert.deepEqual(status.dpiStages, [400, 800, 1600, 3200]);
+  assert.equal(status.pollingRateHz, 2000);
+  assert.equal(status.ui?.dpiStageEditor?.maxStages, 8);
+  assert.equal(status.ui?.angleTuningWritable, true);
+  assert.equal(status.activeProfile, 1);
+  assert.equal(status.atkButtonMappings?.length, 6);
+  assert.equal(status.atkSensorMode, 2);
+  assert.equal(status.atkAntiMistouchMs, 0);
+  assert.equal(client.getDebounceOptions()[0], 1);
+
+  assert.equal(status.ui?.dpiLighting, undefined);
+  assert.equal(status.dpiLedMode, undefined);
+  assert.equal(status.dpiStageColors, undefined);
+  transport.sent.length = 0;
+  await assert.rejects(client.setDpiLighting(1, 1, 1), /not available/);
+  await assert.rejects(client.setDpiStageColor(0, "#00ff00"), /not available/);
+  assert.equal(transport.sent.length, 0);
+});
+
+test("A9 Ultra Max 2.0 Tri-Mode straight-line writes the advanced row and commits", async () => {
+  const fake = device(0x1270, "ATK A9 ULTRA MAX 2.0");
+  const transport = fake as unknown as FakeAtkDevice;
+  transport.replies = [
+    reply(0x10, 0x0000, [0x01, 0x25]),
+    reply(0x08, 0x00a9, [0x04, 0x51, 0x00, 0x55, 0x06, 0x4f, 0x00, 0x55, 0x00, 0x55]),
+    reply(0x08, 0x00a9, [0x04, 0x51, 0x00, 0x55, 0x06, 0x4f, 0x01, 0x54, 0x00, 0x55]),
+    ...a9CommitReplies(),
+  ];
+  assert.equal(await new AtkHidClient(fake).setAngleSnapping(true), true);
+  const writes = transport.sent.filter(({ data }) => data[0] === 0x07);
+  assert.deepEqual(writes.map(({ data }) => data[3]), [0xa9]);
+  assert.equal(transport.sent.filter(({ data }) => data[0] === 0x0f).length, 2);
 });
 
 test("F1 V3 Ultimate+ receiver telemetry reads online status", async () => {
